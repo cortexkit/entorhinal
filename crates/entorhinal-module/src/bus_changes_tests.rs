@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::{timeout, Duration};
 
 #[derive(Default)]
-pub(super) struct Control {
+pub(crate) struct Control {
     fail: AtomicBool,
     attempts: AtomicU64,
     attempted: Notify,
@@ -63,7 +63,7 @@ impl Sink for FakeSink {
     }
 }
 
-pub(super) struct Published {
+pub(crate) struct Published {
     control: Arc<Control>,
     puts: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
     events: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
@@ -71,7 +71,7 @@ pub(super) struct Published {
 }
 
 impl Published {
-    pub(super) fn start(handler: &ProjectsHandler, control: Arc<Control>) -> Self {
+    pub(crate) fn start(handler: &ProjectsHandler, control: Arc<Control>) -> Self {
         let (puts, receiver) = mpsc::unbounded_channel();
         let (events, event_receiver) = mpsc::unbounded_channel();
         let idle = handler.start_bus_changes_with_sink(FakeSink {
@@ -87,7 +87,7 @@ impl Published {
         }
     }
 
-    pub(super) async fn idle(&self) {
+    pub(crate) async fn idle(&self) {
         timeout(Duration::from_secs(5), self.idle.notified())
             .await
             .expect("publisher idle");
@@ -100,7 +100,7 @@ impl Published {
             .unwrap()
     }
 
-    async fn take(&mut self, expected: &[&str]) -> BTreeMap<String, Value> {
+    pub(crate) async fn take(&mut self, expected: &[&str]) -> BTreeMap<String, Value> {
         let mut values = BTreeMap::new();
         for _ in expected {
             let (key, bytes) = timeout(Duration::from_secs(5), self.puts.recv())
@@ -430,7 +430,8 @@ async fn bus_changes_placement_remote_apply_wakes_publisher() {
     f.handler.stop_bus_changes().await;
 }
 
-const KEYS: &[&str] = &[
+pub(crate) const KEYS: &[&str] = &[
+    "agent.waiting",
     "agents",
     "catalog.install",
     "catalog.status",

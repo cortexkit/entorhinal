@@ -1946,6 +1946,7 @@ mod tests {
             "agent.session_for_harness",
             "agent.where",
             "agent.where_many",
+            "agent.waiting_for",
             "node.self",
             "agent.where_watch",
             "catalog.status_watch",

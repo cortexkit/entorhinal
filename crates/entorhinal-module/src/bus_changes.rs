@@ -349,6 +349,7 @@ impl Worker {
         let slot = self.store.clone();
         let incarnation = self.incarnation.clone();
         let roles = self.roles.clone();
+        let commits = self.commits.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
                 return Ok(None);
@@ -360,6 +361,9 @@ impl Worker {
             if store.is_foreign() {
                 return Ok(None);
             }
+            // The store may have opened or been replaced after the worker started.
+            // Attach the wakeup before reading the committed marker.
+            store.set_waiting_change_listener(Arc::new(move || commits.notify_waiters()));
             let profile = store
                 .user_get(UserGetRequest::default())
                 .map_err(|e| e.to_string())?;
@@ -383,6 +387,13 @@ impl Worker {
                 "project.removals",
                 encode(&Generation {
                     generation: store.project_removals_head().map_err(|e| e.to_string())?,
+                    incarnation: &incarnation,
+                })?,
+            );
+            values.insert(
+                "agent.waiting",
+                encode(&Generation {
+                    generation: store.agent_waiting_revision().map_err(|e| e.to_string())?,
                     incarnation: &incarnation,
                 })?,
             );

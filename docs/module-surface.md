@@ -122,6 +122,7 @@ owning operation for data.
 |---|---|---|
 | `registry` | `{"generation":N,"incarnation":"…"}` | `enumerate`: journal head and process incarnation. Also re-published on a change to `hub.join_status`, even if the journal did not advance. |
 | `agents` | `{"generation":N,"incarnation":"…"}` | `agent.changes`: newest identity-change journal sequence, excluding project-only writes. |
+| `agent.waiting` | `{"generation":N,"incarnation":"…"}` | `agent.waiting_for` and `agent.where_many`: the machine-local waiting revision, advanced when a waiting row is added or removed. |
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
 | `role.connector_home` | `{"epoch":13}` | The `connector_home` generation returned by `role.read`: the hub record's generation when selected, otherwise the local generation. |
 | `catalog.status` | `{"generation":N}` | `catalog.status_watch`: the process-local pinned-version status generation. |
@@ -129,8 +130,8 @@ owning operation for data.
 | `fleet_epoch` | `{"generation":N,"incarnation":"…"}` | `fleet.epoch_current`: advances when the verified committed hub epoch or highest committed epoch held here changes. |
 
 One background task publishes all keys on startup, including the zero
-epoch marker. It wakes on journal commits, catalog status and install-generation changes, and fleet
-epoch cache changes, and publishes only values that differ from its last
+epoch marker. It wakes on journal commits, waiting row changes, catalog status and install-generation
+changes, and fleet epoch cache changes, and publishes only values that differ from its last
 successful puts. When the bus connection changes, it republishes every key.
 Role updates do not wake it. It uses a separate SubcConsumer client connection
 and BusClient credentials, not the module's
@@ -908,8 +909,9 @@ stay on the computer that launched them and do not block a move.
 | `agent.for_session` | query | any | The agent and reference bound to a host session. |
 | `agent.session_for_ref` | query | any | The agent, host session and project root bound to a reference, with `runner` (the bare module id of the llm-runner hosting the session) only when the binding has one recorded; a binding without one omits the key rather than sending `null`. Re-registration must name a runner, including when the existing binding has none recorded. |
 | `agent.session_liveness` | query | any | `active`, `gone` or `unknown` for up to 256 references, in order, from the trusted `prefrontal.session-liveness` bus mirror; `unknown` while the watch is unavailable or unreconciled. See [session-liveness-contract.md](session-liveness-contract.md). |
-| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. An archived result can include the signed writer's box ID (`archived_on`) and member name (`archived_on_name`, null if unknown). |
+| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. A `held_here` result includes `waiting_modules` (sorted module IDs) when nonempty. An archived result can include the signed writer's box ID (`archived_on`) and member name (`archived_on_name`, null if unknown). |
 | `agent.where_many` | query | any | The same location fields as `agent.where` for 1–64 agent ids in request order; unknown agents are omitted. |
+| `agent.waiting_for {agent_id}` | query | `reserved:<module>` only | Read this computer's committed waiting row for the calling module. Replies `{agent_id, waiting, since_ms?, cut_id?}`; both optional fields are present when `waiting` is true. No row, including for an unknown agent, returns `waiting: false`. Other callers get `caller_forbidden`. |
 | `node.self {}` | query | any | This machine's identity-log identity: `{author: string or null, display_name: string or null, box_id?: string, sharing: "disabled" or "enabling" or "enabled"}` inside the usual `{result: ...}` envelope. Unknown params refuse `invalid_request`. |
 | `agent.fleet_identity_watch` | watch | any | Stream of changes to `agent.fleet_identity`. Opens with `{token?}` and sends `resync` or `changes` notices; on `resync`, read `agent.fleet_identity` once. |
 | `agent.where_watch` | watch | any | Stream of whereabouts invalidations. Opens with `{agentIds?, cursor?}` and sends cursor-only `resync` notices; on `resync`, read `agent.where_many` once for the location rows. |

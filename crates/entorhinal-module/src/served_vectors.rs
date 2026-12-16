@@ -28,7 +28,7 @@ mod watch_tests;
 pub(crate) use watch_tests::record as published_watch_record;
 
 #[path = "bus_changes_tests.rs"]
-mod bus_changes_tests;
+pub(crate) mod bus_changes_tests;
 
 #[path = "served_vectors/session_residence_tests.rs"]
 mod session_residence_tests;

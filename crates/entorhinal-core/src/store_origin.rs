@@ -35,6 +35,7 @@ pub(crate) fn clear_local_projections(
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "self_identity",
     "agent_move",
+    "agent_waiting",
     "project_folder_job",
     "move_setting",
     "session_network",
