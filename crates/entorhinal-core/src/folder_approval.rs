@@ -37,43 +37,6 @@ pub enum FolderWrite {
 
 pub(crate) const APPROVE_PROJECTS: &str = "approve_projects";
 
-/// The tables a folder write's dry run reads or writes: projects and their
-/// roots, root keys and aliases, workspaces and their roots, root bindings and
-/// approvals, the agents a placement carries, placement facts, the journal and
-/// the identity log state. The precheck copies only these, plus the tables
-/// they depend on (see `copy_snapshot_of`), because copying a large store's
-/// session and catalog tables row by row outlasts the request's deadline.
-///
-/// A dry run that reaches a table missing here fails with "no such table",
-/// so a write path that starts using a new table must add it to this list.
-const PRECHECK_TABLES: &[&str] = &[
-    "registry_journal",
-    "identity_log_state",
-    "self_identity",
-    "store_origin",
-    "pending_entry",
-    "workspace",
-    "workspace_member",
-    "workspace_root",
-    "workspace_root_approval",
-    "project",
-    "project_workspace",
-    "project_alias",
-    "project_root",
-    "project_root_key",
-    "derived_root_parent",
-    "root_owned_remotes",
-    "root_binding",
-    "root_approval",
-    "retired_binding",
-    "agent",
-    "agent_name_claim",
-    "placement_fact",
-    "placement_fact_published",
-    "placement_state",
-    "project_folder_job",
-];
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApproveProjectsRequest {
@@ -756,8 +719,12 @@ impl FolderWrite {
         }
         let mut request = self.clone();
         request.normalize()?;
-        let mut copy =
-            store.read(|conn| crate::read_connection::copy_snapshot_of(conn, PRECHECK_TABLES))?;
+        let mut copy = store.read(|conn| {
+            crate::read_connection::copy_snapshot_of(
+                conn,
+                crate::read_connection::WRITE_PRECHECK_TABLES,
+            )
+        })?;
         let tx = copy.transaction()?;
         let workspace = if summary_suffix.is_empty() {
             None

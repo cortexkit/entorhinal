@@ -569,8 +569,15 @@ impl super::JournalWriter<'_> {
             // The placement precheck runs the whole write, with its own
             // refusals, on a throwaway copy of the committed store and then
             // discards it: nothing reaches the live file, the journal or the
-            // log. The write records what it would carry in the probe.
-            let copy = self.read(super::read_connection::copy_snapshot)?;
+            // log. The write records what it would carry in the probe. The
+            // copy holds only the tables such writes use, so its cost does not
+            // grow with the store's sessions.
+            let copy = self.read(|conn| {
+                super::read_connection::copy_snapshot_of(
+                    conn,
+                    super::read_connection::WRITE_PRECHECK_TABLES,
+                )
+            })?;
             let tx = copy.unchecked_transaction().map_err(RegistryError::from)?;
             if let Some(commit) = &self.consent {
                 super::agent::consent::admit_commit(&tx, commit)
@@ -1857,6 +1864,8 @@ impl RegistryStore {
     pub fn verify(&self) -> Result<VerifyReply, RegistryError> {
         // Replay deletes and rewrites projections. Copy one committed snapshot
         // first so those writes never touch the live file or wait for its writer.
+        // The copy keeps every table: verify replays the whole journal and
+        // compares every projection it rebuilds, so no table can be left out.
         let conn = self.read(super::read_connection::copy_snapshot)?;
         (|| -> rusqlite::Result<VerifyReply> {
             let tx = conn.unchecked_transaction()?;

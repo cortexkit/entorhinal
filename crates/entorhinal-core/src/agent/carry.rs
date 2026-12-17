@@ -1289,6 +1289,67 @@ mod tests {
     }
 
     #[test]
+    fn placement_precheck_copies_no_session_rows() {
+        // Enough sessions that copying them is the bulk of a full store copy.
+        const SESSIONS: i64 = 20_000;
+        let f = fixture(true);
+        placed(&f, "pj-P", "W1");
+        create(&f, "Ada", "head", Some("pj-P"), None);
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms)
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                     SELECT 'session','r'||i,'agent','host','s'||i,'','host',i FROM n",
+                    [SESSIONS],
+                )
+            })
+            .unwrap();
+        let copied = || {
+            crate::read_connection::COPIED_ROWS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+        };
+        copied();
+
+        let started = std::time::Instant::now();
+        let plan = match f
+            .store
+            .precheck_agent_confirmation(
+                "assign_workspace",
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"}),
+                100,
+            )
+            .unwrap()
+        {
+            AgentPrecheck::Placement(plan) => plan,
+            _ => panic!("a carrying move asks the operator"),
+        };
+        eprintln!(
+            "assign_workspace precheck with {SESSIONS} sessions took {:?}",
+            started.elapsed()
+        );
+        let tables = copied();
+        assert!(
+            tables
+                .iter()
+                .any(|(table, rows)| table == "agent" && *rows == 1),
+            "{tables:?}"
+        );
+        assert!(
+            !tables.iter().any(|(table, _)| table.starts_with("session")),
+            "{tables:?}"
+        );
+        f.store
+            .with_principal("direct")
+            .with_confirmation(PlacementConfirmation::Approved(
+                OperatorApproval::for_placement(plan),
+            ))
+            .assign_workspace(assign("pj-P", "W2", "move"))
+            .unwrap();
+        assert!(agent_mismatches(&f).is_empty());
+    }
+
+    #[test]
     fn a_carry_summary_lists_the_names_that_fit_and_counts_the_rest() {
         let f = fixture(true);
         placed(&f, "pj-P", "W1");

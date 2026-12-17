@@ -127,6 +127,49 @@ impl Drop for Reader<'_> {
     }
 }
 
+/// The tables a dry-run write reads or writes before its prompt: projects and
+/// their roots, root keys and aliases, workspaces and their roots, root
+/// bindings and approvals, the agents a placement carries and their name
+/// claims, the consent records an agent's write is admitted against,
+/// placement facts, the journal and the identity log state. The folder
+/// precheck and the placement and consent prechecks copy only these, plus the
+/// tables they depend on (see `copy_snapshot_of`), because copying a large
+/// store's session and catalog tables row by row outlasts the request's
+/// deadline.
+///
+/// A dry run that reaches a table missing here fails with "no such table",
+/// so a write path that starts using a new table must add it to this list.
+pub(crate) const WRITE_PRECHECK_TABLES: &[&str] = &[
+    "registry_journal",
+    "identity_log_state",
+    "self_identity",
+    "store_origin",
+    "pending_entry",
+    "workspace",
+    "workspace_member",
+    "workspace_root",
+    "workspace_root_approval",
+    "project",
+    "project_workspace",
+    "project_alias",
+    "project_root",
+    "project_root_key",
+    "derived_root_parent",
+    "root_owned_remotes",
+    "root_binding",
+    "root_approval",
+    "retired_binding",
+    "agent",
+    "agent_name_claim",
+    "consent_request",
+    "consent_grant",
+    "consent_write_plan",
+    "placement_fact",
+    "placement_fact_published",
+    "placement_state",
+    "project_folder_job",
+];
+
 /// Copy schema and cells without JSON conversion or a live write transaction.
 /// The caller holds the read snapshot throughout the copy. Foreign keys are
 /// enabled only after loading so cycles and existing drift can be inspected.
