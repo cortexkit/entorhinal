@@ -263,7 +263,62 @@ pub(crate) enum RootLocation {
     Folder(FolderIdentity),
 }
 
+/// How long one root's folder checks may take before the caller moves on.
+const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Roots whose folder checks are still running on a helper thread.
+static ROOT_READS_PENDING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Reads a root's location without letting a stalled filesystem call stall the
+/// caller. macOS holds the first read of a privacy-protected folder (Downloads,
+/// Desktop, Documents) until the person answers a prompt, and start-up and
+/// request paths run this inside the store's write transaction. So the checks
+/// run on their own thread with a deadline. A root whose earlier read is still
+/// waiting is reported unreadable at once rather than starting another thread.
 pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+    let waiting = || {
+        IdentityFailure::new(
+            IdentityReason::FolderUnreadable,
+            "the project folder cannot be read yet; the computer may be asking for permission",
+        )
+    };
+    let key = root.to_owned();
+    {
+        let mut pending = ROOT_READS_PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !pending.insert(key.clone()) {
+            return Err(waiting());
+        }
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("root-location".into())
+        .spawn({
+            let key = key.clone();
+            move || {
+                let location = root_location_now(&key);
+                ROOT_READS_PENDING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&key);
+                let _ = sender.send(location);
+            }
+        });
+    if spawned.is_err() {
+        ROOT_READS_PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key);
+        return Err(waiting());
+    }
+    receiver
+        .recv_timeout(ROOT_READ_LIMIT)
+        .unwrap_or_else(|_| Err(waiting()))
+}
+
+fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
     let path = Path::new(root);
     let metadata = path.metadata().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
@@ -4058,5 +4113,37 @@ mod root_membership_tests {
         f.store
             .attach_derived_parent(request(&fresh, &new_epoch))
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod root_read_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_root_whose_read_is_still_waiting_answers_unreadable_without_reading() {
+        // A path that doesn't exist: a real read reports it missing, so an
+        // unreadable answer proves the folder was not read.
+        let root = std::env::temp_dir()
+            .join(format!("entorhinal-root-wait-{}", std::process::id()))
+            .to_str()
+            .unwrap()
+            .to_owned();
+        ROOT_READS_PENDING.lock().unwrap().insert(root.clone());
+        let failure = match root_location(&root) {
+            Err(failure) => failure,
+            Ok(_) => panic!("a waiting root must not be read again"),
+        };
+        ROOT_READS_PENDING.lock().unwrap().remove(&root);
+        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+
+        // Once the earlier read is gone, the folder is read normally, and the
+        // finished read leaves nothing pending.
+        let failure = match root_location(&root) {
+            Err(failure) => failure,
+            Ok(_) => panic!("the folder does not exist"),
+        };
+        assert_eq!(failure.reason, IdentityReason::FolderMissing);
+        assert!(!ROOT_READS_PENDING.lock().unwrap().contains(&root));
     }
 }
