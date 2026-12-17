@@ -173,6 +173,12 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
             .unwrap();
         let _ = blocked.recv();
     });
+    let (binding_started, binding_pending) = tokio::sync::oneshot::channel();
+    let (resume, blocked) = std::sync::mpsc::channel::<()>();
+    RegistryStore::before_root_read(unbound.clone(), move || {
+        binding_started.send(()).unwrap();
+        let _ = blocked.recv();
+    });
     let mut ack = crate::tests::hello_ack(&descriptor);
     ack.machine_id = Some(serde_json::from_value(json!(NEW)).unwrap());
     let startup = tokio::spawn({
@@ -180,13 +186,26 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
         async move { handler.on_hello_ack(&ack).await }
     });
 
+    startup.await.unwrap();
+    let ready_at_probe = tokio::select! {
+        biased;
+        entered = pending => entered.unwrap(),
+        () = handler.root_maintenance_sql.wait() => panic!("startup did not try to read the bound root"),
+    };
     assert!(
-        pending.await.unwrap(),
+        ready_at_probe,
         "root read started before the store was ready"
     );
-    startup.await.unwrap();
     let health = handler.health().await;
     assert_eq!(health.metrics.unwrap()["storeOrigin"], "this_machine");
+
+    // The subsequent bind attempt means maintenance gave up waiting on the
+    // first probe. Its OS worker is still blocked, so new reads now fail fast.
+    tokio::select! {
+        biased;
+        entered = binding_pending => entered.unwrap(),
+        () = handler.root_maintenance_sql.wait() => panic!("startup did not try to bind the unbound root"),
+    }
     let enumerate = || async {
         result(
             handler
@@ -205,6 +224,7 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
     };
     let before = enumerate().await;
     let generation = before["generation"].as_i64().unwrap();
+    assert!(find_root(before.clone(), &unbound)["registrationEpoch"].is_null());
     let blocked_root = find_root(before, &root);
     assert_eq!(blocked_root["identity"], "unverifiable");
     let response = handler
@@ -220,25 +240,13 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
     assert_eq!(code, "root_identity_unverifiable");
     assert_eq!(detail["reason"], "folder_unreadable");
 
-    let (entered, pending) = tokio::sync::oneshot::channel();
-    let (resume, blocked) = std::sync::mpsc::channel::<()>();
-    RegistryStore::before_root_read(unbound.clone(), move || {
-        entered.send(()).unwrap();
-        let _ = blocked.recv();
-    });
-    release.send(()).unwrap();
-    tokio::select! {
-        biased;
-        entered = pending => entered.unwrap(),
-        () = handler.root_maintenance_sql.wait() => panic!("startup did not try to bind the unbound root"),
-    }
-    assert!(find_root(enumerate().await, &unbound)["registrationEpoch"].is_null());
     resume.send(()).unwrap();
     handler.root_maintenance_sql.wait().await;
+    assert!(handler.health.generation.load(Ordering::Acquire) > generation);
     let after = enumerate().await;
     assert!(after["generation"].as_i64().unwrap() > generation);
     assert!(find_root(after, &unbound)["registrationEpoch"].is_string());
-    assert!(handler.health.generation.load(Ordering::Acquire) > generation);
+    release.send(()).unwrap();
     crate::tests::stop_store_tasks(&handler).await;
     drop(handler);
     std::fs::remove_dir_all(dir).unwrap();

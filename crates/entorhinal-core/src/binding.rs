@@ -21,9 +21,11 @@
 //! reproduces the bindings without reading the disk.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError},
 };
 
 #[cfg(test)]
@@ -266,18 +268,40 @@ pub(crate) enum RootLocation {
 /// How long one root's folder checks may take before the caller moves on.
 const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Roots whose folder checks are still running on a helper thread.
-static ROOT_READS_PENDING: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Count only outstanding checks whose callers hit the deadline. Ordinary
+/// concurrent probes, including different probes of the same root, can run.
+static ROOT_READS_STUCK: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
-struct PendingRootRead(String);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootReadPhase {
+    Running,
+    Abandoned,
+    Finished,
+}
 
-impl Drop for PendingRootRead {
+fn stuck_roots() -> MutexGuard<'static, BTreeMap<String, usize>> {
+    ROOT_READS_STUCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+struct RootRead {
+    root: String,
+    phase: Arc<Mutex<RootReadPhase>>,
+}
+
+impl Drop for RootRead {
     fn drop(&mut self) {
-        ROOT_READS_PENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.0);
+        // Take the stuck map before the phase, including when a worker unwinds.
+        let mut stuck = stuck_roots();
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (RootReadPhase::Abandoned, Some(count)) = (*phase, stuck.get_mut(&self.root)) {
+            *count -= 1;
+            if *count == 0 {
+                stuck.remove(&self.root);
+            }
+        }
+        *phase = RootReadPhase::Finished;
     }
 }
 
@@ -300,8 +324,9 @@ impl RegistryStore {
 }
 
 /// A filesystem call can wait indefinitely for macOS folder permission. Run
-/// each probe on a helper thread and do not start a second probe for the same
-/// path while the first one is still waiting. Probes must not call `read_root`.
+/// each probe on a helper thread. Refuse later probes of this path only once
+/// an earlier caller hit the deadline, and only until its worker exits.
+/// Probes must not call `read_root`.
 pub(crate) fn read_root<T: Send + 'static>(
     root: &str,
     read: impl FnOnce(&str) -> T + Send + 'static,
@@ -312,35 +337,46 @@ pub(crate) fn read_root<T: Send + 'static>(
             "the project folder cannot be read yet; the computer may be asking for permission",
         )
     };
-    let key = root.to_owned();
-    {
-        let mut pending = ROOT_READS_PENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !pending.insert(key.clone()) {
-            return Err(waiting());
-        }
+    if stuck_roots().contains_key(root) {
+        return Err(waiting());
     }
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let pending = PendingRootRead(key);
+    let phase = Arc::new(Mutex::new(RootReadPhase::Running));
+    let worker = RootRead {
+        root: root.to_owned(),
+        phase: phase.clone(),
+    };
+    let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("root-read".into())
         .spawn(move || {
             #[cfg(any(test, feature = "test-fixtures"))]
             {
-                let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&pending.0);
+                let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&worker.root);
                 if let Some(hook) = hook {
                     hook();
                 }
             }
-            let result = read(&pending.0);
-            drop(pending);
+            let result = read(&worker.root);
+            drop(worker);
             let _ = sender.send(result);
         })
         .map_err(|_| waiting())?;
-    receiver
-        .recv_timeout(ROOT_READ_LIMIT)
-        .map_err(|_| waiting())
+    match receiver.recv_timeout(ROOT_READ_LIMIT) {
+        Ok(result) => return Ok(result),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Err(waiting()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+    }
+    let mut stuck = stuck_roots();
+    let mut phase = phase.lock().unwrap_or_else(PoisonError::into_inner);
+    if *phase == RootReadPhase::Finished {
+        // The probe completed before the timeout could mark it abandoned.
+        drop(phase);
+        drop(stuck);
+        return receiver.recv().map_err(|_| waiting());
+    }
+    *phase = RootReadPhase::Abandoned;
+    *stuck.entry(root.to_owned()).or_default() += 1;
+    Err(waiting())
 }
 
 pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
@@ -4289,6 +4325,43 @@ mod root_read_limit_tests {
     use super::*;
 
     #[test]
+    fn concurrent_reads_of_one_root_each_get_the_real_answer() {
+        let fixture = crate::mutations::tests::Fixture::new("root-concurrent");
+        let root = Path::new(&fixture.dir("checkouts"))
+            .join("missing")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        RegistryStore::before_root_read(root.clone(), move || {
+            let _ = blocked.recv();
+        });
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let (answered, replies) = std::sync::mpsc::channel();
+        let readers = (0..16)
+            .map(|_| {
+                let (root, start, answered) = (root.clone(), start.clone(), answered.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let reason = root_location(&root).err().map(|failure| failure.reason);
+                    answered.send(reason).unwrap();
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(answered);
+
+        // Keep one probe in flight through the other replies so the test cannot
+        // pass by accidentally running all sixteen reads serially.
+        let mut reasons = (0..15).map(|_| replies.recv().unwrap()).collect::<Vec<_>>();
+        release.send(()).unwrap();
+        reasons.push(replies.recv().unwrap());
+        for reader in readers {
+            reader.join().unwrap();
+        }
+        assert_eq!(reasons, vec![Some(IdentityReason::FolderMissing); 16]);
+    }
+
+    #[test]
     fn checkout_probe_reports_unreadable_before_a_stalled_filesystem_read_returns() {
         let fixture = crate::mutations::tests::Fixture::new("checkout-read-deadline");
         let root = fixture.dir("checkout");
@@ -4302,36 +4375,59 @@ mod root_read_limit_tests {
         let checkouts = Checkouts::of(&root);
         pending.recv().unwrap();
         let DiskIdentity::Unverifiable(failure) = checkouts.identity(&root) else {
-            panic!("a still-pending checkout must be unverifiable");
+            panic!("a timed-out checkout must be unverifiable");
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        assert_eq!(stuck_roots().get(&root), Some(&1));
         release.send(()).unwrap();
     }
 
     #[test]
-    fn a_root_whose_read_is_still_waiting_answers_unreadable_without_reading() {
-        // A path that doesn't exist: a real read reports it missing, so an
-        // unreadable answer proves the folder was not read.
+    fn a_timed_out_root_fails_fast_until_the_probe_finishes() {
+        struct Finished(mpsc::Sender<()>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
         let root = std::env::temp_dir()
             .join(format!("entorhinal-root-wait-{}", std::process::id()))
             .to_str()
             .unwrap()
             .to_owned();
-        ROOT_READS_PENDING.lock().unwrap().insert(root.clone());
+        let (entered, pending) = mpsc::channel();
+        let (release, stalled) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
+        RegistryStore::before_root_read(root.clone(), move || {
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        let result = read_root(&root, move |_| Finished(done));
+        pending.recv().unwrap();
+        assert_eq!(
+            result.err().unwrap().reason,
+            IdentityReason::FolderUnreadable
+        );
+        assert_eq!(stuck_roots().get(&root), Some(&1));
+
+        // A real location probe would say the root is missing. It must not be
+        // started while the worker that timed out is still blocked.
         let failure = match root_location(&root) {
             Err(failure) => failure,
-            Ok(_) => panic!("a waiting root must not be read again"),
+            Ok(_) => panic!("a stuck root must not be read again"),
         };
-        ROOT_READS_PENDING.lock().unwrap().remove(&root);
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        assert_eq!(stuck_roots().get(&root), Some(&1));
 
-        // Once the earlier read is gone, the folder is read normally, and the
-        // finished read leaves nothing pending.
+        release.send(()).unwrap();
+        // The abandoned result is dropped after its worker clears the entry.
+        finished.recv().unwrap();
         let failure = match root_location(&root) {
             Err(failure) => failure,
             Ok(_) => panic!("the folder does not exist"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderMissing);
-        assert!(!ROOT_READS_PENDING.lock().unwrap().contains(&root));
+        assert!(!stuck_roots().contains_key(&root));
     }
 }
