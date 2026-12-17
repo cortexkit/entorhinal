@@ -181,6 +181,7 @@ mod permissions;
 mod retired_chats;
 mod role_leases;
 mod roles;
+mod root_maintenance;
 #[cfg(test)]
 mod served_vectors;
 mod session_move;
@@ -788,6 +789,8 @@ struct ProjectsHandler {
     /// Counts the catalog's blocking jobs that hold a store handle: the poll
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
+    root_maintenance_sql: Arc<move_driver::SqlOperations>,
+    root_records: bool,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
     move_driver_task: Mutex<Option<move_driver::MoveDriver>>,
@@ -1321,6 +1324,8 @@ impl ProjectsHandler {
             catalog_poll_wake: Arc::default(),
             catalog_update_checks: Arc::default(),
             catalog_sql: Arc::default(),
+            root_maintenance_sql: Arc::default(),
+            root_records: std::env::var(ROOT_RECORDS_ENV).as_deref() == Ok("1"),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
             )),
@@ -1691,6 +1696,9 @@ impl ModuleHandler for ProjectsHandler {
                 let module_started_at = self.module_started_at;
                 let catalog_poll_wake = self.catalog_poll_wake.clone();
                 let catalog_sql = self.catalog_sql.clone();
+                let root_maintenance_sql = self.root_maintenance_sql.clone();
+                let commits = self.commits.clone();
+                let root_records = self.root_records;
                 let catch_up_wake = self.catch_up_wake.clone();
                 let project_folders = self.project_folders.clone();
                 tokio::spawn(async move {
@@ -1702,12 +1710,20 @@ impl ModuleHandler for ProjectsHandler {
                         outcome,
                         module_started_at,
                         Instant::now,
+                        root_records,
                     );
                     // Clear "opening" only after the outcome is installed. Clearing
                     // it first left a window where health read neither opening nor
                     // ready and reported the store as failing, which the daemon
                     // counts against the module.
                     health.store_opening.store(false, Ordering::Release);
+                    root_maintenance::start(
+                        &store,
+                        health.clone(),
+                        commits,
+                        root_maintenance_sql,
+                        root_records,
+                    );
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
                     move_wake.notify_one();
@@ -1715,16 +1731,26 @@ impl ModuleHandler for ProjectsHandler {
                     catalog_poll_wake.notify_one();
                 });
             }
-            outcome => install_store_with_time(
-                &self.store,
-                &self.health,
-                &self.catalog_sql,
-                outcome.map_err(|error| {
-                    store_open::OpenFailure::from_open("opening projects storage", error)
-                }),
-                self.module_started_at,
-                Instant::now,
-            ),
+            outcome => {
+                install_store_with_time(
+                    &self.store,
+                    &self.health,
+                    &self.catalog_sql,
+                    outcome.map_err(|error| {
+                        store_open::OpenFailure::from_open("opening projects storage", error)
+                    }),
+                    self.module_started_at,
+                    Instant::now,
+                    self.root_records,
+                );
+                root_maintenance::start(
+                    &self.store,
+                    self.health.clone(),
+                    self.commits.clone(),
+                    self.root_maintenance_sql.clone(),
+                    self.root_records,
+                );
+            }
         }
         self.start_catch_up();
         self.start_catalog_poll();
@@ -3865,6 +3891,7 @@ fn install_store(
         outcome.map_err(Into::into),
         Instant::now(),
         Instant::now,
+        false,
     );
 }
 
@@ -3876,6 +3903,7 @@ fn install_store_with_time(
     outcome: Result<RegistryStore, store_open::OpenFailure>,
     module_started_at: Instant,
     now: impl Fn() -> Instant,
+    root_records: bool,
 ) {
     let outcome = outcome.inspect(|opened| {
         let path = opened.store_folder().join("engram-catalog.json");
@@ -3901,9 +3929,7 @@ fn install_store_with_time(
     });
     match outcome {
         Ok(mut opened) => {
-            if !opened.is_foreign() {
-                enable_root_records(&mut opened);
-            } else if std::env::var(ROOT_RECORDS_ENV).as_deref() == Ok("1") {
+            if root_records {
                 opened.set_root_records(true);
             }
             enable::refresh(health, &opened);
@@ -3924,9 +3950,9 @@ fn install_store_with_time(
                 health.ready_recorded.store(true, Ordering::Release);
             }
             health.store_refusal.publish(None);
-            health.store_ready.store(true, Ordering::Relaxed);
             health.store_failed.store(false, Ordering::Relaxed);
             *guard = Some(opened);
+            health.store_ready.store(true, Ordering::Release);
             if let Some(opened) = guard.as_ref() {
                 if !opened.is_foreign() {
                     catalog_builtin::start(
@@ -4041,29 +4067,6 @@ fn write_engram_catalog(path: &Path) -> std::io::Result<()> {
 /// Turn it on only after the consumers that read the new fields are running:
 /// a consumer built before them would otherwise first see them in production.
 const ROOT_RECORDS_ENV: &str = "ENTORHINAL_ROOT_RECORDS";
-
-/// Turn root records on when configured, and bind every registered root that
-/// has no binding yet, so each root's reply carries its checkout identity from
-/// the first request. Binding never approves anything.
-fn enable_root_records(store: &mut RegistryStore) {
-    if std::env::var(ROOT_RECORDS_ENV).as_deref() != Ok("1") {
-        return;
-    }
-    store.set_root_records(true);
-    match store.bind_unbound_roots("entorhinal") {
-        Ok(report) => {
-            let bound = report
-                .iter()
-                .filter(|entry| entry.outcome == "bound")
-                .count();
-            for entry in report.iter().filter(|entry| entry.outcome != "bound") {
-                tracing::warn!(target: "binding", root = %entry.root, outcome = %entry.outcome, "root left unbound");
-            }
-            tracing::info!(target: "binding", bound, unbound = report.len() - bound, "root records enabled");
-        }
-        Err(error) => tracing::error!(target: "binding", "binding unbound roots failed: {error}"),
-    }
-}
 
 /// Retries the open with doubling delays while the only obstacle is a lease
 /// a predecessor still holds. Any other error, and a hold that outlasts the
@@ -4275,6 +4278,7 @@ mod tests {
             Ok(first_store),
             module_started_at,
             || first_ready_at,
+            handler.root_records,
         );
         let first_report = handler.health().await.metrics.unwrap();
         assert_eq!(first_report["readyAfterMs"], 12_345);
@@ -4289,6 +4293,7 @@ mod tests {
             Ok(second_store),
             module_started_at,
             || later_ready_at,
+            handler.root_records,
         );
         let second_report = handler.health().await.metrics.unwrap();
         assert_eq!(second_report["readyAfterMs"], 12_345);
@@ -4320,6 +4325,7 @@ mod tests {
     }
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
+        handler.root_maintenance_sql.wait().await;
         handler.project_folders.stop().await;
         handler.stop_liveness_bus().await;
         handler.stop_grant_revokes().await;

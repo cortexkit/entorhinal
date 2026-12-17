@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::folder_approval::folder_summary;
-use crate::mutations::{append, canonical, validate_workspace_id, Action};
+use crate::mutations::{append, canonical_now, validate_workspace_id, Action};
 use crate::{
     domain, Approval, JournalWriter, RegistryError, RegistryStore, SetWorkspaceRootRequest,
 };
@@ -142,6 +142,10 @@ impl WorkspaceRootPlan {
 }
 
 pub(crate) fn validate_root(root: &str) -> Result<(), RegistryError> {
+    crate::binding::read_root(root, validate_root_now).map_err(|failure| failure.refusal(root))?
+}
+
+fn validate_root_now(root: &str) -> Result<(), RegistryError> {
     let path = Path::new(root);
     if !path.is_absolute() {
         return Err(domain(
@@ -149,7 +153,7 @@ pub(crate) fn validate_root(root: &str) -> Result<(), RegistryError> {
             format!("workspace root must be an absolute path: {root}"),
         ));
     }
-    canonical(root)?;
+    canonical_now(root)?;
     if !path.is_dir() {
         return Err(domain(
             "not_a_directory",
@@ -168,6 +172,12 @@ pub(crate) struct FolderIdentity {
 
 impl FolderIdentity {
     pub(crate) fn read(root: &str) -> Option<Self> {
+        crate::binding::read_root(root, Self::read_now)
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn read_now(root: &str) -> Option<Self> {
         let path = Path::new(root);
         let metadata = path.metadata().ok()?;
         if !metadata.is_dir() {
@@ -590,49 +600,62 @@ pub(crate) fn replay_identity_update(tx: &Transaction<'_>, payload: Value) -> ru
     update.apply(tx)
 }
 
-pub(crate) fn maintain_identities(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        maintain_identities_with(tx, now, FolderIdentity::read)?;
-    }
-    Ok(())
+pub(crate) struct IdentityCandidate {
+    workspace_id: String,
+    root: String,
+    approval_seq: i64,
+    stored: FolderIdentity,
 }
 
-fn maintain_identities_with(
-    tx: &Transaction<'_>,
-    now: i64,
-    observe: impl Fn(&str) -> Option<FolderIdentity>,
-) -> rusqlite::Result<()> {
-    let mut stmt = tx.prepare(
+pub(crate) fn identity_candidates(conn: &Connection) -> rusqlite::Result<Vec<IdentityCandidate>> {
+    let mut stmt = conn.prepare(
         "SELECT a.workspace_id, a.root, a.journal_seq, a.file_id, a.volume_uuid
              FROM workspace_root_approval a JOIN workspace_root r
              ON a.workspace_id=r.workspace_id AND a.root=r.root ORDER BY a.workspace_id",
     )?;
-    let approvals = stmt
+    let rows = stmt
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-            ))
+            Ok(IdentityCandidate {
+                workspace_id: row.get(0)?,
+                root: row.get(1)?,
+                approval_seq: row.get(2)?,
+                stored: FolderIdentity {
+                    file_id: row.get(3)?,
+                    volume_uuid: row.get(4)?,
+                },
+            })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (workspace_id, root, approval_seq, stored_file, stored_volume) in approvals {
-        let Some(current) = observe(&root) else {
-            continue;
+        .collect();
+    rows
+}
+
+impl IdentityCandidate {
+    pub(crate) fn observe(&self) -> Option<FolderIdentity> {
+        FolderIdentity::read(&self.root)
+            .filter(|live| live.refreshed_volume(&self.stored).is_some())
+    }
+
+    pub(crate) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        current: FolderIdentity,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let Some(volume_uuid) = current.refreshed_volume(&self.stored).map(str::to_owned) else {
+            return Ok(());
         };
-        let stored = FolderIdentity {
-            file_id: stored_file,
-            volume_uuid: stored_volume,
-        };
-        let Some(volume_uuid) = current.refreshed_volume(&stored).map(str::to_owned) else {
-            continue;
-        };
+        if !workspace(tx, &self.workspace_id)?.is_some_and(|workspace| {
+            workspace.root.as_ref() == Some(&self.root)
+                && workspace.approved_seq == Some(self.approval_seq)
+                && workspace.approved_file.as_ref() == Some(&self.stored.file_id)
+                && workspace.approved_volume == self.stored.volume_uuid
+        }) {
+            return Ok(());
+        }
         let update = IdentityUpdate {
-            workspace_id,
-            root,
-            approval_seq,
+            workspace_id: self.workspace_id.clone(),
+            root: self.root.clone(),
+            approval_seq: self.approval_seq,
             file_id: current.file_id,
             volume_uuid,
         };
@@ -645,9 +668,8 @@ fn maintain_identities_with(
             now,
             "entorhinal",
         )?;
-        update.apply(tx)?;
+        update.apply(tx)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -688,6 +710,17 @@ mod tests {
                 .commit(&store.with_principal("direct"), &plan, 42)
                 .unwrap(),
         )
+    }
+
+    #[cfg(unix)]
+    fn refresh_with(store: &RegistryStore, now: i64, observe: impl Fn(&str) -> FolderIdentity) {
+        for row in store.read(identity_candidates).unwrap() {
+            let current = observe(&row.root);
+            store
+                .db
+                .with_conn_fenced(|tx| row.apply(tx, current, now))
+                .unwrap();
+        }
     }
 
     #[cfg(unix)]
@@ -765,23 +798,15 @@ mod tests {
             assert_eq!(listed.generation, seq, "foreign startup does not refresh");
             f.store.adopt_store("second-machine", true, 44).unwrap();
         } else {
-            f.store
-                .db
-                .with_conn_fenced(|tx| {
-                    maintain_identities_with(tx, 44, |path| {
-                        assert_eq!(path, root);
-                        Some(current.clone())
-                    })
-                })
-                .unwrap();
+            refresh_with(&f.store, 44, |path| {
+                assert_eq!(path, root);
+                current.clone()
+            });
         }
         assert_eq!(f.store.generation().unwrap(), seq + 1);
         assert!(f.store.journal_tail(seq, 1).unwrap().entries.is_empty());
         assert!(f.store.verify().unwrap().ok);
-        f.store
-            .db
-            .with_conn_fenced(|tx| maintain_identities_with(tx, 44, |_| Some(current.clone())))
-            .unwrap();
+        refresh_with(&f.store, 44, |_| current.clone());
         assert_eq!(
             f.store.generation().unwrap(),
             seq + 1,
@@ -949,6 +974,18 @@ mod tests {
             .check_store_origin(Some("this-machine"), 45)
             .unwrap();
         assert!(!migrated.is_foreign());
+        assert_eq!(
+            migrated.generation().unwrap(),
+            stale_seq,
+            "the origin check does not refresh"
+        );
+        migrated
+            .refresh_folder_identities(
+                "this-machine",
+                45,
+                start + std::time::Duration::from_secs(30),
+            )
+            .unwrap();
         eprintln!(
             "v36 fixture copy (2 approvals) to v{}: open {open:?}, origin check and upkeep {:?}; live volume UUID available: {}",
             crate::SCHEMA_VERSION,
@@ -962,16 +999,11 @@ mod tests {
             assert_eq!(migrated.generation().unwrap(), stale_seq);
             current.volume_uuid = Some("test-volume".into());
             replacement.volume_uuid.clone_from(&current.volume_uuid);
-            migrated
-                .db
-                .with_conn_fenced(|tx| {
-                    maintain_identities_with(tx, 46, |path| match path {
-                        path if path == current_root => Some(current.clone()),
-                        path if path == stale_root => Some(replacement.clone()),
-                        _ => panic!("unexpected root {path}"),
-                    })
-                })
-                .unwrap();
+            refresh_with(&migrated, 46, |path| match path {
+                path if path == current_root => current.clone(),
+                path if path == stale_root => replacement.clone(),
+                _ => panic!("unexpected root {path}"),
+            });
         }
         assert_eq!(migrated.generation().unwrap(), stale_seq + 1);
         let (valid, stale) = migrated

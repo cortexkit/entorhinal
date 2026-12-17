@@ -106,6 +106,17 @@ pub struct Checkout {
 
 impl Checkout {
     pub(crate) fn read(root: &str) -> Self {
+        binding::read_root(root, Self::read_now).unwrap_or_else(|failure| Self {
+            root_file: None,
+            git_dir: None,
+            token: None,
+            reason: Some(failure.message),
+            folder: None,
+            reason_code: Some(failure.reason),
+        })
+    }
+
+    fn read_now(root: &str) -> Self {
         let path = Path::new(root);
         let root_file = crate::file_id(path);
         let mut checkout = Self {
@@ -116,7 +127,7 @@ impl Checkout {
             folder: None,
             reason_code: None,
         };
-        let common = match binding::root_location(root) {
+        let common = match binding::root_location_now(root) {
             Ok(binding::RootLocation::Git(common)) => common,
             Ok(binding::RootLocation::Folder(folder)) => {
                 checkout.folder = Some(folder);
@@ -369,6 +380,11 @@ fn stale_on_domain(error: RegistryError) -> RegistryError {
     } else {
         error
     }
+}
+
+fn parent_file(path: &str) -> Result<Option<String>, RegistryError> {
+    binding::read_root(path, |path| crate::file_id(Path::new(path)))
+        .map_err(|failure| failure.refusal(path))
 }
 
 // Quote a folder for the presence prompt as the person would type it. Debug
@@ -742,8 +758,8 @@ impl FolderWrite {
         let parent_files = target
             .parents
             .iter()
-            .map(|path| crate::file_id(Path::new(path)))
-            .collect();
+            .map(|path| parent_file(path))
+            .collect::<Result<_, _>>()?;
         tx.rollback()?;
         let project_before = project_state(&copy, &target.project)?;
         let placement = placement.into_inner();
@@ -836,8 +852,8 @@ impl FolderWrite {
                     .target
                     .parents
                     .iter()
-                    .map(|path| crate::file_id(Path::new(path)))
-                    .eq(plan.parent_files.iter().cloned())
+                    .map(|path| parent_file(path).ok())
+                    .eq(plan.parent_files.iter().cloned().map(Some))
             {
                 return Err(stale());
             }

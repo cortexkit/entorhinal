@@ -270,13 +270,42 @@ const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 static ROOT_READS_PENDING: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// Reads a root's location without letting a stalled filesystem call stall the
-/// caller. macOS holds the first read of a privacy-protected folder (Downloads,
-/// Desktop, Documents) until the person answers a prompt, and start-up and
-/// request paths run this inside the store's write transaction. So the checks
-/// run on their own thread with a deadline. A root whose earlier read is still
-/// waiting is reported unreadable at once rather than starting another thread.
-pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+struct PendingRootRead(String);
+
+impl Drop for PendingRootRead {
+    fn drop(&mut self) {
+        ROOT_READS_PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+type RootReadHooks = std::collections::BTreeMap<String, Box<dyn FnOnce() + Send>>;
+#[cfg(any(test, feature = "test-fixtures"))]
+static ROOT_READ_HOOKS: std::sync::Mutex<RootReadHooks> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl RegistryStore {
+    /// Run a test hook on the next filesystem worker for this exact path.
+    pub fn before_root_read(root: String, hook: impl FnOnce() + Send + 'static) {
+        assert!(ROOT_READ_HOOKS
+            .lock()
+            .unwrap()
+            .insert(root, Box::new(hook))
+            .is_none());
+    }
+}
+
+/// A filesystem call can wait indefinitely for macOS folder permission. Run
+/// each probe on a helper thread and do not start a second probe for the same
+/// path while the first one is still waiting. Probes must not call `read_root`.
+pub(crate) fn read_root<T: Send + 'static>(
+    root: &str,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
     let waiting = || {
         IdentityFailure::new(
             IdentityReason::FolderUnreadable,
@@ -293,32 +322,32 @@ pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure>
         }
     }
     let (sender, receiver) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("root-location".into())
-        .spawn({
-            let key = key.clone();
-            move || {
-                let location = root_location_now(&key);
-                ROOT_READS_PENDING
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&key);
-                let _ = sender.send(location);
+    let pending = PendingRootRead(key);
+    std::thread::Builder::new()
+        .name("root-read".into())
+        .spawn(move || {
+            #[cfg(any(test, feature = "test-fixtures"))]
+            {
+                let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&pending.0);
+                if let Some(hook) = hook {
+                    hook();
+                }
             }
-        });
-    if spawned.is_err() {
-        ROOT_READS_PENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        return Err(waiting());
-    }
+            let result = read(&pending.0);
+            drop(pending);
+            let _ = sender.send(result);
+        })
+        .map_err(|_| waiting())?;
     receiver
         .recv_timeout(ROOT_READ_LIMIT)
-        .unwrap_or_else(|_| Err(waiting()))
+        .map_err(|_| waiting())
 }
 
-fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
+pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+    read_root(root, root_location_now)?
+}
+
+pub(crate) fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
     let path = Path::new(root);
     let metadata = path.metadata().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
@@ -368,7 +397,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
             ));
         }
     }
-    match RegistryStore::canonical_mutation_root(root) {
+    match RegistryStore::canonical_mutation_root_now(root) {
         Ok(canonical) if canonical == root => {}
         Ok(_) => {
             return Err(IdentityFailure::new(
@@ -383,7 +412,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
             ))
         }
     }
-    FolderIdentity::read(root)
+    FolderIdentity::read_now(root)
         .map(RootLocation::Folder)
         .ok_or_else(|| {
             IdentityFailure::new(
@@ -400,7 +429,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
 /// `commondir`, follow it for worktrees; otherwise the admin directory itself
 /// is the common directory, as for submodules and separate-git-dir checkouts.
 /// Missing `.git` or admin directories cannot establish repository identity.
-pub(crate) fn git_common_dir(root: &Path) -> Result<PathBuf, String> {
+fn git_common_dir(root: &Path) -> Result<PathBuf, String> {
     let dot_git = root.join(".git");
     let metadata =
         fs::metadata(&dot_git).map_err(|error| format!("{}: {error}", dot_git.display()))?;
@@ -467,7 +496,11 @@ pub(crate) fn read_token(common: &Path) -> DiskIdentity {
 }
 
 fn disk_identity(root: &str) -> DiskIdentity {
-    match root_location(root) {
+    read_root(root, disk_identity_now).unwrap_or_else(DiskIdentity::Unverifiable)
+}
+
+fn disk_identity_now(root: &str) -> DiskIdentity {
+    match root_location_now(root) {
         Ok(RootLocation::Git(common)) => read_token(&common),
         Ok(RootLocation::Folder(folder)) => DiskIdentity::Folder(folder),
         Err(reason) => DiskIdentity::Unverifiable(reason),
@@ -522,22 +555,32 @@ impl Checkouts {
 
     /// Read one checkout's token and GitHub remotes from disk.
     pub(crate) fn probe(&mut self, root: &str) {
-        let path = Path::new(root);
         self.read.entry(root.to_string()).or_insert_with(|| {
-            let (identity, common) = match root_location(root) {
-                Ok(RootLocation::Git(path)) => {
-                    let identity = read_token(&path);
-                    let file_id = super::file_id(&path);
-                    (identity, Some(CommonDirectory { path, file_id }))
+            read_root(root, |root| {
+                let (identity, common) = match root_location_now(root) {
+                    Ok(RootLocation::Git(path)) => {
+                        let identity = read_token(&path);
+                        let file_id = super::file_id(&path);
+                        (identity, Some(CommonDirectory { path, file_id }))
+                    }
+                    Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
+                    Err(reason) => (DiskIdentity::Unverifiable(reason), None),
+                };
+                let remotes = match &common {
+                    Some(common) => remotes_from_common(&common.path),
+                    None => github_remotes_now(Path::new(root)),
+                };
+                Checkout {
+                    identity,
+                    common,
+                    remotes,
                 }
-                Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
-                Err(reason) => (DiskIdentity::Unverifiable(reason), None),
-            };
-            Checkout {
-                identity,
-                common,
-                remotes: github_remotes(path),
-            }
+            })
+            .unwrap_or_else(|failure| Checkout {
+                remotes: Err(failure.message.clone()),
+                identity: DiskIdentity::Unverifiable(failure),
+                common: None,
+            })
         });
     }
 
@@ -658,9 +701,19 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
 /// whose `url` names github.com. Other hosts are left out; the reply's remote
 /// shape is GitHub's owner/repo.
 pub(crate) fn github_remotes(root: &Path) -> Result<Vec<GitRemote>, String> {
+    let path = root.to_path_buf();
+    read_root(&root.to_string_lossy(), move |_| github_remotes_now(&path))
+        .map_err(|failure| failure.message)?
+}
+
+fn github_remotes_now(root: &Path) -> Result<Vec<GitRemote>, String> {
     let Ok(common) = git_common_dir(root) else {
         return Ok(Vec::new());
     };
+    remotes_from_common(&common)
+}
+
+fn remotes_from_common(common: &Path) -> Result<Vec<GitRemote>, String> {
     let config = fs::read_to_string(common.join("config")).map_err(|error| error.to_string())?;
     let mut remotes = Vec::new();
     let mut current: Option<String> = None;
@@ -1184,47 +1237,59 @@ impl IdentityUpdate {
     }
 }
 
-pub(crate) fn maintain_identities(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        maintain_identities_with(tx, now, |root| match root_location(root) {
-            Ok(RootLocation::Folder(folder)) => Some(folder),
-            _ => None,
-        })?;
-    }
-    Ok(())
+pub(crate) struct IdentityCandidate {
+    root: String,
+    epoch: String,
+    stored: FolderIdentity,
 }
 
-fn maintain_identities_with(
-    tx: &Transaction<'_>,
-    now: i64,
-    observe: impl Fn(&str) -> Option<FolderIdentity>,
-) -> rusqlite::Result<()> {
-    let mut statement = tx.prepare(
+pub(crate) fn identity_candidates(conn: &Connection) -> rusqlite::Result<Vec<IdentityCandidate>> {
+    let mut statement = conn.prepare(
         "SELECT canonical_root, registration_epoch, file_id, volume_uuid FROM root_binding
          WHERE file_id IS NOT NULL ORDER BY canonical_root",
     )?;
-    let bindings = statement
+    let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                FolderIdentity {
+            Ok(IdentityCandidate {
+                root: row.get(0)?,
+                epoch: row.get(1)?,
+                stored: FolderIdentity {
                     file_id: row.get(2)?,
                     volume_uuid: row.get(3)?,
                 },
-            ))
+            })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (root, epoch, stored) in bindings {
-        let Some(current) = observe(&root) else {
-            continue;
+        .collect();
+    rows
+}
+
+impl IdentityCandidate {
+    pub(crate) fn observe(&self) -> Option<FolderIdentity> {
+        match root_location(&self.root) {
+            Ok(RootLocation::Folder(folder)) if folder.refreshed_volume(&self.stored).is_some() => {
+                Some(folder)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        current: FolderIdentity,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let Some(volume_uuid) = current.refreshed_volume(&self.stored).map(str::to_owned) else {
+            return Ok(());
         };
-        let Some(volume_uuid) = current.refreshed_volume(&stored).map(str::to_owned) else {
-            continue;
-        };
+        if !active_binding(tx, &self.root)?.is_some_and(|binding| {
+            binding.epoch == self.epoch && binding.folder.as_ref() == Some(&self.stored)
+        }) {
+            return Ok(());
+        }
         let update = IdentityUpdate {
-            root,
-            epoch,
+            root: self.root.clone(),
+            epoch: self.epoch.clone(),
             file_id: current.file_id,
             volume_uuid,
         };
@@ -1237,9 +1302,8 @@ fn maintain_identities_with(
             now,
             "entorhinal",
         )?;
-        update.apply(tx)?;
+        update.apply(tx)
     }
-    Ok(())
 }
 
 /// Replay one binding journal entry. Returns false for ops this module does not
@@ -1292,19 +1356,24 @@ pub struct BindReport {
 }
 
 fn prepare_binding(root: &str, ids: &IdSource) -> Result<PreparedBinding, RegistryError> {
-    let location = root_location(root).map_err(|failure| failure.refusal(root))?;
-    let (incarnation, folder) = match location {
-        RootLocation::Git(common) => {
-            let token = match read_token(&common) {
-                DiskIdentity::Token(token) => token,
-                DiskIdentity::NoToken => create_token(&common, &ids.hex(32)?)
-                    .map_err(|reason| IdentityFailure::git(reason).refusal(root))?,
-                DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
-                DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
-            };
+    let (disk, common) = read_root(root, |root| match root_location_now(root) {
+        Ok(RootLocation::Git(common)) => (read_token(&common), Some(common)),
+        Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
+        Err(failure) => (DiskIdentity::Unverifiable(failure), None),
+    })
+    .map_err(|failure| failure.refusal(root))?;
+    let (incarnation, folder) = match disk {
+        DiskIdentity::Token(token) => (token, None),
+        DiskIdentity::NoToken => {
+            let common = common.expect("the absence of a token was checked in a Git directory");
+            let token = ids.hex(32)?;
+            let token = read_root(root, move |_| create_token(&common, &token))
+                .map_err(|failure| failure.refusal(root))?
+                .map_err(|reason| IdentityFailure::git(reason).refusal(root))?;
             (token, None)
         }
-        RootLocation::Folder(folder) => (ids.hex(32)?, Some(folder)),
+        DiskIdentity::Folder(folder) => (ids.hex(32)?, Some(folder)),
+        DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
     };
     Ok(PreparedBinding {
         root: root.into(),
@@ -1344,6 +1413,102 @@ impl RegistryStore {
 
     pub fn bind_unbound_roots(&self, actor: &str) -> Result<Vec<BindReport>, RegistryError> {
         self.with_principal("entorhinal").bind_unbound_roots(actor)
+    }
+
+    /// Bind roots left unbound when startup published the store. A concurrent
+    /// request that changed the registration or supplied a binding wins.
+    pub fn bind_startup_roots(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<BindReport>, RegistryError> {
+        if self.is_foreign() || !self.root_records {
+            return Ok(Vec::new());
+        }
+        let roots = self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT pr.canonical_root, pr.project_id, pr.added_at FROM project_root pr
+                 LEFT JOIN root_binding rb ON rb.canonical_root = pr.canonical_root
+                 WHERE rb.canonical_root IS NULL ORDER BY pr.canonical_root",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>();
+            rows
+        })?;
+        let mut report = Vec::new();
+        for (root, project, added) in roots {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let outcome = match self.bind_startup_root(&root, &project, added, deadline) {
+                Ok(true) => "bound".to_owned(),
+                Ok(false) => continue,
+                Err(RegistryError::Domain { code, .. }) => code,
+                Err(error) => return Err(error),
+            };
+            report.push(BindReport { root, outcome });
+        }
+        Ok(report)
+    }
+
+    fn bind_startup_root(
+        &self,
+        root: &str,
+        project: &str,
+        added: Option<i64>,
+        deadline: std::time::Instant,
+    ) -> Result<bool, RegistryError> {
+        let binding = self.prepare_hub_binding(root)?;
+        if !binding.still_present() {
+            return Err(IdentityFailure::new(
+                IdentityReason::FolderPathChanged,
+                "the project folder changed while linking it; retry",
+            )
+            .refusal(root));
+        }
+        let mut bound = false;
+        self.with_principal("entorhinal")
+            .mutation("bind_root", None, |tx| {
+                let current = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM project_root pr WHERE canonical_root=?1
+                 AND project_id=?2 AND added_at IS ?3 AND NOT EXISTS
+                 (SELECT 1 FROM root_binding WHERE canonical_root=pr.canonical_root))",
+                    params![root, project, added],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if self.is_foreign() || !current || std::time::Instant::now() >= deadline {
+                    return Ok(Action {
+                        changed: false,
+                        seq: None,
+                        value: Value::Null,
+                        payload: Value::Null,
+                    });
+                }
+                let (seq, payload) = binding
+                    .write_binding(
+                        tx,
+                        project,
+                        "entorhinal",
+                        "entorhinal",
+                        super::now_unix_millis(),
+                        false,
+                    )?
+                    .expect("the current registration has no binding");
+                bound = true;
+                Ok(Action {
+                    changed: true,
+                    seq: Some(seq),
+                    value: json!(null),
+                    payload,
+                })
+            })?;
+        Ok(bound)
     }
 
     pub fn approve_root(
@@ -2604,14 +2769,12 @@ mod tests {
             })
             .unwrap();
         let refresh = |observe: &FolderIdentity| {
+            let rows = f.store.read(identity_candidates).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].root, root);
             f.store
                 .db
-                .with_conn_fenced(|tx| {
-                    maintain_identities_with(tx, 3, |path| {
-                        assert_eq!(path, root);
-                        Some(observe.clone())
-                    })
-                })
+                .with_conn_fenced(|tx| rows[0].apply(tx, observe.clone(), 3))
                 .unwrap()
         };
         refresh(&FolderIdentity {
@@ -2619,8 +2782,13 @@ mod tests {
             ..current.clone()
         });
         assert_eq!(f.store.generation().unwrap(), approval);
+        let stale = f.store.read(identity_candidates).unwrap();
         refresh(&current);
         refresh(&current);
+        f.store
+            .db
+            .with_conn_fenced(|tx| stale[0].apply(tx, current.clone(), 4))
+            .unwrap();
         assert_eq!(f.store.generation().unwrap(), approval + 1);
         assert!(f
             .store
@@ -4119,6 +4287,26 @@ mod root_membership_tests {
 #[cfg(test)]
 mod root_read_limit_tests {
     use super::*;
+
+    #[test]
+    fn checkout_probe_reports_unreadable_before_a_stalled_filesystem_read_returns() {
+        let fixture = crate::mutations::tests::Fixture::new("checkout-read-deadline");
+        let root = fixture.dir("checkout");
+        fs::create_dir(Path::new(&root).join(".git")).unwrap();
+        let (entered, pending) = std::sync::mpsc::channel();
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        RegistryStore::before_root_read(root.clone(), move || {
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        let checkouts = Checkouts::of(&root);
+        pending.recv().unwrap();
+        let DiskIdentity::Unverifiable(failure) = checkouts.identity(&root) else {
+            panic!("a still-pending checkout must be unverifiable");
+        };
+        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn a_root_whose_read_is_still_waiting_answers_unreadable_without_reading() {

@@ -365,6 +365,10 @@ fn reserved(id: &str) -> bool {
 }
 
 pub(crate) fn canonical(raw: &str) -> Result<String, RegistryError> {
+    super::binding::read_root(raw, canonical_now).map_err(|failure| failure.refusal(raw))?
+}
+
+pub(crate) fn canonical_now(raw: &str) -> Result<String, RegistryError> {
     match ProjectRootId::from_path(raw) {
         Ok(id) => {
             let value = super::unicode_path(&id.into_path_buf())?;

@@ -155,6 +155,7 @@ pub(crate) fn install_handler(handler: &ProjectsHandler, store: RegistryStore) {
         Ok(store),
         tick,
         || tick,
+        handler.root_records,
     );
     assert!(handler.health.store_ready.load(Ordering::Acquire));
 }

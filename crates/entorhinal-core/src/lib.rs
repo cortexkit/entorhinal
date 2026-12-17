@@ -1146,6 +1146,11 @@ impl RegistryStore {
     /// Canonicalize a mutation path with cortexkit-paths. Mutations require an
     /// existing path and therefore cannot accept the query-side gone fallback.
     pub fn canonical_mutation_root(raw_path: &str) -> Result<String, RegistryError> {
+        binding::read_root(raw_path, Self::canonical_mutation_root_now)
+            .map_err(|failure| failure.refusal(raw_path))?
+    }
+
+    fn canonical_mutation_root_now(raw_path: &str) -> Result<String, RegistryError> {
         let id = ProjectRootId::from_path(raw_path)
             .map_err(|error| RegistryError::Path(error.to_string()))?;
         unicode_path(&id.into_path_buf())
@@ -2073,8 +2078,24 @@ impl ResolvePath {
         binding: Option<&ExecutionBinding>,
         devices: bool,
     ) -> Result<(Self, binding::Checkouts), RegistryError> {
-        let (canonical_path, path_exists) = canonical_query_path(Path::new(raw_path))?;
+        let path = binding::read_root(raw_path, move |root| Self::read_path(root, devices))
+            .map_err(|failure| failure.refusal(raw_path))??;
         let mut checkouts = binding::Checkouts::default();
+        if let Some(checkout) = path
+            .ancestors
+            .iter()
+            .find(|ancestor| ancestor.git.is_some())
+        {
+            checkouts.probe(&checkout.path.to_string_lossy());
+        }
+        if let Some(binding) = binding {
+            checkouts.probe(&binding.root);
+        }
+        Ok((path, checkouts))
+    }
+
+    fn read_path(raw_path: &str, devices: bool) -> Result<Self, RegistryError> {
+        let (canonical_path, path_exists) = canonical_query_path_now(Path::new(raw_path))?;
         let mut ancestors = Vec::new();
         let mut found_checkout = false;
         for dir in Path::new(&canonical_path).ancestors() {
@@ -2088,7 +2109,6 @@ impl ResolvePath {
             };
             if git.is_some() {
                 found_checkout = true;
-                checkouts.probe(&dir.to_string_lossy());
             }
             ancestors.push(Ancestor {
                 path: dir.to_path_buf(),
@@ -2100,17 +2120,11 @@ impl ResolvePath {
                 git,
             });
         }
-        if let Some(binding) = binding {
-            checkouts.probe(&binding.root);
-        }
-        Ok((
-            Self {
-                canonical_path,
-                path_exists,
-                ancestors,
-            },
-            checkouts,
-        ))
+        Ok(Self {
+            canonical_path,
+            path_exists,
+            ancestors,
+        })
     }
 
     /// The device of `path`, one of the query's ancestors.
@@ -2139,6 +2153,13 @@ impl ResolvePath {
 }
 
 fn canonical_query_path(path: &Path) -> Result<(String, bool), RegistryError> {
+    let owned = path.to_path_buf();
+    let display = path.to_string_lossy();
+    binding::read_root(&display, move |_| canonical_query_path_now(&owned))
+        .map_err(|failure| failure.refusal(&display))?
+}
+
+fn canonical_query_path_now(path: &Path) -> Result<(String, bool), RegistryError> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -2316,7 +2337,9 @@ pub fn file_id(_path: &Path) -> Option<String> {
 pub fn fill_file_ids(reply: &mut EnumerateReply) {
     for project in &mut reply.projects {
         for record in project.root_records.iter_mut().flatten() {
-            record.file_id = file_id(Path::new(&record.root));
+            record.file_id = binding::read_root(&record.root, |root| file_id(Path::new(root)))
+                .ok()
+                .flatten();
         }
     }
 }
