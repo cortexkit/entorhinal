@@ -268,6 +268,13 @@ fn check_package(directory: &Path, scope: &str) -> Result<CheckedPackage, Handle
                 message: "ability.json app command review failed".into(),
                 detail: serde_json::to_value(e).ok(),
             },
+            catalog::publish::PublisherRefusal::Plugin(e) => {
+                let mut error = refused(e);
+                if let Some(Value::Object(detail)) = &mut error.detail {
+                    detail.remove("code");
+                }
+                error
+            }
         })?;
     Ok(CheckedPackage {
         archive,

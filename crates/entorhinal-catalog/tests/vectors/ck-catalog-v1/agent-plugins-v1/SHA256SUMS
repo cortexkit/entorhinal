@@ -1,4 +1,4 @@
-574565ed938301619ad1ecef8d88ff68c6623d3bf3584d98b99f68045b0f2051  README.md
+d439c30866f24e9011d779da3008299552841804f4948b981f91135954fb2fed  README.md
 9ba319c2705e4dd8506eb260d4ae0a75285e7f0ac08e09cfda58fe7455b000c3  invalid-ck-capability-title/ck.json
 868022eeb7249d81285f1cbb00ad78d05c842e14eb083d5bc978d610366df7cf  invalid-ck-capability-title/expected.json
 a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  invalid-ck-capability-title/mcp.json
@@ -73,6 +73,16 @@ c599555af35d8e13cbeecdc4f39cc00f0d1a721894d2f12f4f8d26f4c98b6d52  invalid-extens
 50ffa8ff79062f335ba438f5a8a85dfeb868d17b424c5840e80f299a3c7daf8e  invalid-extension-api-key-prefix-too-long/mcp.json
 cdf6e2557e15ce3ae974af72476c51561d54f78d33a1ac9cb5d64cf30400bc46  invalid-extension-api-key-prefix-too-long/plugin.json
 c599555af35d8e13cbeecdc4f39cc00f0d1a721894d2f12f4f8d26f4c98b6d52  invalid-extension-api-key-prefix-too-long/skills/report-guide/SKILL.md
+a4d01f8a36d31efb1e4864ac8404208117ae3b02b08f174cae196d782bd4d986  invalid-extension-api-key-provider-pattern/ck.json
+fe32250a4b8165e656aeeae88db18f4e7846c348f5cefc5729b9322a4553c5c5  invalid-extension-api-key-provider-pattern/expected.json
+fcf9358167abf27047f1d16fd3e495f361ebd16ab3bad72f64c17047ecb511b5  invalid-extension-api-key-provider-pattern/mcp.json
+cdf6e2557e15ce3ae974af72476c51561d54f78d33a1ac9cb5d64cf30400bc46  invalid-extension-api-key-provider-pattern/plugin.json
+c599555af35d8e13cbeecdc4f39cc00f0d1a721894d2f12f4f8d26f4c98b6d52  invalid-extension-api-key-provider-pattern/skills/report-guide/SKILL.md
+cf75f1cebded73592b41e1cbc532dde061a53db97c95412567a38c22d4e4593b  invalid-extension-api-key-provider-too-long/ck.json
+f996daddd11e63a1af1129d9632b52b9fecce920887be428c704fba23a77b69b  invalid-extension-api-key-provider-too-long/expected.json
+6231e4359f6d69e5b8e8a4935314da3573901353cdabb68585e2db6330eb9ed0  invalid-extension-api-key-provider-too-long/mcp.json
+cdf6e2557e15ce3ae974af72476c51561d54f78d33a1ac9cb5d64cf30400bc46  invalid-extension-api-key-provider-too-long/plugin.json
+c599555af35d8e13cbeecdc4f39cc00f0d1a721894d2f12f4f8d26f4c98b6d52  invalid-extension-api-key-provider-too-long/skills/report-guide/SKILL.md
 882da6b719c7442ab2275df419222f13023d4b3c33f2d1dc2530f0053efeeefa  invalid-extension-ask-first-false-read/ck.json
 4716c6abab4c7cdf61784f34889fd2d248e6c04f96295c7405785e782cd2bbf0  invalid-extension-ask-first-false-read/expected.json
 8b435e7e3b05cf71ed8fac43ef99385786eef24aca605c9f8d733e3f06ec5370  invalid-extension-ask-first-false-read/mcp.json
@@ -490,6 +500,11 @@ a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  valid-skill-fr
 58edf7c0ffc3476564503bd293099c3aa879d77bd66ee09efd72e5ce2766bd3c  valid-skill-front-matter-8192/plugin.json
 55a7b7e75fe2daf5ed5b21945e58af3886a42c83557ca255acdb86f81f83ed82  valid-skill-front-matter-8192/skills/issue-triage/SKILL.md
 e4ad61fabf6d1235b39e35710a578de3b07e0b2392deda2576ce5cc1427476ff  valid-skill-front-matter-8192/skills/linear-guide/SKILL.md
+9bd8ac6959bf2b80e8408a935b106c0134016caf7e86e2c6e669c91d68bb5bcf  valid-skill-name-yes/assets/icon.png
+ae3931d723a070a25b470846d66d4df3bce2a26ecd20db05daf3ee34fef4535a  valid-skill-name-yes/ck.json
+12b34da73b0c67a0319e6eddbd3582af66e3b558b4d44e4a6860e0cec20d726f  valid-skill-name-yes/expected.json
+6551e6a640c7ad14eead2a52913b786363a86243fc41410391f130b8d0a576ff  valid-skill-name-yes/plugin.json
+bcbcb350d424112286953203494ae91ed66a2a9b4a32cc026d1207afed16db53  valid-skill-name-yes/skills/yes/SKILL.md
 9bd8ac6959bf2b80e8408a935b106c0134016caf7e86e2c6e669c91d68bb5bcf  valid-skills-only/assets/icon.png
 7ef3b39fc76765c5cea2f9badc3e4a1e97dfa91d89ad7b65dbb8223fc43490e3  valid-skills-only/ck.json
 12b34da73b0c67a0319e6eddbd3582af66e3b558b4d44e4a6860e0cec20d726f  valid-skills-only/expected.json

@@ -142,7 +142,10 @@ pub struct VerifiedPackage {
     pub record: Record,
     pub manifest: Manifest,
     pub canonical_record: String,
+    pub bundled_skills: Vec<BundledSkill>,
 }
+
+pub use crate::plugin::BundledSkill;
 fn trusted_record(
     text: &str,
     sig: &str,
@@ -276,7 +279,7 @@ pub fn verify_record(
             return Err(mismatch("flow_version"));
         }
     }
-    let manifest = validate_manifest(m)?;
+    let manifest = validate_manifest(m, false)?;
     let mut listed = BTreeSet::new();
     for f in &manifest.files {
         let bytes = members.get(&f.path);
@@ -294,6 +297,11 @@ pub fn verify_record(
         // Install checks the guide's text, not whether it mentions the namespace.
         ability_guide_text(&manifest, &members)?;
     }
+    let bundled_skills = if manifest.kind == Kind::Plugin && is_agent_plugin(&manifest) {
+        crate::plugin::check(&manifest, &members)?
+    } else {
+        Vec::new()
+    };
     r["archive_bytes"] = len.into();
     if let Some(n) = r.get("flow_version").and_then(positive) {
         r["flow_version"] = n.into();
@@ -303,6 +311,7 @@ pub fn verify_record(
         record,
         manifest,
         canonical_record: canonical,
+        bundled_skills,
     })
 }
 fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
@@ -356,7 +365,13 @@ fn invalid_manifest_number(value: &Value, field: &mut String) -> bool {
 /// Parse authenticated manifest bytes using the same rules as record verification.
 /// Authentication of the exact bytes remains the caller's responsibility.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
-    validate_manifest(manifest_value(bytes)?)
+    validate_manifest(manifest_value(bytes)?, false)
+}
+
+pub(crate) fn parse_manifest_for_publish(bytes: &[u8]) -> Result<Manifest, (Refusal, bool)> {
+    let value = manifest_value(bytes).map_err(|error| (error, false))?;
+    let is_plugin = value["kind"] == "plugin";
+    validate_manifest(value, true).map_err(|error| (error, is_plugin))
 }
 
 fn manifest_field<T: DeserializeOwned>(value: &Value, field: &str) -> Result<T, Refusal> {
@@ -450,7 +465,7 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
     })
 }
 
-fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
+fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
     let err = |f: &str| Refusal::field(RefusalCode::ManifestInvalid, f);
     let m = decode_manifest(v)?;
     if m.summary.is_empty() || m.license.is_empty() {
@@ -533,6 +548,9 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
         }
         Ok(())
     };
+    // Already-signed releases without either Agent Plugins manifest predate
+    // this format and must still decode for installed pins and updates.
+    let legacy_plugin = m.kind == Kind::Plugin && !publishing && !is_agent_plugin(&m);
     let allowed: &[&str] = match m.kind {
         Kind::Skill => &["entry", "audience", "scripts"],
         Kind::Flow => &["manifest", "script", "module"],
@@ -550,7 +568,8 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             "options",
         ],
         Kind::Role => &["prompt", "implements", "capabilities"],
-        Kind::Plugin => &["connector", "capability", "skills", "flows"],
+        Kind::Plugin if legacy_plugin => &["connector", "capability", "skills", "flows"],
+        Kind::Plugin => &["capability", "skills", "flows"],
         Kind::Ability => &["ability", "capability"],
         Kind::MemoryProfile => {
             m.memory_profile()?;
@@ -593,7 +612,14 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
                 validate_role(body)?;
             }
         }
-        Kind::Plugin => validate_plugin(&m, body)?,
+        Kind::Plugin => {
+            if legacy_plugin {
+                validate_legacy_connector(&m, body)?;
+            } else {
+                validate_agent_plugin_body(&m, body)?;
+            }
+            validate_plugin_dependencies(&m, body)?;
+        }
         Kind::Ability => validate_ability(&m)?,
         Kind::MemoryProfile => {}
     }
@@ -875,7 +901,35 @@ pub(crate) fn validate_role_contract(body: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
+fn is_agent_plugin(m: &Manifest) -> bool {
+    m.files
+        .iter()
+        .any(|file| matches!(file.path.as_str(), "plugin.json" | "mcp.json"))
+}
+
+fn validate_agent_plugin_body(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
+    let has_server = m.files.iter().any(|file| file.path == "mcp.json");
+    match (has_server, body.get("capability")) {
+        (false, None) => Ok(()),
+        (true, Some(capability)) => {
+            if m.title.as_ref().is_none_or(|title| title.len() > 40) {
+                return Err(manifest_invalid("title"));
+            }
+            let capability = closed_object(capability, "body.capability", &["tag", "guide"], &[])?;
+            validate_capability_tag(m, &capability["tag"], names::plugin_capability_tag)?;
+            if listed_file(m, &capability["guide"]).is_none_or(|file| {
+                file.bytes > GUIDE_MAX_BYTES as u64
+                    || crate::plugin::skill_folder(&file.path).is_none()
+            }) {
+                return Err(manifest_invalid("body.capability.guide"));
+            }
+            Ok(())
+        }
+        _ => Err(manifest_invalid("body.capability")),
+    }
+}
+
+fn validate_legacy_connector(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
     let pair = (body.get("connector"), body.get("capability"));
     match pair {
         (Some(connector), Some(capability)) => {
@@ -909,10 +963,8 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
                 key_provider
                     .and_then(Value::as_str)
                     .is_some_and(|provider| {
-                        (1..=64).contains(&provider.len())
-                        && provider.bytes().all(|byte| {
-                            matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.')
-                        })
+                        provider.len() <= crate::plugin::KEY_PROVIDER_MAX_BYTES
+                            && crate::plugin::key_provider_pattern(provider)
                     })
             } else {
                 key_provider.is_none()
@@ -948,6 +1000,10 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
         (None, None) => {}
         _ => return Err(manifest_invalid("body.capability")),
     }
+    Ok(())
+}
+
+fn validate_plugin_dependencies(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
     let skills = body
         .get("skills")
         .and_then(Value::as_array)
@@ -1086,16 +1142,7 @@ fn validate_package_capability(
         &["tag", "title", "summary", "guide"],
         &[],
     )?;
-    let tag = capability["tag"].as_str().unwrap_or_default();
-    let expected = tag
-        .rsplit_once("/v")
-        .and_then(|(_, version)| derive_tag(&m.name, version));
-    if expected.as_deref() != Some(tag) {
-        return Err(Refusal::field(
-            RefusalCode::CapabilityNameMismatch,
-            "body.capability.tag",
-        ));
-    }
+    validate_capability_tag(m, &capability["tag"], derive_tag)?;
     if !capability["title"].as_str().is_some_and(|s| s.len() <= 40) {
         return Err(manifest_invalid("body.capability.title"));
     }
@@ -1107,6 +1154,24 @@ fn validate_package_capability(
     }
     if listed_file(m, &capability["guide"]).is_none_or(|file| file.bytes > GUIDE_MAX_BYTES as u64) {
         return Err(manifest_invalid("body.capability.guide"));
+    }
+    Ok(())
+}
+
+fn validate_capability_tag(
+    m: &Manifest,
+    value: &Value,
+    derive_tag: fn(&str, &str) -> Option<String>,
+) -> Result<(), Refusal> {
+    let tag = value.as_str().unwrap_or_default();
+    let expected = tag
+        .rsplit_once("/v")
+        .and_then(|(_, version)| derive_tag(&m.name, version));
+    if expected.as_deref() != Some(tag) {
+        return Err(Refusal::field(
+            RefusalCode::CapabilityNameMismatch,
+            "body.capability.tag",
+        ));
     }
     Ok(())
 }

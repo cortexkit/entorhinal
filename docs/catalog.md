@@ -42,6 +42,27 @@ Cerebellum checks that the guide also names the namespace and each operation.
 Older versions without a namespace remain readable and installable; to publish
 them again from this client, add a namespace and use a new version.
 
+New plugin releases use [Agent Plugins 1.1.0](https://agent-plugins.org/specification).
+List and hash `plugin.json` and all bundled files in `ck.json` as usual.
+`plugin.json` names the package slug without `plugin-`; if it declares display
+text, version or license, those values must match `ck.json`. A plugin can bundle
+`skills/<folder>/SKILL.md` files and `assets/icon.png`. Each skill has UTF-8 YAML
+front matter (at most 8,192 bytes between delimiters) with a string `name` equal
+to the folder. Aliases, anchors, duplicate keys and custom YAML tags are refused.
+Hooks are not supported.
+
+A plugin can also ship `mcp.json` with one `streamable-http` HTTPS server. The
+server must not have fixed `headers` or a URL with user information or a fragment.
+`extensions["io.cortexkit"]` carries the sign-in method and any tool exceptions.
+Any publisher may publish a plugin that connects to a service. With `mcp.json`,
+`ck.json` requires a `title` of at most 40 bytes and `body.capability: {tag, guide}`.
+The tag is derived from the package name; `guide` names one bundled `SKILL.md`
+of at most 16,384 bytes. Without `mcp.json`, omit `body.capability`. The required
+`body.skills` and `body.flows` lists name catalog or GitHub skills and catalog
+flow dependencies, respectively, not bundled files. Publishing and release
+preview refuse the old `body.connector` member. Previously signed releases
+remain readable for updates.
+
 Flow bodies are `{manifest, script | module}`, with exactly one executable file.
 Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.
@@ -928,11 +949,14 @@ update?}`:
   or removes: the edited root, its dependencies and the packages leaving the
   selection, sorted by name. Each row is `{name, version, kind, status:
   added|updated|present|removed, from_version?, parents, publisher: {scope,
-  fingerprint, first_party?}, summary}`. `first_party` is `true` only for a
+  fingerprint, first_party?}, summary, bundled_skills?}`. `first_party` is `true` only for a
   key certified by the pinned CortexKit root; absent means it is not. GitHub
   skill rows carry `source: "github"` and `content_sha256` instead of a
    publisher. A removed catalog package uses its held verified manifest;
-   preparation refuses if that manifest is missing.
+   preparation refuses if that manifest is missing. A plugin row, including a
+   dependency, lists up to 64 bundled skills as `bundled_skills: [{name, path}]`,
+   sorted by archive path. The member is omitted if there are no bundled skills
+   or the row is for removal. `review_digest` covers it as part of the row.
 - `sections` has one entry per consumer module, in module-id order. A
   consumer that serves v2 gives `{module_id, label, facts}`, where each fact
   carries `{package, version}`; the flow consumer's facts are

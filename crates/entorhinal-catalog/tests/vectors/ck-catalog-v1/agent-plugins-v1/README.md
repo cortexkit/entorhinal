@@ -62,6 +62,8 @@ differ by one ASCII byte in a YAML comment.
 | `invalid-extension-api-key-prefix-control` | `valid-api-key` |
 | `invalid-extension-api-key-prefix-missing` | `valid-api-key` |
 | `invalid-extension-api-key-prefix-too-long` | `valid-api-key` |
+| `invalid-extension-api-key-provider-pattern` | `valid-api-key` |
+| `invalid-extension-api-key-provider-too-long` | `valid-api-key` |
 | `invalid-extension-ask-first-false-read` | `valid-linear` |
 | `invalid-extension-ask-first-false-targets` | `valid-linear` |
 | `invalid-extension-ask-first-number` | `valid-linear` |
@@ -132,5 +134,6 @@ differ by one ASCII byte in a YAML comment.
 | `valid-json-numbers-outside-cortexkit` | — |
 | `valid-linear` | — |
 | `valid-skill-front-matter-8192` | — |
+| `valid-skill-name-yes` | — |
 | `valid-skills-only` | — |
 | `valid-third-party` | — |
