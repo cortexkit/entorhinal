@@ -13,9 +13,14 @@ fn conflict() -> Failure {
 
 fn cut_hold(op: &str, error: &DoorError) -> Failure {
     let mut failure = Failure::hold(error.code(), json!({"op":op,"code":error.code()}));
-    if let DoorError::Refused { message, .. } = error {
+    if let DoorError::Refused {
+        message, detail, ..
+    } = error
+    {
         failure.refusal = Some(Box::new(PeerRefusal {
             message: message.clone(),
+            detail: detail.clone(),
+            op: None,
         }));
     }
     failure
@@ -146,7 +151,11 @@ impl Receiver {
                 } else {
                     failure.reason = Some(MoveReason::from(code));
                 }
-                failure.refusal = Some(Box::new(PeerRefusal { message: None }));
+                failure.refusal = Some(Box::new(PeerRefusal {
+                    message: None,
+                    detail: None,
+                    op: None,
+                }));
                 Err(failure)
             }
             _ => Ok(false),

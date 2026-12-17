@@ -5,8 +5,8 @@ use crate::{
     hub_moves::{Decision, SeenMove, State as HubState},
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
-        backoff, digest_reason, participant_action, skipped_streams, PeerRefusal, RefusalLog,
-        SkippedStreams, Worker, POLL,
+        backoff, digest_reason, hold_module, participant_action, skipped_streams, HoldLog,
+        PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
     },
     participant_client::{AgentRef, ClientError, CutRequest, ImportReply, ParticipantClient, Refs},
     participant_discovery::Participant,
@@ -336,6 +336,7 @@ impl Failure {
             ),
         };
         let reason = digest_reason(&code, detail.as_ref());
+        let refusal_detail = detail.clone();
         let mut detail = json!({"module_id":module,"op":op,"code":code,"detail":detail});
         if let Some(reason) = reason {
             detail["reason"] = json!(reason);
@@ -346,7 +347,11 @@ impl Failure {
         let mut failure = Self::hold(&code, detail);
         failure.violation = violation;
         if refused {
-            failure.refusal = Some(Box::new(PeerRefusal { message }));
+            failure.refusal = Some(Box::new(PeerRefusal {
+                message,
+                detail: refusal_detail,
+                op: None,
+            }));
         }
         failure.action = participant_action(op, &code);
         failure.violation |= failure.action.is_none();
@@ -387,6 +392,7 @@ pub(crate) struct Receiver {
     liveness: Arc<Mutex<LivenessState>>,
     abort_held: bool,
     refusals: RefusalLog,
+    holds: HoldLog,
 }
 impl Receiver {
     pub(crate) fn new(worker: Worker, cut: String, liveness: Arc<Mutex<LivenessState>>) -> Self {
@@ -397,6 +403,7 @@ impl Receiver {
             liveness,
             abort_held: false,
             refusals: RefusalLog::default(),
+            holds: HoldLog::default(),
         }
     }
     /// Resume participant aborts after an operator repairs corrupted undo bytes.
@@ -502,8 +509,15 @@ impl Receiver {
                 .map_err(|e| {
                     let mut failure =
                         Failure::hold(e.code(), json!({"op":"cut.read","error":format!("{e:?}")}));
-                    if let crate::door_client::DoorError::Refused { message, .. } = e {
-                        failure.refusal = Some(Box::new(PeerRefusal { message }));
+                    if let crate::door_client::DoorError::Refused {
+                        message, detail, ..
+                    } = e
+                    {
+                        failure.refusal = Some(Box::new(PeerRefusal {
+                            message,
+                            detail,
+                            op: None,
+                        }));
                     }
                     failure
                 })?;
@@ -675,14 +689,24 @@ impl Receiver {
         }
         .await;
         match result {
-            Ok(_) if row.step.is_terminal() => Ok(None),
-            Ok(delay) => Ok(Some(
-                if matches!(row.step, Step::Claimed | Step::Activating | Step::Activated) {
-                    POLL
-                } else {
-                    delay
-                },
-            )),
+            Ok(_) if row.step.is_terminal() => {
+                if row.hold.is_none() {
+                    self.holds.cleared(&row);
+                }
+                Ok(None)
+            }
+            Ok(delay) => {
+                if row.hold.is_none() {
+                    self.holds.cleared(&row);
+                }
+                Ok(Some(
+                    if matches!(row.step, Step::Claimed | Step::Activating | Step::Activated) {
+                        POLL
+                    } else {
+                        delay
+                    },
+                ))
+            }
             Err(mut f) => {
                 if f.code == "cut_import_pending" && f.detail["module_id"].is_string() {
                     // Engram may still be blocking reads while it installs the
@@ -691,15 +715,6 @@ impl Receiver {
                     f.violation = false;
                     f.reason = None;
                     f.action = Some(DriverAction::RetryWithinStep);
-                }
-                if let Some(refusal) = &f.refusal {
-                    self.refusals.note(
-                        &self.cut,
-                        f.detail["module_id"].as_str().unwrap_or("engram"),
-                        f.detail["op"].as_str().unwrap_or("unknown"),
-                        &f.code,
-                        refusal.message.as_deref(),
-                    );
                 }
                 if !f.violation
                     && f.detail["op"] == "agent_data.abort"
@@ -714,6 +729,22 @@ impl Receiver {
                         f.detail["message"] = json!(message);
                     }
                     row.hold = Some(f.detail);
+                    // The stored hold owns the detail now; use its wire fields for logging.
+                    let hold = row.hold.as_ref().unwrap();
+                    self.holds.held(
+                        &row,
+                        hold["op"].as_str().unwrap_or("unknown"),
+                        hold_module(
+                            hold["op"].as_str().unwrap_or("unknown"),
+                            hold["module_id"].as_str(),
+                        ),
+                        &f.code,
+                        f.refusal.as_ref().and_then(|r| r.message.as_deref()),
+                        f.refusal
+                            .as_ref()
+                            .and_then(|r| r.detail.as_ref())
+                            .unwrap_or(&Value::Null),
+                    );
                     progress.retry_at_ms = 0;
                     self.save(&mut row, &progress)
                         .await
@@ -745,6 +776,28 @@ impl Receiver {
                     progress.contract_violation = Some(f.detail.clone());
                 }
                 if let Some(reason) = f.reason.as_ref() {
+                    if progress.hub_decision == Some(Decision::Abort) {
+                        let op = f.detail["op"].as_str().unwrap_or("unknown");
+                        self.holds.held(
+                            &row,
+                            op,
+                            hold_module(op, f.detail["module_id"].as_str()),
+                            &f.code,
+                            f.refusal.as_ref().and_then(|r| r.message.as_deref()),
+                            f.refusal
+                                .as_ref()
+                                .and_then(|r| r.detail.as_ref())
+                                .unwrap_or(&Value::Null),
+                        );
+                    } else if let Some(refusal) = &f.refusal {
+                        self.refusals.note(
+                            &self.cut,
+                            f.detail["module_id"].as_str().unwrap_or("engram"),
+                            f.detail["op"].as_str().unwrap_or("unknown"),
+                            &f.code,
+                            refusal.message.as_deref(),
+                        );
+                    }
                     row.reason = Some(String::from(reason.clone()));
                     row.detail = Some(f.detail.clone());
                     row.abort_requested = Some(json!({"reason":row.reason,"detail":row.detail}));
@@ -771,6 +824,20 @@ impl Receiver {
                     // request without having tried cleanup yet.
                     progress.retry_is_cleanup =
                         aborting || progress.hub_decision == Some(Decision::Abort);
+                    self.holds.held(
+                        &row,
+                        f.detail["op"].as_str().unwrap_or("unknown"),
+                        hold_module(
+                            f.detail["op"].as_str().unwrap_or("unknown"),
+                            f.detail["module_id"].as_str(),
+                        ),
+                        &f.code,
+                        f.refusal.as_ref().and_then(|r| r.message.as_deref()),
+                        f.refusal
+                            .as_ref()
+                            .and_then(|r| r.detail.as_ref())
+                            .unwrap_or(&Value::Null),
+                    );
                     let message = f.hold_message();
                     let mut detail = f.detail;
                     if let Some(message) = &message {
@@ -1077,6 +1144,7 @@ impl Receiver {
                 .status(&self.request(p)?)
                 .await
                 .map_err(|e| Failure::participant(&p.module_id, "agent_data.status", e))?;
+            self.holds.succeeded(row, "agent_data.status", &p.module_id);
             // Persisted progress names the participant calls already sent. After
             // restart, recover a lost import reply before aborting staging: the
             // import may still be changing the data that abort needs to discard.
@@ -1135,6 +1203,15 @@ impl Receiver {
                 }
                 _ => {}
             }
+            if matches!(
+                pending.op.as_str(),
+                "agent_data.import"
+                    | "agent_data.diverged"
+                    | "agent_data.abort"
+                    | "agent_data.activate"
+            ) {
+                self.holds.succeeded(row, &pending.op, &p.module_id);
+            }
             progress.pending = None;
             self.save(row, progress).await?;
         }
@@ -1170,6 +1247,8 @@ impl Receiver {
             }
             let answer =
                 answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.diverged", e))?;
+            self.holds
+                .succeeded(row, "agent_data.diverged", &p.module_id);
             if let Some((reference, r)) =
                 p.refs.iter().zip(&answer.refs).find(|(_, r)| {
                     matches!(r.state, DivergedState::Advanced | DivergedState::Unknown)
@@ -1218,6 +1297,7 @@ impl Receiver {
                 self.save(row, progress).await?;
             }
             answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.import", e))?;
+            self.holds.succeeded(row, "agent_data.import", &p.module_id);
         }
         // Every binding the source carried must be one the plan names.
         self.carried_bindings(plan).await?;
@@ -1251,6 +1331,8 @@ impl Receiver {
                 self.save(row, progress).await?;
             }
             answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.activate", e))?;
+            self.holds
+                .succeeded(row, "agent_data.activate", &p.module_id);
         }
         Ok(())
     }
@@ -1416,6 +1498,7 @@ impl Receiver {
                 .abort(&self.data_request(row, p)?)
                 .await
                 .map_err(|e| Failure::participant(&p.module_id, "agent_data.abort", e))?;
+            self.holds.succeeded(row, "agent_data.abort", &p.module_id);
             progress.pending = None;
             progress.aborted.push(p.module_id.clone());
             self.save(row, progress).await?;
@@ -1512,6 +1595,33 @@ mod tests {
         HealthGauges,
     };
     use std::path::PathBuf;
+
+    struct CancelledTransport;
+
+    #[async_trait::async_trait]
+    impl crate::log_client::LogTransport for CancelledTransport {
+        async fn call(&self, _: &str, _: Value) -> Result<Vec<u8>, TransportError> {
+            Ok(br#"{"outcome":"cancelled"}"#.to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_cancelled_participant_is_not_a_contract_violation() {
+        let client = ParticipantClient::new(&crate::participant_discovery::Participant {
+            module_id: "data".into(),
+            transport: Arc::new(CancelledTransport),
+        });
+        let cut = CutRequest::new(
+            Refs::new(vec![AgentRef::new("session", "s1")]).unwrap(),
+            cortexkit_role_agent_data::refs::CutId::new("0123456789abcdef0123456789abcdef")
+                .unwrap(),
+        );
+        let error = client.prepare(&cut).await.unwrap_err();
+        let failure = Failure::participant("data", "agent_data.prepare", error);
+        assert!(!failure.violation);
+        assert!(failure.reason.is_none());
+        assert_eq!(failure.code, "unavailable");
+    }
 
     struct BusyDiscovery {
         daemon: FakeDaemon,

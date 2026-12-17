@@ -142,12 +142,13 @@ pub(crate) fn digest_reason(code: &str, detail: Option<&serde_json::Value>) -> O
     body.digest_mismatch_detail().ok().flatten()?.reason
 }
 
-/// What a move driver keeps from a refusal the door or a participant sent,
-/// beyond its code and detail. Drivers hold it boxed inside their failure
-/// value so that `Result<_, Failure>` stays small.
+/// A peer refusal's diagnostic fields, boxed to keep `Result<_, Failure>` small.
 pub(crate) struct PeerRefusal {
     /// The refusal's human-readable reason from the wire error body.
     pub(crate) message: Option<String>,
+    /// The peer's detail when it is not otherwise retained in the failure.
+    pub(crate) detail: Option<serde_json::Value>,
+    pub(crate) op: Option<&'static str>,
 }
 
 impl PeerRefusal {
@@ -231,6 +232,92 @@ impl RefusalLog {
                 "move step refused"
             );
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HoldLog {
+    current: Option<(String, String, String, u64)>,
+}
+
+pub(crate) fn hold_module<'a>(op: &str, module: Option<&'a str>) -> &'a str {
+    module.unwrap_or(if op.starts_with("cut.") {
+        "engram"
+    } else {
+        "local"
+    })
+}
+
+impl HoldLog {
+    pub(crate) fn succeeded(&mut self, row: &AgentMove, op: &str, module: &str) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(held_op, held_module, _, _)| held_op == op && held_module == module)
+        {
+            self.cleared(row);
+        }
+    }
+
+    pub(crate) fn held(
+        &mut self,
+        row: &AgentMove,
+        op: &str,
+        module: &str,
+        code: &str,
+        message: Option<&str>,
+        detail: &serde_json::Value,
+    ) {
+        if let Some((old_op, old_module, old_code, attempts)) = &mut self.current {
+            if old_op == op && old_module == module && old_code == code {
+                *attempts = attempts.saturating_add(1);
+                return;
+            }
+        }
+        self.current = Some((op.into(), module.into(), code.into(), 1));
+        let mut detail = detail.to_string();
+        if detail.len() > 512 {
+            let mut end = 512;
+            while !detail.is_char_boundary(end) {
+                end -= 1;
+            }
+            detail.truncate(end);
+        }
+        let message = PeerRefusal {
+            message: message.map(str::to_owned),
+            detail: None,
+            op: None,
+        }
+        .hold_message()
+        .unwrap_or_default();
+        let side = match row.side {
+            MoveSide::Source => "source",
+            MoveSide::Receiver => "receiver",
+        };
+        #[cfg(test)]
+        {
+            let line = format!("WARN cut={};agent={};side={side};op={op};module={module};code={code};message={message};detail={detail};attempts=1", row.cut_id, row.agent_id);
+            let _ = REFUSAL_LINES.try_with(|lines| lines.borrow_mut().push(line));
+        }
+        tracing::warn!(target: "move", cut_id = %row.cut_id, agent_id = %row.agent_id,
+            side, op, module, code, message, detail, attempts = 1, "move held");
+    }
+
+    pub(crate) fn cleared(&mut self, row: &AgentMove) {
+        let Some((op, module, code, attempts)) = self.current.take() else {
+            return;
+        };
+        let side = match row.side {
+            MoveSide::Source => "source",
+            MoveSide::Receiver => "receiver",
+        };
+        #[cfg(test)]
+        {
+            let line = format!("INFO cut={};agent={};side={side};op={op};module={module};code={code};cleared after {attempts} attempts", row.cut_id, row.agent_id);
+            let _ = REFUSAL_LINES.try_with(|lines| lines.borrow_mut().push(line));
+        }
+        tracing::info!(target: "move", cut_id = %row.cut_id, agent_id = %row.agent_id,
+            side, op, module, code, attempts, "move hold cleared after {attempts} attempts");
     }
 }
 
