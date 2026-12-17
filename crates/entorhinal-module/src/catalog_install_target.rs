@@ -31,6 +31,24 @@ pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 pub(super) const INSTALL_STATUS: &str = "catalog.install_status";
 const BUDGET: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InstallWorkerEvent {
+    Waiting {
+        error: Option<String>,
+        missing_role: bool,
+    },
+    PeriodicTick {
+        suppressed: bool,
+    },
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static INSTALL_WORKER_EVENTS: tokio::sync::mpsc::UnboundedSender<InstallWorkerEvent>;
+}
+
 pub(super) mod defaults;
 pub(super) mod github;
 mod persona_review;
@@ -2146,6 +2164,15 @@ impl ProjectsHandler {
         let clock = self.clock;
         let mut catalog_changes = self.provider_resolver.catalog_changes();
         let resolver = Arc::downgrade(&self.provider_resolver);
+        #[cfg(test)]
+        let observe = {
+            let events = INSTALL_WORKER_EVENTS.try_with(Clone::clone).ok();
+            move |event| {
+                if let Some(events) = &events {
+                    let _ = events.send(event);
+                }
+            }
+        };
         tasks.install = Some(tokio::spawn(async move {
             let retry = Duration::from_secs(15);
             let mut tick = tokio::time::interval_at(Instant::now() + retry, retry);
@@ -2189,6 +2216,11 @@ impl ProjectsHandler {
                 if ready_changed || failure_changed {
                     commits.notify_waiters();
                 }
+                #[cfg(test)]
+                observe(InstallWorkerEvent::Waiting {
+                    error: error.as_ref().map(|error| error.code.clone()),
+                    missing_role,
+                });
                 if let Some(error) = error.filter(|_| failure_changed) {
                     tracing::warn!(code = %error.code, message = %error.message, detail = ?error.detail, "computer install generation not ready");
                 }
@@ -2200,9 +2232,11 @@ impl ProjectsHandler {
                             }
                             // A missing role cannot recover without a catalog change.
                             // Keep periodic retries as a fallback if the watch goes down.
-                            if missing_role && catalog_changes.is_some()
-                                && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live)
-                            {
+                            let suppressed = missing_role && catalog_changes.is_some()
+                                && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live);
+                            #[cfg(test)]
+                            observe(InstallWorkerEvent::PeriodicTick { suppressed });
+                            if suppressed {
                                 continue;
                             }
                         }
