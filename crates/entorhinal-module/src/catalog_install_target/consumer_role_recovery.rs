@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_install_target::INSTALL_STATUS;
+use crate::catalog_install_target::{InstallWorkerEvent, INSTALL_STATUS, INSTALL_WORKER_EVENTS};
 use crate::sessions::{ProviderResolver, SubcProviderResolver};
 use std::path::Path;
 
@@ -41,20 +41,21 @@ async fn wait_for_status(f: &Fixture, matches: impl Fn(&Value) -> bool) -> Value
     .expect("install status did not change")
 }
 
-async fn wait_for_catalog_reads(daemon: &FakeDaemon, expected: usize) {
-    while daemon
+fn catalog_reads(daemon: &FakeDaemon) -> usize {
+    daemon
         .calls()
         .iter()
         .filter(|call| matches!(call, DaemonCall::CatalogList))
         .count()
-        < expected
-    {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch() {
+    // Socket readiness is independent of virtual time. A blocked task prevents
+    // Tokio from auto-advancing through I/O deadlines while the sockets are idle.
+    let (clock_guard, hold_clock) = tokio::sync::oneshot::channel();
+    let clock_task = tokio::task::spawn_blocking(|| hold_clock.blocking_recv());
+
     let mut f = Fixture::flow().await;
     f.cingulate
         .script("consent.await", Effect::AnswerWithPresence);
@@ -62,6 +63,36 @@ async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch
         tool_result(f.install_package(FLOW_NAME).await)["state"],
         "installed"
     );
+
+    // Keep the worker's second verification in flight until the test releases
+    // it. Advancing by a retry period while here can expire even healthy I/O.
+    let url = f.registry.url.clone();
+    f.tools.handler.catalog_agent.sources = Arc::new(move |store, scope| {
+        let limits = Limits {
+            json_timeout: Duration::from_secs(10),
+            ..Limits::MODULE
+        };
+        let mut trust = crate::catalog_trust::CatalogTrust::with_client(
+            store,
+            scope,
+            RegistryClient::loopback(&url, std::slice::from_ref(&url), limits),
+        )?;
+        trust.clock = clock;
+        Ok(trust)
+    });
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let keys_path = "/v1/registry/keys";
+    let keys = f.registry.replies.lock().unwrap()[keys_path].clone();
+    f.registry.serve(
+        keys_path,
+        Reply {
+            entered: Some(entered.clone()),
+            release: Some(release.clone()),
+            ..keys.clone()
+        },
+    );
+    release.notify_one(); // The first pass does not wait for the test.
 
     let daemon = FakeDaemon::new(consumer_snapshot(1, vec![]));
     let scratch = cortexkit_test_support::ScratchDir::new("catalog-target-role-recovery");
@@ -79,45 +110,55 @@ async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch
         )),
         consumer: consumer.clone(),
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !resolver.cache_health().watch_live {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("catalog watch did not start");
+    while !resolver.cache_health().watch_live {
+        tokio::task::yield_now().await;
+    }
 
-    f.tools.handler.start_catalog_install_target();
-    let held = wait_for_status(&f, |status| {
-        status["pending_error"]["code"] == "consumer_unavailable"
-    })
-    .await;
+    let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+    INSTALL_WORKER_EVENTS.sync_scope(observed, || f.tools.handler.start_catalog_install_target());
+    let missing_role = || InstallWorkerEvent::Waiting {
+        error: Some("consumer_unavailable".into()),
+        missing_role: true,
+    };
+    entered.notified().await;
+    assert_eq!(events.recv().await, Some(missing_role()));
+    let held = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+    assert_eq!(held["pending_error"]["code"], "consumer_unavailable");
     assert_eq!(held["ready"], json!([]));
     assert_eq!(held["active"], Value::Null);
-    // Recording the error wakes the worker once more. Wait for that pass
-    // before crossing the next periodic retry without a catalog change.
-    tokio::time::timeout(Duration::from_secs(5), wait_for_catalog_reads(&daemon, 2))
-        .await
-        .expect("background did not observe its status commit");
-    tokio::time::pause();
+    // Recording the refusal wakes one more pass. A catalog read does not mean
+    // the pass has finished: the registry reply is still held here.
+    entered.notified().await;
+    assert_eq!(catalog_reads(&daemon), 2);
+    f.registry.serve(keys_path, keys);
+    release.notify_one();
+    assert_eq!(events.recv().await, Some(missing_role()));
+
     tokio::time::advance(Duration::from_secs(16)).await;
-    tokio::time::resume();
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), wait_for_catalog_reads(&daemon, 3))
-            .await
-            .is_err(),
+    assert_eq!(
+        events.recv().await,
+        Some(InstallWorkerEvent::PeriodicTick { suppressed: true }),
         "background retried the unchanged catalog"
     );
+    assert_eq!(catalog_reads(&daemon), 2);
     assert!(consumer.calls.lock().unwrap().is_empty());
 
     daemon.restart(consumer_snapshot(2, vec![consumer_role()]));
     daemon.catalog_notice(Some(2));
-    wait_for_status(&f, |status| {
-        status["ready"][0]["state"] == "ready" && status.get("pending_error").is_none()
-    })
-    .await;
+    assert_eq!(
+        events.recv().await,
+        Some(InstallWorkerEvent::Waiting {
+            error: None,
+            missing_role: false,
+        })
+    );
+    let ready = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+    assert_eq!(ready["ready"][0]["state"], "ready");
+    assert!(ready.get("pending_error").is_none());
     f.tools.handler.stop_catalog_install_target().await;
     resolver.stop().await;
+    clock_guard.send(()).unwrap();
+    clock_task.await.unwrap().unwrap();
     assert_eq!(
         consumer
             .calls
