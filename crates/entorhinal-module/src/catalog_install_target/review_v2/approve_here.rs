@@ -146,7 +146,7 @@ impl Work {
             .map(|package| super::ReviewPackage {
                 package,
                 present: true,
-                updating: false,
+                before: None,
             })
             .collect();
         let sections = self

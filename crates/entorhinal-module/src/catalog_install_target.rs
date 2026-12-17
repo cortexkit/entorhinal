@@ -1,7 +1,9 @@
 //! Computer-wide catalog selection, preparation and consumer activation.
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
 use crate::catalog_app_install::{operator_request, review_changed, Approve};
-use crate::catalog_consumer::{self, ConsumerDiscovery, InstalledCatalog, ReviewChecks};
+use crate::catalog_consumer::{
+    self, Consumer, ConsumerDiscovery, InstalledCatalog, Replacements, ReviewChecks,
+};
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
@@ -490,6 +492,45 @@ impl Work {
         }
         Ok(candidates)
     }
+
+    async fn check_replacements(
+        &self,
+        consumers: &[Consumer],
+        replaced: &[(Kind, &CatalogPin)],
+        replacements: &mut Replacements,
+    ) -> Result<(), HandlerError> {
+        for &(kind, pin) in replaced {
+            if replacements.contains_key(&pin.name)
+                || !consumers
+                    .iter()
+                    .any(|consumer| consumer.checks_replacements_for(kind))
+            {
+                continue;
+            }
+            let candidate = if pin.source.github().is_some() {
+                None
+            } else {
+                let scope = pin.name.split_once('/').expect("verified pin name").0;
+                let candidate = self
+                    .trust(scope.into())
+                    .await?
+                    .verify_install_version(&pin.name, &pin.version, true, None)
+                    .await?;
+                if package_pin(&candidate.0, pin.root)? != *pin {
+                    return Err(HandlerError::new(
+                        "install_lock_mismatch",
+                        format!(
+                            "{}@{} no longer matches the held lock",
+                            pin.name, pin.version
+                        ),
+                    ));
+                }
+                Some(candidate)
+            };
+            replacements.insert(pin.name.clone(), prepared_package(pin, candidate.as_ref()));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn package_pin(
@@ -761,34 +802,44 @@ fn prepared_packages(
         .closure
         .iter()
         .map(|pin| {
-            if pin.source.github().is_some() {
-                return PreparedPackage {
-                    pin: pin.clone(),
-                    trust: "first_contact".into(),
-                    capabilities: vec![],
-                    has_scripts: false,
-                    root_certified: false,
-                };
-            }
-            let (package, certified) = &candidates[&(pin.name.clone(), pin.version.clone())];
-            let manifest = &package.manifest;
-            let scripts = &manifest.body["scripts"];
-            PreparedPackage {
-                pin: pin.clone(),
-                trust: if *certified {
-                    "trusted"
-                } else {
-                    "first_contact"
-                }
-                .into(),
-                capabilities: manifest.requires.capabilities.clone(),
-                has_scripts: scripts.as_array().is_some_and(|s| !s.is_empty())
-                    || scripts.as_object().is_some_and(|s| !s.is_empty())
-                    || (pin.kind == Kind::Flow && !manifest.body["script"].is_null()),
-                root_certified: *certified,
-            }
+            prepared_package(
+                pin,
+                candidates.get(&(pin.name.clone(), pin.version.clone())),
+            )
         })
         .collect()
+}
+
+fn prepared_package(
+    pin: &CatalogPin,
+    candidate: Option<&(VerifiedPackage, bool)>,
+) -> PreparedPackage {
+    if pin.source.github().is_some() {
+        return PreparedPackage {
+            pin: pin.clone(),
+            trust: "first_contact".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        };
+    }
+    let (package, certified) = candidate.expect("verified catalog package");
+    let manifest = &package.manifest;
+    let scripts = &manifest.body["scripts"];
+    PreparedPackage {
+        pin: pin.clone(),
+        trust: if *certified {
+            "trusted"
+        } else {
+            "first_contact"
+        }
+        .into(),
+        capabilities: manifest.requires.capabilities.clone(),
+        has_scripts: scripts.as_array().is_some_and(|s| !s.is_empty())
+            || scripts.as_object().is_some_and(|s| !s.is_empty())
+            || (pin.kind == Kind::Flow && !manifest.body["script"].is_null()),
+        root_certified: *certified,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1176,37 +1227,40 @@ impl Work {
             .cloned()
             .collect();
         let share_checks = added.len() == applicable.len() && present_flows.is_empty();
+        let mut replacements = Replacements::new();
+        let replaced: Vec<_> = added
+            .iter()
+            .filter_map(|package| {
+                let pin = &package.pin;
+                old.closure
+                    .iter()
+                    .find(|before| {
+                        before.name == pin.name
+                            && (before.version != pin.version || !before.same_content(pin))
+                    })
+                    .map(|before| (pin.kind, before))
+            })
+            .collect();
         let whole_check = if v2 || applicable.is_empty() {
             ReviewChecks::default()
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
+            self.check_replacements(&consumers, &replaced, &mut replacements)
+                .await?;
             let plan = format!("install-preview:{digest}");
-            if share_checks && persona.is_some() {
-                catalog_consumer::check_review(
-                    &consumers,
-                    &plan,
-                    &applicable,
-                    &catalog_consumer::ReviewContext {
-                        installed: &[],
-                        requires: &requires,
-                        persona_flows: Some(&[]),
-                    },
-                    connect_ref,
-                )
-                .await?
-            } else {
-                ReviewChecks {
-                    checks: catalog_consumer::check_with_ref(
-                        &consumers,
-                        &plan,
-                        None,
-                        &applicable,
-                        if share_checks { connect_ref } else { None },
-                    )
-                    .await?,
-                    ..ReviewChecks::default()
-                }
-            }
+            catalog_consumer::check_review(
+                &consumers,
+                &plan,
+                &applicable,
+                &catalog_consumer::ReviewContext {
+                    installed: &[],
+                    replacements: &replacements,
+                    requires: &requires,
+                    persona_flows: (share_checks && persona.is_some()).then_some(&[]),
+                },
+                if share_checks { connect_ref } else { None },
+            )
+            .await?
         };
         let trust = self
             .db({
@@ -1236,6 +1290,8 @@ impl Work {
                 let requested: Vec<_> = added.iter().chain(&present_flows).cloned().collect();
                 let consumers =
                     catalog_consumer::discover(self.daemon.as_ref(), &requested).await?;
+                self.check_replacements(&consumers, &replaced, &mut replacements)
+                    .await?;
                 let added_names: BTreeSet<_> =
                     added.iter().map(|pkg| pkg.pin.name.as_str()).collect();
                 let installed: Vec<_> = applicable
@@ -1248,6 +1304,7 @@ impl Work {
                     &added,
                     &catalog_consumer::ReviewContext {
                         installed: &installed,
+                        replacements: &replacements,
                         requires: &requires,
                         persona_flows: persona.is_some().then_some(&present_flows),
                     },

@@ -420,7 +420,22 @@ impl Work {
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), prepared).await?;
-            consumer_v2::check(&consumers, &plan, packages, requires, connect_ref).await
+            let replaced: Vec<_> = packages
+                .iter()
+                .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
+                .collect();
+            let mut replacements = catalog_consumer::Replacements::new();
+            self.check_replacements(&consumers, &replaced, &mut replacements)
+                .await?;
+            consumer_v2::check(
+                &consumers,
+                &plan,
+                packages,
+                requires,
+                &replacements,
+                connect_ref,
+            )
+            .await
         })
         .await
         .map_err(|_| crate::catalog_sql::expired("check install review"))?;
@@ -428,6 +443,7 @@ impl Work {
             Ok(sections) => Ok(Some(sections)),
             Err(error)
                 if error.code == "consumer_unavailable"
+                    && !catalog_consumer::is_replaced_package_unavailable(&error)
                     && error
                         .detail
                         .as_ref()
@@ -504,7 +520,11 @@ impl Work {
             let applicable = facts.applicable.contains(&pin.name);
             complete &= applicable;
             if !removing && applicable {
-                checked.push((pin.name.clone(), status == "present", status == "updated"));
+                checked.push((
+                    pin.name.clone(),
+                    status == "present",
+                    before.filter(|_| status == "updated"),
+                ));
             }
         }
         for name in old.leaving(&proposal.selection) {
@@ -538,14 +558,14 @@ impl Work {
 
         let review_packages: Vec<_> = checked
             .iter()
-            .map(|(name, present, updating)| ReviewPackage {
+            .map(|(name, present, before)| ReviewPackage {
                 package: facts
                     .packages
                     .iter()
                     .find(|pkg| pkg.pin.name == *name)
                     .expect("checked package is prepared"),
                 present: *present,
-                updating: *updating,
+                before: *before,
             })
             .collect();
         // Only existing present-flow views can require a consumer that has

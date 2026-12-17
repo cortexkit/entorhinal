@@ -1047,7 +1047,10 @@ In a v2 plugin reply, `connector: null` means the package adds no service
 connection. Each fact's `needs` belongs to that fact's package and version.
 The v2 reader ignores top-level `needs` in these replies; that list is for
 compatibility with old readers. Old-shape plugin replies still use top-level
-`needs`.
+`needs`. If a plugin entry carried `replaces`, its fact must carry `update`
+with `from_version` equal to `replaces.version`. An absent or null `update`, or
+a nonmatching `from_version`, returns `consumer_contract_violation` and no
+review is stored. For entries without `replaces`, `update: null` is still valid.
 
 A hire's review comes from `catalog.hire_prepare {…, review: "v2"}` and is
 approved through `agent.create`, not `catalog.review_apply`. A hire proposed
@@ -1263,13 +1266,29 @@ original route refusal code and detail.
   Present entries don't add packages to the edit or contribute consent text,
   card facts, picks or connection needs. The consumer verifies them against
   the installed versions and refuses a mismatch.
+  Consumers declaring `ck-catalog-consumer-check-replaces/v1` in their
+  manifest's `capabilities.provides` receive `replaces` on added entries that
+  update an installed package, in both the ordinary check and `compact/v2`.
+  This member is absent on first installs, on `status: "present"` entries, and
+  in every request to consumers without the capability. `replaces` has the
+  same shape as a package entry, using the exact prior pin from the fleet
+  install lock (the review's `from`), not a consumer's guess at the previous
+  release. For signed packages it includes `kind`, the raw `ck.json` digest as
+  `manifest_sha256`, and `archive_sha256`, which the consumer can use with
+  `catalog.read_member`. GitHub skill pins keep their GitHub source shape.
+  See the [request and refusal samples](../test-vectors/catalog-consumer-replaces-v1/).
   Flow reviews keep their existing behavior: v2 includes present flows in the
   review closure, and compact persona reviews can include inherited present
   flows. Automations can return their structured `flows` entries even when
   there are no added flows; a present-only flow check may omit `card_section`
   or return an empty string.
    The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider, resource?}], flows?: [{name, version, flow}]}` or
-   `{ok:false, refusals:[{package, version, code, message}]}`. Except for the
+   `{ok:false, refusals:[…]}`. For a replacement, an opted-in consumer can
+   return a `{package, reason}` refusal item. `replaces_mismatch` means its
+   installed record does not match the offered pin and refuses the review with
+   `consumer_refused`. `replaced_package_unavailable` means the consumer could
+   not read the prior `ck.json`; it yields retryable `consumer_unavailable`
+   rather than a stored review or a final refusal. Except for the
    present-only case above, a non-string or blank
     section or malformed `needs` is `consumer_contract_violation`, naming the module.
     Each provider is a non-empty string of at most 128 UTF-8 bytes.

@@ -18,6 +18,8 @@ mod approve_here;
 mod phone_key_provider;
 #[path = "review_v2_tests/plugin_picks.rs"]
 mod plugin_picks;
+#[path = "review_v2_tests/replaces.rs"]
+mod replaces;
 
 type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
@@ -30,6 +32,7 @@ struct Modules {
     next_v2_check: Mutex<Option<Arc<Gate>>>,
     no_automations: std::sync::atomic::AtomicBool,
     prefrontal_stopped: std::sync::atomic::AtomicBool,
+    plugin_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
 }
 
@@ -97,7 +100,16 @@ impl ConsumerDiscovery for Daemon {
             ),
         ] {
             if answers.contains_key(module) {
-                modules.push(json!({"module_id":module,"display_name":label,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[capability],"requires":[]}}));
+                let mut provides = vec![capability];
+                if module == "plexus"
+                    && self
+                        .0
+                        .plugin_check_replaces
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    provides.push(replaces::CAPABILITY);
+                }
+                modules.push(json!({"module_id":module,"display_name":label,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":provides,"requires":[]}}));
             }
         }
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
@@ -536,8 +548,6 @@ fn apply(review: &Value, key: &str) -> Value {
     json!({"request_key":key,"review_id":review["review_id"],"review_digest":review["review_digest"]})
 }
 
-/// Replaces random review, source and connection handles in order of first
-/// appearance. Connection handles have no prefix in the reply value.
 fn publish(name: &str, mut records: Vec<String>) {
     // Keep the published inventory reads from before local approval markers.
     if matches!(name, "cto-pair.json" | "phone.json") {
@@ -547,35 +557,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             }
         }
     }
-    for (prefix, label, keep_prefix) in [
-        ("review-", "review", true),
-        ("src-", "source", true),
-        (r#"\"connect_ref\":\""#, "connect-ref", false),
-    ] {
-        let mut ids = Vec::new();
-        for row in &records {
-            let mut rest = row.as_str();
-            while let Some(at) = rest.find(prefix) {
-                rest = &rest[at + prefix.len()..];
-                let candidate: String = rest.chars().take(32).collect();
-                if entorhinal_catalog::is_hex(&candidate, 32) && candidate != "0".repeat(32) {
-                    let id = if keep_prefix {
-                        format!("{prefix}{candidate}")
-                    } else {
-                        candidate
-                    };
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                }
-            }
-        }
-        for row in &mut records {
-            for (index, id) in ids.iter().enumerate() {
-                *row = row.replace(id, &format!("<{label}-{}>", index + 1));
-            }
-        }
-    }
+    normalize_review_handles(&mut records);
     if matches!(
         name,
         "approve-here.json"
@@ -597,6 +579,40 @@ fn publish(name: &str, mut records: Vec<String>) {
         mask_review_digests(&mut records);
     }
     published_file(DIR, name, records);
+}
+
+/// Replaces random review, source and connection handles in order of first
+/// appearance. Connection handles have no prefix in the reply value.
+fn normalize_review_handles(records: &mut [String]) {
+    for (prefix, label, keep_prefix) in [
+        ("review-", "review", true),
+        ("src-", "source", true),
+        (r#"\"connect_ref\":\""#, "connect-ref", false),
+    ] {
+        let mut ids = Vec::new();
+        for row in records.iter() {
+            let mut rest = row.as_str();
+            while let Some(at) = rest.find(prefix) {
+                rest = &rest[at + prefix.len()..];
+                let candidate: String = rest.chars().take(32).collect();
+                if entorhinal_catalog::is_hex(&candidate, 32) && candidate != "0".repeat(32) {
+                    let id = if keep_prefix {
+                        format!("{prefix}{candidate}")
+                    } else {
+                        candidate
+                    };
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        for row in records.iter_mut() {
+            for (index, id) in ids.iter().enumerate() {
+                *row = row.replace(id, &format!("<{label}-{}>", index + 1));
+            }
+        }
+    }
 }
 
 /// Reviews based on an existing install bind its randomly allocated identities.
@@ -3262,19 +3278,31 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
         let consumers = catalog_consumer::discover(&Daemon(modules.clone()), &packages)
             .await
             .unwrap();
+        let before: Vec<_> = packages
+            .iter()
+            .zip(flows)
+            .map(|(pkg, flow)| {
+                flow.updating.then(|| CatalogPin {
+                    version: "1.0.0".into(),
+                    ..pkg.pin.clone()
+                })
+            })
+            .collect();
         let offered: Vec<_> = packages
             .iter()
             .zip(flows)
-            .map(|(package, flow)| ReviewPackage {
+            .zip(&before)
+            .map(|((package, flow), before)| ReviewPackage {
                 package,
                 present: flow.present,
-                updating: flow.updating,
+                before: before.as_ref(),
             })
             .collect();
         let checked = review_v2::check(
             &consumers,
             "real-recording",
             &offered,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             None,
         )
