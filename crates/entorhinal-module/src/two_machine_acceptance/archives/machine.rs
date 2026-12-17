@@ -614,6 +614,15 @@ impl ArchiveMachine {
         self.daemon.restart(snapshot(modules));
     }
 
+    /// Like `set_running`, with each module reporting this build version.
+    pub(super) fn set_running_build(&self, modules: &[&str], build: &str) {
+        let mut snapshot = snapshot(modules);
+        for entry in &mut snapshot.catalog.modules {
+            entry.module_version = Some(build.into());
+        }
+        self.daemon.restart(snapshot);
+    }
+
     pub(super) async fn call(
         &self,
         route: RouteKey,

@@ -8,14 +8,22 @@
 //! same import, and move or archive admission refuses until it settles. The
 //! row is deleted only after `activate` succeeded, because the participant
 //! checks `agent.waiting_for` before both calls.
+//!
+//! Nothing here polls. A pass runs at start, when the daemon's catalog
+//! changes, when a move writes waiting rows, and when the journal commits (a
+//! retire arrives that way). A row is looked at again only once its module's
+//! daemon entries changed since its last settled attempt; only an attempt
+//! that failed transiently is retried on a timer, with backoff.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cortexkit_role_agent_data::{
     describe::CARRIED_IMPORT, errors::DriverAction, refs::CutId, request::CarriedKind,
 };
 use entorhinal_core::agent_waiting::{WaitingReason, WaitingRefusal, WaitingRow};
+use subc_client_rs::{CatalogList, SupervisorListResponse};
 
 use crate::{
     door_client::DoorError,
@@ -25,8 +33,6 @@ use crate::{
     participant_discovery::Participant,
     HandlerError,
 };
-
-const PASS: Duration = Duration::from_secs(15);
 
 /// Refusals of `cut.discard_waiting` that mean this computer sent a request
 /// Backup and Restore will never accept. Retrying cannot help, so the stream
@@ -50,23 +56,34 @@ enum Settle {
 
 #[derive(Default)]
 pub(crate) struct LateImports {
-    /// The module's `describe` reply when its row last failed for a reason
-    /// only a different module build can fix. The row is retried only once
-    /// the module answers differently (or after a restart).
-    failed: BTreeMap<RowKey, String>,
-    /// Backoff for transient failures, per row (`""`) or per discarded
-    /// stream: (attempts, next try in ms).
+    /// Each configured module's daemon entries as last read, as an opaque
+    /// fingerprint, or `None` for a module that isn't enabled and ready.
+    /// Cleared by a catalog change, so the next pass reads the lists again.
+    entries: Option<BTreeMap<String, Option<String>>>,
+    /// The module's fingerprint when each row last settled (imported nothing
+    /// and needs no retry). The row is looked at again only once it differs.
+    settled: BTreeMap<RowKey, Option<String>>,
+    /// Backoff for transient failures, per row (`""`), per discarded stream,
+    /// or for reading the daemon's lists (`daemon_lists`): (attempts, next try
+    /// in ms).
     retry: BTreeMap<(RowKey, String), (i64, i64)>,
     /// Discards refused for good, by stream, with the refusal code.
     held: BTreeMap<(RowKey, String), String>,
 }
 
-pub(crate) async fn run(worker: Worker) {
+pub(crate) async fn run(
+    worker: Worker,
+    mut catalog: Option<tokio::sync::watch::Receiver<Option<u64>>>,
+    commits: Arc<tokio::sync::Notify>,
+) {
     let mut imports = LateImports::default();
-    let mut interval = tokio::time::interval(PASS);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
+        // Arm the wake-ups before the pass so a change during it is not lost.
+        let rows_written = worker.wake.waiting.notified();
+        let committed = commits.notified();
+        tokio::pin!(rows_written, committed);
+        rows_written.as_mut().enable();
+        committed.as_mut().enable();
         let Some(slot) = worker.store.upgrade() else {
             return;
         };
@@ -76,12 +93,63 @@ pub(crate) async fn run(worker: Worker) {
             .clone()
             .is_some_and(|store| !store.is_foreign());
         drop(slot);
-        if local {
-            if let Err(error) = imports.pass(&worker).await {
+        let retry = if local {
+            imports.pass(&worker).await.unwrap_or_else(|error| {
                 tracing::debug!(target: "move_driver", code = %error.code, "late import pass failed");
+                Some(backoff(1))
+            })
+        } else {
+            None
+        };
+        tokio::select! {
+            changed = catalog_changed(&mut catalog) => {
+                if changed {
+                    imports.catalog_changed();
+                } else {
+                    catalog = None;
+                }
             }
+            () = &mut rows_written => {}
+            () = &mut committed => {}
+            () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
         }
     }
+}
+
+/// Waits for the next catalog notice; false once the watch is gone.
+async fn catalog_changed(catalog: &mut Option<tokio::sync::watch::Receiver<Option<u64>>>) -> bool {
+    match catalog {
+        Some(changes) => changes.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Each configured module's fingerprint: its supervisor and catalog entries
+/// when it is enabled and ready, else `None`. A new build, a restart or a
+/// state change alters the entries and so the fingerprint.
+fn fingerprints(
+    supervisor: &SupervisorListResponse,
+    catalog: &CatalogList,
+) -> BTreeMap<String, Option<String>> {
+    supervisor
+        .modules
+        .iter()
+        .map(|configured| {
+            let entry = catalog
+                .modules
+                .iter()
+                .find(|entry| entry.module_id == configured.module_id);
+            let running = configured.enabled && entry.is_some_and(|entry| entry.ready);
+            let fingerprint = running.then(|| {
+                format!(
+                    "{:?}|{}",
+                    configured,
+                    serde_json::to_string(&entry).unwrap_or_default()
+                )
+            });
+            (configured.module_id.clone(), fingerprint)
+        })
+        .collect()
 }
 
 fn late_request(row: &WaitingRow) -> Result<CutRequest, &'static str> {
@@ -138,40 +206,73 @@ impl LateImports {
         entry.1 = now.saturating_add(backoff(entry.0).as_millis() as i64);
     }
 
-    /// One look at every waiting row on this computer.
-    pub(crate) async fn pass(&mut self, worker: &Worker) -> Result<(), HandlerError> {
+    /// The daemon's catalog changed: read its lists again on the next pass.
+    pub(crate) fn catalog_changed(&mut self) {
+        self.entries = None;
+    }
+
+    /// One look at every waiting row on this computer. Returns how long until
+    /// the earliest timed retry of a transient failure, if one is pending.
+    pub(crate) async fn pass(&mut self, worker: &Worker) -> Result<Option<Duration>, HandlerError> {
         let rows = worker.sql(|store| store.list_agent_waiting()).await?;
         let now = (worker.clock)();
-        let mut lists = None;
-        for row in rows {
-            let key = (row.agent_id.clone(), row.module.clone(), row.cut_id.clone());
+        let keys: Vec<RowKey> = rows
+            .iter()
+            .map(|row| (row.agent_id.clone(), row.module.clone(), row.cut_id.clone()))
+            .collect();
+        // Forget rows that are gone, so a row written again starts fresh.
+        self.settled.retain(|key, _| keys.contains(key));
+        let lists_id = (
+            (String::new(), "daemon_lists".into(), String::new()),
+            String::new(),
+        );
+        self.retry
+            .retain(|(key, _), _| keys.contains(key) || *key == lists_id.0);
+        if self.entries.is_none() && rows.iter().any(|row| !row.retired) {
+            if self.waiting_out(&lists_id, now) {
+                return Ok(self.next_retry(now));
+            }
+            let lists = match worker.discovery.supervisor_list().await {
+                Ok(supervisor) => worker
+                    .discovery
+                    .catalog_list()
+                    .await
+                    .ok()
+                    .map(|catalog| (supervisor, catalog)),
+                Err(_) => None,
+            };
+            match lists {
+                Some((supervisor, catalog)) => {
+                    self.retry.remove(&lists_id);
+                    self.entries = Some(fingerprints(&supervisor, &catalog));
+                }
+                None => {
+                    self.back_off(lists_id, now);
+                    return Ok(self.next_retry(now));
+                }
+            }
+        }
+        for (row, key) in rows.iter().zip(keys) {
             if row.retired {
-                self.discard(worker, &row, &key, now).await?;
+                self.discard(worker, row, &key, now).await?;
                 continue;
             }
-            if lists.is_none() {
-                let unavailable =
-                    |error| HandlerError::new("unavailable", format!("daemon list: {error:?}"));
-                lists = Some((
-                    worker
-                        .discovery
-                        .supervisor_list()
-                        .await
-                        .map_err(unavailable)?,
-                    worker.discovery.catalog_list().await.map_err(unavailable)?,
-                ));
+            let fingerprint = self
+                .entries
+                .as_ref()
+                .and_then(|entries| entries.get(&row.module).cloned())
+                .flatten();
+            if !row.importing {
+                let retry_id = (key.clone(), String::new());
+                if self.retry.contains_key(&retry_id) {
+                    if self.waiting_out(&retry_id, now) {
+                        continue;
+                    }
+                } else if self.settled.get(&key) == Some(&fingerprint) {
+                    continue;
+                }
             }
-            let (supervisor, catalog) = lists.as_ref().unwrap();
-            let running = supervisor
-                .modules
-                .iter()
-                .any(|m| m.module_id == row.module && m.enabled)
-                && catalog
-                    .modules
-                    .iter()
-                    .any(|m| m.module_id == row.module && m.ready);
-            if !running {
-                self.failed.remove(&key);
+            let Some(fingerprint) = fingerprint else {
                 let (agent, module, cut) = key.clone();
                 if row.importing {
                     worker
@@ -196,14 +297,22 @@ impl LateImports {
                         })
                         .await?;
                 }
+                self.retry.remove(&(key.clone(), String::new()));
+                self.settled.insert(key, None);
                 continue;
-            }
-            if !row.importing && self.waiting_out(&(key.clone(), String::new()), now) {
-                continue;
-            }
-            self.late_import(worker, &row, key, now).await?;
+            };
+            self.late_import(worker, row, key, fingerprint, now).await?;
         }
-        Ok(())
+        Ok(self.next_retry(now))
+    }
+
+    fn next_retry(&self, now: i64) -> Option<Duration> {
+        self.retry
+            .iter()
+            .filter(|(id, _)| !self.held.contains_key(id))
+            .map(|(_, (_, at))| *at)
+            .min()
+            .map(|at| Duration::from_millis(at.saturating_sub(now).max(0) as u64))
     }
 
     async fn late_import(
@@ -211,6 +320,7 @@ impl LateImports {
         worker: &Worker,
         row: &WaitingRow,
         key: RowKey,
+        fingerprint: String,
         now: i64,
     ) -> Result<(), HandlerError> {
         let retry_id = (key.clone(), String::new());
@@ -226,10 +336,6 @@ impl LateImports {
             self.back_off(retry_id, now);
             return Ok(());
         };
-        let fingerprint = serde_json::to_string(&description).unwrap_or_default();
-        if !row.importing && self.failed.get(&key) == Some(&fingerprint) {
-            return Ok(());
-        }
         let (agent, module, cut) = key.clone();
         let readable = description
             .features
@@ -237,7 +343,8 @@ impl LateImports {
             .is_some_and(|features| features.iter().any(|f| f == CARRIED_IMPORT));
         if !readable {
             // The module runs but can't take carried streams: nothing is sent.
-            self.failed.insert(key, fingerprint);
+            self.retry.remove(&retry_id);
+            self.settled.insert(key, Some(fingerprint));
             worker
                 .sql(move |s| {
                     s.finish_late_import(
@@ -256,6 +363,9 @@ impl LateImports {
                 .sql(move |s| s.claim_late_import(&agent, &module, &cut))
                 .await?
             {
+                // A move, archive or restore of the Fonso is open; it ends
+                // without a catalog change, so look again later.
+                self.back_off(retry_id, now);
                 return Ok(());
             }
         }
@@ -271,7 +381,7 @@ impl LateImports {
                 Ok(_) => match client.activate(&request).await {
                     Err(error) => settle("agent_data.activate", error),
                     Ok(_) => {
-                        self.failed.remove(&key);
+                        self.settled.remove(&key);
                         self.retry.remove(&retry_id);
                         worker
                             .sql(move |s| s.finish_late_import(&agent, &module, &cut, None))
@@ -291,8 +401,8 @@ impl LateImports {
                     .await?;
             }
             Settle::Wait(reason) => {
-                self.failed.insert(key, fingerprint);
                 self.retry.remove(&retry_id);
+                self.settled.insert(key, Some(fingerprint));
                 worker
                     .sql(move |s| s.finish_late_import(&agent, &module, &cut, Some(reason)))
                     .await?;

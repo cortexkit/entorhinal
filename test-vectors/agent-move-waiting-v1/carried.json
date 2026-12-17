@@ -77,7 +77,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":1860700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":1560700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":10,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"done\",\"updated_at_ms\":1920700,\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":1860700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1860700}]}}",
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":5460700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":5160700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":10,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"done\",\"updated_at_ms\":5520700,\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":5460700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":5460700}]}}",
     "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
   },
   {
@@ -87,7 +87,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":1860700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1860700}]}}",
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":5460700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":5460700}]}}",
     "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
   },
   {
@@ -165,7 +165,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":2460700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":2160700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000002\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":17,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"done\",\"updated_at_ms\":2520700}}",
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":6060700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":5760700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000002\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":17,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"done\",\"updated_at_ms\":6120700}}",
     "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\"}}"
   }
 ]

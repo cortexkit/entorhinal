@@ -740,8 +740,14 @@ cannot move (`agent_data_waiting`, `detail: {modules}`).
 
 ### 13.2 Late import
 
-Every 15 seconds the move driver looks at the waiting rows. When a waiting
-module is enabled and ready in the daemon's lists, it asks `describe`:
+The move driver looks at the waiting rows without polling: at start, when the
+daemon's catalog changes, after a move writes waiting rows, and after journal
+commits (a retire arrives that way). A row is considered again only once its
+module's daemon entries (supervisor and catalog, including its build version)
+changed since its last settled attempt; only a transient failure (an
+unreachable module or daemon, a lost reply, a retryable refusal, an open move)
+is retried on a timer, with backoff. When a waiting module is enabled and
+ready in the daemon's lists, the driver asks `describe`:
 
 - Without `carried_import` in `features`, the row reads `format_unreadable`
   and nothing is sent.
@@ -750,8 +756,8 @@ module is enabled and ready in the daemon's lists, it asks `describe`:
   and `carried: {kind: "late", ...}`. Success deletes the row. A refusal
   `incompatible_version` reads `format_unreadable`; a retryable refusal or a
   lost reply frees the slot and retries with backoff; any other refusal reads
-  `import_failed` with the refusal. A row that failed is tried again only once
-  the module's `describe` answers differently, or after a restart.
+  `import_failed` with the refusal. A settled row is tried again only once
+  the module's daemon entries change, or after a restart.
 - The slot is taken only while the Fonso has no open move, archive or
   restore here and is not retired or merged. While it is held, `agent.move`
   refuses `move_in_progress` with `detail: {late_import: module}` (an

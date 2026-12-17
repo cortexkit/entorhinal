@@ -1457,6 +1457,9 @@ impl Receiver {
         *progress = activated_progress;
         self.worker.gauges().await?;
         self.worker.wake.notify_one();
+        // Waiting rows may have been written: a module that runs here already
+        // can import them now.
+        self.worker.wake.waiting.notify_one();
         Ok(())
     }
 

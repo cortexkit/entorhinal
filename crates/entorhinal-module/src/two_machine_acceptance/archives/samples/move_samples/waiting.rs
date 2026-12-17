@@ -165,13 +165,38 @@ pub(super) async fn late_import() -> MoveRecords {
 
     // Installed, but it can't take carried streams yet: nothing is sent.
     b.set_running(&["runner", BROWSER]);
+    imports.catalog_changed();
     imports.pass(&worker).await.unwrap();
     let row = where_row(&mut records, &b, "where-format-unreadable").await;
     assert_eq!(reason(&row), "format_unreadable");
     assert!(calls(&b, BROWSER, "agent_data.import").is_empty());
 
-    // It takes them now, but refuses this one.
+    // Nothing polls: without a catalog change an hour of passes asks the
+    // module nothing and schedules no retry, and a catalog change that
+    // leaves the module's entry alone asks nothing either.
+    let asked = b.participants[BROWSER].wire_calls().len();
+    advance_driver_clock(60 * 60_000);
+    assert_eq!(imports.pass(&worker).await.unwrap(), None);
+    imports.catalog_changed();
+    assert_eq!(imports.pass(&worker).await.unwrap(), None);
+    assert_eq!(b.participants[BROWSER].wire_calls().len(), asked);
+    // A new build is described exactly once.
+    b.set_running_build(&["runner", BROWSER], "2");
+    imports.catalog_changed();
+    imports.pass(&worker).await.unwrap();
+    let new_calls = b.participants[BROWSER].wire_calls()[asked..].to_vec();
+    assert_eq!(
+        new_calls
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect::<Vec<_>>(),
+        ["agent_data.describe"]
+    );
+
+    // A later build takes them, but refuses this one.
     b.participants[BROWSER].set_features(&["carried_import"]);
+    b.set_running_build(&["runner", BROWSER], "3");
+    imports.catalog_changed();
     b.participants[BROWSER].script(
         "agent_data.import",
         refusal("floor_unsupported", "this module reads whole streams"),
@@ -183,7 +208,7 @@ pub(super) async fn late_import() -> MoveRecords {
         row["waiting_modules"][0]["detail"]["code"],
         "floor_unsupported"
     );
-    // The same module is not asked again until it changes.
+    // The same build is not asked again.
     imports.pass(&worker).await.unwrap();
     assert_eq!(calls(&b, BROWSER, "agent_data.import").len(), 1);
 

@@ -303,6 +303,8 @@ pub(crate) struct MoveWake {
     local: tokio::sync::Notify,
     reconnect: tokio::sync::watch::Sender<u64>,
     hub: std::sync::Mutex<Option<Weak<crate::hub_residence::Residence>>>,
+    /// Wakes the late-import task after a move writes waiting rows.
+    pub(crate) waiting: tokio::sync::Notify,
     #[cfg(test)]
     passes: tokio::sync::watch::Sender<usize>,
 }
@@ -313,6 +315,7 @@ impl Default for MoveWake {
             local: tokio::sync::Notify::new(),
             reconnect: tokio::sync::watch::channel(0).0,
             hub: std::sync::Mutex::new(None),
+            waiting: tokio::sync::Notify::new(),
             #[cfg(test)]
             passes: tokio::sync::watch::channel(0).0,
         }
@@ -508,6 +511,7 @@ impl ProjectsHandler {
         };
         let liveness = self.liveness.clone();
         let commits = self.commits.clone();
+        let catalog = self.provider_resolver.catalog_changes();
         let mut signals = self.move_wake.subscribe();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let driver = tokio::spawn(async move {
@@ -515,9 +519,13 @@ impl ProjectsHandler {
             // so restarting the driver cannot leave an older releaser running.
             let mut releaser = tokio::task::JoinSet::new();
             releaser.spawn(crate::cut_release::run(worker.clone()));
+            releaser.spawn(crate::late_import::run(
+                worker.clone(),
+                catalog,
+                commits.clone(),
+            ));
             releaser.spawn(advertise_nodes(worker.clone(), commits));
             releaser.spawn(reap_moves(worker.clone()));
-            releaser.spawn(crate::late_import::run(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
             let poll = async {
