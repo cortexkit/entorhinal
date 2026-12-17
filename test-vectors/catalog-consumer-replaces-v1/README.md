@@ -56,7 +56,29 @@ consumer must return `update.from_version` equal to `replaces.version`.
 `plugin-linear-1.0.0.tar`, and `plugin-linear-2.0.0.tar`, all under `@cortexkit/`.
 Do not rebuild the tar files from extracted members for digest checks. The
 generator verifies the files against each package's `archive_sha256` and
-verifies each archive's raw `ck.json` against `manifest_sha256`.
+verifies each archive's raw `ck.json` against `manifest_sha256`. It also runs
+the publisher's own package check on every archive.
+
+The Linear archives derive from the Linear plugin published from plexus commit
+`04573168` (`plugins/linear`), copied into
+`crates/entorhinal-module/tests/fixtures/plexus-linear-04573168/`:
+
+- `plugin-linear-2.0.0.tar` holds the published `connector.json` and
+  `GUIDE.md` byte for byte. Its `ck.json` differs from the published one only
+  by `"version": "2.0.0"`.
+- `plugin-linear-1.0.0.tar` holds the published `ck.json` and `GUIDE.md`. Its
+  `connector.json` changes only the server address to
+  `https://mcp.linear.app/sse`, and its `ck.json` lists that file's new
+  `sha256`. The update therefore has one changed `url` row.
+- `plugin-dependent-1.0.0.tar` has a full connector manifest in the same shape,
+  copied from the Linear one with its own key, name, description, and address
+  `https://mcp.example.com/dependent/mcp`.
+- `plugin-base-skills-1.0.0.tar` is a plugin with no connector.
+
+The request bytes and package archives are real end-to-end inputs for a
+plugin consumer. The consumer replies (`consumer_reply_bytes`, and the review
+facts inside the paired-phone `reply_bytes`) come from a stand-in shaped like
+Service Connections' replies for these packages.
 
 Verify or regenerate from the worktree root (addition of the environment
 variable writes the samples):
