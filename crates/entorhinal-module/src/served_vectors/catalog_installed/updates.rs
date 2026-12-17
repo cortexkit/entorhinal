@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
+    catalog_agent::tests::app_install::review_v2_tests::{flow_release, persona_release},
     catalog_agent::tests::install_target::replace_pins,
+    catalog_agent::tests::TestCapabilities,
     catalog_consumer::ConsumerDiscovery,
     catalog_network::{Limits, RegistryClient},
     catalog_trust::{
@@ -33,6 +35,8 @@ const KEEPER: &str = "@example/keeps-dependency";
 const DEPENDENCY: &str = "@example/shared-dependency";
 const NEW_DEPENDENCY: &str = "@example/new-dependency";
 const TRANSITIVE: &str = "@example/brings-dependency";
+const PERSONA: &str = "@example/persona-board";
+const BOARD_FLOW: &str = "@example/flow-board";
 
 struct Consumers;
 
@@ -127,6 +131,7 @@ impl Setup {
             Ok(CatalogTrust::with_client(store, scope, client)?.with_test_root(root.clone()))
         });
         fixture.handler.catalog_agent.consumers = Arc::new(Consumers);
+        fixture.handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
         Self { fixture, registry }
     }
 
@@ -765,6 +770,105 @@ pub(super) async fn record_update_available() {
 }
 
 #[tokio::test]
+async fn catalog_installed_dependency_update_offers_patch_but_not_major() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = flow_release(r, BOARD_FLOW, "1.0.0", "flow.js", b"return 1;", None);
+    let patch = flow_release(r, BOARD_FLOW, "1.0.1", "flow.js", b"return 2;", None);
+    let major = flow_release(r, BOARD_FLOW, "2.0.0", "flow.js", b"return 3;", None);
+    listing(r, BOARD_FLOW, &[old.clone(), patch, major.clone()]);
+    listing(
+        r,
+        PERSONA,
+        &[persona_release(
+            r,
+            PERSONA,
+            "1.0.0",
+            &[(BOARD_FLOW, "^1.0.0")],
+            None,
+        )],
+    );
+    replace_pins(
+        &f.store(),
+        vec![
+            f.verify(PERSONA, "1.0.0", true).await,
+            f.verify(BOARD_FLOW, "1.0.0", false).await,
+        ],
+        "persona-with-flow",
+    );
+
+    let mut records = Vec::new();
+    f.poll().await;
+    let inventory = check_inventory(&f, &mut records, "flow-patch-fits").await;
+    assert_eq!(inventory["updates"]["complete"], true);
+    let rows = &inventory["packages"];
+    assert_eq!(row(rows, PERSONA)["selected"], true);
+    assert!(row(rows, PERSONA).get("update").is_none());
+    assert!(row(rows, BOARD_FLOW).get("selected").is_none());
+    assert_eq!(
+        row(rows, BOARD_FLOW)["update"],
+        json!({"version":"1.0.1","approval_here":"needed"})
+    );
+
+    listing(r, BOARD_FLOW, &[old, major]);
+    f.poll().await;
+    let inventory = check_inventory(&f, &mut records, "flow-major-excluded").await;
+    assert_eq!(inventory["updates"]["complete"], true);
+    assert!(row(&inventory["packages"], BOARD_FLOW)
+        .get("update")
+        .is_none());
+    published_file(DIRECTORY, "dependency-updates.json", records);
+    write_sums();
+}
+
+#[tokio::test]
+async fn catalog_installed_dependency_update_checks_both_persona_ranges() {
+    const OTHER: &str = "@example/persona-other";
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = flow_release(r, BOARD_FLOW, "1.0.0", "flow.js", b"return 1;", None);
+    let patch = flow_release(r, BOARD_FLOW, "1.0.1", "flow.js", b"return 2;", None);
+    listing(r, BOARD_FLOW, &[old, patch]);
+    listing(
+        r,
+        PERSONA,
+        &[persona_release(
+            r,
+            PERSONA,
+            "1.0.0",
+            &[(BOARD_FLOW, "^1.0.0")],
+            None,
+        )],
+    );
+    listing(
+        r,
+        OTHER,
+        &[
+            persona_release(r, OTHER, "1.0.0", &[(BOARD_FLOW, "=1.0.0")], None),
+            persona_release(r, OTHER, "2.0.0", &[(BOARD_FLOW, "^1.0.0")], None),
+        ],
+    );
+    let pins = vec![
+        f.verify(PERSONA, "1.0.0", true).await,
+        f.verify(BOARD_FLOW, "1.0.0", false).await,
+    ];
+    for (version, offered) in [("2.0.0", true), ("1.0.0", false)] {
+        let mut closure = pins.clone();
+        closure.push(f.verify(OTHER, version, true).await);
+        replace_pins(&f.store(), closure, version);
+        f.poll().await;
+        let (_, inventory) = f.fixture.record(METHOD, json!({})).await;
+        assert_eq!(inventory["result"]["updates"]["complete"], true);
+        let rows = &inventory["result"]["packages"];
+        assert_eq!(
+            row(rows, BOARD_FLOW).get("update").is_some(),
+            offered,
+            "{rows}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn catalog_installed_update_rechecks_the_current_lock_without_fetching() {
     let f = Setup::new().await;
     let r = &f.registry;
@@ -864,7 +968,7 @@ async fn catalog_installed_update_moves_a_shared_dependency_but_not_another_root
     assert_eq!(row(&rows, CODE)["update"]["version"], "1.0.1");
     // The web release needs code 1.0.1, and code is a selected root.
     assert!(row(&rows, WEB).get("update").is_none());
-    assert!(row(&rows, BASE).get("update").is_none());
+    assert_eq!(row(&rows, BASE)["update"]["version"], "1.0.1");
 
     let pins = vec![
         f.verify(BASE, "1.0.1", false).await,

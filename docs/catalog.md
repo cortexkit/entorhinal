@@ -634,10 +634,15 @@ A review with choices must be approved in the Alfonso app. If the review changes
 the command shows the replacement and exits without approving it; rerun the
 command to continue. The apply result goes to stdout.
 
-An update changes one selected root at a time. Only an installed root can be
-updated; naming a package that is installed only as a dependency refuses
-`not_a_root`, because a dependency's version follows from the roots that need
-it. The other selected roots keep their exact versions, and dependencies keep
+An update requests one exact version of an installed package, whether it is a
+selected root or a dependency. A name outside the install set refuses
+`not_a_root`. Updating a dependency does not make it a selected root. The
+requested version must satisfy every installed package that depends on it;
+otherwise `pin_conflict` names the excluding range and dependent (`requested_by`).
+For example, a persona with a `^1.0.0` requirement can keep its own version
+while its flow moves from `1.0.0` to `1.0.1`, but will not accept `2.0.0`.
+
+The other selected roots keep their exact versions, and dependencies keep
 their held versions while those still fit. When the new release needs a
 different version of a dependency that is not a selected root, that dependency
 moves to the highest available version that every package depending on it in
@@ -649,7 +654,8 @@ another selected root: if the new release needs a different version of one,
 it refuses `pin_conflict` naming that root in `package`, so the person updates
 that root first. Every dependency that moves appears in the review's
 `packages` as `updated` with its `from_version`, in `update.rows`, and in the
-consumer checks, with `replaces` for consumers that ask for it.
+consumer checks, with `replaces` for consumers that ask for it. See the
+[flow patch review](../test-vectors/catalog-review-v2/dependency-flow-update.json).
 
 Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
@@ -1546,30 +1552,32 @@ root-certified and whose exact name, version, manifest and archive have not
 been approved on this computer. It is absent otherwise and does not change
 `here`. An approval of an older version does not cover a selected update.
 
-An explicitly selected catalog root can also have `update: {version,
-approval_here?}`. The hourly poll checks the root's registry. The read
-uses the verified local candidates and the current lock, keeping other roots
-exact and moving dependencies only as an update review would. It reports the newest
-compatible release that is not withdrawn or revoked. A prerelease is eligible
-only when the selected version is itself a prerelease with the same major,
-minor and patch. The nested `approval_here: "needed"` means the offered release
+An installed catalog package, including a dependency, can have
+`update: {version, approval_here?}`. The hourly poll checks its registry. The
+read uses the verified local candidates and the current lock. It reports the
+newest compatible release that is not withdrawn or revoked. An offer for a
+dependency satisfies every current dependent's range and keeps every selected
+root exact; other dependencies move only as they would in an update review.
+A prerelease is eligible only when the installed version is itself a prerelease
+with the same major, minor and patch. The nested `approval_here: "needed"` means the offered release
 is not certified by the CortexKit root and its exact version and digests have
 not been approved on this computer. The old release's approval does not count.
-The offer itself does not install anything or replace the update review.
+The offer itself does not install anything or replace the update review. See
+the [compatible patch and excluded major](../test-vectors/catalog-installed-v1/dependency-updates.json) samples.
 
 The top-level `updates: {checked_at_ms, complete, failed?}` describes the latest
 finished check on this computer and is absent before the first check finishes.
-`complete: true` means every installed catalog root's listing and its needed
+`complete: true` means every installed catalog package's listing and its needed
 dependency listings were read and verified within the search bounds. Otherwise,
 `failed` lists `{registry, reason}` entries: `unreachable` for a network or HTTP
 status failure, `invalid` for an unverifiable or malformed reply, or `bounded`
 when the 64-package or four-version limit cuts the search short. `registry` is
 always a URL. An unmapped scope without a default registry instead reports
-`{scope, reason: "not_mapped"}`. Roots affected by a failure have no offer;
-verified offers for other roots remain. Apps may
+`{scope, reason: "not_mapped"}`. Packages affected by a failure have no offer;
+verified offers for other packages remain. Apps may
 show "Up to date" only when `complete` is true and the row has no `update`.
-A catalog root added after the last check makes `complete` false without a new
-failure entry. The poll worker checks newly added roots after the same ten-minute
+A catalog package added after the last check makes `complete` false without a new
+failure entry. The poll worker checks newly added packages after the same ten-minute
 floor. The inventory read never contacts the registry.
 
 `catalog.check_updates {}` starts the same update discovery as the hourly poll,

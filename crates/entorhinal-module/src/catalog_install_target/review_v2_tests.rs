@@ -34,6 +34,7 @@ struct Modules {
     next_v2_check: Mutex<Option<Arc<Gate>>>,
     no_automations: std::sync::atomic::AtomicBool,
     prefrontal_stopped: std::sync::atomic::AtomicBool,
+    flow_check_replaces: std::sync::atomic::AtomicBool,
     plugin_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
 }
@@ -85,7 +86,15 @@ impl ConsumerDiscovery for Daemon {
             .no_automations
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            modules.push(json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}));
+            let mut provides = vec![catalog_consumer::FLOW];
+            if self
+                .0
+                .flow_check_replaces
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                provides.push(catalog_consumer::CHECK_REPLACES);
+            }
+            modules.push(json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":provides,"requires":[]}}));
         }
         let answers = self.0.answers.lock().unwrap();
         for (module, label, capability) in [
@@ -258,6 +267,18 @@ fn serve_flow_release(
     script: &[u8],
     readme: Option<&[u8]>,
 ) {
+    let row = flow_release(registry, name, version, script_member, script, readme);
+    list_section_versions(registry, name, &[row]);
+}
+
+pub(crate) fn flow_release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    script_member: &str,
+    script: &[u8],
+    readme: Option<&[u8]>,
+) -> Value {
     use base64::Engine as _;
     let records = vectors("record");
     let flow = &records["packages"]["flow"];
@@ -299,14 +320,15 @@ fn serve_flow_release(
         members.push(archive::Member::regular("README.md", readme));
     }
     let bytes = archive::write(&members).unwrap();
-    serve_signed(
+    serve_signed_archive(
         registry,
         name,
         version,
         manifest,
         bytes,
         flow_doc["version"].clone(),
-    );
+        &records["keys"]["trusted"],
+    )
 }
 
 fn serve_persona_with_flows(registry: &FakeRegistry, name: &str, flows: &[&str]) {
@@ -329,15 +351,27 @@ fn serve_persona_version(
     flows: &[&str],
     title: Option<&str>,
 ) {
+    let flows: Vec<_> = flows.iter().map(|name| (*name, "*")).collect();
+    let row = persona_release(registry, name, version, &flows, title);
+    list_section_versions(registry, name, &[row]);
+}
+
+pub(crate) fn persona_release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    flows: &[(&str, &str)],
+    title: Option<&str>,
+) -> Value {
     let prompt = b"You are the CTO: keep the board tidy and remember deadlines.\n";
     let mut manifest = json!({
         "schema":"ck-package/v1","name":name,"version":version,"kind":"persona",
         "summary":"A chief technology officer","license":"MIT",
         "source":"https://example.invalid/persona",
-        "requires":{"capabilities":[],"packages":flows.iter().map(|f| (f.to_string(), json!("*"))).collect::<serde_json::Map<_, _>>()},
+        "requires":{"capabilities":[],"packages":flows.iter().map(|(f, range)| (f.to_string(), json!(range))).collect::<serde_json::Map<_, _>>()},
         "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
         "body":{"prompt":"PROMPT.md","capabilities":[],"skills":[],
-            "flows":flows.iter().map(|f| json!({"flow":f,"need":"mandatory"})).collect::<Vec<_>>()},
+            "flows":flows.iter().map(|(f, _)| json!({"flow":f,"need":"mandatory"})).collect::<Vec<_>>()},
     });
     if let Some(title) = title {
         manifest["title"] = json!(title);
@@ -348,7 +382,15 @@ fn serve_persona_version(
         archive::Member::regular("PROMPT.md", prompt),
     ])
     .unwrap();
-    serve_signed(registry, name, version, manifest, bytes, Value::Null);
+    serve_signed_archive(
+        registry,
+        name,
+        version,
+        manifest,
+        bytes,
+        Value::Null,
+        &vectors("record")["keys"]["trusted"],
+    )
 }
 
 fn serve_signed(
@@ -565,6 +607,7 @@ fn publish(name: &str, mut records: Vec<String>) {
         "approve-here.json"
             | "cto-pair.json"
             | "compare.json"
+            | "dependency-flow-update.json"
             | "in-use.json"
             | "phone.json"
             | "plugin-update-connector-added.json"

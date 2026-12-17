@@ -12,7 +12,7 @@ mod hire;
 #[path = "phone_review_tests.rs"]
 mod phone_review_tests;
 #[path = "../catalog_install_target/review_v2_tests.rs"]
-mod review_v2_tests;
+pub(crate) mod review_v2_tests;
 
 const FIRST_PARTY: &str = "@cortexkit/alpha-skill";
 
