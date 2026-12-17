@@ -11,7 +11,7 @@ fn store(f: &Fixture) -> RegistryStore {
     f.handler.with_store(|store| Ok(store.clone())).unwrap()
 }
 
-fn select(store: &RegistryStore, id: &str, closure: Vec<CatalogPin>) {
+pub(super) fn select(store: &RegistryStore, id: &str, closure: Vec<CatalogPin>) {
     replace(
         store,
         InstallSelection {
@@ -23,7 +23,12 @@ fn select(store: &RegistryStore, id: &str, closure: Vec<CatalogPin>) {
     );
 }
 
-fn stage(store: &RegistryStore, id: &str, consumers: &[&str], skip_flow: bool) -> String {
+pub(super) fn stage(
+    store: &RegistryStore,
+    id: &str,
+    consumers: &[&str],
+    skip_flow: bool,
+) -> String {
     let selection = store.catalog_install_selection().unwrap();
     let skipped: BTreeMap<_, _> = selection
         .closure

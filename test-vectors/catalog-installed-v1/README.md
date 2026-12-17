@@ -85,6 +85,14 @@ consumers (with `waiting_for`); the second record shows the same read after the
 waiting update activates. Prefrontal counts only rows with `here: "active"`. It
 reuses the readiness fixture setup.
 
+`github-row.json` records a GitHub-pinned skill next to two signed packages,
+all active on this computer. The GitHub row is flat: `name` is
+`github:<owner>/<repo>#<skill>`, `version` is the full commit, and `source`,
+`repository`, `skill` and `content_sha256` identify the content. It has no
+`publisher` and no `manifest_sha256`. Its identity matches the installed row in
+`catalog-github-skills-v1/install.json`, and the generator checks that the two
+rows agree apart from local readiness fields and `used_by`.
+
 The older fixtures use fixed identities and write the local lock, generation,
 use index and manifest blobs directly. The approval fixture uses signed releases
 from an in-process test registry. No external registry is needed.

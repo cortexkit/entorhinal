@@ -9,6 +9,8 @@ use entorhinal_core::{
     catalog_use::{Membership, Request, User, UserKind, WriteContext},
 };
 
+#[path = "catalog_installed/github_row.rs"]
+mod github_row;
 #[path = "catalog_installed/memory_profiles.rs"]
 mod memory_profiles;
 #[path = "catalog_installed/readiness.rs"]
@@ -147,6 +149,7 @@ fn write_sums() {
         "README.md",
         "approval-here.json",
         "empty.json",
+        "github-row.json",
         "memory-profiles.json",
         "mixed.json",
         "r4.json",
@@ -299,6 +302,7 @@ async fn catalog_installed_records_match_published_files() {
     readiness::record_watch().await;
     structure::record_structure().await;
     updates::record_update_available().await;
+    github_row::record_github_row().await;
     write_sums();
 }
 
