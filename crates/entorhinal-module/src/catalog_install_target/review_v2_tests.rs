@@ -12,6 +12,8 @@ const CTO: &str = "@example/persona-cto";
 const BOARD_TIDY: &str = "@example/flow-board-tidy";
 const REMIND_AT: &str = "@example/flow-remind-at";
 
+#[path = "review_v2_tests/agent_plugins.rs"]
+mod agent_plugins;
 #[path = "review_v2_tests/approve_here.rs"]
 mod approve_here;
 #[path = "review_v2_tests/phone_key_provider.rs"]
@@ -3300,6 +3302,7 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
                             record,
                             manifest,
                             canonical_record: String::new(),
+                            bundled_skills: Vec::new(),
                         },
                         false,
                     ),

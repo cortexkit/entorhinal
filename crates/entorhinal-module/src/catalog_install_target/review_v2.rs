@@ -310,6 +310,24 @@ fn digest(body: &Value, binding: &Binding, authority: &Value) -> Result<String, 
         .map_err(|_| HandlerError::new("invalid_reply", "review is not canonical JSON"))
 }
 
+#[cfg(test)]
+#[test]
+fn agent_plugins_bundled_skills_are_bound_to_the_review_digest() {
+    let mut body = json!({"packages":[{"name":"@example/plugin-notes","bundled_skills":[
+        {"name":"notes","path":"skills/notes/SKILL.md"}
+    ]}]});
+    let binding = Binding::default();
+    let authority = json!({});
+    let before = digest(&body, &binding, &authority).unwrap();
+    body["packages"][0]["bundled_skills"][0]["path"] = json!("skills/other/SKILL.md");
+    assert_ne!(before, digest(&body, &binding, &authority).unwrap());
+    body["packages"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("bundled_skills");
+    assert_ne!(before, digest(&body, &binding, &authority).unwrap());
+}
+
 /// A stable key for hashing a review before its local source handles are issued.
 fn source_ref(package: &str, version: &str, member: &str) -> String {
     format!(
@@ -370,6 +388,13 @@ impl Rows<'_> {
         };
         let mut row = json!({"name":pin.name,"version":pin.version,"kind":pin.kind,
             "status":status,"parents":parents,"summary":summary});
+        if let Some((verified, _)) = self
+            .candidates
+            .get(&(pin.name.clone(), pin.version.clone()))
+            .filter(|(verified, _)| !verified.bundled_skills.is_empty())
+        {
+            row["bundled_skills"] = json!(verified.bundled_skills);
+        }
         if let Some(from) = from {
             row["from_version"] = json!(from.version);
         }

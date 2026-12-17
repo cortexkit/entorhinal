@@ -7,6 +7,7 @@ pub mod defaults;
 pub mod github_skills;
 pub mod jcs;
 pub mod names;
+mod plugin;
 pub mod publish;
 pub mod record;
 pub mod registry;
@@ -106,8 +107,20 @@ pub struct Refusal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<RollbackReason>,
+    pub reason: Option<RefusalReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
 }
+
+pub use plugin::Reason as DocumentReason;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RefusalReason {
+    Rollback(RollbackReason),
+    Document(DocumentReason),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollbackReason {
@@ -122,6 +135,7 @@ impl Refusal {
             code,
             field: None,
             reason: None,
+            document: None,
         }
     }
     pub fn field(code: RefusalCode, field: impl Into<String>) -> Self {
@@ -132,7 +146,7 @@ impl Refusal {
     }
     pub fn rollback(reason: RollbackReason) -> Self {
         Self {
-            reason: Some(reason),
+            reason: Some(RefusalReason::Rollback(reason)),
             ..Self::new(RefusalCode::FeedRollback)
         }
     }

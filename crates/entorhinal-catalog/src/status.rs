@@ -516,7 +516,9 @@ mod restore_tests {
         for prior in [&registry, &initial_bundle] {
             assert_eq!(
                 compare(Some(prior), &bundle).unwrap_err().reason,
-                Some(RollbackReason::KeyEpochRegressed)
+                Some(crate::RefusalReason::Rollback(
+                    RollbackReason::KeyEpochRegressed
+                ))
             );
         }
     }

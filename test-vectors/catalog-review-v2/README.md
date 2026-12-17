@@ -56,6 +56,18 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   again; status by review id, and `unknown` for a key never sent.
 - `outside-publisher.json`: a root-certified package that depends on a
   package from another publisher; only the root has `first_party: true`.
+- The four `agent-plugin-*.json` samples come from the paired-phone review
+  handler with signed Agent Plugins 1.1.0 packages. As with the other plugin
+  samples, a Service Connections stand-in supplies the compact section facts;
+  these samples do not contact a server. The catalog reads the signed archives
+  to populate `packages[].bundled_skills`, sorted by path.
+  - `agent-plugin-skills-only.json`: one bundled skill, no server or sign-in.
+  - `agent-plugin-server.json`: CortexKit's `Linear` has a server and two skills.
+  - `agent-plugin-third-party.json`: `@example`'s `Linear` uses a different
+    server, and its plugin row identifies the third-party publisher.
+  - `agent-plugin-third-party-dependency.json`: a CortexKit skill requires the
+    same third-party plugin. The service fact names the dependency and its
+    publisher stays on the dependency row, not the root.
 - `subject-titles.json`: titled and untitled subjects, including a titled persona
   from `@example`. Package rows keep their original shape.
 - `refusals.json`: a change after the review (`review_changed` with the new

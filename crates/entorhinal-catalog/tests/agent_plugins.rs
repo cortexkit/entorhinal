@@ -1,0 +1,167 @@
+use entorhinal_catalog::{archive, publish, sha256_hex, Kind};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+fn collect(dir: &Path, root: &Path, members: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            collect(&path, root, members);
+        } else if path != root.join("expected.json") {
+            members.push((
+                path.strip_prefix(root).unwrap().to_str().unwrap().into(),
+                fs::read(&path).unwrap(),
+            ));
+        }
+    }
+}
+
+#[test]
+fn agent_plugins_amendment_vectors() {
+    let suite =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/ck-catalog-v1/agent-plugins-v1");
+    let checksums = fs::read(suite.join("SHA256SUMS")).unwrap();
+    assert_eq!(
+        sha256_hex(&checksums),
+        "195e3e1b74f76271ee530a6e8d7af365aacb86589b241b215bd5a1ab454c058a"
+    );
+    for line in std::str::from_utf8(&checksums).unwrap().lines() {
+        let (sha256, path) = line.split_once("  ").unwrap();
+        assert_eq!(
+            sha256_hex(fs::read(suite.join(path)).unwrap()),
+            sha256,
+            "{path}"
+        );
+    }
+    let (mut accepted, mut refused) = (0, 0);
+    for entry in fs::read_dir(suite).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let expected: Value =
+            serde_json::from_slice(&fs::read(path.join("expected.json")).unwrap()).unwrap();
+        let ck: Value = serde_json::from_slice(&fs::read(path.join("ck.json")).unwrap()).unwrap();
+        let (scope, _) = ck["name"].as_str().unwrap().split_once('/').unwrap();
+        let mut files = Vec::new();
+        collect(&path, &path, &mut files);
+        files.sort_by(|(a, _), (b, _)| (a != "ck.json", a).cmp(&(b != "ck.json", b)));
+        let members: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| archive::Member::regular(path, bytes))
+            .collect();
+        let archive = archive::write(&members).unwrap();
+        let result = publish::check_for_publisher(&archive, scope);
+        let actual = match result {
+            Ok((checked, ability)) => {
+                accepted += 1;
+                assert!(ability.is_none());
+                assert_eq!(checked.manifest.kind, Kind::Plugin);
+                if checked
+                    .manifest
+                    .files
+                    .iter()
+                    .any(|file| file.path == "mcp.json")
+                {
+                    json!({"ok":true,"browse_entry_plugin":{"tools":"from_server"}})
+                } else {
+                    json!({"ok":true})
+                }
+            }
+            Err(publish::PublisherRefusal::Plugin(error)) => {
+                refused += 1;
+                let mut detail = serde_json::to_value(error).unwrap();
+                let code = detail.as_object_mut().unwrap().remove("code").unwrap();
+                json!({"ok":false,"status":422,"error":{"code":code,"detail":detail}})
+            }
+            Err(other) => panic!("{}: unexpected refusal {other:?}", path.display()),
+        };
+        assert_eq!(actual, expected, "{}", path.display());
+    }
+    assert_eq!((accepted, refused), (7, 82));
+}
+
+const PLUGIN: &[u8] = br#"{
+    "$schema":"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json","name":"notes",
+    "extensions":{"org.example.notes":{"weight":0.125,"capacity":1e400}}
+}"#;
+const MCP: &[u8] = br#"{
+    "$schema":"https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+    "mcpServers":{"test/server~1":{
+        "type":"streamable-http","url":"https://notes.example.invalid/mcp",
+        "extensions":{"io.cortexkit":{"auth":{"method":"none"}},"org.example.notes":{"weight":2.5e-2}}
+    }}
+}"#;
+const GUIDE: &str = "skills/notes/SKILL.md";
+
+fn check_package(
+    files: &[(&str, &[u8])],
+) -> Result<publish::CheckedArchive, entorhinal_catalog::Refusal> {
+    let mut manifest = json!({
+        "schema":"ck-package/v1","name":"@example/plugin-notes","kind":"plugin","version":"1.0.0",
+        "title":"Notes","summary":"Review notes","license":"MIT","source":"https://example.invalid/",
+        "requires":{"capabilities":[],"packages":{}},"body":{"skills":[],"flows":[]},
+        "files": files.iter().map(|(path,bytes)| json!({"path":path,"sha256":sha256_hex(bytes),"bytes":bytes.len()})).collect::<Vec<_>>(),
+    });
+    if files.iter().any(|(path, _)| *path == "mcp.json") {
+        manifest["body"]["capability"] = json!({"tag":"plugin:example.notes/v1","guide":GUIDE});
+    }
+    let ck = manifest.to_string();
+    let mut members = vec![archive::Member::regular("ck.json", ck.as_bytes())];
+    members.extend(
+        files
+            .iter()
+            .map(|(path, bytes)| archive::Member::regular(path, bytes)),
+    );
+    publish::check(&archive::write(&members).unwrap(), "@example")
+}
+
+fn assert_document_refusal(files: &[(&str, &[u8])], document: &str, field: &str, reason: &str) {
+    let error = check_package(files)
+        .err()
+        .expect("plugin archive must be refused");
+    assert_eq!(
+        serde_json::to_value(error).unwrap(),
+        json!({"code":"manifest_invalid","document":document,"field":field,"reason":reason})
+    );
+}
+
+#[test]
+fn agent_plugins_accepts_opaque_large_numbers_and_escapes_server_pointers() {
+    let guide = b"---\nname: notes\n---\nRead notes.\n";
+    assert!(check_package(&[("plugin.json", PLUGIN), ("mcp.json", MCP), (GUIDE, guide)]).is_ok());
+    let mcp = std::str::from_utf8(MCP)
+        .unwrap()
+        .replace("https://notes", "http://notes");
+    assert_document_refusal(
+        &[
+            ("plugin.json", PLUGIN),
+            ("mcp.json", mcp.as_bytes()),
+            (GUIDE, guide),
+        ],
+        "mcp.json",
+        "/mcpServers/test~1server~01/url",
+        "url_invalid",
+    );
+}
+
+#[test]
+fn agent_plugins_front_matter_checks_nested_yaml_without_requiring_json_keys() {
+    let guide = b"---\nname: notes\nextra: {[a, b]: 1}\n---\nRead notes.\n";
+    assert!(check_package(&[("plugin.json", PLUGIN), (GUIDE, guide)]).is_ok());
+    let guide = b"---\nname: notes\nextra: {a: 1, a: 2}\n---\nRead notes.\n";
+    assert_document_refusal(
+        &[("plugin.json", PLUGIN), (GUIDE, guide)],
+        GUIDE,
+        "",
+        "front_matter_invalid",
+    );
+}
+
+#[test]
+fn agent_plugins_front_matter_accepts_core_yaml_tags() {
+    let guide = b"---\nname: !!str 123\n---\nRead notes.\n";
+    assert!(check_package(&[("plugin.json", PLUGIN), ("skills/123/SKILL.md", guide)]).is_ok());
+}
