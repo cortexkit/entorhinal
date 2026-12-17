@@ -497,16 +497,30 @@ fn validate_create(
     r: &Create,
     now: i64,
 ) -> Result<(AgentRow, NameEdit), AgentMutationError> {
+    let detail = |reason| {
+        json!({
+            "role": r.role.as_str(),
+            "project_id": r.project_id.is_some(),
+            "workspace_id": r.workspace_id.is_some(),
+            "reason": reason,
+        })
+    };
     let mut project_id = r
         .project_id
         .as_deref()
         .map(validate_project_id)
-        .transpose()?;
+        .transpose()
+        .map_err(|error| {
+            AgentMutationError::from(error).with_detail(detail("invalid_project_id"))
+        })?;
     let mut workspace_id = r
         .workspace_id
         .as_deref()
         .map(validate_workspace_id)
-        .transpose()?;
+        .transpose()
+        .map_err(|error| {
+            AgentMutationError::from(error).with_detail(detail("invalid_workspace_id"))
+        })?;
     let shape = match r.role {
         Role::Assistant => project_id.is_none() && workspace_id.is_none(),
         Role::WorkspaceHead => project_id.is_none() && workspace_id.is_some(),
@@ -516,7 +530,8 @@ fn validate_create(
         return Err(AgentMutationError::new(
             "invalid_role_shape",
             "role does not match project_id and workspace_id",
-        ));
+        )
+        .with_detail(detail("shape")));
     }
     let name = normalize_agent_name(&r.name)?;
     let tag = validate_agent_tag(&r.tag)?;
