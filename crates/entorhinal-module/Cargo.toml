@@ -33,7 +33,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ed25519-dalek = "2.2.0"
-cortexkit-role-agent-data = "0.5.0"
+cortexkit-role-agent-data = "0.5.1"
 cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
@@ -64,7 +64,7 @@ cortexkit-bus-testkit = { workspace = true }
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"
 cortexkit-test-support = "0.1.0"
-cortexkit-role-agent-data = { version = "0.5.0", features = ["test-vectors"] }
+cortexkit-role-agent-data = { version = "0.5.1", features = ["test-vectors"] }
 rusqlite = { workspace = true }
 # The e2e test spawns the daemon and the module as child processes, which
 # needs tokio's process feature. Declared here because nothing else in the

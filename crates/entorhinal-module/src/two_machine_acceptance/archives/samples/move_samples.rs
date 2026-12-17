@@ -10,6 +10,7 @@ mod admission;
 mod advertisement;
 mod broca_activation_preflight;
 mod broca_incompatible_version;
+mod floor_unsupported;
 mod participant_refused;
 mod progress;
 mod waiting;
