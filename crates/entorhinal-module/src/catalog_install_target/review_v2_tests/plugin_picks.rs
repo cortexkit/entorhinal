@@ -26,6 +26,12 @@ const UPDATE_SIGN_IN_CHANGED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-sign-in-changed.json");
 const UPDATE_TOOLS_CHANGED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-tools-changed.json");
+const UPDATE_CONNECTOR_ADDED: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-connector-added.json");
+const UPDATE_REPLACES_MISMATCH: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-replaces-mismatch.json");
+const UPDATE_REPLACED_UNREADABLE: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-replaced-unreadable.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 #[tokio::test]
@@ -579,10 +585,16 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
         modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
         let installed = result(app(&f, PREPARE, add(LINEAR)).await);
         assert_eq!(installed["complete"], true, "{installed}");
+        let installed_pin = modules.checks("plexus").pop().unwrap()["packages"][0].clone();
         assert_eq!(
             result(app(&f, APPLY, apply(&installed, "hold-linear-v1")).await)["state"],
             "applied"
         );
+        // Service Connections v2.5 advertises the replaced-version pin, so
+        // each update check names the installed 1.0.0 package.
+        modules
+            .plugin_check_replaces
+            .store(true, std::sync::atomic::Ordering::Relaxed);
 
         let after = plugin_version(registry, LINEAR, version, url, oauth.1, writes);
         list_section_versions(registry, LINEAR, &[before, after]);
@@ -607,6 +619,11 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
         let review = recorder
             .prepare("prepare", section_change("update", LINEAR, version))
             .await;
+        let checked = modules.checks("plexus").pop().unwrap();
+        assert_eq!(
+            checked["packages"][0]["replaces"], installed_pin,
+            "{prefix}"
+        );
         let row = &review["update"]["rows"][0];
         assert_eq!(row["package"], LINEAR);
         assert_eq!(row["from"]["version"], VERSION);
@@ -655,6 +672,191 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
     }
 }
 
+const UPDATE: &str = "2.0.0";
+
+/// Installs Linear 1.0.0 without a connector over the paired desktop, then
+/// lists 2.0.0, which adds an MCP OAuth connector whose tools come from the
+/// server. From then on Service Connections advertises the replaced-version
+/// pin. Returns the installed package entry that the update check must send
+/// back as `replaces`.
+async fn install_connectorless_linear(f: &Fixture, modules: &Modules) -> Value {
+    let registry = &f.registry;
+    let before = section_package(
+        registry,
+        LINEAR,
+        VERSION,
+        "plugin",
+        "Plugin without a service connection",
+        json!({"skills":[],"flows":[]}),
+        &[],
+    );
+    list_section_versions(registry, LINEAR, std::slice::from_ref(&before));
+    modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
+    let installed = result(app(f, PREPARE, add(LINEAR)).await);
+    assert_eq!(installed["complete"], true, "{installed}");
+    let pin = modules.checks("plexus").pop().unwrap()["packages"][0].clone();
+    assert!(pin.get("replaces").is_none(), "{pin}");
+    assert_eq!(
+        result(app(f, APPLY, apply(&installed, "hold-linear-v1")).await)["state"],
+        "applied"
+    );
+    let after = plugin_version(registry, LINEAR, UPDATE, LINEAR_URL, Some("mcp"), None);
+    list_section_versions(registry, LINEAR, &[before, after]);
+    modules
+        .plugin_check_replaces
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    pin
+}
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_update_connector_added_vectors() {
+    const PREFIX: &str = "phone-plugin-update-connector-added";
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let installed_pin = install_connectorless_linear(&f, &modules).await;
+
+    let check = recorded_reply(UPDATE_CONNECTOR_ADDED);
+    assert_eq!(check["facts"][0]["update"]["from_version"], VERSION);
+    assert_eq!(
+        check["facts"][0]["update"]["rows"],
+        json!([
+            {"after":{"name":"Linear","tools":"from_server","url":LINEAR_URL},
+                "change":"added","label":"connector"},
+            {"after":{"provider":"mcp","resource":LINEAR_URL},"change":"added","label":"sign_in"},
+        ])
+    );
+    let canonical = entorhinal_catalog::jcs::to_string(&check["card_picks"]).unwrap();
+    let digest = entorhinal_catalog::sha256_hex(canonical);
+    assert_eq!(check["picks_digest"], digest);
+    let answer = check.clone();
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], LINEAR);
+        assert_eq!(params["packages"][0]["version"], UPDATE);
+        answer.clone()
+    });
+
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+        prefix: PREFIX,
+        records: &mut records,
+    };
+    let review = recorder
+        .prepare("prepare", section_change("update", LINEAR, UPDATE))
+        .await;
+    let checked = modules.checks("plexus").pop().unwrap();
+    assert_eq!(checked["packages"][0]["replaces"], installed_pin);
+    let row = &review["update"]["rows"][0];
+    assert_eq!(row["package"], LINEAR);
+    assert_eq!(row["from"]["version"], VERSION);
+    assert_eq!(row["to"]["version"], UPDATE);
+    assert_eq!(
+        review["sections"],
+        json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
+    );
+    let connect_ref = assert_connect_ref(&review["needs"][0]["connect_ref"]);
+    assert_eq!(
+        review["needs"],
+        json!([{"provider":"mcp","resource":LINEAR_URL,"consumer":"plexus",
+            "connect_ref":connect_ref,"package":LINEAR,"version":UPDATE}])
+    );
+    let mut picks = check["card_picks"].clone();
+    picks["sections"][0]["package"] = json!(LINEAR);
+    picks["sections"][0]["version"] = json!(UPDATE);
+    assert_eq!(review["picks"], picks);
+
+    let selections = json!({"alfonsos":["agent_0000000000000001"]});
+    let mut args = apply(&review, PREFIX);
+    args["selections"] = selections.clone();
+    let applied = recorder.call("apply", APPLY, args).await;
+    assert_eq!(applied["state"], "applied");
+    assert_eq!(installed(&f), vec![(LINEAR.to_owned(), UPDATE.to_owned())]);
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let params = json!({"card_id":card});
+    let method = crate::catalog_card_status::METHOD;
+    let outcome = f
+        .op(crate::tests::reserved("plexus"), method, params.clone())
+        .await;
+    let status = record(
+        &format!("{PREFIX}-plexus-card-status"),
+        method,
+        &params,
+        outcome,
+        recorder.records,
+    );
+    assert_eq!(status["result"]["state"], "approved", "{status}");
+    assert_eq!(
+        status["result"]["subject"],
+        json!({"name":LINEAR,"version":UPDATE})
+    );
+    assert_eq!(
+        status["result"]["facts"]["plexus"],
+        json!({(LINEAR):check["facts"][0]})
+    );
+    assert_eq!(status["result"]["selections"], json!({"plexus":selections}));
+    assert_eq!(status["result"]["picks_digest"], digest);
+    publish("plugin-update-connector-added.json", records);
+}
+
+/// Service Connections refuses an update whose `replaces` pin disagrees with
+/// its install record, and asks for a retry when it cannot read the replaced
+/// package. The phone's prepare reports both as review refusals and leaves
+/// 1.0.0 installed.
+#[tokio::test]
+async fn catalog_review_v2_plugin_update_replaces_refusal_vectors() {
+    for (prefix, filename, recording, code, retryable) in [
+        (
+            "phone-plugin-update-replaces-mismatch",
+            "plugin-update-replaces-mismatch.json",
+            UPDATE_REPLACES_MISMATCH,
+            "consumer_refused",
+            false,
+        ),
+        (
+            "phone-plugin-update-replaced-unreadable",
+            "plugin-update-replaced-unreadable.json",
+            UPDATE_REPLACED_UNREADABLE,
+            "consumer_unavailable",
+            true,
+        ),
+    ] {
+        let V2 { mut f, modules, .. } = v2_fixture().await;
+        configure_first_party(&mut f);
+        let installed_pin = install_connectorless_linear(&f, &modules).await;
+        let check = recorded_reply(recording);
+        assert_eq!(check["ok"], false, "{prefix}");
+        let answer = check.clone();
+        modules.answer("plexus", move |_| answer.clone());
+
+        let mut records = Vec::new();
+        let route = bind(&f, 77, crate::tests::phone_stamp(None)).await;
+        let error = routed(
+            &f,
+            route,
+            &mut records,
+            &format!("{prefix}-prepare"),
+            PREPARE,
+            section_change("update", LINEAR, UPDATE),
+        )
+        .await;
+        let checked = modules.checks("plexus").pop().unwrap();
+        assert_eq!(
+            checked["packages"][0]["replaces"], installed_pin,
+            "{prefix}"
+        );
+        assert_eq!(error["code"], code, "{prefix}: {error}");
+        assert_eq!(error["detail"]["retryable"] == true, retryable, "{prefix}");
+        assert_eq!(error["detail"]["refusals"], check["refusals"], "{prefix}");
+        assert_eq!(
+            installed(&f),
+            vec![(LINEAR.to_owned(), VERSION.to_owned())],
+            "{prefix}"
+        );
+        publish(filename, records);
+    }
+}
 #[tokio::test]
 async fn catalog_review_v2_plugin_picks_empty_vectors() {
     let V2 { mut f, modules, .. } = v2_fixture().await;
