@@ -491,7 +491,7 @@ fn read_installed(
                 },
                 here,
                 approval_here,
-                update: selected.then(|| offers.remove(&pin.name)).flatten(),
+                update: pinned.then(|| offers.remove(&pin.name)).flatten(),
                 waiting_for,
             })
         })

@@ -27,17 +27,17 @@ struct Preview {
     version: String,
 }
 
-pub(super) fn root<'a>(
+pub(super) fn installed<'a>(
     selection: &'a InstallSelection,
     name: &str,
 ) -> Result<&'a CatalogPin, HandlerError> {
     selection
         .closure
         .iter()
-        .find(|pin| pin.root && pin.name == name)
+        .find(|pin| pin.name == name)
         .ok_or_else(|| HandlerError {
             code: "not_a_root".into(),
-            message: "only an installed root can be updated".into(),
+            message: "only an installed package can be updated".into(),
             detail: Some(json!({"package":name})),
         })
 }
@@ -158,6 +158,7 @@ impl Work {
         old: &InstallSelection,
         roots: &BTreeMap<String, String>,
         updated: &str,
+        dependency_version: Option<&semver::Version>,
         deadline: Instant,
     ) -> Result<BTreeSet<String>, HandlerError> {
         let mut kept = BTreeSet::new();
@@ -182,10 +183,25 @@ impl Work {
                     let members = read(&bytes)?;
                     let manifest = record::parse_manifest(members["ck.json"])
                         .map_err(crate::catalog_blob::CatalogError::from)?;
-                    Ok(manifest.requires.packages.into_keys().collect::<Vec<_>>())
+                    Ok(manifest.requires.packages)
                 })
                 .await?;
-            queue.extend(requires);
+            // A dependency update must fit the installed dependent, even if a
+            // different release of that dependent could take the requested version.
+            if let (Some(version), Some(range)) = (dependency_version, requires.get(updated)) {
+                if !range
+                    .parse::<semver::Range>()
+                    .is_ok_and(|r| r.satisfies(version))
+                {
+                    return Err(super::pin_conflict(
+                        updated,
+                        &version.to_string(),
+                        range.clone(),
+                        format!("{}@{}", pin.name, pin.version),
+                    ));
+                }
+            }
+            queue.extend(requires.into_keys());
         }
         Ok(kept)
     }
@@ -268,8 +284,8 @@ impl Work {
                 None,
             ));
         }
-        let before = root(old, &update.name)?;
-        let after = root(next, &update.name)?;
+        let before = installed(old, &update.name)?;
+        let after = installed(next, &update.name)?;
         let old_archive = self.archive(before).await?;
         let new_archive = self.archive(after).await?;
         let comparison =

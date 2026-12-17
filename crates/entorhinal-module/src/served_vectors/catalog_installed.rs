@@ -148,6 +148,7 @@ fn write_sums() {
     let sums = [
         "README.md",
         "approval-here.json",
+        "dependency-updates.json",
         "empty.json",
         "github-row.json",
         "memory-profiles.json",

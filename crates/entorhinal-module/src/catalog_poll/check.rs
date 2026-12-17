@@ -31,11 +31,11 @@ fn floor_remaining(now: i64, checked_at_ms: i64) -> Option<Duration> {
 async fn progress(
     store: RegistryStore,
     sql: &Arc<SqlOperations>,
-    detect_new_roots: bool,
+    detect_new_packages: bool,
 ) -> Result<(Option<i64>, bool), CatalogError> {
     crate::catalog_sql::run(sql.tracked(move || {
         store
-            .catalog_update_check_progress(detect_new_roots)
+            .catalog_update_check_progress(detect_new_packages)
             .map_err(|error| CatalogError::new("storage_error", error.to_string()))
     }))
     .await

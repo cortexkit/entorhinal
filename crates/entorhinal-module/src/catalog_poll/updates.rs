@@ -1,7 +1,7 @@
 use super::*;
 use entorhinal_catalog::{names, semver::Version};
 use entorhinal_core::{
-    catalog_install_target::InstallPin,
+    catalog_agent::CatalogPin,
     catalog_updates::{
         newer_release, HeldLock, Release, UpdateAttempt, UpdateCandidate, UpdateCheckStatus,
         UpdateFailure, UpdatePoll,
@@ -225,17 +225,17 @@ impl Fetch<'_> {
         Ok((candidates, truncated))
     }
 
-    async fn root(
+    async fn package(
         &mut self,
         lock: &Arc<HeldLock>,
-        root: &InstallPin,
+        package: &CatalogPin,
     ) -> Result<Vec<UpdateAttempt>, Unproved> {
-        let installed = root
+        let installed = package
             .version
             .parse()
-            .map_err(|_| Unproved::Failed(root.name.clone(), Cow::Borrowed("invalid_reply")))?;
+            .map_err(|_| Unproved::Failed(package.name.clone(), Cow::Borrowed("invalid_reply")))?;
         let versions: Vec<_> = self
-            .listing(&root.name)
+            .listing(&package.name)
             .await?
             .iter()
             .filter(|(version, _)| newer_release(&installed, version))
@@ -243,15 +243,15 @@ impl Fetch<'_> {
             .collect();
         let mut attempts = Vec::new();
         for version in versions {
-            let Some(offer) = self.candidate(&root.name, &version).await? else {
+            let Some(offer) = self.candidate(&package.name, &version).await? else {
                 continue;
             };
-            if offer.pin.kind != root.kind {
+            if offer.pin.kind != package.kind {
                 continue;
             }
             // Catalog discovery is only needed when there is a release to
             // resolve. An offline daemon should not fail a poll with no offers.
-            let failed = |code| Unproved::Failed(root.name.clone(), code);
+            let failed = |code| Unproved::Failed(package.name.clone(), code);
             let (caps, platform) = self.settings().await.map_err(failed)?;
             // Keep the published alternatives even when a dependency is pinned
             // today: a later selection can release it without another poll.
@@ -342,21 +342,23 @@ impl Worker {
             current: String::new(),
         };
         let mut expired = false;
-        for root in lock
-            .selection
-            .pins
+        let closure = &lock.selection.closure;
+        // Check roots first so the shared search budget still prioritizes them.
+        for package in closure
             .iter()
-            .filter(|root| root.source.catalog().is_some())
+            .filter(|pin| pin.root)
+            .chain(closure.iter().filter(|pin| !pin.root))
+            .filter(|pin| pin.source.catalog().is_some())
         {
-            poll.checked_roots.insert(root.name.clone());
+            poll.checked_packages.insert(package.name.clone());
             if expired {
-                report(&root.name, Some("catalog_timeout"));
+                report(&package.name, Some("catalog_timeout"));
                 continue;
             }
-            fetch.current.clone_from(&root.name);
-            match tokio::time::timeout_at(deadline, fetch.root(&lock, root)).await {
+            fetch.current.clone_from(&package.name);
+            match tokio::time::timeout_at(deadline, fetch.package(&lock, package)).await {
                 Ok(Ok(attempts)) if !attempts.is_empty() => {
-                    poll.roots.insert(root.name.clone(), attempts);
+                    poll.packages.insert(package.name.clone(), attempts);
                 }
                 Ok(Ok(_)) => (),
                 Ok(Err(Unproved::Bound(names))) => {
@@ -380,7 +382,7 @@ impl Worker {
             .any(|entry| matches!(entry, UpdateFailure::Bounded { .. }))
         {
             tracing::warn!(max_packages = MAX_PACKAGES, max_versions_per_package = MAX_VERSIONS,
-                "catalog update discovery reached its search limit; incomplete roots are not advertised");
+                "catalog update discovery reached its search limit; unchecked releases are not advertised");
         }
         if let Some(Ok((caps, platform))) = fetch.settings {
             poll.caps = Arc::unwrap_or_clone(caps);
@@ -400,8 +402,8 @@ impl Worker {
     }
 
     pub(super) async fn save_updates(&self, mut poll: UpdatePoll) -> Result<(), Cow<'static, str>> {
-        // Publish the offers and completion status together. An affected root
-        // must not retain an offer from a previous check.
+        // Publish offers and completion status together so a failed listing
+        // does not leave an offer from a previous check on that package.
         poll.status.as_mut().expect("check finished").checked_at_ms = (self.clock)();
         let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         crate::catalog_sql::run(

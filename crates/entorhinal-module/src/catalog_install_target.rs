@@ -135,7 +135,7 @@ impl Change {
                     .closure
                     .iter()
                     .find(|pin| pin.name == update.name)
-                    .expect("update root was checked")
+                    .expect("update subject was checked")
                     .version
                     .chars()
                     .take(12)
@@ -1420,19 +1420,28 @@ impl Work {
             .update
             .as_ref()
             .filter(|update| !update.name.starts_with(GITHUB));
+        let mut dependency_update = None;
         if let Some(update) = catalog_update {
-            update::root(old, &update.name)?;
+            let subject = update::installed(old, &update.name)?;
+            let version = update.version.as_deref().expect("decoded catalog update");
+            if !subject.root {
+                dependency_update = Some((update.name.as_str(), version));
+            }
+            let dependency_version = dependency_update
+                .map(|(_, version)| version.parse().expect("decoded catalog update"));
             let kept = self
-                .held_by_other_roots(old, &roots, &update.name, deadline)
+                .held_by_other_roots(
+                    old,
+                    &roots,
+                    &update.name,
+                    dependency_version.as_ref(),
+                    deadline,
+                )
                 .await?;
             held.retain(|name, _| kept.contains(name));
-            roots.insert(
-                update.name.clone(),
-                format!(
-                    "={}",
-                    update.version.as_deref().expect("decoded catalog update")
-                ),
-            );
+            if subject.root {
+                roots.insert(update.name.clone(), format!("={version}"));
+            }
         }
         let mut versions = held.clone();
         if let Some(update) = catalog_update {
@@ -1476,7 +1485,7 @@ impl Work {
         // a different held package, so the loop ends within the closure size.
         let mut released: BTreeMap<String, HandlerError> = BTreeMap::new();
         let (candidates, mut closure) = loop {
-            let fixed: BTreeMap<_, _> = held
+            let mut fixed: BTreeMap<_, _> = held
                 .iter()
                 .filter(|(name, _)| !released.contains_key(*name))
                 .map(|(name, version)| (name.clone(), version.clone()))
@@ -1507,6 +1516,11 @@ impl Work {
                     }
                 }
             }
+            // The requested release is exact without becoming a root. Report a
+            // range conflict against it as a pin conflict, but never release it.
+            if let Some((name, version)) = dependency_update {
+                fixed.insert(name.into(), version.into());
+            }
             let error = match resolve(
                 &roots,
                 &candidates,
@@ -1529,6 +1543,7 @@ impl Work {
                     if catalog_update.is_some()
                         && error.code == "pin_conflict"
                         && fixed.contains_key(&package)
+                        && !dependency_update.is_some_and(|(name, _)| name == package)
                         && !roots.contains_key(&package) =>
                 {
                     released.insert(package, error);
@@ -1543,6 +1558,17 @@ impl Work {
                 _ => return Err(error),
             }
         };
+        if let Some((name, version)) = dependency_update {
+            if !closure
+                .iter()
+                .any(|pin| pin.name == name && pin.version == version)
+            {
+                return Err(HandlerError::new(
+                    "install_lock_mismatch",
+                    "the requested dependency would not be part of the resolved install set",
+                ));
+            }
+        }
         let github_edges = github.extend_closure(&mut closure, &candidates)?;
         let requires = requirements(&closure, &candidates, github_edges);
         if let Some(update) = change
