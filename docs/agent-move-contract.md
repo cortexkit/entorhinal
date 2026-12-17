@@ -732,8 +732,12 @@ cannot move (`agent_data_waiting`, `detail: {modules}`).
   `carried: {kind: "move", agent_id, streams}` on `diverged`, `import` and
   `activate`, with each stream's `{sessionRef, floor, end, digest}` from
   `cut.read` (a missing `floor` reads as 0). The activation commit writes one
-  waiting row per waiting module, with the same descriptors and the module's
-  refs.
+  waiting row per waiting module, with the module's refs and the same
+  descriptors, except that each `floor` comes from a `cut.read` made after
+  `cut.accept`: before that, a stream still importing reports the manifest's
+  floor, which can lie below where this computer's copy starts (it already
+  held a higher floor on a move back). A restart before the activation commit
+  reads the floors again.
 - **Source.** After `activated` it releases every participant except carried
   ones, then forgets its own waiting rows for the carried modules before
   recording `released`. An aborted move keeps them.

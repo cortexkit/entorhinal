@@ -95,14 +95,28 @@ async fn waiting_move(
     let (a, b) = computers(world, &[]).await;
     let cut = start(records, &a, "move-with-waiting-modules").await;
     a.drive_to(&cut, MoveStep::Published).await;
-    // The browser stream was trimmed before the move: `cut.read` reports its
-    // floor, and the waiting row keeps it for the late import.
-    a.door.set_cut_floor(&cut, &format!("{:032x}", 17), 6);
+    // The browser stream was trimmed before the move: the manifest's floor
+    // is 6. Once B accepts the cut its copy starts at 9 (it held a higher
+    // floor already), and only that floor goes into the waiting row.
+    let browser_ref = format!("{:032x}", 17);
+    a.door.set_cut_floor(&cut, &browser_ref, 6);
+    a.door.set_accepted_floor(&cut, &browser_ref, 9);
     let record = hub_record(records, "hub-move-with-waiting", &a, &cut).await;
     assert_eq!(record["waiting"], json!([BROWSER, OPTIONAL]));
     assert!(record.get("skipped").is_none());
     hand_over(&a, &b, &cut).await;
     b.drive_to(&cut, MoveStep::Done).await;
+    let manifest_floor = b.row(&cut).plan["_receiver"]["hub_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["sessionRef"] == browser_ref)
+        .unwrap()["floor"]
+        .clone();
+    assert_eq!(manifest_floor, 6, "read before accept");
+    let waiting = b.machine.store().agent_waiting_rows(AGENT).unwrap();
+    assert_eq!(waiting[0].module, BROWSER);
+    assert_eq!(waiting[0].streams[0].floor, 9, "read after accept");
     a.drive_to(&cut, MoveStep::Released).await;
     // B never calls a module whose data waits; A released both.
     for module in [BROWSER, OPTIONAL] {
@@ -237,7 +251,7 @@ pub(super) async fn late_import() -> MoveRecords {
     assert_eq!((imported.len(), activated.len()), (2, 1));
     let rows = store.agent_waiting_rows(AGENT).unwrap();
     let carried = json!({"kind":"late","agent_id":AGENT,"streams":[{
-        "sessionRef":format!("{:032x}", 17),"floor":6,"end":42,"digest":"a".repeat(64)}]});
+        "sessionRef":format!("{:032x}", 17),"floor":9,"end":42,"digest":"a".repeat(64)}]});
     assert_eq!(imported[1]["carried"], carried);
     assert_eq!(imported[1]["cutId"], cut);
     assert_eq!(activated[0], imported[1]);

@@ -132,7 +132,7 @@
               {
                 "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "end": 42,
-                "floor": 6,
+                "floor": 9,
                 "sessionRef": "00000000000000000000000000000011"
               }
             ]
@@ -156,7 +156,7 @@
               {
                 "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "end": 42,
-                "floor": 6,
+                "floor": 9,
                 "sessionRef": "00000000000000000000000000000011"
               }
             ]

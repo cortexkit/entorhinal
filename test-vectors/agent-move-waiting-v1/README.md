@@ -16,7 +16,7 @@ Restore received.
 | File | Shows |
 | --- | --- |
 | `waiting.json` | A move whose hub record lists `waiting: ["browser","optional"]` and completes; B's `agent.move_status` and `agent.where` list both as `not_installed`. Then the same move to a B whose node record lacks `agent.move.waiting` in `shared_ops`, which stops with `participant_unavailable_on_target`. |
-| `late-import.json` | On B, `browser` is installed without `carried_import` (`format_unreadable`), then refuses the carried stream (`import_failed`, `floor_unsupported`), then a move from B during an interrupted late import refuses `move_in_progress` with `late_import`, and the resumed import and activate (`carried.kind: "late"`, the stream's floor 6 from `cut.read`) leave only `optional` waiting. |
+| `late-import.json` | On B, `browser` is installed without `carried_import` (`format_unreadable`), then refuses the carried stream (`import_failed`, `floor_unsupported`), then a move from B during an interrupted late import refuses `move_in_progress` with `late_import`, and the resumed import and activate (`carried.kind: "late"`, the stream's floor 9, as `cut.read` reports it after `cut.accept`, where the manifest said 6) leave only `optional` waiting. |
 | `carried.json` | B moves the Fonso on to A while both modules' data still waits on B: the hub record names them `carried: true`, A imports and activates them with `carried.kind: "move"`, and neither computer keeps anything waiting. |
 | `retire.json` | The Fonso is retired on B: `cut.discard_waiting` for each waiting stream, the first refused `trim_cut_reserved` and retried, the unknown one answered `not_waiting`. |
 

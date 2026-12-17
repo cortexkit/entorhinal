@@ -83,6 +83,10 @@ pub(crate) struct Cut {
     hub_takeover_detail: Option<Value>,
     hub_import_aborted: bool,
     hub_import_accepted: bool,
+    /// Floors `cut.read` reports once the receiver accepted the cut, by
+    /// `sessionRef`, where the stream it imported starts higher than the
+    /// manifest says (it already held a higher floor here on a move back).
+    accepted_floors: BTreeMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -259,6 +263,18 @@ impl FakeDoor {
     }
     pub(crate) fn cut(&self, cut_id: &str) -> Option<Cut> {
         self.state.lock().unwrap().cuts.get(cut_id).cloned()
+    }
+    /// Report a floor for one stream of a hub cut that `cut.read` answers
+    /// only after the receiver accepted the cut.
+    pub(crate) fn set_accepted_floor(&self, cut_id: &str, session_ref: &str, floor: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .cuts
+            .get_mut(cut_id)
+            .expect("a sealed cut")
+            .accepted_floors
+            .insert(session_ref.into(), floor);
     }
     /// Report a trim floor for one stream of a sealed cut, as `cut.read`
     /// lists it for a stream trimmed before the move.
@@ -819,6 +835,7 @@ fn execute(
                     hub_takeover_detail: None,
                     hub_import_aborted: false,
                     hub_import_accepted: false,
+                    accepted_floors: BTreeMap::new(),
                 },
             );
         }
@@ -857,8 +874,16 @@ fn execute(
             {
                 return Err(refuse("not_found", None));
             }
+            let mut items = cut.items.clone();
+            if cut.hub_import_accepted {
+                for item in &mut items {
+                    if let Some(floor) = cut.accepted_floors.get(&item.session_ref) {
+                        item.floor = Some(*floor);
+                    }
+                }
+            }
             Ok(json!(ReadReply {
-                items: cut.items.clone(),
+                items,
                 author: cut.author.clone()
             }))
         }

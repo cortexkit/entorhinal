@@ -1416,6 +1416,51 @@ impl Receiver {
         Ok(())
     }
 
+    /// The cut's items as sealed, each with the floor `cut.read` reports for
+    /// it after `cut.accept`: where a plain read of this computer's copy can
+    /// start. A stream the accepted cut doesn't list holds the activation.
+    async fn accepted_items(
+        &self,
+        progress: &Progress,
+    ) -> Result<Vec<crate::door_client::CutItem>, Failure> {
+        let manifest = progress
+            .hub_items
+            .clone()
+            .ok_or_else(|| Failure::hold("plan_malformed", json!({"op":"cut.read"})))?;
+        let read = self
+            .worker
+            .door
+            .read(&DoorCut {
+                cut_id: self.cut.clone(),
+            })
+            .await
+            .map_err(|error| {
+                let mut failure =
+                    Failure::hold(error.code(), json!({"op":"cut.read","code":error.code()}));
+                if let crate::door_client::DoorError::Refused { message, .. } = error {
+                    failure.refusal = Some(Box::new(PeerRefusal { message }));
+                }
+                failure
+            })?;
+        manifest
+            .into_iter()
+            .map(|mut item| {
+                let accepted = read
+                    .items
+                    .iter()
+                    .find(|r| r.session_ref == item.session_ref && r.stream == item.stream)
+                    .ok_or_else(|| {
+                        Failure::hold(
+                            "cut_item_missing",
+                            json!({"op":"cut.read","sessionRef":item.session_ref}),
+                        )
+                    })?;
+                item.floor = accepted.floor;
+                Ok(item)
+            })
+            .collect()
+    }
+
     async fn install_bindings(
         &self,
         row: &mut AgentMove,
@@ -1436,7 +1481,19 @@ impl Receiver {
             .filter(|r| is_binding_ref_kind(&r.ref_kind))
             .collect::<Vec<_>>();
         let carried = self.carried_bindings(plan).await?;
-        let items = progress.hub_items.clone().unwrap_or_default();
+        let waits = plan
+            .participants
+            .iter()
+            .any(|p| progress.waits(plan, &p.module_id));
+        // Read the floors only now, after `cut.accept`: until the import is
+        // accepted a stream reports the manifest's floor, which can lie below
+        // where this computer's copy actually starts. A restart before the
+        // activation commit reads them again.
+        let items = if waits {
+            self.accepted_items(progress).await?
+        } else {
+            Vec::new()
+        };
         let waiting: Vec<_> = plan
             .participants
             .iter()
