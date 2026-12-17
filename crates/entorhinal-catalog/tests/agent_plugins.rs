@@ -9,10 +9,15 @@ fn collect(dir: &Path, root: &Path, members: &mut Vec<(String, Vec<u8>)>) {
         if entry.file_type().unwrap().is_dir() {
             collect(&path, root, members);
         } else if path != root.join("expected.json") {
-            members.push((
-                path.strip_prefix(root).unwrap().to_str().unwrap().into(),
-                fs::read(&path).unwrap(),
-            ));
+            // Archive member paths always use `/`, whatever the OS separator.
+            let member = path
+                .strip_prefix(root)
+                .unwrap()
+                .components()
+                .map(|part| part.as_os_str().to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
+            members.push((member, fs::read(&path).unwrap()));
         }
     }
 }
