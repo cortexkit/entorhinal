@@ -194,6 +194,21 @@ fn release(
     dep: Option<(&str, &str)>,
     withdrawn: bool,
 ) -> Value {
+    let requires: Vec<_> = dep.into_iter().collect();
+    let skills: Vec<_> = requires.iter().map(|(dep, _)| *dep).collect();
+    release_requiring(registry, name, version, &requires, &skills, withdrawn)
+}
+
+/// A release that requires `requires` and names `skills` (a subset of them)
+/// in its body. A release without requirements is a skill, otherwise a plugin.
+fn release_requiring(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    requires: &[(&str, &str)],
+    skills: &[&str],
+    withdrawn: bool,
+) -> Value {
     let records = vectors("record");
     let statements = vectors("statements");
     let publisher = if name.starts_with("@cortexkit/") {
@@ -213,10 +228,14 @@ fn release(
         .as_array_mut()
         .unwrap()
         .retain(|file| file["path"] == "SKILL.md");
-    if let Some((dep, range)) = dep {
+    if !requires.is_empty() {
         manifest["kind"] = json!("plugin");
-        manifest["body"] = json!({"skills":[dep],"flows":[]});
-        manifest["requires"]["packages"] = json!({(dep):range});
+        manifest["body"] = json!({"skills":skills,"flows":[]});
+        manifest["requires"]["packages"] = requires
+            .iter()
+            .map(|(dep, range)| ((*dep).to_owned(), json!(range)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
     }
     let manifest = manifest.to_string();
     let skill = template["members"][1]["content"].as_str().unwrap();
@@ -801,6 +820,64 @@ async fn catalog_installed_update_rechecks_the_current_lock_without_fetching() {
         .record("after-removing-the-lock-conflict", &mut vec![])
         .await;
     assert_eq!(row(&rows, CONFLICT)["update"]["version"], "2.0.0");
+}
+
+#[tokio::test]
+async fn catalog_installed_update_moves_a_shared_dependency_but_not_another_root() {
+    const BASE: &str = "@example/persona-session";
+    const CHAT: &str = "@example/persona-session-chat";
+    const CODE: &str = "@example/persona-session-code";
+    const WEB: &str = "@example/persona-session-code-web";
+    let f = Setup::new().await;
+    let r = &f.registry;
+    listing(
+        r,
+        BASE,
+        &[
+            release(r, BASE, "1.0.0", None, false),
+            release(r, BASE, "1.0.1", None, false),
+        ],
+    );
+    // Each 1.0.1 requires `^1.0.1` of the packages its 1.0.0 required.
+    for (name, requires) in [
+        (CHAT, &[BASE][..]),
+        (CODE, &[BASE][..]),
+        (WEB, &[BASE, CODE][..]),
+    ] {
+        let releases: Vec<_> = [("1.0.0", "^1.0.0"), ("1.0.1", "^1.0.1")]
+            .into_iter()
+            .map(|(version, range)| {
+                let requires: Vec<_> = requires.iter().map(|dep| (*dep, range)).collect();
+                release_requiring(r, name, version, &requires, &[BASE], false)
+            })
+            .collect();
+        listing(r, name, &releases);
+    }
+    let mut pins = vec![f.verify(BASE, "1.0.0", false).await];
+    for name in [CHAT, CODE, WEB] {
+        pins.push(f.verify(name, "1.0.0", true).await);
+    }
+    replace_pins(&f.store(), pins, "sessions-installed");
+    f.poll().await;
+    let rows = f.record("sessions-installed", &mut vec![]).await;
+    assert_eq!(row(&rows, CHAT)["update"]["version"], "1.0.1");
+    assert_eq!(row(&rows, CODE)["update"]["version"], "1.0.1");
+    // The web release needs code 1.0.1, and code is a selected root.
+    assert!(row(&rows, WEB).get("update").is_none());
+    assert!(row(&rows, BASE).get("update").is_none());
+
+    let pins = vec![
+        f.verify(BASE, "1.0.1", false).await,
+        f.verify(CHAT, "1.0.0", true).await,
+        f.verify(CODE, "1.0.1", true).await,
+        f.verify(WEB, "1.0.0", true).await,
+    ];
+    replace_pins(&f.store(), pins, "code-updated");
+    f.poll().await;
+    let rows = f.record("code-updated", &mut vec![]).await;
+    assert_eq!(row(&rows, WEB)["update"]["version"], "1.0.1");
+    assert_eq!(row(&rows, CHAT)["update"]["version"], "1.0.1");
+    assert!(row(&rows, CODE).get("update").is_none());
 }
 
 #[tokio::test]

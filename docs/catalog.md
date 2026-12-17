@@ -634,6 +634,23 @@ A review with choices must be approved in the Alfonso app. If the review changes
 the command shows the replacement and exits without approving it; rerun the
 command to continue. The apply result goes to stdout.
 
+An update changes one selected root at a time. Only an installed root can be
+updated; naming a package that is installed only as a dependency refuses
+`not_a_root`, because a dependency's version follows from the roots that need
+it. The other selected roots keep their exact versions, and dependencies keep
+their held versions while those still fit. When the new release needs a
+different version of a dependency that is not a selected root, that dependency
+moves to the highest available version that every package depending on it in
+the new closure accepts, under the same trust and status rules as any install.
+Other dependencies do not move. If no version fits every dependent, the update
+refuses `pin_conflict` with the dependency, its held version, and the range and
+dependent that the held version does not satisfy. An update never changes
+another selected root: if the new release needs a different version of one,
+it refuses `pin_conflict` naming that root in `package`, so the person updates
+that root first. Every dependency that moves appears in the review's
+`packages` as `updated` with its `from_version`, in `update.rows`, and in the
+consumer checks, with `replaces` for consumers that ask for it.
+
 Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
 `windows`), install planning refuses with `platform_unsupported`,
@@ -1532,7 +1549,7 @@ been approved on this computer. It is absent otherwise and does not change
 An explicitly selected catalog root can also have `update: {version,
 approval_here?}`. The hourly poll checks the root's registry. The read
 uses the verified local candidates and the current lock, keeping other roots
-and their dependencies pinned as in an update review. It reports the newest
+exact and moving dependencies only as an update review would. It reports the newest
 compatible release that is not withdrawn or revoked. A prerelease is eligible
 only when the selected version is itself a prerelease with the same major,
 minor and patch. The nested `approval_here: "needed"` means the offered release
