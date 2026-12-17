@@ -87,6 +87,18 @@ struct ReplyEnvelope<T> {
     result: T,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelledReply {
+    outcome: CancelledOutcome,
+}
+
+#[derive(Deserialize)]
+enum CancelledOutcome {
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub(crate) struct ParticipantClient {
     pub(crate) module_id: String,
@@ -120,9 +132,15 @@ impl ParticipantClient {
                         ClientError::OutcomeUnknown
                     }
                 })?;
-        serde_json::from_slice::<ReplyEnvelope<T>>(&bytes)
-            .map(|reply| reply.result)
-            .map_err(|error| ClientError::InvalidReply(error.to_string()))
+        match serde_json::from_slice::<ReplyEnvelope<T>>(&bytes) {
+            Ok(reply) => Ok(reply.result),
+            Err(error) => match serde_json::from_slice::<CancelledReply>(&bytes) {
+                Ok(CancelledReply {
+                    outcome: CancelledOutcome::Cancelled,
+                }) => Err(ClientError::OutcomeUnknown),
+                Err(_) => Err(ClientError::InvalidReply(error.to_string())),
+            },
+        }
     }
 
     async fn reconcile(&self, cut: &CutRequest) -> Result<(), ClientError> {
@@ -371,6 +389,88 @@ mod tests {
 
     struct FixtureTransport {
         fixtures: Mutex<VecDeque<(&'static str, &'static str, &'static str)>>,
+    }
+
+    struct CancelFirst {
+        participant: Arc<FakeParticipant>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    #[async_trait]
+    impl LogTransport for CancelFirst {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            let first = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push((method.to_owned(), params.clone()));
+                calls.len() == 1
+            };
+            if first {
+                Ok(br#"{"outcome":"cancelled"}"#.to_vec())
+            } else {
+                self.participant.call(method, params).await
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn participant_cancelled_prepare_probes_status_and_replays_identically() {
+        let transport = Arc::new(CancelFirst {
+            participant: Arc::new(FakeParticipant::new(&["session"], vec![reference("s1")])),
+            calls: Mutex::new(Vec::new()),
+        });
+        let client = ParticipantClient::new(&Participant {
+            module_id: "adapter".into(),
+            transport: transport.clone(),
+        });
+        client.prepare(&cut()).await.unwrap();
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+            [
+                "agent_data.prepare",
+                "agent_data.status",
+                "agent_data.prepare"
+            ]
+        );
+        assert_eq!(calls[0].1, calls[2].1);
+    }
+
+    struct RawReply(&'static str);
+
+    #[async_trait]
+    impl LogTransport for RawReply {
+        async fn call(&self, _: &str, _: Value) -> Result<Vec<u8>, TransportError> {
+            Ok(self.0.as_bytes().to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn participant_cancelled_reply_is_exact_not_malformed() {
+        for (body, cancelled) in [
+            (r#"{"outcome":"cancelled"}"#, true),
+            (r#"{"outcome":"cancelled","extra":1}"#, false),
+            (r#"{"outcome":"cancelled","outcome":"cancelled"}"#, false),
+            (r#"{"outcome":"other"}"#, false),
+            (r#"{"result":null,"outcome":"cancelled"}"#, false),
+            (r#"{"outcome":"cancelled""#, false),
+        ] {
+            let client = ParticipantClient::new(&Participant {
+                module_id: "adapter".into(),
+                transport: Arc::new(RawReply(body)),
+            });
+            let result = client.once::<PrepareReply>(&Request::Prepare(cut())).await;
+            if cancelled {
+                assert!(
+                    matches!(result, Err(ClientError::OutcomeUnknown)),
+                    "{body}: {result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(ClientError::InvalidReply(_))),
+                    "{body}: {result:?}"
+                );
+            }
+        }
     }
     #[async_trait]
     impl LogTransport for FixtureTransport {

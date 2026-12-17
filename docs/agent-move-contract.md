@@ -209,6 +209,7 @@ Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
    the client asks for the cut's status and then resends the identical
    request. A participant's reply for a cut is durable, so a resend returns the
    first reply. A still-unknown outcome is left to the driver's backoff.
+   A participant response exactly `{"outcome":"cancelled"}` is handled as an unknown outcome.
 4. **Compare-and-swap settles once.** A lost reply to a record or claim write
    is settled by reading what landed, so a crash on either side of the claim
    take never takes the claim twice and never strands it.
