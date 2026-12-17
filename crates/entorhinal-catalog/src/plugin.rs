@@ -52,6 +52,15 @@ impl Document<'_> {
     }
 
     fn parse(self, bytes: Option<&[u8]>, schema: &str) -> Result<Value, Refusal> {
+        self.parse_with_recovery(bytes, schema, jcs::parse_with_overflow_markers)
+    }
+
+    fn parse_with_recovery(
+        self,
+        bytes: Option<&[u8]>,
+        schema: &str,
+        recover: impl FnOnce(&str) -> Result<Value, jcs::JsonError>,
+    ) -> Result<Value, Refusal> {
         let bytes = bytes.ok_or_else(|| self.invalid("", Reason::MemberMissing))?;
         if bytes.len() > DOCUMENT_MAX_BYTES {
             return Err(self.invalid("", Reason::TooLarge));
@@ -60,11 +69,7 @@ impl Document<'_> {
         // not fit binary64; only the types of known members matter here.
         let root = std::str::from_utf8(bytes)
             .ok()
-            .and_then(|text| {
-                jcs::parse(text)
-                    .or_else(|_| jcs::parse_with_overflow_markers(text))
-                    .ok()
-            })
+            .and_then(|text| jcs::parse(text).or_else(|_| recover(text)).ok())
             .ok_or_else(|| self.invalid("", Reason::ManifestNotJson))?;
         let object = self.object(&root, "")?;
         let schema_value = self.required(object, "", "$schema")?;

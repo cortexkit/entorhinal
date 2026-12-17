@@ -1,14 +1,19 @@
 use super::{child, key_provider_pattern, Document, Reason, KEY_PROVIDER_MAX_BYTES};
-use crate::Refusal;
+use crate::{jcs, Refusal};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 const DOC: Document<'_> = Document("mcp.json");
 
 pub(super) fn check(bytes: &[u8]) -> Result<(), Refusal> {
-    let value = DOC.parse(
+    let mut overflows = Vec::new();
+    let value = DOC.parse_with_recovery(
         Some(bytes),
         "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+        |text| jcs::parse_recording_overflows(text, |span| overflows.push(span)),
     )?;
     let root = DOC.object(&value, "")?;
     DOC.closed(root, "", &["$schema", "mcpServers"])?;
@@ -48,9 +53,38 @@ pub(super) fn check(bytes: &[u8]) -> Result<(), Refusal> {
         &child(&extension_path, "auth"),
     )?;
     if let Some(value) = extension.get("tools") {
-        tools(value, &child(&extension_path, "tools"))?;
+        let tools_path = child(&extension_path, "tools");
+        let overflowed = overflowed_fixed_args(bytes, &overflows, &tools_path);
+        tools(value, &tools_path, &overflowed)?;
     }
     Ok(())
+}
+
+fn overflowed_fixed_args(
+    bytes: &[u8],
+    overflows: &[Range<usize>],
+    tools_path: &str,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut fixed = BTreeMap::<_, BTreeSet<_>>::new();
+    if !overflows.is_empty() {
+        let prefix = format!("{tools_path}/");
+        jcs::visit_overflow_paths(bytes, overflows, |pointer| {
+            let Some(suffix) = pointer.strip_prefix(&prefix) else {
+                return;
+            };
+            let mut tokens = suffix.split('/');
+            if let (Some(tool), Some("args_fixed"), Some(key)) =
+                (tokens.next(), tokens.next(), tokens.next())
+            {
+                // Every nested overflow belongs to the enclosing fixed value.
+                fixed
+                    .entry(tool.to_owned())
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+        });
+    }
+    fixed
 }
 
 fn valid_url(value: &str) -> bool {
@@ -158,25 +192,30 @@ fn scopes(value: &Value, path: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn tools(value: &Value, path: &str) -> Result<(), Refusal> {
+fn tools(
+    value: &Value,
+    path: &str,
+    overflowed: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<(), Refusal> {
     let tools = DOC.object(value, path)?;
     if tools.len() > 256 {
         return Err(DOC.invalid(path, Reason::CountOutOfRange));
     }
     for (name, value) in tools {
-        if !(1..=64).contains(&name.len())
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !(1..=64).contains(&name.len()) || !name_pattern(name) {
             return Err(DOC.invalid(path, Reason::PatternMismatch));
         }
-        tool(value, &child(path, name))?;
+        tool(value, &child(path, name), overflowed.get(name))?;
     }
     Ok(())
 }
 
-fn tool(value: &Value, path: &str) -> Result<(), Refusal> {
+fn name_pattern(name: &str) -> bool {
+    name.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn tool(value: &Value, path: &str, overflowed: Option<&BTreeSet<String>>) -> Result<(), Refusal> {
     let tool = DOC.object(value, path)?;
     DOC.closed(
         tool,
@@ -188,6 +227,10 @@ fn tool(value: &Value, path: &str) -> Result<(), Refusal> {
             "returns_credentials",
             "targets",
             "words",
+            "args_allowed",
+            "args_fixed",
+            "email_send",
+            "unavailable",
         ],
     )?;
     if let Some(value) = tool.get("risk") {
@@ -202,17 +245,15 @@ fn tool(value: &Value, path: &str) -> Result<(), Refusal> {
     check_booleans(
         tool,
         path,
-        &["ask_first", "transient_preview", "returns_credentials"],
+        &[
+            "ask_first",
+            "transient_preview",
+            "returns_credentials",
+            "email_send",
+        ],
     )?;
-    if tool.get("ask_first").and_then(Value::as_bool) == Some(false)
-        && (tool.get("risk").and_then(Value::as_str) != Some("write")
-            || tool.contains_key("targets"))
-    {
-        return Err(DOC.invalid(child(path, "ask_first"), Reason::ValueUnknown));
-    }
     if let Some(value) = tool.get("targets") {
         targets(value, &child(path, "targets"))?;
-        DOC.required(tool, path, "words")?;
     }
     if let Some(value) = tool.get("words") {
         let words_path = child(path, "words");
@@ -227,7 +268,127 @@ fn tool(value: &Value, path: &str) -> Result<(), Refusal> {
             }
         }
     }
+    let allowed = tool
+        .get("args_allowed")
+        .map(|value| args_allowed(value, &child(path, "args_allowed")))
+        .transpose()?;
+    let fixed = tool
+        .get("args_fixed")
+        .map(|value| args_fixed(value, &child(path, "args_fixed"), overflowed))
+        .transpose()?;
+    let email_send = tool.get("email_send").and_then(Value::as_bool);
+    if email_send == Some(false) {
+        return Err(DOC.invalid(child(path, "email_send"), Reason::ValueUnknown));
+    }
+    if let Some(value) = tool.get("unavailable") {
+        let code_path = child(path, "unavailable");
+        let code = DOC.string(value, &code_path)?;
+        check_length(code, &code_path, 1, 64)?;
+        if !code
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+        {
+            return Err(DOC.invalid(code_path, Reason::PatternMismatch));
+        }
+    }
+
+    if tool.contains_key("unavailable") {
+        DOC.closed(tool, path, &["risk", "words", "unavailable"])?;
+    }
+    let ask_first = tool.get("ask_first").and_then(Value::as_bool);
+    let risk = tool.get("risk").and_then(Value::as_str);
+    let has_targets = tool.contains_key("targets");
+    if email_send == Some(true) && (ask_first == Some(false) || risk == Some("read") || has_targets)
+    {
+        return Err(DOC.invalid(child(path, "email_send"), Reason::ValueUnknown));
+    }
+    if ask_first == Some(false) && (risk != Some("write") || has_targets) {
+        return Err(DOC.invalid(child(path, "ask_first"), Reason::ValueUnknown));
+    }
+    if has_targets {
+        DOC.required(tool, path, "words")?;
+    }
+    if let (Some(allowed), Some(fixed)) = (allowed, fixed) {
+        for key in fixed.keys() {
+            if !allowed.contains(key.as_str()) {
+                return Err(
+                    DOC.invalid(child(&child(path, "args_fixed"), key), Reason::ValueUnknown)
+                );
+            }
+        }
+    }
     Ok(())
+}
+
+fn args_allowed<'a>(value: &'a Value, path: &str) -> Result<BTreeSet<&'a str>, Refusal> {
+    let entries = DOC.array(value, path)?;
+    if !(1..=64).contains(&entries.len()) {
+        return Err(DOC.invalid(path, Reason::CountOutOfRange));
+    }
+    let mut names = BTreeSet::new();
+    let mut duplicate = None;
+    for (i, entry) in entries.iter().enumerate() {
+        let entry_path = format!("{path}/{i}");
+        let name = DOC.string(entry, &entry_path)?;
+        check_length(name, &entry_path, 1, 64)?;
+        if !name_pattern(name) {
+            return Err(DOC.invalid(entry_path, Reason::PatternMismatch));
+        }
+        if !names.insert(name) && duplicate.is_none() {
+            duplicate = Some(entry_path);
+        }
+    }
+    if let Some(path) = duplicate {
+        return Err(DOC.invalid(path, Reason::NotUnique));
+    }
+    Ok(names)
+}
+
+fn args_fixed<'a>(
+    value: &'a Value,
+    path: &str,
+    overflowed: Option<&BTreeSet<String>>,
+) -> Result<&'a Map<String, Value>, Refusal> {
+    let fixed = DOC.object(value, path)?;
+    if !(1..=16).contains(&fixed.len()) {
+        return Err(DOC.invalid(path, Reason::CountOutOfRange));
+    }
+    for (key, value) in fixed {
+        if !(1..=64).contains(&key.len()) || !name_pattern(key) {
+            return Err(DOC.invalid(path, Reason::PatternMismatch));
+        }
+        let value_path = child(path, key);
+        // The parser's numeric placeholder keeps type checks working; only
+        // the recorded overflow path identifies a replaced number.
+        if overflowed.is_some_and(|keys| keys.contains(key)) {
+            return Err(DOC.invalid(value_path, Reason::ValueUnknown));
+        }
+        if !within_depth(value, 8) {
+            return Err(DOC.invalid(value_path, Reason::LengthOutOfRange));
+        }
+        let canonical =
+            jcs::to_string(value).map_err(|_| DOC.invalid(&value_path, Reason::ValueUnknown))?;
+        check_length(&canonical, &value_path, 0, 1_024)?;
+    }
+    Ok(fixed)
+}
+
+fn within_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Array(values) => {
+            remaining > 0
+                && values
+                    .iter()
+                    .all(|value| within_depth(value, remaining - 1))
+        }
+        Value::Object(object) => {
+            remaining > 0
+                && object
+                    .values()
+                    .all(|value| within_depth(value, remaining - 1))
+        }
+        _ => true,
+    }
 }
 
 fn check_booleans(object: &Map<String, Value>, path: &str, keys: &[&str]) -> Result<(), Refusal> {
