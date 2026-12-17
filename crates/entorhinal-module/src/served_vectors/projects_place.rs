@@ -1732,6 +1732,7 @@ async fn capture_checked_approval_prompts(
         .iter()
         .find(|row| row["workspaceId"] == workspace_id)
         .unwrap();
+    let home_prefix = format!("\"~{}", std::path::MAIN_SEPARATOR);
     let mut summaries = Vec::new();
     for (method, params) in [
         (
@@ -1751,9 +1752,19 @@ async fn capture_checked_approval_prompts(
         assert_eq!(refusal(outcome)["code"], "operator_declined", "{method}");
         assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_DESKTOP));
         let prompt = f.prompt.summary.lock().unwrap().clone();
+        let Some((before, path_and_suffix)) = prompt.split_once(&home_prefix) else {
+            panic!("expected a quoted path starting with {home_prefix:?}: {prompt}");
+        };
+        // Use forward slashes only in the published copy of the quoted path.
+        let published_prompt = if cfg!(windows) {
+            let (path, suffix) = path_and_suffix.split_once('"').unwrap();
+            format!("{before}\"~/{}\"{suffix}", path.replace('\\', "/"))
+        } else {
+            prompt.clone()
+        };
         let record = format!(
             "  {}",
-            json!({"method":method,"params":params,"prompt":prompt})
+            json!({"method":method,"params":params,"prompt":published_prompt})
         );
         let record = f.normalize(record, &json!({"result":root}));
         f.records.push(record);
@@ -1877,7 +1888,6 @@ async fn paired_approval_prompts_match_published_file() {
         (unnamed, "computer a1b2c3d4"),
     ] {
         for summary in summaries {
-            assert!(summary.contains("\"~/"), "{summary}");
             assert!(
                 summary.ends_with(&format!("; on ‹{label}›, asked from ‹Paired device›")),
                 "{summary}"
