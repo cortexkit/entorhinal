@@ -1263,7 +1263,7 @@ mod tests {
         use std::path::{Path, PathBuf};
 
         const SUMS_SHA256: &str =
-            "e6af7e403d8aed5e7e7f47391eb210794fccd8019a0baf1c3cfc58cd87ecdaec";
+            "fc759e4047f53e7225797b16acc06d18046c40391415338483d73ece558abe7d";
         const TICKET: &str = "abababababababababababababababababababababababababababababababab";
 
         fn samples_dir() -> PathBuf {
@@ -1322,7 +1322,7 @@ mod tests {
                 .filter(|name| name != "SHA256SUMS" && name != "SOURCE.txt")
                 .collect();
             assert_eq!(listed, present, "a sample is missing from SHA256SUMS");
-            assert_eq!(listed.len(), 89);
+            assert_eq!(listed.len(), 97);
         }
 
         #[test]
@@ -1660,6 +1660,18 @@ mod tests {
             assert!(sample("cut-read-restore.json")["reply"]["result"]
                 .get("sourceCutId")
                 .is_none());
+            // Each item names the floor its stream still starts at here: 0
+            // for a whole stream, 15 for one trimmed before it was sealed.
+            assert_eq!(read.items[0].floor, Some(0));
+            let stub = Stub::new(vec![result_bytes(
+                "cut-read-restore-trimmed.json",
+                "cut.read",
+            )]);
+            let trimmed = stub.client().read(&cut()).await.unwrap();
+            assert_eq!(
+                (trimmed.items[0].floor, trimmed.items[0].end_offset),
+                (Some(15), 37)
+            );
 
             // A restore's cut-bound session.read carries the file's sourceCutId,
             // the id of the archive it restores, which is the archiving cut.

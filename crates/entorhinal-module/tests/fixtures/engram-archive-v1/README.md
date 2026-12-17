@@ -11,6 +11,20 @@ IDs and `createdAt` respectively. Non-empty ciphertext chunks and ciphertext
 hashes in `archive.read` use `<ciphertext-bytes>` and `<ciphertext-sha256>`.
 Empty bytes at EOF, stream plaintext bytes and stream digests are literal.
 
+`cut-read-restore.json` records a restored stream with `floor: 0`.
+`cut-read-restore-trimmed.json` records a stream whose source had trimmed its
+prefix before sealing the archive. The receiver reports the retained floor,
+and the digest still covers the full stream through `endOffset`.
+
+The archive management success samples use a route stamped `alfonso-desktop`
+by the daemon's test harness. The `*-untrusted-app.json` samples record
+`operator_carrier_required` on an unstamped direct route to the same module.
+`ticket-relay-forbidden.json` records the separate refusal for a relay claim.
+
+The `protection-*.json` samples record the session door's `archive.protection`
+replies before a freeze: no backup account, usable account keys, a locked
+vault, and a daemon-attested module caller other than Entorhinal.
+
 The discard samples were recorded on the computer that wrote the archive,
 with cloud backup off. Discard is refused while the archive's cut still
 holds the stream. After `cut.release` hands the sessions off on this
@@ -33,3 +47,8 @@ cargo test --locked -p engram-module --test archive_contract_samples \
 
 Review the changed replies before copying entries out to sample files. Unset
 `ENGRAM_ARCHIVE_SAMPLE_OUTPUT` for the comparison run.
+Regenerate `SHA256SUMS` from this directory after updating the samples or README:
+
+```sh
+(export LC_ALL=C; shasum -a 256 README.md *.json > SHA256SUMS)
+```

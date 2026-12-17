@@ -2077,4 +2077,61 @@ mod tests {
             .await
             .unwrap_or_else(|error| panic!("receiver preconditions: {}", error.code));
     }
+
+    /// Backup and Restore's `cut.read` reports the floor a stream trimmed
+    /// before the move still starts at here. The receiver keeps it in the
+    /// waiting row, and the late import hands it to the participant.
+    #[test]
+    fn trimmed_cut_read_floor_reaches_the_waiting_row_and_the_carried_streams() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/engram-archive-v1/cut-read-restore-trimmed.json");
+        let sample: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut read: crate::door_client::ReadReply =
+            serde_json::from_value(sample["reply"]["result"].clone()).unwrap();
+        assert_eq!(read.items[0].floor, Some(15));
+        // The sample is an Entorhinal stream, which never waits; only its
+        // writer label differs from a waiting module's stream.
+        read.items[0].stream = "reserved:browser".into();
+        let streams = module_streams(&read.items, "browser");
+        assert_eq!(
+            streams,
+            [entorhinal_core::agent_waiting::CarriedStream {
+                session_ref: "0d".repeat(16),
+                floor: 15,
+                end: 37,
+                digest: read.items[0].digest.clone(),
+            }]
+        );
+
+        let f = Fixture::new(&plan(json!([])));
+        let store = f.slot.lock().unwrap().clone().unwrap();
+        let mut row = f.row.clone();
+        row.step = Step::Activating;
+        assert!(store.update_agent_move(&row).unwrap());
+        row.step = Step::Activated;
+        row.activated_at_ms = Some(1000);
+        store
+            .activate_agent_move_with_waiting(
+                &row,
+                &[],
+                &[],
+                &[entorhinal_core::agent_waiting::WaitingModule {
+                    module: "browser".into(),
+                    streams,
+                    refs: vec![],
+                }],
+            )
+            .unwrap();
+        let rows = store.list_agent_waiting().unwrap();
+        assert_eq!(rows[0].streams[0].floor, 15);
+        let carried = carried_member(CarriedKind::Late, &row.agent_id, &rows[0].streams).unwrap();
+        assert_eq!(
+            serde_json::to_value(&carried).unwrap()["streams"][0]["floor"],
+            15
+        );
+        assert_eq!(
+            serde_json::to_value(&carried).unwrap()["streams"][0]["end"],
+            37
+        );
+    }
 }
