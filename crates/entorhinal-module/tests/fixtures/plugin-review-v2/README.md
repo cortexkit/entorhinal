@@ -8,16 +8,38 @@ and guide bytes; no connector code is run.
 
 - `reviewed-zero.json`: a new reviewed plugin with explicit `reads` and
   `writes` counts, including zero writes.
+- `linear-with-picks.json`: a Linear install check with a Fonso pick section,
+  its canonical digest, and an empty compact fact choices array.
+- `published-linear-with-picks.json`: the check for the published `plugins/linear/`
+  package bytes. The install card distinguishes two Fonsos named Ada by
+  their workspaces. The MCP sign-in resource is `https://mcp.linear.app/mcp`.
+  Linear lists its tools after sign-in.
+- `api-key.json`: the `@cortexkit/plugin-api-key` Exa check: a reviewed API-key
+  plugin with explicit `reads` and `writes` counts and a provider-only `needs`
+  entry (`exa`, no `resource`). The legacy reply without `review` lives at
+  `../catalog-consumer-plexus-check/plugin-check-api-key.json`.
 - `from-server-resource.json`: a new `from_server` plugin whose exact,
   unnormalized MCP address is both the connector URL and OAuth resource. Action
   counts are absent because the server has not been contacted.
 - `same-provider-resources.json`: two plugins on provider `mcp`, in request
   order, with distinct resources.
-- `update-keeps-access.json`: an update where existing Alfonsos keep access,
+- `slack-first-install.json`: a first install check for `plugins/slack/`, with
+  a provider-only `needs` entry (`slack`) and labels for the requested Slack scopes.
+- `scopes-*.json`: a Google Workspace first install and updates that widen,
+  narrow, or drop its scopes, including when the update drops the connector.
+- `update-keeps-access.json`: an update where existing Fonsos keep access,
   with a removed-action row. The test also checks an unchanged installed version and
   requires `rows: []`.
+- `update-action-rows.json`: a reviewed update with added, changed, and removed action rows, including titles.
+- `update-action-rows-keeps-access.json`: a narrower reviewed update removing a titled action while keeping access.
 - `update-url.json`: an update to the exact server address. It has
   `keeps_access: false` and a `changed` row labelled `url` with both addresses.
+- `update-sign-in-added.json` (v2.5 pre-tag): Linear adds a provider-only
+  sign-in need for `linear`.
+- `update-sign-in-changed.json` (v2.5 pre-tag): Linear changes from provider
+  `linear` to `mcp` with the exact connector URL as the OAuth resource.
+- `update-tools-changed.json` (v2.5 pre-tag): Linear switches from reviewed
+  tools to server-listed tools and removes the five reviewed actions.
 
 Action `before` and `after` values contain only `risk`, `ask_first`, target kinds,
 and, when the manifest has `words.to`, the short title derived from that phrase.
@@ -27,27 +49,39 @@ create action rows.
   checked fact has `connector: null` and empty needs, warnings, and choices.
   The test also checks that replacing an installed connector with this package
   adds a `removed` connector row; the reverse transition has an `added` row.
-- `scopes-connector-dropped.json`: a pre-tag recording of an update to a plugin
-  without a connector. The reply removes the previous connector, Google sign-in,
-  and two scopes. See `SOURCE.txt` for provenance.
 - `old-mode.json`: a request without `review`, byte-identical to
   `../catalog-consumer-plexus-check/plugin-check-linear.json`. The test also
   checks that unknown and non-string `review` values retain these bytes.
 - `review-too-large.json`: the refusal for a compact reply exceeding 1 MiB of
   canonical JSON. The size test separately checks that exactly 1 MiB is
   accepted.
-- `published-linear-with-picks.json` and `linear-with-picks.json`: offers of
-  which agents may use Linear, for the server-listed MCP and reviewed
-  Linear connectors respectively. Both offer typed `card_picks.sections`
-  and leave `facts[].choices` empty. The published connector's need includes
-  its MCP resource URL. The Service Connections checksum manifest for these
-  two captures has SHA-256
-  `9b9e8ab72f4e68fba5a20b7ac245d79a4bdb48a7012c6eaeacb59118ef676f0b`.
 
 Every accepted compact/v2 check has one fact per requested plugin, including a
-null connector for a package that adds no service connection. A refused check
-keeps the existing refusal reply and has no `facts` member; each refusal already
-names its package.
+null connector for a package that adds no service connection. Facts always have
+an empty `choices` array; install-card picks appear only under `card_picks`.
+A refused check keeps the existing refusal reply and has no `facts` member;
+each refusal already names its package.
+
+## Update rows
+
+An update fact's `update` holds `from_version` (string), `keeps_access`
+(boolean), `rows`, and, only when the scope set changes, both `added_scopes`
+and `removed_scopes` (arrays of `{scope, label}` with `label` a string or
+null). Each row is `{change, label, before?, after?}`. `change` is `added`
+(only `after`), `removed` (only `before`) or `changed` (both). The labels form
+a closed set:
+
+| `label` | changes | `before` / `after` value |
+| --- | --- | --- |
+| `connector` | added, removed | `{name, url, tools, reads?, writes?}`; `tools` is `from_server` or `reviewed`, and the integer counts appear only for `reviewed` |
+| `url` | changed | the server address, a string |
+| `tools` | changed | `"from_server"` or `"reviewed"` |
+| `sign_in` | added, removed, changed | `{provider, resource?}`; `resource` only for the general MCP sign-in |
+| any other value | added, removed, changed | an action name: `{risk, ask_first, targets, title?}`, where `targets` lists target kinds and `title` appears only with reviewed wording |
+
+A server-listed plugin's tools changing on the server is approved as a held tool
+revision, not in the install review. Action rows still appear for a server-listed
+plugin when its package's reviewed overrides (`actions_baseline`) change.
 
 Regenerate the replies from the repository root:
 

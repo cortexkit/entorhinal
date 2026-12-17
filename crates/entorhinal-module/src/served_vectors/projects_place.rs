@@ -1424,8 +1424,8 @@ async fn paired_folder_approvals_match_published_file() {
 }
 
 #[tokio::test]
-async fn approve_checked_match_published_file() {
-    let mut f = Place::new("approve-checked").await;
+async fn approve_confirmed_match_published_file() {
+    let mut f = Place::new("approve-confirmed").await;
     f.epoch_aliases = Some(BTreeMap::new());
     let store = f.store();
     f.fixture
@@ -1500,14 +1500,14 @@ async fn approve_checked_match_published_file() {
     let wrong_file_id = "unix:999:999";
     assert_ne!(wrong_file_id, current_file_id);
 
-    // --- approve_root_checked ---
+    // --- approve_root_confirmed ---
     let match_params = json!({"root": single, "expected_registration_epoch": current_epoch});
     let before = f.prompt.count.load(Ordering::Relaxed);
     let reply = f
         .record(
             "root-checked-match-direct",
             DIRECT,
-            "approve_root_checked",
+            "approve_root_confirmed",
             match_params.clone(),
             None,
         )
@@ -1522,7 +1522,7 @@ async fn approve_checked_match_published_file() {
         .record(
             "root-checked-mismatch-direct",
             DIRECT,
-            "approve_root_checked",
+            "approve_root_confirmed",
             json!({"root": single, "expected_registration_epoch": wrong_epoch}),
             Some("operator_approval_stale"),
         )
@@ -1538,7 +1538,7 @@ async fn approve_checked_match_published_file() {
     f.record(
         "root-checked-strict-shape",
         DIRECT,
-        "approve_root_checked",
+        "approve_root_confirmed",
         json!({"root": single, "expected_registration_epoch": wrong_epoch, "actor": "operator"}),
         Some("invalid_params"),
     )
@@ -1559,7 +1559,7 @@ async fn approve_checked_match_published_file() {
             .record(
                 case,
                 route,
-                "approve_root_checked",
+                "approve_root_confirmed",
                 match_params.clone(),
                 None,
             )
@@ -1574,14 +1574,14 @@ async fn approve_checked_match_published_file() {
         );
     }
 
-    // --- approve_workspace_root_checked ---
+    // --- approve_workspace_root_confirmed ---
     let ws_match = json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id});
     let before = f.prompt.count.load(Ordering::Relaxed);
     let reply = f
         .record(
             "workspace-checked-match-direct",
             DIRECT,
-            "approve_workspace_root_checked",
+            "approve_workspace_root_confirmed",
             ws_match.clone(),
             None,
         )
@@ -1594,7 +1594,7 @@ async fn approve_checked_match_published_file() {
         .record(
             "workspace-checked-mismatch-direct",
             DIRECT,
-            "approve_workspace_root_checked",
+            "approve_workspace_root_confirmed",
             json!({"workspaceId": WORKSPACE, "expected_file_id": wrong_file_id}),
             Some("operator_approval_stale"),
         )
@@ -1609,7 +1609,7 @@ async fn approve_checked_match_published_file() {
     f.record(
         "workspace-checked-strict-shape",
         DIRECT,
-        "approve_workspace_root_checked",
+        "approve_workspace_root_confirmed",
         json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id, "unexpected": 1}),
         Some("invalid_params"),
     )
@@ -1632,7 +1632,7 @@ async fn approve_checked_match_published_file() {
             .record(
                 case,
                 route,
-                "approve_workspace_root_checked",
+                "approve_workspace_root_confirmed",
                 ws_match.clone(),
                 None,
             )
@@ -1647,7 +1647,71 @@ async fn approve_checked_match_published_file() {
         );
     }
 
-    f.publish("approve-checked.json");
+    let generation = store.generation().unwrap();
+    for (case, method, params) in [
+        (
+            "root-checked-already-approved-phone",
+            "approve_root_confirmed",
+            match_params.clone(),
+        ),
+        (
+            "workspace-checked-already-approved-phone",
+            "approve_workspace_root_confirmed",
+            ws_match,
+        ),
+    ] {
+        let before = f.prompt.count.load(Ordering::Relaxed);
+        let reply = f.record(case, PAIRED_PHONE, method, params, None).await;
+        assert_eq!(reply["result"]["noop"], true, "{case}");
+        assert_eq!(reply["result"]["generation"], generation, "{case}");
+        assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1, "{case}");
+        assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_PHONE));
+    }
+
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "set-workspace-root-to-project-root",
+            DIRECT,
+            "set_workspace_root",
+            json!({"workspaceId": WORKSPACE, "root": single}),
+            None,
+        )
+        .await;
+    assert_eq!(reply["result"]["root"], single);
+    assert_eq!(reply["result"]["approval"]["state"], "approved");
+    assert_eq!(reply["result"]["noop"], false);
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+
+    let generation = reply["result"]["generation"].as_i64().unwrap();
+    let enumerated = f
+        .fixture
+        .success(PAIRED_PHONE, "enumerate", json!({}))
+        .await;
+    let workspace_view = &enumerated["workspaces"][0];
+    assert_eq!(workspace_view["workspaceId"], WORKSPACE);
+    let shared_file_id = workspace_view["fileId"].as_str().unwrap();
+    for (case, method, params) in [
+        (
+            "root-checked-on-same-path-phone",
+            "approve_root_confirmed",
+            match_params,
+        ),
+        (
+            "workspace-checked-on-same-path-phone",
+            "approve_workspace_root_confirmed",
+            json!({"workspaceId": WORKSPACE, "expected_file_id": shared_file_id}),
+        ),
+    ] {
+        let before = f.prompt.count.load(Ordering::Relaxed);
+        let reply = f.record(case, PAIRED_PHONE, method, params, None).await;
+        assert_eq!(reply["result"]["noop"], true, "{case}");
+        assert_eq!(reply["result"]["generation"], generation, "{case}");
+        assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1, "{case}");
+        assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_PHONE));
+    }
+
+    f.publish("approve-confirmed.json");
 }
 
 async fn capture_checked_approval_prompts(
@@ -1668,14 +1732,15 @@ async fn capture_checked_approval_prompts(
         .iter()
         .find(|row| row["workspaceId"] == workspace_id)
         .unwrap();
+    let home_prefix = format!("\"~{}", std::path::MAIN_SEPARATOR);
     let mut summaries = Vec::new();
     for (method, params) in [
         (
-            "approve_root_checked",
+            "approve_root_confirmed",
             json!({"root":root["root"],"expected_registration_epoch":root["registrationEpoch"]}),
         ),
         (
-            "approve_workspace_root_checked",
+            "approve_workspace_root_confirmed",
             json!({"workspaceId":workspace_id,"expected_file_id":workspace["fileId"]}),
         ),
     ] {
@@ -1687,9 +1752,19 @@ async fn capture_checked_approval_prompts(
         assert_eq!(refusal(outcome)["code"], "operator_declined", "{method}");
         assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_DESKTOP));
         let prompt = f.prompt.summary.lock().unwrap().clone();
+        let Some((before, path_and_suffix)) = prompt.split_once(&home_prefix) else {
+            panic!("expected a quoted path starting with {home_prefix:?}: {prompt}");
+        };
+        // Use forward slashes only in the published copy of the quoted path.
+        let published_prompt = if cfg!(windows) {
+            let (path, suffix) = path_and_suffix.split_once('"').unwrap();
+            format!("{before}\"~/{}\"{suffix}", path.replace('\\', "/"))
+        } else {
+            prompt.clone()
+        };
         let record = format!(
             "  {}",
-            json!({"method":method,"params":params,"prompt":prompt})
+            json!({"method":method,"params":params,"prompt":published_prompt})
         );
         let record = f.normalize(record, &json!({"result":root}));
         f.records.push(record);
@@ -1755,11 +1830,18 @@ async fn approval_prompt_place() -> Place {
 #[tokio::test]
 async fn paired_approval_prompts_match_published_file() {
     let mut f = approval_prompt_place().await;
-    // Force home shortening regardless of the path to the test account's home.
-    let parent = "projects".repeat(24);
+    // Keep the real roots below Windows' path limit while forcing prompt path shortening.
+    let parent = "projects".repeat(16);
+    // Preserve the published path aliases independently of the real root length.
+    let published_parent = "projects".repeat(24);
     std::fs::create_dir(f.fixture.dir.join(&parent)).unwrap();
-    let project = f.folder(&format!("{parent}/atlas"), false);
-    let workspace = f.folder(&format!("{parent}/studio"), false);
+    // Join with the platform separator: a `/` inside the label leaves a mixed
+    // separator in the Windows root, which the canonical-path check refuses.
+    let sep = std::path::MAIN_SEPARATOR;
+    let project = f.folder(&format!("{parent}{sep}atlas"), false);
+    f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/atlas");
+    let workspace = f.folder(&format!("{parent}{sep}studio"), false);
+    f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/studio");
     seed_approval_prompt_folders(&f, PROJECT, &project, WORKSPACE, &workspace);
 
     let store = f.store();
@@ -1806,7 +1888,6 @@ async fn paired_approval_prompts_match_published_file() {
         (unnamed, "computer a1b2c3d4"),
     ] {
         for summary in summaries {
-            assert!(summary.contains("\"~/"), "{summary}");
             assert!(
                 summary.ends_with(&format!("; on ‹{label}›, asked from ‹Paired device›")),
                 "{summary}"

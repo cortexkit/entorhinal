@@ -1,0 +1,11 @@
+d9ac80768e412cdea683e6a09177fb72b57e579dae45fe3d3f7eba2e583cf2e0  ./destination-invalid.json
+d9ac80768e412cdea683e6a09177fb72b57e579dae45fe3d3f7eba2e583cf2e0  ./destination-setup-invalid.json
+8dcd7c95b993bef31764d3dc5c3eaba1396a6fb6d27fedd64da130cbc24da181  ./import-receipt-invalid.json
+c8ffaced5caf9c347394cf6fb2fe7cd9408c9462f6da4e390d747c7eafef60f2  ./missing-staging-folder.json
+9ce9c81d44cd916e5ffc55a5f060d978926b3880c68f9141bfcfe65f291cc70a  ./partial-activation-mismatch.json
+9ce9c81d44cd916e5ffc55a5f060d978926b3880c68f9141bfcfe65f291cc70a  ./partial-activation-missing-staging.json
+8840291fb7dec52b68d03c316d0df729b36c0af771cebe723d84469566f5761b  ./reader-too-old.json
+c8ffaced5caf9c347394cf6fb2fe7cd9408c9462f6da4e390d747c7eafef60f2  ./receipt-digest-mismatch.json
+c8ffaced5caf9c347394cf6fb2fe7cd9408c9462f6da4e390d747c7eafef60f2  ./staging-digest-mismatch.json
+c8ffaced5caf9c347394cf6fb2fe7cd9408c9462f6da4e390d747c7eafef60f2  ./staging-folder-at-file.json
+c8ffaced5caf9c347394cf6fb2fe7cd9408c9462f6da4e390d747c7eafef60f2  ./stream-digest-mismatch.json

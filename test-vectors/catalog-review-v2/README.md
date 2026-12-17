@@ -14,7 +14,10 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
-`plugin-update-connector-dropped.json`, `sections.json`, and `states.json`.
+`plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
+`plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
+`plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
+`plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -115,7 +118,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   [Source recordings](../../crates/entorhinal-module/tests/fixtures/catalog-phone-key-provider/)
   and their SHA-256s:
   - Service Connections plain, `plugin-check-api-key.json`: `771badd05fba9e44cc389f87a3ccbf6eb63513f26650de8bdda8477b8068fc24`
-  - Service Connections compact, `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
+  - Service Connections compact, `plugin-review-v2-api-key.json`, from `api-key.json`
+    at Plexus tag `plugin-review-v2.2`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
   - Automations compact, `compact-v2-check.json`, from `added-provider-need.json`
     at Basal tag `catalog-flow-view-v2.3`: `95f9f29c39330c9abb5b493b3b950c30f92b8d51e7549077a97c3ec3723b52e1`
     The stand-in omits the package and version from its single-flow reply to
@@ -129,12 +133,35 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   fact with `connector: null` and offers no picks. Applying with `selections: {}`
   is refused; omitting `selections` succeeds, and `reserved:plexus` reads the
   approved fact through `catalog.card_status`.
+- `plugin-install-scopes-google.json` and `plugin-install-slack.json`: a paired
+  phone prepares and applies first installs using the tagged Service Connections
+  Google Mail and Slack replies. The reviews retain scope labels and expose
+  provider-only sign-in needs for `google-workspace` and `slack` respectively.
+  Each includes review status and the consumer's approved card status.
+- `plugin-update-action-rows.json` and `plugin-update-action-rows-keeps-access.json`:
+  a paired phone updates Linear from 1.0.0 to 2.0.0. The first review removes,
+  changes and adds actions, while the second removes an action and keeps access.
+  Apply and the consumer's card status preserve the recorded facts.
 - `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
   from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
-  The review preserves Service Connections' [pre-tag check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
+  The review preserves Service Connections' [tagged check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
   `connector: null`, removals for the connector and sign-in, and scope changes.
   There are no connection needs or picks. Apply omits `selections`, and
   `reserved:plexus` reads the approved fact through `catalog.card_status`.
+- `plugin-update-keeps-access.json`: a paired phone updates Linear from 1.0.0
+  to 1.1.0. The Service Connections fact keeps existing access and removes the
+  `update_issue_status` action. Apply and the consumer's card status preserve
+  that fact.
+- `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, and
+  `plugin-update-tools-changed.json`: a paired phone updates Linear from 1.0.0
+  to 2.0.0 using [Service Connections v2.5 pre-tag replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  The reviews show a new Linear sign-in, a change to resource-scoped MCP sign-in,
+  and a switch to server-listed tools with the reviewed actions removed,
+  respectively. Apply omits `selections`; `reserved:plexus` reads the approved
+  facts through `catalog.card_status`.
+- `plugin-update-url.json`: a paired phone updates Linear from 1.0.0 to 2.0.0.
+  The Service Connections fact changes the connector URL and does not keep
+  existing access. Apply and the consumer's card status preserve that fact.
 - `plugin-picks-empty.json`: a paired phone prepares the published Linear
   connector with an optional `alfonsos` section. Omitting the section or all
   `selections` is refused; selecting an empty `alfonsos` array succeeds, and

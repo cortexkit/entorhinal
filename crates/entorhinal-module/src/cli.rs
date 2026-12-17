@@ -2233,7 +2233,7 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             | super::project_pack::SEED
             | super::project_kind::PREVIEW_SEED
             | super::project_kind::SEED
-    ) || super::CONFIRMED_FOLDER_WRITES.contains(&method)
+    ) || super::is_confirmed_folder_write(method)
     {
         return subc_client_rs::CallOptions {
             timeout: Duration::from_secs(300),

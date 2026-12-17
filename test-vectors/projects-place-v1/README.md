@@ -73,9 +73,9 @@ serves the request.
 | Rename a project | `register` | Same admission and confirmation as registration, even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and unauthorized-caller refusals |
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
-| Approve one project folder with expected epoch | `approve_root_checked` | Same admission and confirmation as `approve_root` | [Checked approvals](approve-checked.json) |
-| Approve workspace root with expected file ID | `approve_workspace_root_checked` | Same admission and confirmation as `approve_workspace_root` | [Checked approvals](approve-checked.json) |
-| Show the checked folder approval prompt | `approve_root_checked`, `approve_workspace_root_checked` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
+| Approve one project folder with expected epoch | `approve_root_confirmed` | Same admission as `approve_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
+| Approve workspace root with expected file ID | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
+| Show the folder approval prompt | `approve_root_confirmed`, `approve_workspace_root_confirmed` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
 | Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
 | Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
 | Set or clear a workspace folder | `set_workspace_root` | Direct confirms a set except on trusted local Desktop; Direct clears without a prompt. Paired Alfonso Desktop confirms both. | Set and clear (`root: null`); unauthorized caller, unknown workspace, relative/missing path, path naming a file, and stale approval |
@@ -86,11 +86,13 @@ serves the request.
 | Retire a Fonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired Fonso succeeds with the same `gone` value and a new generation. Unknown Fonso, stale approval, and unrelated reserved principal refused. |
 | Set a Fonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired Fonso, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
-`approve_root_checked` takes exactly `{root, expected_registration_epoch}` and
-`approve_workspace_root_checked` takes exactly `{workspaceId, expected_file_id}`.
+`approve_root_confirmed` takes exactly `{root, expected_registration_epoch}` and
+`approve_workspace_root_confirmed` takes exactly `{workspaceId, expected_file_id}`.
 Use the root record's `registrationEpoch` or the workspace's `fileId` from
 `enumerate`, respectively. A mismatch refuses `operator_approval_stale` with
 `detail: {expected, current}` before prompting.
+The confirmed approval samples also cover retries on already approved folders
+and a workspace and project using the same folder path.
 
 An explicit `projectId` must start with `pj-`. The
 [reserved prefix refusal](register-project-id-prefix.json) shows `register`

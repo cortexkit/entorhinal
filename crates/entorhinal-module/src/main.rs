@@ -932,7 +932,7 @@ const MUTATING_METHODS: &[&str] = &[
     "assign_workspace",
     "set_workspace_root",
     workspace_approval::APPROVE,
-    workspace_approval::APPROVE_CHECKED,
+    workspace_approval::APPROVE_CONFIRMED,
     workspace_approval::UNAPPROVE,
     "set_owned_remotes",
     "upgrade_implicit",
@@ -961,7 +961,7 @@ const MUTATING_METHODS: &[&str] = &[
     "move_root_to_new_project",
     "attach_derived_parent",
     "approve_root",
-    "approve_root_checked",
+    "approve_root_confirmed",
     "unapprove_root",
     "approve_project",
     "approve_projects",
@@ -1004,16 +1004,19 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_use::SYNC,
 ];
 
-const CONFIRMED_FOLDER_WRITES: &[&str] = &[
+const FOLDER_CONFIRM_OPERATIONS: &[&str] = &[
     "approve_root",
-    "approve_root_checked",
     "approve_project",
     "approve_projects",
     "register",
     "attach_root",
     "add_root",
     workspace_approval::APPROVE,
-    workspace_approval::APPROVE_CHECKED,
+];
+
+const ALWAYS_PROMPT_FOLDER_WRITES: &[&str] = &[
+    "approve_root_confirmed",
+    workspace_approval::APPROVE_CONFIRMED,
 ];
 
 const ROUTINE_CONFIRM_OPERATIONS: &[&str] = &[
@@ -1027,8 +1030,12 @@ const ROUTINE_CONFIRM_OPERATIONS: &[&str] = &[
     user_profile::SET,
 ];
 
+fn is_confirmed_folder_write(method: &str) -> bool {
+    FOLDER_CONFIRM_OPERATIONS.contains(&method) || ALWAYS_PROMPT_FOLDER_WRITES.contains(&method)
+}
+
 fn requires_folder_confirmation(method: &str, params: &Value) -> bool {
-    CONFIRMED_FOLDER_WRITES.contains(&method)
+    is_confirmed_folder_write(method)
         || (method == "set_workspace_root"
             && params.get("root").is_some_and(|root| !root.is_null()))
 }
@@ -1070,7 +1077,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
     if SELF_ADMITTED_METHODS.contains(&method) {
         return Ok(());
     }
-    let operator_confirmed = CONFIRMED_FOLDER_WRITES.contains(&method)
+    let operator_confirmed = is_confirmed_folder_write(method)
         || project_pack::CONFIRMED.contains(&method)
         || matches!(method, project_folder::ADD | project_folder::CANCEL);
     if operator_confirmed && matches!(principal, Some(Principal::Direct)) {
@@ -3140,9 +3147,9 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("approve_project", &["app", "phone"]),
     ("approve_projects", &["app", "phone"]),
     ("approve_root", &["app", "phone"]),
-    ("approve_root_checked", &["app", "phone"]),
+    ("approve_root_confirmed", &["app", "phone"]),
     (workspace_approval::APPROVE, &["app", "phone"]),
-    (workspace_approval::APPROVE_CHECKED, &["app", "phone"]),
+    (workspace_approval::APPROVE_CONFIRMED, &["app", "phone"]),
     ("attach_root", &["app", "phone"]),
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
@@ -3401,9 +3408,9 @@ fn manifest() -> ModuleManifest {
                     "With operator confirmation, approve the workspace's current root folder.",
                 ),
                 management_operation(
-                    workspace_approval::APPROVE_CHECKED,
+                    workspace_approval::APPROVE_CONFIRMED,
                     ManagementOperationKind::Mutate,
-                    "With operator confirmation, approve the workspace's current root folder when the expected file id matches.",
+                    "With a required operator prompt, approve the workspace's current root folder when the expected file ID matches.",
                 ),
                 management_operation(
                     workspace_approval::UNAPPROVE,
@@ -3485,9 +3492,9 @@ fn manifest() -> ModuleManifest {
                     "With operator confirmation, approve a root's current binding for autonomous work.",
                 ),
                 management_operation(
-                    "approve_root_checked",
+                    "approve_root_confirmed",
                     ManagementOperationKind::Mutate,
-                    "With operator confirmation, approve a root's current binding when the expected registration epoch matches, for autonomous work.",
+                    "With a required operator prompt, approve a root's current binding for autonomous work when the expected registration epoch matches.",
                 ),
                 management_operation(
                     "unapprove_root",
@@ -3622,7 +3629,7 @@ fn manifest() -> ModuleManifest {
     // The daemon may confirm folder approvals, routine edits, and target installs
     // without prompting on a route from a trusted Alfonso Desktop build.
     .confirm_operations(Some(
-        CONFIRMED_FOLDER_WRITES
+        FOLDER_CONFIRM_OPERATIONS
             .iter()
             .copied()
             .chain(["set_workspace_root", catalog_install_target::SET])
@@ -4674,7 +4681,7 @@ mod tests {
             let direct = authorize_write(method, Some(&Principal::Direct));
             if *method == user_profile::SET
                 || folder_job_write
-                || CONFIRMED_FOLDER_WRITES.contains(method)
+                || is_confirmed_folder_write(method)
                 || project_pack::CONFIRMED.contains(method)
             {
                 assert_eq!(direct.unwrap_err().code, "operator_presence_unavailable");
@@ -4692,7 +4699,7 @@ mod tests {
             let executive = authorize_write(method, Some(&reserved(WRITER_MODULE)));
             if *method == store_origin::ADOPT
                 || folder_job_write
-                || CONFIRMED_FOLDER_WRITES.contains(method)
+                || is_confirmed_folder_write(method)
                 || project_pack::CONFIRMED.contains(method)
                 || matches!(
                     *method,
@@ -6398,9 +6405,9 @@ mod tests {
             "approve_project",
             "approve_projects",
             "approve_root",
-            "approve_root_checked",
+            "approve_root_confirmed",
             "approve_workspace_root",
-            "approve_workspace_root_checked",
+            "approve_workspace_root_confirmed",
             "attach_root",
             "catalog.check_updates",
             "catalog.review_apply",
@@ -6446,9 +6453,9 @@ mod tests {
                 "approve_project",
                 "approve_projects",
                 "approve_root",
-                "approve_root_checked",
+                "approve_root_confirmed",
                 "approve_workspace_root",
-                "approve_workspace_root_checked",
+                "approve_workspace_root_confirmed",
                 "assign_workspace",
                 "attach_root",
                 catalog_poll::CHECK_UPDATES,
@@ -6510,9 +6517,9 @@ mod tests {
                 "approve_project",
                 "approve_projects",
                 "approve_root",
-                "approve_root_checked",
+                "approve_root_confirmed",
                 "approve_workspace_root",
-                "approve_workspace_root_checked",
+                "approve_workspace_root_confirmed",
                 "attach_root",
                 "catalog.check_updates",
                 "catalog.install_target_set",
@@ -6696,9 +6703,7 @@ mod tests {
                 "approve_project",
                 "approve_projects",
                 "approve_root",
-                "approve_root_checked",
                 "approve_workspace_root",
-                "approve_workspace_root_checked",
                 "attach_root",
                 "catalog.install_target_set",
                 "project.folder_add",

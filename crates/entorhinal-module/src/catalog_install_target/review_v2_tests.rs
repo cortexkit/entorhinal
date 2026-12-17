@@ -584,6 +584,13 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "in-use.json"
             | "phone.json"
             | "plugin-update-connector-dropped.json"
+            | "plugin-update-action-rows.json"
+            | "plugin-update-action-rows-keeps-access.json"
+            | "plugin-update-keeps-access.json"
+            | "plugin-update-sign-in-added.json"
+            | "plugin-update-sign-in-changed.json"
+            | "plugin-update-tools-changed.json"
+            | "plugin-update-url.json"
             | "removal.json"
             | "sections.json"
     ) {

@@ -263,7 +263,95 @@ pub(crate) enum RootLocation {
     Folder(FolderIdentity),
 }
 
+/// How long one root's folder checks may take before the caller moves on.
+const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Roots with a folder check that outlived `ROOT_READ_LIMIT` and is still
+/// running, with how many such checks are outstanding. Only these roots are
+/// refused early; ordinary concurrent checks of one root each run normally.
+static ROOT_READS_STUCK: std::sync::Mutex<std::collections::BTreeMap<String, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootReadPhase {
+    Running,
+    Abandoned,
+    Finished,
+}
+
+fn stuck_roots() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, usize>> {
+    ROOT_READS_STUCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Reads a root's location without letting a stalled filesystem call stall the
+/// caller. macOS holds the first read of a privacy-protected folder (Downloads,
+/// Desktop, Documents) until the person answers a prompt, and start-up and
+/// request paths run this inside the store's write transaction. So the checks
+/// run on their own thread with a deadline. Once a check has outlived the
+/// deadline, later checks of that root are refused at once until it finishes,
+/// so a waiting prompt doesn't collect a blocked thread per request.
 pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+    let waiting = || {
+        IdentityFailure::new(
+            IdentityReason::FolderUnreadable,
+            "the project folder cannot be read yet; the computer may be asking for permission",
+        )
+    };
+    if stuck_roots().contains_key(root) {
+        return Err(waiting());
+    }
+    // Lock order everywhere: the stuck map first, then this read's phase.
+    let phase = std::sync::Arc::new(std::sync::Mutex::new(RootReadPhase::Running));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("root-location".into())
+        .spawn({
+            let key = root.to_owned();
+            let phase = phase.clone();
+            move || {
+                let location = root_location_now(&key);
+                let mut stuck = stuck_roots();
+                let mut phase = phase
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *phase == RootReadPhase::Abandoned {
+                    if let Some(count) = stuck.get_mut(&key) {
+                        *count -= 1;
+                        if *count == 0 {
+                            stuck.remove(&key);
+                        }
+                    }
+                }
+                *phase = RootReadPhase::Finished;
+                drop(phase);
+                drop(stuck);
+                let _ = sender.send(location);
+            }
+        });
+    if spawned.is_err() {
+        return Err(waiting());
+    }
+    if let Ok(location) = receiver.recv_timeout(ROOT_READ_LIMIT) {
+        return location;
+    }
+    let mut stuck = stuck_roots();
+    let mut phase = phase
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *phase == RootReadPhase::Finished {
+        // The check finished between the timeout and taking the locks.
+        drop(phase);
+        drop(stuck);
+        return receiver.recv().unwrap_or_else(|_| Err(waiting()));
+    }
+    *phase = RootReadPhase::Abandoned;
+    *stuck.entry(root.to_owned()).or_insert(0) += 1;
+    Err(waiting())
+}
+
+fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
     let path = Path::new(root);
     let metadata = path.metadata().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
@@ -4058,5 +4146,61 @@ mod root_membership_tests {
         f.store
             .attach_derived_parent(request(&fresh, &new_epoch))
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod root_read_limit_tests {
+    use super::*;
+
+    fn missing_root(name: &str) -> String {
+        std::env::temp_dir()
+            .join(format!("entorhinal-{name}-{}", std::process::id()))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_root_whose_read_is_still_waiting_answers_unreadable_without_reading() {
+        // A path that doesn't exist: a real read reports it missing, so an
+        // unreadable answer proves the folder was not read.
+        let root = missing_root("root-wait");
+        stuck_roots().insert(root.clone(), 1);
+        let failure = match root_location(&root) {
+            Err(failure) => failure,
+            Ok(_) => panic!("a waiting root must not be read again"),
+        };
+        stuck_roots().remove(&root);
+        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+
+        // Once the earlier read is gone, the folder is read normally, and the
+        // finished read leaves nothing marked stuck.
+        let failure = match root_location(&root) {
+            Err(failure) => failure,
+            Ok(_) => panic!("the folder does not exist"),
+        };
+        assert_eq!(failure.reason, IdentityReason::FolderMissing);
+        assert!(!stuck_roots().contains_key(&root));
+    }
+
+    #[test]
+    fn concurrent_reads_of_one_root_each_get_the_real_answer() {
+        // Many requests touch the same folder at once; none of them may be
+        // told it is unreadable just because another read is running.
+        let root = missing_root("root-concurrent");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let readers = (0..16)
+            .map(|_| {
+                let (root, start) = (root.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    root_location(&root).err().map(|failure| failure.reason)
+                })
+            })
+            .collect::<Vec<_>>();
+        for reader in readers {
+            assert_eq!(reader.join().unwrap(), Some(IdentityReason::FolderMissing));
+        }
     }
 }

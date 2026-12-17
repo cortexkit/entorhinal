@@ -1,0 +1,4 @@
+Model Runner (broca) recorded these eleven agent_data.activate refusal bodies in
+activation-preflight-v1. The files and SHA256SUMS are copied unchanged from
+CortexKit-scratch/shared-ento-readers/activation-preflight-v1. SHA256SUMS has SHA-256:
+ed5d7939670e4e12a5ca8e242d6d87eecd1be693165a4514cc721b1c70bdce3b
