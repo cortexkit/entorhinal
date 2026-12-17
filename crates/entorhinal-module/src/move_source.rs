@@ -2364,13 +2364,14 @@ mod tests {
                 true,
             ),
             (json!({"handoff":"aborted","state":"published"}), true),
+            // A newer door may add members; both shapes tolerate them.
             (
                 json!({"outcome":"aborted","reservationDropped":true,"extra":1}),
-                false,
+                true,
             ),
             (
                 json!({"handoff":"aborted","state":"published","extra":1}),
-                false,
+                true,
             ),
             (json!({"outcome":"aborted"}), false),
         ] {

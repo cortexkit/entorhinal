@@ -415,7 +415,6 @@ pub(crate) struct CutReadSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AbortReply {
     pub(crate) handoff: HandoffState,
     pub(crate) state: SealState,
@@ -435,8 +434,11 @@ pub(crate) struct ReleaseReply {
     pub(crate) reservation_dropped: bool,
 }
 
+/// The release-shaped answer to a hub move cut's `cut.abort`. Like
+/// `ReleaseReply` it tolerates members a newer door adds; the two abort
+/// shapes share no required member, so the untagged decode stays unambiguous.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct HubAbortReply {
     pub(crate) outcome: HubAbortOutcome,
     pub(crate) reservation_dropped: bool,
