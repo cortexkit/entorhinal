@@ -990,10 +990,14 @@ bound to `(review_id, review_digest, selections)`; another binding refuses
 before the write is final for that key; an uncertain write leaves the attempt
 `pending`, and the same key resumes it. A committed result is recoverable from
 its receipt without a new prompt.
+If a consumer is unavailable before the write, apply returns
+`consumer_unavailable` with `detail.retryable: true`. That key is finished:
+prepare a new review and apply it with a new request key.
 
 `catalog.review_status {request_key}` or `{review_id}` returns `{state:
 pending|applied|refused|unknown, generation?, code?}` for that attempt only;
-attempts are kept for 30 days. `catalog.installed` and
+the pre-write refusal above reads `{state: "refused", code: "consumer_unavailable"}`.
+Attempts are kept for 30 days after their last update. `catalog.installed` and
 `catalog.installed_watch` are also open to a paired desktop, so an app can
 follow readiness on each computer.
 
@@ -1284,11 +1288,13 @@ original route refusal code and detail.
   or return an empty string.
    The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider, resource?}], flows?: [{name, version, flow}]}` or
    `{ok:false, refusals:[…]}`. For a replacement, an opted-in consumer can
-   return a `{package, reason}` refusal item. `replaces_mismatch` means its
+   return a `{package, reason}` refusal item. `reason` starts with the code and
+   can include human-readable detail after a colon. `replaces_mismatch` means its
    installed record does not match the offered pin and refuses the review with
    `consumer_refused`. `replaced_package_unavailable` means the consumer could
-   not read the prior `ck.json`; it yields retryable `consumer_unavailable`
-   rather than a stored review or a final refusal. Except for the
+   not read the prior `ck.json`; it yields retryable `consumer_unavailable`.
+   A failed prepare stores no review; a failed pre-write apply closes that key
+   so the app can retry with a new one. Except for the
    present-only case above, a non-string or blank
     section or malformed `needs` is `consumer_contract_violation`, naming the module.
     Each provider is a non-empty string of at most 128 UTF-8 bytes.

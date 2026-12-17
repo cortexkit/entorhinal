@@ -10,6 +10,10 @@ const AFTER: &str = "2.0.0";
 const DIR: &str = "catalog-consumer-replaces-v1";
 const CONNECT_REF: &str = "0123456789abcdef0123456789abcdef";
 const CHECK: &str = "catalog_consumer.check";
+const MISMATCH_REASON: &str =
+    "replaces_mismatch: the installed plugin does not match replaces by version and both digests";
+const UNAVAILABLE_REASON: &str =
+    "replaced_package_unavailable: could not review the replaced package (catalog_read_failed: …)";
 
 fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
     let facts: Vec<_> = params["packages"]
@@ -128,6 +132,52 @@ async fn catalog_consumer_replaces_v1_refuses_wrong_update_version() {
 }
 
 #[tokio::test]
+async fn catalog_consumer_replaces_v1_other_unavailable_apply_ages_out() {
+    use entorhinal_core::catalog_review_v2::ATTEMPT_RETENTION_MS;
+
+    let V2 {
+        mut f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
+    let review = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    let key = "flow-consumer-unavailable";
+    let args = apply(&review, key);
+    modules.answer(
+        "basal",
+        |_| json!({"ok":true,"card_section":"Old flow reply"}),
+    );
+    let error = refusal(app(&f, APPLY, args.clone()).await);
+    assert_eq!(error["code"], "consumer_unavailable");
+    assert_eq!(error["detail"]["reason"], "review_v2_unsupported");
+    assert_eq!(error["detail"]["retryable"], true);
+
+    modules.answer("basal", automations(scripts()));
+    let checked = modules.checks("basal").len();
+    assert_eq!(refusal(app(&f, APPLY, args).await), error);
+    assert_eq!(modules.checks("basal").len(), checked);
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    assert!(installed(&f).is_empty());
+
+    f.tools.handler.clock = || clock() + ATTEMPT_RETENTION_MS;
+    let status = result(app(&f, STATUS, json!({"request_key":key})).await);
+    assert_eq!(
+        status,
+        json!({"state":"refused","code":"consumer_unavailable"})
+    );
+    f.tools.handler.clock = || clock() + ATTEMPT_RETENTION_MS + 1;
+    for selector in [
+        json!({"request_key":key}),
+        json!({"review_id":review["review_id"]}),
+    ] {
+        assert_eq!(
+            result(app(&f, STATUS, selector).await),
+            json!({"state":"unknown"})
+        );
+    }
+}
+
+#[tokio::test]
 async fn catalog_consumer_replaces_v1_legacy_target_update() {
     let (V2 { f, modules, .. }, initial) = installed_plugin().await;
     modules.answer(
@@ -139,15 +189,30 @@ async fn catalog_consumer_replaces_v1_legacy_target_update() {
     let recorded = modules.checks("plexus").pop().unwrap();
     assert!(recorded.get("review").is_none());
     assert_eq!(recorded["packages"][0]["replaces"], initial);
-    for (reason, code) in [
+    for (index, (reason, code)) in [
         ("replaces_mismatch", "consumer_refused"),
         ("replaced_package_unavailable", "consumer_unavailable"),
-    ] {
+        (
+            "  replaced_package_unavailable  : could not read: missing",
+            "consumer_unavailable",
+        ),
+        (
+            "unexpected: replaced_package_unavailable",
+            "consumer_refused",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         modules.answer("plexus", move |_| check_refusal(reason));
         let mut request = params.clone();
-        request["request_key"] = json!(reason);
+        request["request_key"] = json!(format!("legacy-refusal-{index}"));
         let error = refusal(f.op(Principal::Direct, SET, request).await);
         assert_eq!(error["code"], code);
+        assert_eq!(
+            error["detail"]["retryable"] == true,
+            code == "consumer_unavailable"
+        );
         assert_eq!(
             error["detail"]["refusals"],
             check_refusal(reason)["refusals"]
@@ -188,6 +253,38 @@ fn publish_check(file: &str, params: &Value, extra: Option<Value>) {
     published_file(DIR, file, vec![format!("  {record}")]);
 }
 
+fn archive_sample(f: &Fixture, pin: &Value) {
+    let name = pin["name"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("@cortexkit/")
+        .unwrap();
+    let version = pin["version"].as_str().unwrap();
+    let digest = pin["archive_sha256"].as_str().unwrap();
+    let bytes =
+        entorhinal_core::catalog_blob::read_verified(f.store().store_folder(), digest).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors")
+        .join(DIR)
+        .join("packages")
+        .join(format!("{name}-{version}.tar"));
+    if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        println!("wrote {}", path.display());
+    }
+    let published =
+        std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(sha256_hex(&published), digest, "{}", path.display());
+    let members = archive::read(&published).unwrap();
+    assert_eq!(
+        sha256_hex(members["ck.json"]),
+        pin["manifest_sha256"],
+        "{}",
+        path.display()
+    );
+}
+
 #[tokio::test]
 async fn catalog_consumer_replaces_v1_update_vectors() {
     let (V2 { f, modules, .. }, initial) = installed_plugin().await;
@@ -197,6 +294,8 @@ async fn catalog_consumer_replaces_v1_update_vectors() {
     result(app(&f, PREPARE, refresh).await);
     let mut opted_in = modules.checks("plexus").pop().unwrap();
     assert_eq!(opted_in["packages"][0]["replaces"], initial);
+    archive_sample(&f, &opted_in["packages"][0]["replaces"]);
+    archive_sample(&f, &opted_in["packages"][0]);
     publish_check("update.json", &opted_in, None);
 
     modules
@@ -269,6 +368,9 @@ async fn catalog_consumer_replaces_v1_first_install_and_present_vectors() {
     expected["status"] = json!("present");
     assert_eq!(present, &expected);
     assert!(packages.iter().all(|row| row.get("replaces").is_none()));
+    for package in packages {
+        archive_sample(&f, package);
+    }
     publish_check("present-dependency.json", &checked, None);
 }
 
@@ -279,13 +381,13 @@ async fn catalog_consumer_replaces_v1_refusal_vectors() {
         ("null-update", None, "consumer_contract_violation", false),
         (
             "replaces-mismatch",
-            Some("replaces_mismatch"),
+            Some(MISMATCH_REASON),
             "consumer_refused",
             false,
         ),
         (
             "replaced-package-unavailable",
-            Some("replaced_package_unavailable"),
+            Some(UNAVAILABLE_REASON),
             "consumer_unavailable",
             true,
         ),

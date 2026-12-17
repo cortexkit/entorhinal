@@ -2,7 +2,6 @@
 use super::{change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION};
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
-use crate::catalog_consumer;
 use crate::catalog_install_target::SET;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{jcs, sha256_hex};
@@ -280,22 +279,21 @@ impl ProjectsHandler {
         };
         let (state, code, reply, result) = match outcome {
             Ok(reply) => ("applied", None, reply.clone(), encode_result(reply)),
-            // A consumer can retry reading the replaced package on the same
-            // request key, so do not finish the attempt with a stored refusal.
-            Err(Failure { error, .. })
-                if catalog_consumer::is_replaced_package_unavailable(&error) =>
-            {
-                return Err(error);
-            }
             Err(Failure {
-                error,
+                mut error,
                 before_write: true,
-            }) => (
-                "refused",
-                Some(error.code.clone()),
-                json!({"message":error.message,"detail":error.detail}),
-                Err(error),
-            ),
+            }) => {
+                if error.code == "consumer_unavailable" {
+                    // This key cannot write. The app can prepare again and retry with a new key.
+                    error.detail.get_or_insert_with(|| json!({}))["retryable"] = json!(true);
+                }
+                (
+                    "refused",
+                    Some(error.code.clone()),
+                    json!({"message":error.message,"detail":error.detail}),
+                    Err(error),
+                )
+            }
             Err(Failure { error, .. }) => return Err(error),
         };
         let request_key = input.request_key.clone();

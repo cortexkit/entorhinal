@@ -1,3 +1,3 @@
 [
-  {"case":"phone-prepare-refused","request_bytes":"{\"method\":\"catalog.review_prepare\",\"params\":{\"change\":{\"update\":{\"name\":\"@cortexkit/plugin-linear\",\"version\":\"2.0.0\"}},\"review\":\"v2\"}}","outcome":"error","reply_bytes":"{\"code\":\"consumer_refused\",\"detail\":{\"module_id\":\"plexus\",\"refusals\":[{\"package\":\"@cortexkit/plugin-linear\",\"reason\":\"replaces_mismatch\"}]},\"message\":\"plexus refused the plan\"}"}
+  {"case":"phone-prepare-refused","request_bytes":"{\"method\":\"catalog.review_prepare\",\"params\":{\"change\":{\"update\":{\"name\":\"@cortexkit/plugin-linear\",\"version\":\"2.0.0\"}},\"review\":\"v2\"}}","outcome":"error","reply_bytes":"{\"code\":\"consumer_refused\",\"detail\":{\"module_id\":\"plexus\",\"refusals\":[{\"package\":\"@cortexkit/plugin-linear\",\"reason\":\"replaces_mismatch: the installed plugin does not match replaces by version and both digests\"}]},\"message\":\"plexus refused the plan\"}"}
 ]

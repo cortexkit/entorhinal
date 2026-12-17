@@ -102,7 +102,14 @@ fn check_refused(consumer: &Consumer, refusals: Value) -> HandlerError {
         && refusals.as_array().is_some_and(|items| {
             items
                 .iter()
-                .any(|item| item["reason"] == REPLACED_PACKAGE_UNAVAILABLE)
+                .filter_map(|item| item["reason"].as_str())
+                .any(|reason| {
+                    reason
+                        .split_once(':')
+                        .map_or(reason, |(code, _)| code)
+                        .trim()
+                        == REPLACED_PACKAGE_UNAVAILABLE
+                })
         })
     {
         return HandlerError {
