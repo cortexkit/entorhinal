@@ -1,3 +1,3 @@
 Copied byte-for-byte from CortexKit/prefrontal, test-vectors/ck-catalog-v1/agent-plugins-v1/.
-Git commit e8f5cd5361d8d066b26fb274f82b1c6dab8263d6 (tag ck-catalog-v1-agent-plugins-r2).
-SHA256SUMS SHA-256: bf96033f02ae74b2ab48800bf05c1cc2f4bdb7876536822c19cb01bf1cc51fa0
+Git commit 5b6cc13f084507516e52d8003e30931304c0709f (tag ck-catalog-v1-agent-plugins-r3).
+SHA256SUMS SHA-256: 7f65a2ce215100d852d6614ac446611ea7777e99bd8d520f89808915f063b538

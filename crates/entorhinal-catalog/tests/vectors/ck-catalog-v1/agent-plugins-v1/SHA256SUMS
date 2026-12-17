@@ -1,4 +1,4 @@
-ff05b717491d5c6edab6d3682b3fc907a77d647c5e8f860b82de92582bbd0548  README.md
+574565ed938301619ad1ecef8d88ff68c6623d3bf3584d98b99f68045b0f2051  README.md
 9ba319c2705e4dd8506eb260d4ae0a75285e7f0ac08e09cfda58fe7455b000c3  invalid-ck-capability-title/ck.json
 868022eeb7249d81285f1cbb00ad78d05c842e14eb083d5bc978d610366df7cf  invalid-ck-capability-title/expected.json
 a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  invalid-ck-capability-title/mcp.json
@@ -425,6 +425,12 @@ a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  invalid-skill-
 58edf7c0ffc3476564503bd293099c3aa879d77bd66ee09efd72e5ce2766bd3c  invalid-skill-front-matter-anchor/plugin.json
 5c6000a47b3ba99b68c28de7c5ca1279417733bcb51ed982aba6bba3ff4d1a2f  invalid-skill-front-matter-anchor/skills/issue-triage/SKILL.md
 e4ad61fabf6d1235b39e35710a578de3b07e0b2392deda2576ce5cc1427476ff  invalid-skill-front-matter-anchor/skills/linear-guide/SKILL.md
+4a28338a8d89e90615ed3e65c8691b26bd57eeccc2d47d101e385d28bd2adf66  invalid-skill-front-matter-custom-tag/ck.json
+77fca1851d3b226044a92b412737194d71eb24de606eac545d11c7bc6b5291d8  invalid-skill-front-matter-custom-tag/expected.json
+a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  invalid-skill-front-matter-custom-tag/mcp.json
+58edf7c0ffc3476564503bd293099c3aa879d77bd66ee09efd72e5ce2766bd3c  invalid-skill-front-matter-custom-tag/plugin.json
+c67c33ebc1821dfec3b286cb6cad2290db2e219d414d775ecf411aa775f84f3e  invalid-skill-front-matter-custom-tag/skills/issue-triage/SKILL.md
+e4ad61fabf6d1235b39e35710a578de3b07e0b2392deda2576ce5cc1427476ff  invalid-skill-front-matter-custom-tag/skills/linear-guide/SKILL.md
 f48460f0f8a21ad7e3f25789b73ea94fb3c473ac34e1d9f033aff321aa4729dd  invalid-skill-front-matter-duplicate-key/ck.json
 77fca1851d3b226044a92b412737194d71eb24de606eac545d11c7bc6b5291d8  invalid-skill-front-matter-duplicate-key/expected.json
 a7e336ff465020cc62fcff830719bb4fb006185c95dc0fc6818a2487a5e32736  invalid-skill-front-matter-duplicate-key/mcp.json

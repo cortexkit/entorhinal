@@ -121,6 +121,7 @@ differ by one ASCII byte in a YAML comment.
 | `invalid-skill-front-matter-8193` | `valid-skill-front-matter-8192` |
 | `invalid-skill-front-matter-alias` | `valid-linear` |
 | `invalid-skill-front-matter-anchor` | `valid-linear` |
+| `invalid-skill-front-matter-custom-tag` | `valid-linear` |
 | `invalid-skill-front-matter-duplicate-key` | `valid-linear` |
 | `invalid-skill-front-matter-list` | `valid-linear` |
 | `invalid-skill-name-missing` | `valid-linear` |
