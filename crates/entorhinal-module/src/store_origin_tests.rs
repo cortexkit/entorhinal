@@ -136,6 +136,9 @@ impl agent_ops::OperatorConfirmer for Confirm {
     }
 }
 
+// Folder identity refresh only runs where volume identities exist (macOS and
+// Linux); on Windows start-up has no folder read to get stuck on.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
     let (dir, descriptor) = crate::tests::scratch_descriptor("startup-root-read");
