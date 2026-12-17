@@ -39,6 +39,16 @@ fn serve(registry: &FakeRegistry, mut manifest: Value, files: &[(&str, &[u8])]) 
 }
 
 fn new_plugin(registry: &FakeRegistry, name: &str, version: &str, url: Option<&str>) -> Value {
+    new_plugin_with_extra_skills(registry, name, version, url, &[])
+}
+
+fn new_plugin_with_extra_skills(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    url: Option<&str>,
+    extra_skills: &[(&str, &[u8])],
+) -> Value {
     let (scope, slug) = name[1..].split_once("/plugin-").unwrap();
     let (title, summary) = if url.is_none() {
         ("Meeting Notes", "Collect and share meeting notes.")
@@ -85,6 +95,7 @@ fn new_plugin(registry: &FakeRegistry, name: &str, version: &str, url: Option<&s
             b"---\nname: meeting-notes\n---\nTake notes.\n",
         ));
     }
+    files.extend_from_slice(extra_skills);
     serve(registry, manifest, &files)
 }
 
@@ -101,6 +112,30 @@ fn stand_in(name: &str, version: &str, url: Option<&str>, update: Value) -> Valu
         "package":name,"version":version,"connector":connector,"needs":needs,
         "update":update,"choices":[],"warnings":[],
     }]})
+}
+
+fn answer_first_install(modules: &Modules, name: &'static str, url: Option<&str>) {
+    let answer = stand_in(name, VERSION, url, Value::Null);
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], name);
+        assert_eq!(params["packages"][0]["version"], VERSION);
+        answer.clone()
+    });
+}
+
+fn serve_issue_workflow(registry: &FakeRegistry, dependency: &str) {
+    let release = serve(
+        registry,
+        json!({
+            "schema":"ck-package/v1","kind":"skill","name":ROOT,"version":VERSION,
+            "summary":"Triage issues from the external mirror.","license":"MIT","source":"https://example.invalid/",
+            "requires":{"capabilities":[],"packages":{(dependency):"^1.0.0"}},
+            "body":{"entry":"SKILL.md","audience":"user","scripts":[]},
+        }),
+        &[("SKILL.md", b"# Issue Workflow\n")],
+    );
+    list_section_versions(registry, ROOT, &[release]);
 }
 
 fn expected_skills(url: Option<&str>) -> Value {
@@ -137,28 +172,12 @@ async fn agent_plugins_review_samples() {
         let version = new_plugin(&f.registry, name, VERSION, url);
         list_section_versions(&f.registry, name, &[version]);
         let subject = if dependency {
-            let root = serve(
-                &f.registry,
-                json!({
-                    "schema":"ck-package/v1","kind":"skill","name":ROOT,"version":VERSION,
-                    "summary":"Triage issues from the external mirror.","license":"MIT","source":"https://example.invalid/",
-                    "requires":{"capabilities":[],"packages":{(name):"^1.0.0"}},
-                    "body":{"entry":"SKILL.md","audience":"user","scripts":[]},
-                }),
-                &[("SKILL.md", b"# Issue Workflow\n")],
-            );
-            list_section_versions(&f.registry, ROOT, &[root]);
+            serve_issue_workflow(&f.registry, name);
             ROOT
         } else {
             name
         };
-        let answer = stand_in(name, VERSION, url, Value::Null);
-        modules.answer("plexus", move |params| {
-            assert_eq!(params["review"], "compact/v2");
-            assert_eq!(params["packages"][0]["name"], name);
-            assert_eq!(params["packages"][0]["version"], VERSION);
-            answer.clone()
-        });
+        answer_first_install(&modules, name, url);
         let mut records = Vec::new();
         let mut recorder = SectionRecorder {
             f: &f,
@@ -198,6 +217,71 @@ async fn agent_plugins_review_samples() {
         assert_eq!(saved, review);
         publish(&format!("{sample}.json"), records);
     }
+}
+
+#[tokio::test]
+async fn agent_plugins_review_present_dependency_sample() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let release = new_plugin_with_extra_skills(
+        &f.registry,
+        OUTSIDE,
+        VERSION,
+        Some(OUTSIDE_URL),
+        &[
+            ("skills/a/SKILL.md", b"---\nname: a\n---\nRead a.\n"),
+            ("skills/a-b/SKILL.md", b"---\nname: a-b\n---\nRead a-b.\n"),
+        ],
+    );
+    list_section_versions(&f.registry, OUTSIDE, &[release]);
+    answer_first_install(&modules, OUTSIDE, Some(OUTSIDE_URL));
+    let before = result(app(&f, PREPARE, add(OUTSIDE)).await);
+    assert_eq!(before["complete"], true, "{before}");
+    assert_eq!(before["sections"][0]["facts"][0]["package"], OUTSIDE);
+    assert_eq!(
+        result(app(&f, APPLY, apply(&before, "hold-dependency")).await)["state"],
+        "applied"
+    );
+    assert_eq!(installed(&f), vec![(OUTSIDE.into(), VERSION.into())]);
+    let checks_before = modules.checks("plexus").len();
+
+    serve_issue_workflow(&f.registry, OUTSIDE);
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+        prefix: "agent-plugin-present-dependency",
+        records: &mut records,
+    };
+    let review = recorder.prepare("prepare", add(ROOT)).await;
+    let packages = review["packages"].as_array().unwrap();
+    let root = packages.iter().find(|row| row["name"] == ROOT).unwrap();
+    assert_eq!(root["status"], "added");
+    let plugin = packages.iter().find(|row| row["name"] == OUTSIDE).unwrap();
+    assert_eq!(plugin["status"], "present");
+    assert_eq!(plugin["parents"], json!([ROOT]));
+    assert_eq!(
+        plugin["bundled_skills"],
+        json!([
+            {"name":"a-b","path":"skills/a-b/SKILL.md"},
+            {"name":"a","path":"skills/a/SKILL.md"},
+            {"name":"issue-triage","path":"skills/issue-triage/SKILL.md"},
+            {"name":"linear-guide","path":"skills/linear-guide/SKILL.md"},
+        ])
+    );
+    assert!(review.get("needs").is_none());
+    assert!(review["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|section| section["module_id"] != "plexus"));
+    let saved = recorder
+        .call("get", GET, json!({"review_id":review["review_id"]}))
+        .await;
+    assert_eq!(saved, review);
+    assert_eq!(modules.checks("plexus").len(), checks_before);
+    mask_review_digests(&mut records);
+    publish("agent-plugin-present-dependency.json", records);
 }
 
 #[tokio::test]

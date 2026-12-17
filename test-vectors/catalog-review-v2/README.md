@@ -13,7 +13,8 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`agent-plugin-present-dependency.json`, `approve-here.json`, `cto-pair.json`,
+`compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
@@ -56,11 +57,11 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   again; status by review id, and `unknown` for a key never sent.
 - `outside-publisher.json`: a root-certified package that depends on a
   package from another publisher; only the root has `first_party: true`.
-- The four `agent-plugin-*.json` samples come from the paired-phone review
+- The `agent-plugin-*.json` samples come from the paired-phone review
   handler with signed Agent Plugins 1.1.0 packages. As with the other plugin
-  samples, a Service Connections stand-in supplies the compact section facts;
-  these samples do not contact a server. The catalog reads the signed archives
-  to populate `packages[].bundled_skills`, sorted by path.
+  samples, a Service Connections stand-in supplies compact section facts for
+  plugins being added; these samples do not contact a server. The catalog reads
+  the signed archives to populate `packages[].bundled_skills`, sorted by path.
   - `agent-plugin-skills-only.json`: one bundled skill, no server or sign-in.
   - `agent-plugin-server.json`: CortexKit's `Linear` has a server and two skills.
   - `agent-plugin-third-party.json`: `@example`'s `Linear` uses a different
@@ -68,6 +69,10 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   - `agent-plugin-third-party-dependency.json`: a CortexKit skill requires the
     same third-party plugin. The service fact names the dependency and its
     publisher stays on the dependency row, not the root.
+  - `agent-plugin-present-dependency.json`: the same CortexKit skill requires
+    `@example`'s `Linear` after the plugin is installed. Its dependency row is
+    `present` and lists `skills/a-b/SKILL.md` before `skills/a/SKILL.md`;
+    Service Connections returns no fact for the installed plugin.
 - `subject-titles.json`: titled and untitled subjects, including a titled persona
   from `@example`. Package rows keep their original shape.
 - `refusals.json`: a change after the review (`review_changed` with the new
@@ -233,7 +238,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   generation and no new confirmation.
 
 Regenerate with
-`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_review_v2`,
+`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- review_v2_tests`,
 then `shasum -a 256 README.md *.json > SHA256SUMS` in this folder.
 
 The inventory reads in `cto-pair.json` and `phone.json` omit the newer

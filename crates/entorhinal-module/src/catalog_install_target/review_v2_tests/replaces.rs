@@ -130,8 +130,7 @@ fn dependent_release(registry: &FakeRegistry) -> Value {
     serve_plugin_archive(registry, manifest, &files)
 }
 
-// Packs the members in `ck.json` file order, runs the publisher's own check,
-// and serves the archive signed with the first-party publishing key.
+// These fixtures model releases signed before Amendment 17 required plugin.json.
 fn serve_plugin_archive(
     registry: &FakeRegistry,
     manifest: String,
@@ -145,13 +144,11 @@ fn serve_plugin_archive(
         )
         .collect::<Vec<_>>();
     let bytes = archive::write(&members).unwrap();
-    let (checked, _) =
-        entorhinal_catalog::publish::check_for_publisher(&bytes, "@cortexkit").unwrap();
-    let (name, version) = (checked.manifest.name, checked.manifest.version);
+    let parsed = entorhinal_catalog::record::parse_manifest(manifest.as_bytes()).unwrap();
     serve_signed_archive(
         registry,
-        &name,
-        &version,
+        &parsed.name,
+        &parsed.version,
         manifest,
         bytes,
         Value::Null,
@@ -400,8 +397,6 @@ fn archive_sample(f: &Fixture, pin: &Value) {
     let published =
         std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert_eq!(sha256_hex(&published), digest, "{}", path.display());
-    entorhinal_catalog::publish::check_for_publisher(&published, "@cortexkit")
-        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
     let members = archive::read(&published).unwrap();
     assert_eq!(
         sha256_hex(members["ck.json"]),
@@ -409,6 +404,10 @@ fn archive_sample(f: &Fixture, pin: &Value) {
         "{}",
         path.display()
     );
+    let manifest = entorhinal_catalog::record::parse_manifest(members["ck.json"])
+        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+    assert_eq!(manifest.name, pin["name"]);
+    assert_eq!(manifest.version, version);
 }
 
 #[tokio::test]
