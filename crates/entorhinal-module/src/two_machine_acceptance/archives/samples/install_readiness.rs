@@ -250,7 +250,8 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
                 && op != entorhinal_core::catalog_default_install::SHARED_OP
                 && op != entorhinal_core::catalog_install_target::CUTOVER
                 && op != entorhinal_core::folder_presence::OP
-                && op != entorhinal_core::project_removal_receipt::SHARED_OP);
+                && op != entorhinal_core::project_removal_receipt::SHARED_OP
+                && op != crate::hub_moves::MOVE_WAITING_OP);
             format!("  {record}")
         }).collect());
         ArchiveMachine::close_all([a, b]).await;

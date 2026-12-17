@@ -645,15 +645,34 @@ impl Receiver {
         self.save(row, progress).await
     }
 
-    /// The request for `diverged`, `import` and `activate`: a carried
-    /// participant also gets its streams from this cut, under their names.
+    /// The request for `import` and `activate`, or for `diverged` (which never
+    /// names `sourceCutId`): a carried participant also gets its streams from
+    /// this cut, under their names.
     fn participant_request(
         &self,
         row: &AgentMove,
         progress: &Progress,
         p: &wire::MoveParticipant,
     ) -> Result<CutRequest, Failure> {
-        let mut request = self.data_request(row, p)?;
+        self.with_carried(row, progress, p, self.data_request(row, p)?)
+    }
+
+    fn diverged_request(
+        &self,
+        row: &AgentMove,
+        progress: &Progress,
+        p: &wire::MoveParticipant,
+    ) -> Result<CutRequest, Failure> {
+        self.with_carried(row, progress, p, self.request(p)?)
+    }
+
+    fn with_carried(
+        &self,
+        row: &AgentMove,
+        progress: &Progress,
+        p: &wire::MoveParticipant,
+        mut request: CutRequest,
+    ) -> Result<CutRequest, Failure> {
         if p.carried {
             let items = progress
                 .hub_items
@@ -1247,7 +1266,7 @@ impl Receiver {
                 }
                 "agent_data.diverged" => {
                     client
-                        .diverged(&self.participant_request(row, progress, p)?)
+                        .diverged(&self.diverged_request(row, progress, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
                 }
@@ -1300,7 +1319,7 @@ impl Receiver {
                 return self.save(row, progress).await;
             }
             let answer = client
-                .diverged(&self.participant_request(row, progress, p)?)
+                .diverged(&self.diverged_request(row, progress, p)?)
                 .await;
             if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
                 progress.pending = None;

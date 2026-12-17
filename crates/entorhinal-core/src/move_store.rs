@@ -1957,6 +1957,62 @@ mod tests {
     }
 
     #[test]
+    fn every_waiting_row_change_wakes_the_where_watch() {
+        use crate::agent_waiting::{CarriedStream, WaitingModule, WaitingReason};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let f = Fixture::new();
+        view_agent(&f);
+        let mut received = view_row();
+        received.step = MoveStep::Activating;
+        f.store.insert_agent_move(&received).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        f.store.set_where_change_listener(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let woke = || wakes.swap(0, Ordering::SeqCst) > 0;
+        received.step = MoveStep::Activated;
+        f.store
+            .activate_agent_move_with_waiting(
+                &received,
+                &[],
+                &[],
+                &[WaitingModule {
+                    module: "browser".into(),
+                    streams: vec![CarriedStream {
+                        session_ref: "s".into(),
+                        floor: 0,
+                        end: 1,
+                        digest: "d".repeat(64),
+                    }],
+                    refs: vec![],
+                }],
+            )
+            .unwrap();
+        assert!(woke(), "row added");
+        received.step = MoveStep::Done;
+        f.store.update_agent_move(&received).unwrap();
+        woke();
+        let (agent, module) = ("agent_00000001", "browser");
+        f.store
+            .set_agent_waiting_reason(agent, module, "cut", WaitingReason::FormatUnreadable)
+            .unwrap();
+        assert!(woke(), "reason changed");
+        f.store
+            .finish_late_import(agent, module, "cut", Some(WaitingReason::NotInstalled))
+            .unwrap();
+        assert!(woke(), "reason changed by a late import");
+        f.store
+            .discarded_waiting_stream(agent, module, "cut", "s")
+            .unwrap();
+        assert!(woke(), "row removed");
+    }
+
+    #[test]
     fn agent_waiting_reason_migration_preserves_rows_and_marks_only_updates() {
         use crate::agent_waiting::{waiting_modules, WaitingReason, WaitingRefusal, WaitingSince};
 

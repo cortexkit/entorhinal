@@ -1134,7 +1134,8 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 "    streams_json TEXT NOT NULL, reason TEXT NOT NULL DEFAULT 'not_installed'\n",
                 "    CHECK(reason IN ('not_installed', 'format_unreadable', 'import_failed')), refusal_code TEXT, refusal_message TEXT\n",
                 "    CHECK((reason = 'import_failed' AND refusal_code IS NOT NULL)\n",
-                "       OR (reason <> 'import_failed' AND refusal_code IS NULL AND refusal_message IS NULL)),\n",
+                "       OR (reason <> 'import_failed' AND refusal_code IS NULL AND refusal_message IS NULL)), refs_json TEXT NOT NULL DEFAULT '[]', importing INTEGER NOT NULL DEFAULT 0\n",
+                "    CHECK(importing IN (0,1)),\n",
                 "    PRIMARY KEY (agent_id, module)\n)",
             )),
         ],
@@ -1452,7 +1453,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=64).chain([66]).collect::<Vec<_>>(),
+                (28..=67).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }
