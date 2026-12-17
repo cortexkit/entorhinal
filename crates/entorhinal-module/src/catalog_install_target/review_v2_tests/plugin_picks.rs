@@ -20,6 +20,12 @@ const UPDATE_ACTION_ROWS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-action-rows.json");
 const UPDATE_ACTION_ROWS_KEEPS_ACCESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-action-rows-keeps-access.json");
+const UPDATE_SIGN_IN_ADDED: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-sign-in-added.json");
+const UPDATE_SIGN_IN_CHANGED: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-sign-in-changed.json");
+const UPDATE_TOOLS_CHANGED: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-tools-changed.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 #[tokio::test]
@@ -472,14 +478,15 @@ async fn catalog_review_v2_plugin_update_connector_dropped_vectors() {
 
 #[tokio::test]
 async fn catalog_review_v2_plugin_linear_updates_vectors() {
-    for (prefix, filename, recording, version, url, writes, keeps_access, expected_rows) in [
+    for (prefix, filename, recording, version, url, oauth, writes, keeps_access, expected_rows) in [
         (
             "phone-plugin-update-keeps-access",
             "plugin-update-keeps-access.json",
             UPDATE_KEEPS_ACCESS,
             "1.1.0",
             LINEAR_URL,
-            2,
+            (None, None),
+            Some(2),
             true,
             json!([{"before":{"ask_first":false,"risk":"write","targets":[]},
                 "change":"removed","label":"update_issue_status"}]),
@@ -490,7 +497,8 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             UPDATE_URL,
             "2.0.0",
             "https://New.example.com/Team/mcp",
-            3,
+            (None, None),
+            Some(3),
             false,
             json!([{"after":"https://New.example.com/Team/mcp","before":LINEAR_URL,
                 "change":"changed","label":"url"}]),
@@ -501,7 +509,8 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             UPDATE_ACTION_ROWS,
             "2.0.0",
             LINEAR_URL,
-            5,
+            (None, None),
+            Some(5),
             false,
             json!([
                 {"before":{"ask_first":false,"risk":"read","targets":[],"title":"Read an issue"},"change":"removed","label":"get_issue"},
@@ -515,15 +524,57 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             UPDATE_ACTION_ROWS_KEEPS_ACCESS,
             "2.0.0",
             LINEAR_URL,
-            3,
+            (None, None),
+            Some(3),
             true,
             json!([{"before":{"ask_first":false,"risk":"read","targets":[],"title":"Read an issue"},"change":"removed","label":"get_issue"}]),
+        ),
+        (
+            "phone-plugin-update-sign-in-added",
+            "plugin-update-sign-in-added.json",
+            UPDATE_SIGN_IN_ADDED,
+            "2.0.0",
+            LINEAR_URL,
+            (None, Some("linear")),
+            Some(3),
+            false,
+            json!([{"after":{"provider":"linear"},"change":"added","label":"sign_in"}]),
+        ),
+        (
+            "phone-plugin-update-sign-in-changed",
+            "plugin-update-sign-in-changed.json",
+            UPDATE_SIGN_IN_CHANGED,
+            "2.0.0",
+            LINEAR_URL,
+            (Some("linear"), Some("mcp")),
+            Some(3),
+            false,
+            json!([{"after":{"provider":"mcp","resource":LINEAR_URL},
+                "before":{"provider":"linear"},"change":"changed","label":"sign_in"}]),
+        ),
+        (
+            "phone-plugin-update-tools-changed",
+            "plugin-update-tools-changed.json",
+            UPDATE_TOOLS_CHANGED,
+            "2.0.0",
+            LINEAR_URL,
+            (Some("linear"), Some("linear")),
+            None,
+            false,
+            json!([
+                {"after":"from_server","before":"reviewed","change":"changed","label":"tools"},
+                {"before":{"ask_first":false,"risk":"write","targets":[]},"change":"removed","label":"comment_issue"},
+                {"before":{"ask_first":false,"risk":"write","targets":[]},"change":"removed","label":"create_issue"},
+                {"before":{"ask_first":false,"risk":"read","targets":[]},"change":"removed","label":"get_issue"},
+                {"before":{"ask_first":false,"risk":"read","targets":[]},"change":"removed","label":"search_issues"},
+                {"before":{"ask_first":false,"risk":"write","targets":[]},"change":"removed","label":"update_issue_status"},
+            ]),
         ),
     ] {
         let V2 { mut f, modules, .. } = v2_fixture().await;
         configure_first_party(&mut f);
         let registry = &f.registry;
-        let before = plugin_version(registry, LINEAR, VERSION, LINEAR_URL, None, Some(3));
+        let before = plugin_version(registry, LINEAR, VERSION, LINEAR_URL, oauth.0, Some(3));
         list_section_versions(registry, LINEAR, std::slice::from_ref(&before));
         modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
         let installed = result(app(&f, PREPARE, add(LINEAR)).await);
@@ -533,7 +584,7 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             "applied"
         );
 
-        let after = plugin_version(registry, LINEAR, version, url, None, Some(writes));
+        let after = plugin_version(registry, LINEAR, version, url, oauth.1, writes);
         list_section_versions(registry, LINEAR, &[before, after]);
         let check = recorded_reply(recording);
         assert_eq!(check["facts"][0]["update"]["keeps_access"], keeps_access);
@@ -560,7 +611,17 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
         assert_eq!(row["package"], LINEAR);
         assert_eq!(row["from"]["version"], VERSION);
         assert_eq!(row["to"]["version"], version);
-        assert!(review.get("needs").is_none());
+        if let Some(provider) = oauth.1 {
+            let connect_ref = assert_connect_ref(&review["needs"][0]["connect_ref"]);
+            let mut need = json!({"provider":provider,"consumer":"plexus",
+                "connect_ref":connect_ref,"package":LINEAR,"version":version});
+            if provider == "mcp" {
+                need["resource"] = json!(url);
+            }
+            assert_eq!(review["needs"], json!([need]), "{prefix}");
+        } else {
+            assert!(review.get("needs").is_none(), "{prefix}");
+        }
         assert!(review.get("picks").is_none());
         assert_eq!(
             review["sections"],

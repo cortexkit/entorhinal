@@ -808,7 +808,7 @@ mod tests {
             &'static [(&'static str, &'static str)],
             Vec<Value>,
         );
-        let cases: [Case; 17] = [
+        let cases: [Case; 20] = [
             case!(
                 "reviewed-zero",
                 &[("@cortexkit/plugin-reviewed-zero", "1.0.0")],
@@ -849,6 +849,26 @@ mod tests {
                 "update-action-rows-keeps-access",
                 &[(LINEAR, "2.0.0")],
                 vec![]
+            ),
+            case!(
+                "update-sign-in-added",
+                &[(LINEAR, "2.0.0")],
+                vec![need("linear", LINEAR, "2.0.0", None)]
+            ),
+            case!(
+                "update-sign-in-changed",
+                &[(LINEAR, "2.0.0")],
+                vec![need(
+                    "mcp",
+                    LINEAR,
+                    "2.0.0",
+                    Some("https://mcp.linear.app/mcp")
+                )]
+            ),
+            case!(
+                "update-tools-changed",
+                &[(LINEAR, "2.0.0")],
+                vec![need("linear", LINEAR, "2.0.0", None)]
             ),
             case!(
                 "api-key",

@@ -1,5 +1,8 @@
 Service Connections (PLEX), plexus repository
 Tag: plugin-review-v2.4
 Commit: 337ad2d89f2c07fb256aca1b0dd52a06e1e814ee
-SHA-256 of SHA256SUMS: 6586981ca1c4efd5fb3e450b7b3466957d5a99bebe90fc559c4c8639317cee49
-This folder vendors the tagged files; SOURCE.txt is local provenance.
+SHA-256 of upstream v2.4 SHA256SUMS: 6586981ca1c4efd5fb3e450b7b3466957d5a99bebe90fc559c4c8639317cee49
+
+This folder also vendors these Service Connections v2.5 pre-tag recordings:
+update-sign-in-added.json, update-sign-in-changed.json, update-tools-changed.json.
+README.md and SHA256SUMS include the pre-tag additions. SOURCE.txt is local provenance.

@@ -34,6 +34,12 @@ and guide bytes; no connector code is run.
 - `update-action-rows-keeps-access.json`: a narrower reviewed update removing a titled action while keeping access.
 - `update-url.json`: an update to the exact server address. It has
   `keeps_access: false` and a `changed` row labelled `url` with both addresses.
+- `update-sign-in-added.json` (v2.5 pre-tag): Linear adds a provider-only
+  sign-in need for `linear`.
+- `update-sign-in-changed.json` (v2.5 pre-tag): Linear changes from provider
+  `linear` to `mcp` with the exact connector URL as the OAuth resource.
+- `update-tools-changed.json` (v2.5 pre-tag): Linear switches from reviewed
+  tools to server-listed tools and removes the five reviewed actions.
 
 Action `before` and `after` values contain only `risk`, `ask_first`, target kinds,
 and, when the manifest has `words.to`, the short title derived from that phrase.

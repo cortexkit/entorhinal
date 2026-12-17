@@ -16,7 +16,8 @@ identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
-`plugin-update-url.json`, `sections.json`, and `states.json`.
+`plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
+`plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -151,6 +152,13 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   to 1.1.0. The Service Connections fact keeps existing access and removes the
   `update_issue_status` action. Apply and the consumer's card status preserve
   that fact.
+- `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, and
+  `plugin-update-tools-changed.json`: a paired phone updates Linear from 1.0.0
+  to 2.0.0 using [Service Connections v2.5 pre-tag replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  The reviews show a new Linear sign-in, a change to resource-scoped MCP sign-in,
+  and a switch to server-listed tools with the reviewed actions removed,
+  respectively. Apply omits `selections`; `reserved:plexus` reads the approved
+  facts through `catalog.card_status`.
 - `plugin-update-url.json`: a paired phone updates Linear from 1.0.0 to 2.0.0.
   The Service Connections fact changes the connector URL and does not keep
   existing access. Apply and the consumer's card status preserve that fact.
