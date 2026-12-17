@@ -16,6 +16,10 @@ const SLACK_FIRST_INSTALL: &str =
 const UPDATE_KEEPS_ACCESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-keeps-access.json");
 const UPDATE_URL: &str = include_str!("../../../tests/fixtures/plugin-review-v2/update-url.json");
+const UPDATE_ACTION_ROWS: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-action-rows.json");
+const UPDATE_ACTION_ROWS_KEEPS_ACCESS: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-action-rows-keeps-access.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 #[tokio::test]
@@ -468,7 +472,7 @@ async fn catalog_review_v2_plugin_update_connector_dropped_vectors() {
 
 #[tokio::test]
 async fn catalog_review_v2_plugin_linear_updates_vectors() {
-    for (prefix, filename, recording, version, url, writes, keeps_access, expected_row) in [
+    for (prefix, filename, recording, version, url, writes, keeps_access, expected_rows) in [
         (
             "phone-plugin-update-keeps-access",
             "plugin-update-keeps-access.json",
@@ -477,8 +481,8 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             LINEAR_URL,
             2,
             true,
-            json!({"before":{"ask_first":false,"risk":"write","targets":[]},
-                "change":"removed","label":"update_issue_status"}),
+            json!([{"before":{"ask_first":false,"risk":"write","targets":[]},
+                "change":"removed","label":"update_issue_status"}]),
         ),
         (
             "phone-plugin-update-url",
@@ -488,8 +492,32 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             "https://New.example.com/Team/mcp",
             3,
             false,
-            json!({"after":"https://New.example.com/Team/mcp","before":LINEAR_URL,
-                "change":"changed","label":"url"}),
+            json!([{"after":"https://New.example.com/Team/mcp","before":LINEAR_URL,
+                "change":"changed","label":"url"}]),
+        ),
+        (
+            "phone-plugin-update-action-rows",
+            "plugin-update-action-rows.json",
+            UPDATE_ACTION_ROWS,
+            "2.0.0",
+            LINEAR_URL,
+            5,
+            false,
+            json!([
+                {"before":{"ask_first":false,"risk":"read","targets":[],"title":"Read an issue"},"change":"removed","label":"get_issue"},
+                {"after":{"ask_first":true,"risk":"write","targets":["web.host"],"title":"Send issue searches"},"before":{"ask_first":false,"risk":"read","targets":[]},"change":"changed","label":"search_issues"},
+                {"after":{"ask_first":true,"risk":"destructive","targets":["email"],"title":"Send mail"},"change":"added","label":"send_email"}
+            ]),
+        ),
+        (
+            "phone-plugin-update-action-rows-keeps-access",
+            "plugin-update-action-rows-keeps-access.json",
+            UPDATE_ACTION_ROWS_KEEPS_ACCESS,
+            "2.0.0",
+            LINEAR_URL,
+            3,
+            true,
+            json!([{"before":{"ask_first":false,"risk":"read","targets":[],"title":"Read an issue"},"change":"removed","label":"get_issue"}]),
         ),
     ] {
         let V2 { mut f, modules, .. } = v2_fixture().await;
@@ -509,7 +537,7 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
         list_section_versions(registry, LINEAR, &[before, after]);
         let check = recorded_reply(recording);
         assert_eq!(check["facts"][0]["update"]["keeps_access"], keeps_access);
-        assert_eq!(check["facts"][0]["update"]["rows"], json!([expected_row]));
+        assert_eq!(check["facts"][0]["update"]["rows"], expected_rows);
         let answer = check.clone();
         modules.answer("plexus", move |params| {
             assert_eq!(params["review"], "compact/v2");

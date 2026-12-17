@@ -808,7 +808,7 @@ mod tests {
             &'static [(&'static str, &'static str)],
             Vec<Value>,
         );
-        let cases: [Case; 15] = [
+        let cases: [Case; 17] = [
             case!(
                 "reviewed-zero",
                 &[("@cortexkit/plugin-reviewed-zero", "1.0.0")],
@@ -844,6 +844,12 @@ mod tests {
             ),
             case!("update-keeps-access", &[(LINEAR, "1.1.0")], vec![]),
             case!("update-url", &[(LINEAR, "2.0.0")], vec![]),
+            case!("update-action-rows", &[(LINEAR, "2.0.0")], vec![]),
+            case!(
+                "update-action-rows-keeps-access",
+                &[(LINEAR, "2.0.0")],
+                vec![]
+            ),
             case!(
                 "api-key",
                 &[(API_KEY, "1.0.0")],

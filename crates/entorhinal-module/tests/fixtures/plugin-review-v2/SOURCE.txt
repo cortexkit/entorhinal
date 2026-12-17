@@ -1,5 +1,5 @@
 Service Connections (PLEX), plexus repository
-Tag: plugin-review-v2.3
-Commit: f859ae1b0f4d3efaf5774a5198e5d2ad42b64e1f
-SHA-256 of SHA256SUMS: 2034ed6375af71380f1886884421b8276fd001b0203fe0ff13139cf08b717d8b
+Tag: plugin-review-v2.4
+Commit: 337ad2d89f2c07fb256aca1b0dd52a06e1e814ee
+SHA-256 of SHA256SUMS: 6586981ca1c4efd5fb3e450b7b3466957d5a99bebe90fc559c4c8639317cee49
 This folder vendors the tagged files; SOURCE.txt is local provenance.

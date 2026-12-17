@@ -14,6 +14,7 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
 `plugin-update-url.json`, `sections.json`, and `states.json`.
 
@@ -136,6 +137,10 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   Google Mail and Slack replies. The reviews retain scope labels and expose
   provider-only sign-in needs for `google-workspace` and `slack` respectively.
   Each includes review status and the consumer's approved card status.
+- `plugin-update-action-rows.json` and `plugin-update-action-rows-keeps-access.json`:
+  a paired phone updates Linear from 1.0.0 to 2.0.0. The first review removes,
+  changes and adds actions, while the second removes an action and keeps access.
+  Apply and the consumer's card status preserve the recorded facts.
 - `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
   from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
   The review preserves Service Connections' [tagged check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
