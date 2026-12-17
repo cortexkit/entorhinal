@@ -3,7 +3,7 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
-use std::fmt;
+use std::{fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonError {
@@ -129,22 +129,24 @@ fn plain_safe_integer(token: &str) -> bool {
             .is_ok_and(|n| n.unsigned_abs() <= crate::MAX_SAFE_INTEGER)
 }
 
-fn number_spans(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'"' {
+        if bytes[i] == b'\\' {
+            i += 1;
+        }
+        i += 1;
+    }
+    i + 1
+}
+
+fn number_spans(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let bytes = text.as_bytes();
     let mut i = 0;
     std::iter::from_fn(move || {
         while i < bytes.len() {
             match bytes[i] {
-                b'"' => {
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != b'"' {
-                        if bytes[i] == b'\\' {
-                            i += 1;
-                        }
-                        i += 1;
-                    }
-                    i += 1;
-                }
+                b'"' => i = string_end(bytes, i),
                 b'-' | b'0'..=b'9' => {
                     let start = i;
                     i += 1;
@@ -166,6 +168,13 @@ fn number_spans(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_
 /// Replace only valid number tokens with a float marker that manifest validation
 /// will refuse. The strict parser still checks syntax and duplicate keys.
 pub(crate) fn parse_with_overflow_markers(text: &str) -> Result<Value, JsonError> {
+    parse_recording_overflows(text, |_| {})
+}
+
+pub(crate) fn parse_recording_overflows(
+    text: &str,
+    mut record: impl FnMut(Range<usize>),
+) -> Result<Value, JsonError> {
     let mut rewritten = String::new();
     let mut end = 0;
     for span in number_spans(text) {
@@ -174,6 +183,7 @@ pub(crate) fn parse_with_overflow_markers(text: &str) -> Result<Value, JsonError
             && serde_json::from_str::<de::IgnoredAny>(token).is_ok()
             && serde_json::from_str::<Number>(token).is_err()
         {
+            record(span.clone());
             rewritten.push_str(&text[end..span.start]);
             rewritten.push_str("0.0");
             end = span.end;
@@ -185,6 +195,66 @@ pub(crate) fn parse_with_overflow_markers(text: &str) -> Result<Value, JsonError
     rewritten.push_str(&text[end..]);
     parse(&rewritten)
 }
+
+/// Visit overflow pointers in the original document. Use only after the strict
+/// reparse succeeded: replacing valid number tokens leaves the structure intact.
+pub(crate) fn visit_overflow_paths(
+    bytes: &[u8],
+    overflows: &[Range<usize>],
+    mut visit: impl FnMut(&str),
+) {
+    struct Container {
+        path_len: usize,
+        index: Option<usize>,
+    }
+
+    let mut path = String::new();
+    let mut stack: Vec<Container> = Vec::new();
+    let mut i = 0;
+    for overflow in overflows {
+        while i < overflow.start {
+            match bytes[i] {
+                b'{' | b'[' => {
+                    let index = (bytes[i] == b'[').then_some(0);
+                    stack.push(Container {
+                        path_len: path.len(),
+                        index,
+                    });
+                    if index.is_some() {
+                        path.push_str("/0");
+                    }
+                }
+                b'}' | b']' => path.truncate(stack.pop().expect("validated container").path_len),
+                b',' => {
+                    let container = stack.last_mut().expect("validated container");
+                    path.truncate(container.path_len);
+                    if let Some(index) = &mut container.index {
+                        *index += 1;
+                        path.push('/');
+                        path.push_str(&index.to_string());
+                    }
+                }
+                b'"' => {
+                    let end = string_end(bytes, i);
+                    let after = bytes[end..].iter().find(|byte| !byte.is_ascii_whitespace());
+                    if after == Some(&b':') {
+                        let key: String =
+                            serde_json::from_slice(&bytes[i..end]).expect("validated object key");
+                        path.push('/');
+                        path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                    }
+                    i = end;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        visit(&path);
+        i = overflow.end;
+    }
+}
+
 pub fn canonicalize(text: &str) -> Result<String, JsonError> {
     to_string(&parse(text)?)
 }

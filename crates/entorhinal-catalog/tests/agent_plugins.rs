@@ -24,7 +24,7 @@ fn agent_plugins_amendment_vectors() {
     let checksums = fs::read(suite.join("SHA256SUMS")).unwrap();
     assert_eq!(
         sha256_hex(&checksums),
-        "195e3e1b74f76271ee530a6e8d7af365aacb86589b241b215bd5a1ab454c058a"
+        "f7e0132d4350eba15485421f8e32a5077c9080a3a57653fd8064a565a1423190"
     );
     for line in std::str::from_utf8(&checksums).unwrap().lines() {
         let (sha256, path) = line.split_once("  ").unwrap();
@@ -80,7 +80,7 @@ fn agent_plugins_amendment_vectors() {
         };
         assert_eq!(actual, expected, "{}", path.display());
     }
-    assert_eq!((accepted, refused), (7, 82));
+    assert_eq!((accepted, refused), (8, 102));
 }
 
 const PLUGIN: &[u8] = br#"{
@@ -144,6 +144,69 @@ fn agent_plugins_accepts_opaque_large_numbers_and_escapes_server_pointers() {
         "mcp.json",
         "/mcpServers/test~1server~01/url",
         "url_invalid",
+    );
+}
+
+fn mcp_with_tools(tools: &str) -> String {
+    std::str::from_utf8(MCP).unwrap().replace(
+        r#""io.cortexkit":{"auth":{"method":"none"}}"#,
+        &format!(r#""io.cortexkit":{{"auth":{{"method":"none"}},"tools":{tools}}}"#),
+    )
+}
+
+#[test]
+fn agent_plugins_fixed_args_report_nested_overflow_at_the_escaped_value_path() {
+    let guide = b"---\nname: notes\n---\nRead notes.\n";
+    let mcp = mcp_with_tools(
+        r#"{"send":{"args_fixed":{"a":0.0,"b":["quoted 1e400 with \" and \\ escapes",{"a/b~c":1.25e2}]}}}"#,
+    )
+    .replace("test/server", r"test\u002fserver")
+    .replace("2.5e-2", "1e499");
+    assert!(check_package(&[
+        ("plugin.json", PLUGIN),
+        ("mcp.json", mcp.as_bytes()),
+        (GUIDE, guide)
+    ])
+    .is_ok());
+
+    let invalid = mcp.replace("1.25e2", "-1e400");
+    assert_document_refusal(
+        &[
+            ("plugin.json", PLUGIN),
+            ("mcp.json", invalid.as_bytes()),
+            (GUIDE, guide),
+        ],
+        "mcp.json",
+        "/mcpServers/test~1server~01/extensions/io.cortexkit/tools/send/args_fixed/b",
+        "value_unknown",
+    );
+}
+
+#[test]
+fn agent_plugins_fixed_args_size_is_canonical_utf8_length() {
+    let guide = b"---\nname: notes\n---\nRead notes.\n";
+    // The JCS form [125,"…"] adds 8 bytes to the string's 1016 UTF-8 bytes.
+    let payload = "é".repeat(508);
+    let mcp = mcp_with_tools(&format!(
+        r#"{{"send":{{"args_fixed":{{"options":[1.25e2,"{payload}"]}}}}}}"#
+    ));
+    assert!(check_package(&[
+        ("plugin.json", PLUGIN),
+        ("mcp.json", mcp.as_bytes()),
+        (GUIDE, guide)
+    ])
+    .is_ok());
+
+    let invalid = mcp.replace(&payload, &format!("{payload}x"));
+    assert_document_refusal(
+        &[
+            ("plugin.json", PLUGIN),
+            ("mcp.json", invalid.as_bytes()),
+            (GUIDE, guide),
+        ],
+        "mcp.json",
+        "/mcpServers/test~1server~01/extensions/io.cortexkit/tools/send/args_fixed/options",
+        "length_out_of_range",
     );
 }
 
