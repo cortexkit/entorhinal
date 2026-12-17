@@ -13,7 +13,7 @@ const CHECK: &str = "catalog_consumer.check";
 const MISMATCH_REASON: &str =
     "replaces_mismatch: the installed plugin does not match replaces by version and both digests";
 const UNAVAILABLE_REASON: &str =
-    "replaced_package_unavailable: could not review the replaced package (catalog_read_failed: …)";
+    "replaced_package_unavailable: could not review the replaced package (catalog_read_failed: Entorhinal route unavailable)";
 
 fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
     let facts: Vec<_> = params["packages"]
