@@ -3,7 +3,10 @@
 //! committed snapshot, including its journal generation. One slow read holds
 //! only its own reader; the others keep answering.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Condvar, Mutex},
+};
 
 use cortexkit_store_types::{StorageBackend, StorageDescriptor};
 use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags};
@@ -128,45 +131,141 @@ impl Drop for Reader<'_> {
 /// The caller holds the read snapshot throughout the copy. Foreign keys are
 /// enabled only after loading so cycles and existing drift can be inspected.
 pub(crate) fn copy_snapshot(source: &Connection) -> rusqlite::Result<Connection> {
+    copy_tables(source, |_| true)
+}
+
+/// Copy only `seed` and the tables it depends on: the parents its foreign
+/// keys name, and the tables written by triggers on a copied table. Every
+/// other table is left out of the copy entirely, schema included, so a query
+/// that reaches one fails with "no such table" instead of reading an empty
+/// table. Copying every table row by row takes seconds on a store with many
+/// sessions; a dry run that only touches a few small tables needs none of them.
+///
+/// Tables that merely reference a copied table are not copied. Deleting a
+/// copied row therefore cannot be refused by such a child in the copy, so a
+/// dry run may accept a write that the real commit, which sees every table,
+/// then refuses.
+pub(crate) fn copy_snapshot_of(source: &Connection, seed: &[&str]) -> rusqlite::Result<Connection> {
+    let keep = dependent_tables(source, seed)?;
+    copy_tables(source, |name| keep.contains(name))
+}
+
+fn dependent_tables(source: &Connection, seed: &[&str]) -> rusqlite::Result<BTreeSet<String>> {
+    let tables = source
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table'")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|name| name.map(|name| (name.to_ascii_lowercase(), name)))
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let triggers = source
+        .prepare("SELECT tbl_name,sql FROM sqlite_schema WHERE type='trigger' AND sql IS NOT NULL")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut keep = BTreeSet::new();
+    let mut pending: Vec<String> = seed
+        .iter()
+        .filter_map(|name| tables.get(&name.to_ascii_lowercase()).cloned())
+        .collect();
+    while let Some(table) = pending.pop() {
+        if !keep.insert(table.clone()) {
+            continue;
+        }
+        let parents = source
+            .prepare("SELECT \"table\" FROM pragma_foreign_key_list(?1)")?
+            .query_map([&table], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        pending.extend(
+            parents
+                .iter()
+                .filter_map(|parent| tables.get(&parent.to_ascii_lowercase()).cloned()),
+        );
+        // A trigger body is compiled into every statement that fires it, so a
+        // write to a copied table fails if the trigger names a missing table.
+        // Any word of the trigger's SQL that names a table is copied too;
+        // matching a word that is only a column name copies a table needlessly.
+        for (_, sql) in triggers
+            .iter()
+            .filter(|(on, _)| on.eq_ignore_ascii_case(&table))
+        {
+            pending.extend(
+                sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter_map(|word| tables.get(&word.to_ascii_lowercase()).cloned()),
+            );
+        }
+    }
+    Ok(keep)
+}
+
+fn copy_tables(source: &Connection, keep: impl Fn(&str) -> bool) -> rusqlite::Result<Connection> {
     let mut copy = Connection::open_in_memory()?;
     copy.execute_batch("PRAGMA foreign_keys=OFF;")?;
     let schema = source
-        .prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END,name")?
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END,name")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let schema: Vec<_> = schema
+        .into_iter()
+        .filter(|(_, name, table, _)| name == "sqlite_sequence" || keep(table))
+        .collect();
     let tx = copy.transaction()?;
-    for (_, name, sql) in schema.iter().filter(|(kind, _, _)| kind == "table") {
+    for (_, name, _, sql) in schema.iter().filter(|(kind, ..)| kind == "table") {
         // AUTOINCREMENT creates sqlite_sequence itself; its cells are copied
         // below along with the user tables, rather than recreating its schema.
         if name != "sqlite_sequence" {
             tx.execute_batch(sql)?;
         }
     }
-    for (_, name, _) in schema.iter().filter(|(kind, _, _)| kind == "table") {
+    for (_, name, _, _) in schema.iter().filter(|(kind, ..)| kind == "table") {
         let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+        let is_sequence = name == "sqlite_sequence";
+        if is_sequence {
+            // When no copied table uses AUTOINCREMENT, the copy has no sequence table.
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                continue;
+            }
+            tx.execute("DELETE FROM sqlite_sequence", [])?;
+        }
         let mut rows = source.prepare(&format!("SELECT * FROM {quoted}"))?;
         let columns = rows.column_count();
         let placeholders = vec!["?"; columns].join(",");
         let mut insert = tx.prepare(&format!("INSERT INTO {quoted} VALUES ({placeholders})"))?;
-        if name == "sqlite_sequence" {
-            tx.execute("DELETE FROM sqlite_sequence", [])?;
-        }
+        let mut copied = 0;
         for row in rows.query_map([], |r| {
             (0..columns)
                 .map(|i| r.get::<_, Value>(i))
                 .collect::<rusqlite::Result<Vec<_>>>()
         })? {
-            insert.execute(params_from_iter(row?))?;
+            let row = row?;
+            // Sequence rows of tables left out of the copy are dropped with them.
+            if is_sequence && !matches!(&row[0], Value::Text(table) if keep(table)) {
+                continue;
+            }
+            insert.execute(params_from_iter(row))?;
+            copied += 1;
         }
+        #[cfg(test)]
+        COPIED_ROWS.with(|log| log.borrow_mut().push((name.clone(), copied)));
+        #[cfg(not(test))]
+        let _ = copied;
     }
     // Install indexes, views and triggers after copying, so loading a committed
     // row cannot fire a trigger and alter the state being verified.
-    for (_, _, sql) in schema.iter().filter(|(kind, _, _)| kind != "table") {
+    for (_, _, _, sql) in schema.iter().filter(|(kind, ..)| kind != "table") {
         tx.execute_batch(sql)?;
     }
     tx.commit()?;
     copy.execute_batch("PRAGMA foreign_keys=ON;")?;
     Ok(copy)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each table a snapshot copy on this thread loaded, with its row count.
+    pub(crate) static COPIED_ROWS: std::cell::RefCell<Vec<(String, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]

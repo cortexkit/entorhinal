@@ -37,6 +37,43 @@ pub enum FolderWrite {
 
 pub(crate) const APPROVE_PROJECTS: &str = "approve_projects";
 
+/// The tables a folder write's dry run reads or writes: projects and their
+/// roots, root keys and aliases, workspaces and their roots, root bindings and
+/// approvals, the agents a placement carries, placement facts, the journal and
+/// the identity log state. The precheck copies only these, plus the tables
+/// they depend on (see `copy_snapshot_of`), because copying a large store's
+/// session and catalog tables row by row outlasts the request's deadline.
+///
+/// A dry run that reaches a table missing here fails with "no such table",
+/// so a write path that starts using a new table must add it to this list.
+const PRECHECK_TABLES: &[&str] = &[
+    "registry_journal",
+    "identity_log_state",
+    "self_identity",
+    "store_origin",
+    "pending_entry",
+    "workspace",
+    "workspace_member",
+    "workspace_root",
+    "workspace_root_approval",
+    "project",
+    "project_workspace",
+    "project_alias",
+    "project_root",
+    "project_root_key",
+    "derived_root_parent",
+    "root_owned_remotes",
+    "root_binding",
+    "root_approval",
+    "retired_binding",
+    "agent",
+    "agent_name_claim",
+    "placement_fact",
+    "placement_fact_published",
+    "placement_state",
+    "project_folder_job",
+];
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApproveProjectsRequest {
@@ -719,7 +756,8 @@ impl FolderWrite {
         }
         let mut request = self.clone();
         request.normalize()?;
-        let mut copy = store.read(crate::read_connection::copy_snapshot)?;
+        let mut copy =
+            store.read(|conn| crate::read_connection::copy_snapshot_of(conn, PRECHECK_TABLES))?;
         let tx = copy.transaction()?;
         let workspace = if summary_suffix.is_empty() {
             None
@@ -1057,21 +1095,25 @@ impl ApproveProjectsRequest {
         store: &RegistryStore,
         summary_suffix: &str,
     ) -> Result<FolderPrecheck, RegistryError> {
-        let copy = store.read(crate::read_connection::copy_snapshot)?;
-        let projects = self
-            .resolve(store, &copy)?
-            .into_iter()
-            .map(|(project, paths)| {
-                let before = project_state(&copy, &project)?;
-                let roots = read_roots(&copy, &paths)?;
-                let target = Target::read(&copy, project, paths, Vec::new())?;
-                Ok(ProjectSnapshot {
-                    target,
-                    before,
-                    roots,
-                })
-            })
-            .collect::<Result<Vec<_>, RegistryError>>()?;
+        // The batch only reads, so it reads one committed snapshot in place
+        // rather than copying the store first.
+        let projects = store.read(|conn| {
+            Ok(self.resolve(store, conn).and_then(|targets| {
+                targets
+                    .into_iter()
+                    .map(|(project, paths)| {
+                        let before = project_state(conn, &project)?;
+                        let roots = read_roots(conn, &paths)?;
+                        let target = Target::read(conn, project, paths, Vec::new())?;
+                        Ok(ProjectSnapshot {
+                            target,
+                            before,
+                            roots,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, RegistryError>>()
+            }))
+        })??;
         self.check_expected(&projects)?;
         let summary = (!self.expected.is_empty()).then(|| {
             let listed_in = if summary_suffix.is_empty() {
@@ -1486,5 +1528,94 @@ mod tests {
         assert!(local.store.verify().unwrap().ok);
         local.store.rebuild().unwrap();
         assert_eq!(state(), "approved");
+    }
+
+    #[test]
+    fn folder_precheck_copies_no_session_rows() {
+        // Enough sessions that copying them is the bulk of a full store copy.
+        const SESSIONS: i64 = 20_000;
+        let f = Fixture::new("precheck-sessions");
+        let first = f.dir("first");
+        let second = f.dir("second");
+        f.store
+            .register(RegisterRequest {
+                project_id: Some("pj-P".into()),
+                name: "Project".into(),
+                roots: vec![first.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms)
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                     SELECT 'session','r'||i,'agent','host','s'||i,?2,'host',i FROM n",
+                    rusqlite::params![SESSIONS, first],
+                )
+            })
+            .unwrap();
+        let copied = || {
+            crate::read_connection::COPIED_ROWS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+        };
+        copied();
+
+        let add = FolderWrite::Add(AddRootRequest {
+            project_id: "pj-P".into(),
+            root: second.clone(),
+            ..Default::default()
+        });
+        let started = std::time::Instant::now();
+        let FolderPrecheck::Ready(plan) = add.precheck(&f.store, 70).unwrap() else {
+            panic!("expected a prompt");
+        };
+        let elapsed = started.elapsed();
+        let bytes: i64 = f
+            .store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT page_count*page_size FROM pragma_page_count, pragma_page_size",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        eprintln!(
+            "add_root precheck with {SESSIONS} sessions in a {bytes}-byte store took {elapsed:?}"
+        );
+        let tables = copied();
+        assert!(
+            tables
+                .iter()
+                .any(|(table, rows)| table == "project_root" && *rows == 1),
+            "{tables:?}"
+        );
+        assert!(
+            !tables.iter().any(|(table, _)| table.starts_with("session")),
+            "{tables:?}"
+        );
+        add.commit(&f.store.with_principal("direct"), &plan, 70)
+            .unwrap();
+        assert_eq!(f.store.root_count("pj-P").unwrap(), 2);
+
+        // Removing a root retires its binding, a table the add does not write.
+        let remove = FolderWrite::Remove(RemoveRootRequest {
+            project_id: "pj-P".into(),
+            root: second,
+            ..Default::default()
+        });
+        let FolderPrecheck::Ready(plan) = remove.precheck(&f.store, 80).unwrap() else {
+            panic!("expected a prompt");
+        };
+        let tables = copied();
+        assert!(
+            !tables.iter().any(|(table, _)| table.starts_with("session")),
+            "{tables:?}"
+        );
+        remove
+            .commit(&f.store.with_principal("direct"), &plan, 80)
+            .unwrap();
+        assert_eq!(f.store.root_count("pj-P").unwrap(), 1);
     }
 }
