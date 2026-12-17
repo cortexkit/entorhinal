@@ -761,7 +761,7 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
             "name": "@example/skill-hello", "version": "1.0.0", "status": "refused",
             "code": "kind_retired", "field": "kind",
             "detail": {"field": "kind", "kind": "skill"},
-            "message": "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.; repeat the identical publish to retry",
+            "message": "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.",
         })
     );
     assert_eq!(registry.uploads.lock().unwrap().len(), 1);
