@@ -1713,12 +1713,16 @@ mod tests {
     #[test]
     fn fleet_tokens_use_pair_invalidate_on_every_listed_append_and_restart() {
         let mut f = Fixture::new(true);
-        let root = f.project("pj-P", Some("W"));
+        // Make the folder a checkout before registering it: a plain folder that
+        // is bound first and becomes a checkout later reads as replaced.
+        let folder = f.root.join("pj-P");
+        std::fs::create_dir_all(&folder).unwrap();
         assert!(std::process::Command::new("git")
-            .args(["init", "--quiet", &root])
+            .args(["init", "--quiet", folder.to_str().unwrap()])
             .status()
             .unwrap()
             .success());
+        let root = f.project("pj-P", Some("W"));
         f.handler
             .with_store(|store| store.bind_unbound_roots("test"))
             .unwrap();
