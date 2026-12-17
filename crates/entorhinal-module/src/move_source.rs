@@ -2358,7 +2358,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn source_failed_upload_aborts_with_both_door_reply_shapes() {
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/engram-archive-v1.3/abort-hub-failed.json"
+        ))
+        .unwrap();
+        assert_eq!(recorded["method"], "cut.abort");
         for (body, finishes) in [
+            (recorded["reply"]["result"].clone(), true),
             (json!({"outcome":"failed","reservationDropped":true}), true),
             (json!({"outcome":"aborted","reservationDropped":true}), true),
             (

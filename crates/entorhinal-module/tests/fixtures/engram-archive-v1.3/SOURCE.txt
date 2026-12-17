@@ -1,0 +1,9 @@
+Hub abort reply records copied from ENGRAM tag engram-archive-v1.3,
+commit 3beabe7d62a162de80338885475be90643446115,
+contract-samples/engram-archive-v1/. The source SHA256SUMS sha256 is
+e0297be1566cd5314e79ed6f883196de45737803f8914ed36f028476fe331e2c.
+
+Copied file sha256s:
+a9ffa3f1c89a2ab1404007b76111dede4ced2f3c25ab343876fc02164d67a069  abort-hub-aborted.json
+113b5642701c8b54c484b0ed49914ef1b77d5ac651dd5d580fecb9368e1402f5  abort-hub-failed-repeat.json
+113b5642701c8b54c484b0ed49914ef1b77d5ac651dd5d580fecb9368e1402f5  abort-hub-failed.json

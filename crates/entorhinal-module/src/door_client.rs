@@ -1195,6 +1195,45 @@ mod tests {
             .unwrap()
         }
 
+        #[tokio::test]
+        async fn engram_archive_v13_hub_abort_replies_decode() {
+            for (name, sample, outcome) in [
+                (
+                    "abort-hub-failed.json",
+                    include_str!("../tests/fixtures/engram-archive-v1.3/abort-hub-failed.json"),
+                    HubAbortOutcome::Failed(FailedAbortOutcome::Failed),
+                ),
+                (
+                    "abort-hub-failed-repeat.json",
+                    include_str!(
+                        "../tests/fixtures/engram-archive-v1.3/abort-hub-failed-repeat.json"
+                    ),
+                    HubAbortOutcome::Failed(FailedAbortOutcome::Failed),
+                ),
+                (
+                    "abort-hub-aborted.json",
+                    include_str!("../tests/fixtures/engram-archive-v1.3/abort-hub-aborted.json"),
+                    HubAbortOutcome::Released(ReleaseOutcome::Aborted),
+                ),
+            ] {
+                let record: Value = serde_json::from_str(sample).unwrap();
+                assert_eq!(record["method"], "cut.abort", "{name}");
+                // Strip the recording wrapper without reserializing the reply.
+                let reply = sample.split_once("\"reply\":").unwrap().1.trim();
+                let reply = reply.strip_suffix('}').unwrap().trim_end();
+                let stub = Stub::new(vec![Ok(reply.as_bytes().to_vec())]);
+                assert_eq!(
+                    stub.client().abort(&cut()).await.unwrap(),
+                    AbortResponse::Hub(HubAbortReply {
+                        outcome,
+                        reservation_dropped: true,
+                    }),
+                    "{name}"
+                );
+                assert_eq!(stub.calls.lock().unwrap()[0].0, "cut.abort", "{name}");
+            }
+        }
+
         #[test]
         fn engram_archive_samples_match_their_checksums() {
             let sums = read_bytes("SHA256SUMS");
