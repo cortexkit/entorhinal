@@ -1179,6 +1179,72 @@ pub(crate) mod tests {
         }
     }
 
+    macro_rules! create_role_detail_test {
+        ($name:ident, $params:expr, $message:expr, $detail:expr) => {
+            #[test]
+            fn $name() {
+                let f = Fixture::new();
+                f.cut_over();
+                let error = f.refusal(OPERATOR, "agent.create", $params, "invalid_role_shape");
+                assert_eq!(error.message, $message);
+                assert_eq!(error.detail, Some($detail));
+            }
+        };
+    }
+
+    create_role_detail_test!(
+        create_role_detail_shape,
+        json!({"role":"head","workspace_id":"W","name":"Alice","tag":"test","request_key":"shape"}),
+        "role does not match project_id and workspace_id",
+        json!({"role":"head","project_id":false,"workspace_id":true,"reason":"shape"})
+    );
+    create_role_detail_test!(
+        create_role_detail_invalid_project_id,
+        json!({"role":"hiree","project_id":" ","workspace_id":"W","name":"Alice","tag":"test","request_key":"project"}),
+        "invalid project_id",
+        json!({"role":"hiree","project_id":true,"workspace_id":true,"reason":"invalid_project_id"})
+    );
+    create_role_detail_test!(
+        create_role_detail_invalid_workspace_id,
+        json!({"role":"workspace_head","workspace_id":"","name":"Alice","tag":"test","request_key":"workspace"}),
+        "invalid workspace_id",
+        json!({"role":"workspace_head","project_id":false,"workspace_id":true,"reason":"invalid_workspace_id"})
+    );
+
+    #[test]
+    fn create_role_detail_served_vectors() {
+        let f = Fixture::new();
+        f.cut_over();
+        let mut records = Vec::new();
+        for (case, params) in [
+            (
+                "shape",
+                json!({"role":"head","workspace_id":"W","name":"Alice","tag":"test","request_key":"shape"}),
+            ),
+            (
+                "invalid_project_id",
+                json!({"role":"hiree","project_id":" ","workspace_id":"W","name":"Alice","tag":"test","request_key":"project"}),
+            ),
+            (
+                "invalid_workspace_id",
+                json!({"role":"workspace_head","workspace_id":"","name":"Alice","tag":"test","request_key":"workspace"}),
+            ),
+        ] {
+            let request = json!({"method":"agent.create","params":params});
+            let error = wire_error(f.outcome(OPERATOR, "agent.create", params));
+            assert_eq!(error.code, "invalid_role_shape");
+            records.push(format!(
+                "  {}",
+                json!({"case":case,"request_bytes":serde_json::to_string(&request).unwrap(),"outcome":"error","reply_bytes":serde_json::to_string(&error).unwrap()})
+            ));
+        }
+        crate::served_vectors::published_file(
+            "catalog-hire-v1",
+            "create-role-shape-refusals.json",
+            records,
+        );
+    }
+
     fn principals() -> Vec<Option<Principal>> {
         vec![
             Some(reserved(WRITER_MODULE)),
