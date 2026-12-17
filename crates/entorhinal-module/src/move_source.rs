@@ -1309,7 +1309,9 @@ impl Source {
                     .door
                     .status(&self.door_cut())
                     .await
-                    .map_err(|e| Failure::door("cut.status", e))?;
+                    // Archive holds report the door's own error code (a malformed
+                    // reply is `door_protocol`), which the archive samples pin.
+                    .map_err(|e| Failure::new("cut.status", e.code()))?;
                 let Some(progress) = status.archive else {
                     return Err(Failure::new("cut.status", "door_protocol"));
                 };
