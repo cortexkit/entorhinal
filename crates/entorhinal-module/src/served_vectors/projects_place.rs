@@ -1824,9 +1824,12 @@ async fn paired_approval_prompts_match_published_file() {
     // Preserve the published path aliases independently of the real root length.
     let published_parent = "projects".repeat(24);
     std::fs::create_dir(f.fixture.dir.join(&parent)).unwrap();
-    let project = f.folder(&format!("{parent}/atlas"), false);
+    // Join with the platform separator: a `/` inside the label leaves a mixed
+    // separator in the Windows root, which the canonical-path check refuses.
+    let sep = std::path::MAIN_SEPARATOR;
+    let project = f.folder(&format!("{parent}{sep}atlas"), false);
     f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/atlas");
-    let workspace = f.folder(&format!("{parent}/studio"), false);
+    let workspace = f.folder(&format!("{parent}{sep}studio"), false);
     f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/studio");
     seed_approval_prompt_folders(&f, PROJECT, &project, WORKSPACE, &workspace);
 
