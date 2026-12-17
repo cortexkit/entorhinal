@@ -15,6 +15,7 @@ with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
+`plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
 `plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
@@ -142,6 +143,23 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   a paired phone updates Linear from 1.0.0 to 2.0.0. The first review removes,
   changes and adds actions, while the second removes an action and keeps access.
   Apply and the consumer's card status preserve the recorded facts.
+- `plugin-update-connector-added.json`: a paired phone updates Linear from
+  connectorless 1.0.0 to 2.0.0, which adds an MCP OAuth connector whose tools
+  come from the server. Service Connections advertises
+  `ck-catalog-consumer-check-replaces/v1`, so the check names the installed
+  1.0.0 package in `replaces`. The review preserves the
+  [tagged v2.5 reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-connector-added.json):
+  added connector and sign-in rows, a resource-scoped MCP connection need, and
+  an optional `alfonsos` pick. Apply selects one Fonso, and `reserved:plexus`
+  reads the approved fact, selection and picks digest through
+  `catalog.card_status`.
+- `plugin-update-replaces-mismatch.json` and
+  `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
+  where Service Connections refuses the `replaces` pin with its tagged v2.5
+  `replaces_mismatch` and `replaced_package_unavailable` replies. Prepare fails
+  with `consumer_refused` (not retryable) and `consumer_unavailable`
+  (retryable) respectively, carrying the consumer's refusals; 1.0.0 stays
+  installed.
 - `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
   from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
   The review preserves Service Connections' [tagged check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
@@ -154,7 +172,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   that fact.
 - `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, and
   `plugin-update-tools-changed.json`: a paired phone updates Linear from 1.0.0
-  to 2.0.0 using [Service Connections v2.5 pre-tag replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  to 2.0.0 using [Service Connections v2.5 replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  Each update check names the installed 1.0.0 package in `replaces`.
   The reviews show a new Linear sign-in, a change to resource-scoped MCP sign-in,
   and a switch to server-listed tools with the reviewed actions removed,
   respectively. Apply omits `selections`; `reserved:plexus` reads the approved
