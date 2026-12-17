@@ -790,7 +790,6 @@ struct ProjectsHandler {
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
     root_maintenance_sql: Arc<move_driver::SqlOperations>,
-    root_records: bool,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
     move_driver_task: Mutex<Option<move_driver::MoveDriver>>,
@@ -1325,7 +1324,6 @@ impl ProjectsHandler {
             catalog_update_checks: Arc::default(),
             catalog_sql: Arc::default(),
             root_maintenance_sql: Arc::default(),
-            root_records: std::env::var(ROOT_RECORDS_ENV).as_deref() == Ok("1"),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
             )),
@@ -1698,7 +1696,6 @@ impl ModuleHandler for ProjectsHandler {
                 let catalog_sql = self.catalog_sql.clone();
                 let root_maintenance_sql = self.root_maintenance_sql.clone();
                 let commits = self.commits.clone();
-                let root_records = self.root_records;
                 let catch_up_wake = self.catch_up_wake.clone();
                 let project_folders = self.project_folders.clone();
                 tokio::spawn(async move {
@@ -1710,20 +1707,13 @@ impl ModuleHandler for ProjectsHandler {
                         outcome,
                         module_started_at,
                         Instant::now,
-                        root_records,
                     );
                     // Clear "opening" only after the outcome is installed. Clearing
                     // it first left a window where health read neither opening nor
                     // ready and reported the store as failing, which the daemon
                     // counts against the module.
                     health.store_opening.store(false, Ordering::Release);
-                    root_maintenance::start(
-                        &store,
-                        health.clone(),
-                        commits,
-                        root_maintenance_sql,
-                        root_records,
-                    );
+                    root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
                     move_wake.notify_one();
@@ -1741,14 +1731,12 @@ impl ModuleHandler for ProjectsHandler {
                     }),
                     self.module_started_at,
                     Instant::now,
-                    self.root_records,
                 );
                 root_maintenance::start(
                     &self.store,
                     self.health.clone(),
                     self.commits.clone(),
                     self.root_maintenance_sql.clone(),
-                    self.root_records,
                 );
             }
         }
@@ -2519,10 +2507,8 @@ impl ProjectsHandler {
                         s.with_principal(&principal).move_root_to_new_project(req)
                     }))?;
                 self.with_store(|store| {
-                    if store.root_records_enabled() {
-                        if let Err(error) = store.with_principal(&principal).bind_unbound_roots("entorhinal") {
-                            tracing::warn!(target:"binding", "binding after root move failed: {error}");
-                        }
+                    if let Err(error) = store.with_principal(&principal).bind_unbound_roots("entorhinal") {
+                        tracing::warn!(target:"binding", "binding after root move failed: {error}");
                     }
                     Ok(())
                 })?;
@@ -2792,9 +2778,7 @@ impl ProjectsHandler {
             let before = store.generation()?;
             let writer = store.with_principal(principal);
             writer.register_at(req, (self.clock)())?;
-            if store.root_records_enabled() {
-                writer.bind_unbound_roots("entorhinal")?;
-            }
+            writer.bind_unbound_roots("entorhinal")?;
             Ok((before, store.generation()?))
         })?;
         self.health.generation.fetch_max(after, Ordering::Relaxed);
@@ -3071,7 +3055,7 @@ struct ResolveParams {
     #[serde(rename = "canonicalRoot", alias = "canonical_root")]
     canonical_root: String,
     /// What a caller captured about the root an execution was admitted under.
-    /// Answered in `bindingStatus` when root records are enabled.
+    /// Answered in `bindingStatus` except for worktree fallback replies.
     #[serde(default, rename = "executionBinding")]
     execution_binding: Option<entorhinal_core::ExecutionBinding>,
 }
@@ -3891,7 +3875,6 @@ fn install_store(
         outcome.map_err(Into::into),
         Instant::now(),
         Instant::now,
-        false,
     );
 }
 
@@ -3903,7 +3886,6 @@ fn install_store_with_time(
     outcome: Result<RegistryStore, store_open::OpenFailure>,
     module_started_at: Instant,
     now: impl Fn() -> Instant,
-    root_records: bool,
 ) {
     let outcome = outcome.inspect(|opened| {
         let path = opened.store_folder().join("engram-catalog.json");
@@ -3928,10 +3910,7 @@ fn install_store_with_time(
         Ok(opened)
     });
     match outcome {
-        Ok(mut opened) => {
-            if root_records {
-                opened.set_root_records(true);
-            }
+        Ok(opened) => {
             enable::refresh(health, &opened);
             if opened.hub_log_base().is_ok_and(|base| base.is_some()) {
                 health.hub_membership.store(1, Ordering::Release);
@@ -4061,12 +4040,6 @@ fn write_engram_catalog(path: &Path) -> std::io::Result<()> {
     }
     result
 }
-
-/// Environment switch for root records (per-root identity, epoch and approval
-/// on resolve and enumerate replies). Off, every reply keeps the legacy shape.
-/// Turn it on only after the consumers that read the new fields are running:
-/// a consumer built before them would otherwise first see them in production.
-const ROOT_RECORDS_ENV: &str = "ENTORHINAL_ROOT_RECORDS";
 
 /// Retries the open with doubling delays while the only obstacle is a lease
 /// a predecessor still holds. Any other error, and a hold that outlasts the
@@ -4278,7 +4251,6 @@ mod tests {
             Ok(first_store),
             module_started_at,
             || first_ready_at,
-            handler.root_records,
         );
         let first_report = handler.health().await.metrics.unwrap();
         assert_eq!(first_report["readyAfterMs"], 12_345);
@@ -4293,7 +4265,6 @@ mod tests {
             Ok(second_store),
             module_started_at,
             || later_ready_at,
-            handler.root_records,
         );
         let second_report = handler.health().await.metrics.unwrap();
         assert_eq!(second_report["readyAfterMs"], 12_345);
@@ -5159,8 +5130,7 @@ mod tests {
         let root = crate::tests::canonical_test_path(root)
             .to_string_lossy()
             .into_owned();
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         store
             .register(RegisterRequest {
                 project_id: Some("pj-p".into()),
@@ -5671,8 +5641,7 @@ mod tests {
             let handler = ProjectsHandler::new()
                 .unwrap()
                 .with_operator_confirmer(Arc::new(agent_ops::tests::Yes));
-            let mut store = RegistryStore::open(&descriptor).unwrap();
-            store.set_root_records(true);
+            let store = RegistryStore::open(&descriptor).unwrap();
             *handler.store.lock().unwrap() = Some(store);
             let key = (71, 1);
             handler.route_admissions().insert(
@@ -6033,8 +6002,7 @@ mod tests {
             })
             .unwrap();
         drop(store);
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         let reports = store.bind_unbound_roots("entorhinal").unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].outcome, "bound");

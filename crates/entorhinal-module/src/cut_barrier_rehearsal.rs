@@ -103,8 +103,7 @@ fn open(descriptor: &StorageDescriptor) -> RehearsalResult<ProjectsHandler> {
             .map_err(|error| format!("cannot mint process incarnation: {error}"))?,
         unix_millis,
     );
-    let mut store = RegistryStore::open(descriptor)?;
-    store.set_root_records(true);
+    let store = RegistryStore::open(descriptor)?;
     install_store(
         &handler.store,
         &handler.health,

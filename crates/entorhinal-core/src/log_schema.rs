@@ -710,8 +710,8 @@ mod tests {
     }
 
     #[test]
-    fn local_workspace_roots_keep_resolve_bytes_and_add_approval_to_enumerate() {
-        let mut f = Fixture::new("log-schema-reads");
+    fn local_workspace_roots_resolve_and_add_approval_to_enumerate() {
+        let f = Fixture::new("log-schema-reads");
         let member = f.dir("member");
         let root = f.dir("workspace");
         f.store
@@ -731,18 +731,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let generation = f.store.generation().unwrap();
-        let expected = format!(
-            r#"{{"projectId":"pj-p","workspaceId":"W","workspaceRoot":{},"projectName":"P","via":"root","gone":false,"generation":{generation},"canonicalRoot":{}}}"#,
-            serde_json::to_string(&root).unwrap(),
-            serde_json::to_string(&member).unwrap(),
-        ).into_bytes();
-        assert_eq!(
-            serde_json::to_vec(&f.store.resolve(&member).unwrap()).unwrap(),
-            expected
-        );
-        for root_records in [false, true] {
-            f.store.set_root_records(root_records);
+        {
             assert_eq!(
                 f.store.resolve(&member).unwrap().workspace_root.as_deref(),
                 Some(root.as_str())

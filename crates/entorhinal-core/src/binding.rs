@@ -160,9 +160,8 @@ pub struct GitRemote {
     pub owned: bool,
 }
 
-/// The fields a resolve reply carries when root records are enabled. All are
-/// serialized, as null where they do not apply, so a reader can tell "not
-/// applicable" from "an older producer".
+/// Fields carried by resolve replies except for worktree fallback. All are
+/// serialized, as null where they do not apply.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RootFields {
@@ -1423,15 +1422,6 @@ impl RegistryStore {
     pub fn prepare_hub_binding(&self, root: &str) -> Result<PreparedBinding, RegistryError> {
         prepare_binding(root, &self.ids)
     }
-    /// Turn root records on or off for this store's replies.
-    pub fn set_root_records(&mut self, enabled: bool) {
-        self.root_records = enabled;
-    }
-
-    pub fn root_records_enabled(&self) -> bool {
-        self.root_records
-    }
-
     #[cfg(test)]
     pub(crate) fn use_sequential_ids(&mut self) {
         self.ids = std::sync::Arc::new(IdSource::Sequence(AtomicU64::new(0)));
@@ -1457,7 +1447,7 @@ impl RegistryStore {
         &self,
         deadline: std::time::Instant,
     ) -> Result<Vec<BindReport>, RegistryError> {
-        if self.is_foreign() || !self.root_records {
+        if self.is_foreign() {
             return Ok(Vec::new());
         }
         let roots = self.read(|conn| {
@@ -1867,7 +1857,7 @@ impl RegistryStore {
         raw_path: &str,
         binding: Option<&ExecutionBinding>,
     ) -> Result<ResolveReply, RegistryError> {
-        let (path, mut checkouts) = super::ResolvePath::read(raw_path, binding, false)?;
+        let (path, mut checkouts) = super::ResolvePath::read(raw_path, binding)?;
         self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             self.resolve_walk_in(conn, &path, binding, checkouts)
         })
@@ -2643,8 +2633,7 @@ impl super::JournalWriter<'_> {
 }
 
 impl RegistryStore {
-    /// Resolve with root records even when `ENTORHINAL_ROOT_RECORDS` is off.
-    /// `ck projects trust` uses it to show approval; it changes nothing.
+    /// Resolve without changing approval, for `ck projects trust`.
     pub fn trust(&self, raw_path: &str) -> Result<ResolveReply, RegistryError> {
         self.resolve_walk(raw_path, None)
     }
@@ -2709,8 +2698,20 @@ mod tests {
     fn store(label: &str) -> Fixture {
         let mut fixture = Fixture::new(label);
         fixture.store.use_sequential_ids();
-        fixture.store.set_root_records(true);
         fixture
+    }
+
+    #[test]
+    fn fresh_store_resolve_includes_root_records() {
+        let fixture = Fixture::new("fresh-resolve-root-records");
+        let root = repo(&fixture, "checkout", None);
+        register(&fixture, "pj-fresh", root.clone());
+
+        let reply = fixture.store.resolve(&root).unwrap();
+        let fields = reply.root_fields.expect("resolve must include root fields");
+        assert_eq!(fields.root_records.len(), 1);
+        assert_eq!(fields.root_records[0].root, root);
+        assert_eq!(fields.root_records[0].identity, "unbound");
     }
 
     pub(super) fn child_path(base: &str, components: &[&str]) -> String {
@@ -2850,10 +2851,7 @@ mod tests {
     }
 
     fn fields(reply: &ResolveReply) -> &RootFields {
-        reply
-            .root_fields
-            .as_ref()
-            .expect("root fields present when enabled")
+        reply.root_fields.as_ref().expect("root fields present")
     }
 
     fn first_record(fixture: &Fixture, path: &str) -> RootRecord {
@@ -2865,14 +2863,8 @@ mod tests {
         value["registrationEpoch"].as_str().unwrap().to_string()
     }
 
-    fn resolve_modes(fixture: &mut Fixture, path: &str, check: impl Fn(ResolveReply, bool)) {
-        for root_records in [false, true] {
-            fixture.store.set_root_records(root_records);
-            check(
-                fixture.store.resolve_with_binding(path, None).unwrap(),
-                root_records,
-            );
-        }
+    fn check_resolve(fixture: &Fixture, path: &str, check: impl Fn(ResolveReply)) {
+        check(fixture.store.resolve_with_binding(path, None).unwrap());
     }
 
     fn assert_implicit(reply: ResolveReply, path: &str) {
@@ -2888,7 +2880,7 @@ mod tests {
 
     #[test]
     fn registry_review_copied_checkout_is_not_a_linked_worktree() {
-        let mut f = store("copied-checkout");
+        let f = store("copied-checkout");
         let source = repo(&f, "source", None);
         register(&f, "pj-source", source.clone());
         bind(&f, &source);
@@ -2899,12 +2891,12 @@ mod tests {
         )
         .unwrap();
 
-        resolve_modes(&mut f, &copy, |reply, _| assert_implicit(reply, &copy));
+        check_resolve(&f, &copy, |reply| assert_implicit(reply, &copy));
     }
 
     #[test]
     fn external_worktree_resolves_current_project_without_root_approval() {
-        let mut f = store("external-worktree");
+        let f = store("external-worktree");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         let epoch = bind(&f, &root);
@@ -2935,7 +2927,7 @@ mod tests {
             registration_epoch: epoch,
         };
         for path in [&worker, &deep, &missing] {
-            resolve_modes(&mut f, path, |reply, _| {
+            check_resolve(&f, path, |reply| {
                 assert_eq!(reply.project_id, "pj-main");
                 assert_eq!(reply.project_name.as_deref(), Some("pj-main"));
                 assert_eq!(reply.via, "worktree");
@@ -2965,15 +2957,14 @@ mod tests {
 
     #[test]
     fn resolve_reads_the_disk_before_its_snapshot_never_inside_it() {
-        let mut f = store("disk-before-snapshot");
+        let f = store("disk-before-snapshot");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
         let missing = child_path(&root, &["created-during-snapshot"]);
         let token_file = Path::new(&root).join(".git").join(INCARNATION_FILE);
         let token = fs::read(&token_file).unwrap();
-        for root_records in [false, true] {
-            f.store.set_root_records(root_records);
+        {
             // While the snapshot is held, create the queried folder and take
             // the checkout's token away. Neither may change the reply: both
             // were read before the snapshot began.
@@ -2988,13 +2979,11 @@ mod tests {
             let reply = f.store.resolve(&missing).unwrap();
             f.store.set_read_hook(None);
             assert!(reply.gone, "existence was read before the snapshot");
-            if root_records {
-                assert_eq!(
-                    (reply.project_id.as_str(), reply.via.as_str()),
-                    ("pj-main", "walk")
-                );
-                assert_eq!(fields(&reply).root_records[0].identity, "bound");
-            }
+            assert_eq!(
+                (reply.project_id.as_str(), reply.via.as_str()),
+                ("pj-main", "walk")
+            );
+            assert_eq!(fields(&reply).root_records[0].identity, "bound");
             fs::remove_dir(&missing).unwrap();
             fs::write(&token_file, &token).unwrap();
         }
@@ -3002,18 +2991,18 @@ mod tests {
 
     #[test]
     fn external_worktree_with_unbound_main_stays_implicit() {
-        let mut f = store("external-unbound");
+        let f = store("external-unbound");
         let root = f.dir("main");
         register(&f, "pj-main", root.clone());
         repo(&f, "main", None);
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_unmatched_token_stays_implicit() {
-        let mut f = store("external-unmatched");
+        let f = store("external-unmatched");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
@@ -3027,20 +3016,18 @@ mod tests {
         assert_ne!(token_of(&root), "f".repeat(64));
         let worker = f.dir("worker");
         worktree(&other, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_retired_token_stays_implicit_after_rebind() {
-        let mut f = store("external-retired");
+        let f = store("external-retired");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         let old_epoch = bind(&f, &root);
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| {
-            assert_eq!(reply.via, "worktree")
-        });
+        check_resolve(&f, &worker, |reply| assert_eq!(reply.via, "worktree"));
         // Preserve the old repository and its token, as when a checkout is replaced.
         let old_git = Path::new(&root).with_file_name("old-git");
         fs::rename(Path::new(&root).join(".git"), &old_git).unwrap();
@@ -3052,12 +3039,12 @@ mod tests {
         repo(&f, "main", None);
         let new_epoch = bind(&f, &root);
         assert_ne!(new_epoch, old_epoch);
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_unverifiable_metadata_stays_implicit() {
-        let mut f = store("external-unverifiable");
+        let f = store("external-unverifiable");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
@@ -3067,22 +3054,22 @@ mod tests {
         fs::remove_file(&commondir).unwrap();
         // A directory cannot be read as a commondir file, even by a privileged test runner.
         fs::create_dir(&commondir).unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
         fs::remove_dir(&commondir).unwrap();
         fs::write(&commondir, "../missing-common\n").unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
         fs::write(&commondir, "../..\n").unwrap();
         fs::write(
             Path::new(&root).join(".git").join(INCARNATION_FILE),
             "invalid-token\n",
         )
         .unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_fallback_preserves_registered_and_unrelated_paths() {
-        let mut f = store("external-unchanged");
+        let f = store("external-unchanged");
         let root = repo(&f, "main", None);
         f.store
             .register(RegisterRequest {
@@ -3097,18 +3084,9 @@ mod tests {
         let deep = child_dir(&root, &["src", "nested"]);
         let admin = RegistryStore::canonical_mutation_root(&child_path(&root, &[".git"])).unwrap();
         for path in [&root, &deep, &admin] {
-            resolve_modes(&mut f, path, |reply, root_records| {
+            check_resolve(&f, path, |reply| {
                 assert_eq!(reply.project_id, "pj-main");
-                assert_eq!(
-                    reply.via,
-                    if path == &root {
-                        "root"
-                    } else if root_records {
-                        "walk"
-                    } else {
-                        "containment"
-                    }
-                );
+                assert_eq!(reply.via, if path == &root { "root" } else { "walk" });
                 assert!(reply.worktree_of.is_none());
                 assert!(serde_json::to_value(reply)
                     .unwrap()
@@ -3117,19 +3095,17 @@ mod tests {
             });
         }
         let unrelated = f.dir("unrelated");
-        resolve_modes(&mut f, &unrelated, |reply, _| {
-            assert_implicit(reply, &unrelated)
-        });
+        check_resolve(&f, &unrelated, |reply| assert_implicit(reply, &unrelated));
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
         let nested = repo(&f, "worker/nested", None);
         let query = child_dir(&nested, &["src"]);
-        resolve_modes(&mut f, &query, |reply, _| assert_implicit(reply, &query));
+        check_resolve(&f, &query, |reply| assert_implicit(reply, &query));
     }
 
     #[test]
     fn external_worktree_fallback_accepts_shared_separate_git_directory() {
-        let mut f = store("external-separate");
+        let f = store("external-separate");
         let root = repo(&f, "main", None);
         let common = Path::new(&root).with_file_name("common");
         fs::rename(Path::new(&root).join(".git"), &common).unwrap();
@@ -3146,7 +3122,7 @@ mod tests {
             format!("gitdir: {}\n", common.display()),
         )
         .unwrap();
-        resolve_modes(&mut f, &checkout, |reply, _| {
+        check_resolve(&f, &checkout, |reply| {
             assert_eq!(reply.project_id, "pj-main");
             assert_eq!(reply.via, "worktree");
             assert_eq!(reply.worktree_of.as_deref(), Some(root.as_str()));
@@ -3699,19 +3675,6 @@ mod tests {
         };
         let mut mismatches = Vec::new();
 
-        // Legacy: root records off, the shape every deployed consumer reads.
-        check(
-            "legacy-resolve-root.json",
-            &normalizer.apply(&f.store.resolve(&home).unwrap()),
-            &mut mismatches,
-        );
-        check(
-            "legacy-enumerate.json",
-            &normalizer.apply(&f.store.enumerate(None).unwrap()),
-            &mut mismatches,
-        );
-
-        f.store.set_root_records(true);
         f.store.bind_unbound_roots("test").unwrap();
         f.store.approve_root(&home, "test").unwrap();
         let home_epoch = f
@@ -3848,7 +3811,6 @@ mod root_membership_tests {
     fn store(label: &str) -> Fixture {
         let mut f = Fixture::new(label);
         f.store.use_sequential_ids();
-        f.store.set_root_records(true);
         f
     }
 

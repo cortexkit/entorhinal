@@ -374,9 +374,8 @@ fn reopen_store_probe(f: &Fixture) -> impl Fn() + Send + Sync + 'static {
             .try_lock()
             .expect("preview must not lock the store slot");
         drop(slot.take().unwrap());
-        let mut reopened =
+        let reopened =
             RegistryStore::open(&descriptor).expect("preview retained the store's writer lease");
-        reopened.set_root_records(true);
         *slot = Some(reopened);
     }
 }

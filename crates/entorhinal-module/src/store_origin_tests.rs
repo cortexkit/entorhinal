@@ -160,8 +160,7 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
     store.bind_root(&root, "test").unwrap();
     drop(store);
 
-    let mut handler = ProjectsHandler::with_runtime("origin".into(), || 3);
-    handler.root_records = true;
+    let handler = ProjectsHandler::with_runtime("origin".into(), || 3);
     let handler = Arc::new(handler);
     handler.route_admissions().insert(
         DIRECT,

@@ -14,6 +14,8 @@ back to that project, plus the unknown-project and different-folder
 refusals. The existing-project form creates the checkout of a project whose
 root key the registry already records, e.g. a project from another computer;
 a different folder (another root key) refuses `root_key_conflict`.
+The resolve reply's root incarnation token and registration epoch are replaced
+with placeholders because the values are generated anew for each run.
 
 `states.json` deliberately keeps the optional `received_bytes`, `objects`, and
 `total_objects` counts in an in-progress `project.folder_job` reply. A fake Git

@@ -15,12 +15,8 @@ pub(super) fn start(
     health: Arc<HealthGauges>,
     commits: Arc<Notify>,
     sql: Arc<SqlOperations>,
-    root_records: bool,
 ) {
-    if health.origin.is_foreign()
-        || !health.store_ready.load(Ordering::Acquire)
-        || (!root_records && health.origin.daemon_id().is_none())
-    {
+    if health.origin.is_foreign() || !health.store_ready.load(Ordering::Acquire) {
         return;
     }
     let slot = Arc::downgrade(slot);
@@ -45,12 +41,10 @@ pub(super) fn start(
             store.refresh_folder_identities(machine, super::unix_millis(), deadline)?;
             generation = publish_commits(generation)?;
         }
-        if root_records {
-            let report = store.bind_startup_roots(deadline);
-            publish_commits(generation)?;
-            for entry in report?.iter().filter(|entry| entry.outcome != "bound") {
-                tracing::warn!(target: "binding", root = %entry.root, outcome = %entry.outcome, "root left unbound");
-            }
+        let report = store.bind_startup_roots(deadline);
+        publish_commits(generation)?;
+        for entry in report?.iter().filter(|entry| entry.outcome != "bound") {
+            tracing::warn!(target: "binding", root = %entry.root, outcome = %entry.outcome, "root left unbound");
         }
         Ok(())
     }));

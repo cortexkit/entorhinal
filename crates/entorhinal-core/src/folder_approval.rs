@@ -312,7 +312,7 @@ fn approval_project(
     conn: &Connection,
     path: &str,
 ) -> Result<(String, Vec<String>), RegistryError> {
-    let (path_input, checkouts) = crate::ResolvePath::read(path, None, false)?;
+    let (path_input, checkouts) = crate::ResolvePath::read(path, None)?;
     let reply = store.resolve_walk_in(conn, &path_input, None, &checkouts)?;
     if !matches!(reply.via.as_str(), "root" | "walk") {
         return Err(domain(
