@@ -936,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn project_reads_add_only_incarnation_and_legacy_resolve_matches_the_unchanged_golden() {
+    fn project_reads_add_only_incarnation_and_resolve_includes_root_records() {
         let mut f = Fixture::new(false);
         let root = f.project("pj-openai-auth", None);
         f.handler
@@ -954,12 +954,8 @@ mod tests {
                 .remove("incarnation"),
             Some(json!(INCARNATION))
         );
-        actual["result"]["canonicalRoot"] = json!("/fixture/openai-auth");
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../entorhinal-core/tests/golden/resolve/legacy-resolve-root.json"
-        ))
-        .unwrap();
-        assert_eq!(actual, golden);
+        assert_eq!(actual["result"]["canonicalRoot"], root);
+        assert_eq!(actual["result"]["rootRecords"][0]["root"], root);
         for (method, params) in [
             ("resolve", json!({"canonicalRoot":root})),
             ("resolve_project_id", json!({"projectId":"pj-openai-auth"})),
@@ -976,7 +972,11 @@ mod tests {
                         store.resolve_project_id("pj-openai-auth")?,
                     )
                     .unwrap()),
-                    "enumerate" => Ok(serde_json::to_value(store.enumerate(None)?).unwrap()),
+                    "enumerate" => {
+                        let mut reply = store.enumerate(None)?;
+                        entorhinal_core::fill_file_ids(&mut reply);
+                        Ok(serde_json::to_value(reply).unwrap())
+                    }
                     "journal_tail" => {
                         Ok(serde_json::to_value(store.journal_tail(0, 100)?).unwrap())
                     }

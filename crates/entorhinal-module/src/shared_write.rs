@@ -323,7 +323,6 @@ mod tests {
         {
             let mut store = f.handler.store.lock().unwrap();
             let store = store.as_mut().unwrap();
-            store.set_root_records(true);
             store.bind_unbound_roots("test").unwrap();
         }
         f.store()
@@ -1756,13 +1755,6 @@ mod tests {
                 let mut f = Fixture::new("served-checked-folder-confirms");
                 let (mut module, direct, served) =
                     start(&mut f, std::iter::repeat_n(OperatorAnswer::Confirmed, 8)).await;
-                f.handler
-                    .store
-                    .lock()
-                    .unwrap()
-                    .as_mut()
-                    .unwrap()
-                    .set_root_records(true);
                 let root = f.dir.join("checkout");
                 std::fs::create_dir_all(root.join(".git")).unwrap();
                 std::fs::write(root.join(".git/config"), "[core]\n").unwrap();

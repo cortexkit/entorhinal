@@ -6,7 +6,6 @@
 //! after HELLO_ACK and calls these synchronous query methods from its handlers.
 
 use std::{
-    cmp::Reverse,
     fmt,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -592,7 +591,6 @@ pub struct RegistryStore {
     /// Whether replies carry the root-record fields and walk ancestors. Off,
     /// legacy resolution precedence is preserved and root-record fields are
     /// omitted; the shared-token worktree fallback is available in either mode.
-    root_records: bool,
     ids: Arc<binding::IdSource>,
     where_notifications: where_notify::WhereNotifications,
     waiting_notifications: agent_waiting::Notifications,
@@ -768,7 +766,6 @@ impl RegistryStore {
             store_folder,
             reader: Arc::new(read_connection::ReadConnection::open(descriptor)?),
             db: Arc::new(db),
-            root_records: false,
             ids: Arc::new(binding::IdSource::Random),
             where_notifications: where_notify::WhereNotifications::default(),
             waiting_notifications: agent_waiting::Notifications::default(),
@@ -799,8 +796,7 @@ impl RegistryStore {
         self.resolve_with_binding(raw_path, None)
     }
 
-    /// Resolve, and when root records are enabled also answer whether the
-    /// execution binding a caller captured is still the live one.
+    /// Resolve and report whether a captured execution binding is still live.
     pub fn resolve_with_binding(
         &self,
         raw_path: &str,
@@ -818,8 +814,7 @@ impl RegistryStore {
         raw_path: &str,
         binding: Option<&ExecutionBinding>,
     ) -> Result<(ResolvePath, binding::Checkouts), RegistryError> {
-        // Only legacy resolution compares devices; the ancestor walk does not.
-        ResolvePath::read(raw_path, binding, !self.root_records)
+        ResolvePath::read(raw_path, binding)
     }
 
     pub(crate) fn resolve_in(
@@ -829,96 +824,7 @@ impl RegistryStore {
         binding: Option<&ExecutionBinding>,
         checkouts: &binding::Checkouts,
     ) -> Result<ResolveReply, RegistryError> {
-        if self.root_records {
-            return self.resolve_walk_in(conn, path, binding, checkouts);
-        }
-        let canonical_path = path.canonical_path.clone();
-        let path_exists = path.path_exists;
-        let query_path = PathBuf::from(&canonical_path);
-        let query_device = path.device(&query_path);
-
-        let query = || -> rusqlite::Result<ResolveReply> {
-            if let Some(project_id) = conn
-                .query_row(
-                    "SELECT project_id FROM project_root WHERE canonical_root = ?1",
-                    params![canonical_path],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                let mut reply = self.reply_for_project(
-                    conn,
-                    &project_id,
-                    "root",
-                    !path_exists,
-                    self.generation_from_connection(conn)?,
-                )?;
-                reply.canonical_root = Some(canonical_path.clone());
-                return Ok(reply);
-            }
-
-            let mut candidates = conn
-                .prepare(
-                    "SELECT canonical_parent, project_id FROM derived_root_parent ORDER BY canonical_parent",
-                )?
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            candidates.sort_by_key(|(parent, _)| Reverse(path_depth(Path::new(parent))));
-
-            for (parent, project_id) in candidates {
-                let parent_path = Path::new(&parent);
-                if !path_prefix_or_equal(parent_path, &query_path) {
-                    continue;
-                }
-
-                // Existing queried paths use st_dev when both sides can answer. A
-                // vanished registered parent is intentionally accepted by prefix
-                // matching, because the path registry remains the fallback truth.
-                if let (Some(query_device), Some(parent_device)) =
-                    (query_device, path.device(parent_path))
-                {
-                    if query_device != parent_device {
-                        continue;
-                    }
-                }
-
-                let mut reply = self.reply_for_project(
-                    conn,
-                    &project_id,
-                    "containment",
-                    !path_exists,
-                    self.generation_from_connection(conn)?,
-                )?;
-                reply.canonical_root = Some(canonical_path.clone());
-                return Ok(reply);
-            }
-
-            if let Some(reply) = self.reply_for_worktree(
-                conn,
-                path,
-                checkouts,
-                !path_exists,
-                self.generation_from_connection(conn)?,
-            )? {
-                return Ok(reply);
-            }
-
-            Ok(ResolveReply {
-                project_id: implicit_project_id(&canonical_path),
-                workspace_id: None,
-                workspace_root: None,
-                project_name: None,
-                via: "implicit".to_string(),
-                gone: !path_exists,
-                generation: self.generation_from_connection(conn)?,
-                canonical_root: Some(canonical_path),
-                worktree_of: None,
-                root_fields: None,
-            })
-        };
-        query().map_err(Into::into)
+        self.resolve_walk_in(conn, path, binding, checkouts)
     }
 
     /// Resolve a persisted project id through one live alias hop, or report it as
@@ -1307,11 +1213,7 @@ impl RegistryStore {
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        let root_records = if self.root_records {
-            Some(binding::root_records(conn, &project_id, checkouts)?)
-        } else {
-            None
-        };
+        let root_records = Some(binding::root_records(conn, &project_id, checkouts)?);
         let rootless = rootless::is_rootless(conn, &project_id)?;
         Ok(ProjectView {
             project_id,
@@ -1911,7 +1813,7 @@ pub struct ResolveReply {
     /// The registered checkout whose current binding identifies this worktree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_of: Option<String>,
-    /// Present only when root records are enabled, except for worktree replies;
+    /// Present except for worktree fallback replies;
     /// see [`RootFields`]. A main checkout's approval does not approve its worktrees.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub root_fields: Option<RootFields>,
@@ -1992,8 +1894,7 @@ pub struct ProjectView {
     pub workspace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_route_activity_ms: Option<i64>,
-    /// Present only when root records are enabled: one record per root, in
-    /// the same order as `roots`.
+    /// One record per root, in the same order as `roots`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_records: Option<Vec<RootRecord>>,
 }
@@ -2058,9 +1959,6 @@ pub(crate) struct ResolvePath {
 
 struct Ancestor {
     path: PathBuf,
-    /// The folder's device, read only when legacy resolution will compare
-    /// devices, which it does only for a query path that exists.
-    device: Option<u64>,
     /// Whether the folder has a `.git` entry, and if so whether it is a file
     /// (a worktree's pointer). Read up to the nearest folder that has one:
     /// the ancestor walk and the worktree fallback both stop there.
@@ -2068,17 +1966,16 @@ struct Ancestor {
 }
 
 impl ResolvePath {
-    /// Canonicalize the query, then read its ancestors' `.git` entries and
-    /// devices, the nearest checkout's identity token
+    /// Canonicalize the query, then read its ancestors' `.git` entries,
+    /// the nearest checkout's identity token
     /// (`.git/cortexkit-root-incarnation`, which ties a folder to its
     /// registered root) and git remotes, and the identity token of the root an
     /// execution binding names.
     fn read(
         raw_path: &str,
         binding: Option<&ExecutionBinding>,
-        devices: bool,
     ) -> Result<(Self, binding::Checkouts), RegistryError> {
-        let path = binding::read_root(raw_path, move |root| Self::read_path(root, devices))
+        let path = binding::read_root(raw_path, Self::read_path)
             .map_err(|failure| failure.refusal(raw_path))??;
         let mut checkouts = binding::Checkouts::default();
         if let Some(checkout) = path
@@ -2094,7 +1991,7 @@ impl ResolvePath {
         Ok((path, checkouts))
     }
 
-    fn read_path(raw_path: &str, devices: bool) -> Result<Self, RegistryError> {
+    fn read_path(raw_path: &str) -> Result<Self, RegistryError> {
         let (canonical_path, path_exists) = canonical_query_path_now(Path::new(raw_path))?;
         let mut ancestors = Vec::new();
         let mut found_checkout = false;
@@ -2112,11 +2009,6 @@ impl ResolvePath {
             }
             ancestors.push(Ancestor {
                 path: dir.to_path_buf(),
-                device: if devices && path_exists {
-                    device_id(dir)
-                } else {
-                    None
-                },
                 git,
             });
         }
@@ -2125,14 +2017,6 @@ impl ResolvePath {
             path_exists,
             ancestors,
         })
-    }
-
-    /// The device of `path`, one of the query's ancestors.
-    fn device(&self, path: &Path) -> Option<u64> {
-        self.ancestors
-            .iter()
-            .find(|ancestor| ancestor.path == path)
-            .and_then(|ancestor| ancestor.device)
     }
 
     /// The query's ancestors, nearest first, with whether each has a `.git`
@@ -2248,17 +2132,7 @@ pub fn path_prefix_or_equal(parent: &Path, query: &Path) -> bool {
     }
 }
 
-fn path_depth(path: &Path) -> usize {
-    path.components().count()
-}
-
-#[cfg(unix)]
-fn device_id(path: &Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|metadata| metadata.dev())
-}
-
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 // Windows exposes directory volume identity only through its handle-based FFI.
 #[allow(unsafe_code)]
 fn device_id(path: &Path) -> Option<u64> {
@@ -2275,11 +2149,6 @@ fn device_id(path: &Path) -> Option<u64> {
     // The owned file keeps the directory handle valid for this metadata read.
     let succeeded = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
     (succeeded != 0).then_some(u64::from(information.dwVolumeSerialNumber))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn device_id(_path: &Path) -> Option<u64> {
-    None
 }
 
 /// The file-system identity of a folder as an opaque string, for callers that

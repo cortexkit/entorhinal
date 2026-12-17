@@ -607,8 +607,7 @@ mod tests {
 
     #[test]
     fn move_root_to_new_project_transfers_key_resets_authority_and_rebuilds_identically() {
-        let mut f = Fixture::new("move-root");
-        f.store.set_root_records(true);
+        let f = Fixture::new("move-root");
         enable(&f);
         let kept = repo(&f, "kept", "move/kept");
         let root = repo(&f, "moved", "move/separated");
@@ -1071,8 +1070,7 @@ mod tests {
 
     #[test]
     fn refresh_root_key_fills_in_place_preserving_approval_and_replays() {
-        let mut f = Fixture::new("refresh-root-key");
-        f.store.set_root_records(true);
+        let f = Fixture::new("refresh-root-key");
         enable(&f);
         register(&f, "pj-P", f.dir("original"));
         let root = f.dir("checkout");

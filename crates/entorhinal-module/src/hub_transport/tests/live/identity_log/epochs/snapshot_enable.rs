@@ -24,7 +24,7 @@ fn existing_registry(store: RegistryStore) -> RegistryStore {
 
 fn bootstrap(
     rig: &IdentityRig,
-    mut store: RegistryStore,
+    store: RegistryStore,
     leaf: Arc<Leaf>,
     fleet: Arc<Fleet>,
     vault: Option<Arc<Vault>>,
@@ -35,7 +35,6 @@ fn bootstrap(
     Arc<Vault>,
 ) {
     let own = leaf.box_id.to_string();
-    store.set_root_records(true);
     let mut handler = ProjectsHandler::with_runtime(own.clone(), || 700);
     handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
         summaries: StdMutex::default(),

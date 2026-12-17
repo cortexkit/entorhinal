@@ -143,7 +143,7 @@ impl HubContinuation {
                         root_key: key.root_key,
                     });
                 }
-                if folder_approvals.is_none() && store.root_records_enabled() {
+                if folder_approvals.is_none() {
                     match store.prepare_hub_binding(root) {
                         Ok(binding) => bindings.push(binding),
                         Err(RegistryError::Domain { code, .. })
