@@ -731,6 +731,13 @@ struct DiscoveryIssue {
 }
 
 impl DiscoveryIssue {
+    fn advertisement_log_level(&self) -> tracing::Level {
+        match self.reason {
+            "catalog_missing_capability" | "missing_from_supervisor" => tracing::Level::DEBUG,
+            _ => tracing::Level::WARN,
+        }
+    }
+
     fn new(reason: &'static str) -> Self {
         Self {
             reason,
@@ -894,8 +901,16 @@ impl NodeAdvertisement {
         if self.skips != skips {
             for (module, issue) in &skips {
                 if self.skips.get(module) != Some(issue) {
-                    tracing::warn!(target: "move_driver", %module, reason = %issue.reason, detail = ?issue.detail,
-                        "skipped participant during node advertisement discovery");
+                    match issue.advertisement_log_level() {
+                        tracing::Level::DEBUG => {
+                            tracing::debug!(target: "move_driver", %module, reason = %issue.reason, detail = ?issue.detail,
+                            "skipped participant during node advertisement discovery")
+                        }
+                        _ => {
+                            tracing::warn!(target: "move_driver", %module, reason = %issue.reason, detail = ?issue.detail,
+                            "skipped participant during node advertisement discovery")
+                        }
+                    }
                 }
             }
             tracing::debug!(target: "move_driver", ?skips, "node advertisement discovery skips");
@@ -1001,6 +1016,28 @@ pub(crate) fn backoff(attempts: i64) -> Duration {
 mod tests {
     use super::*;
     use std::{future::Future, task::Poll};
+
+    #[test]
+    fn advertisement_skip_log_levels() {
+        for reason in ["catalog_missing_capability", "missing_from_supervisor"] {
+            assert_eq!(
+                DiscoveryIssue::new(reason).advertisement_log_level(),
+                tracing::Level::DEBUG,
+                "{reason}"
+            );
+        }
+        for reason in [
+            "catalog_not_ready",
+            "missing_from_catalog",
+            "unknown_reason",
+        ] {
+            assert_eq!(
+                DiscoveryIssue::new(reason).advertisement_log_level(),
+                tracing::Level::WARN,
+                "{reason}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn sql_wait_returns_after_blocking_captures_drop() {
