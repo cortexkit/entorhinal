@@ -1698,15 +1698,21 @@ mod tests {
         );
         let (source, _, request) = fixture();
         publish(&source, &request).await;
-        assert_eq!(
-            source.client().abort(&cut(ID)).await.unwrap().state,
-            SealState::Published
-        );
+        assert!(matches!(
+            source.client().abort(&cut(ID)).await.unwrap(),
+            AbortResponse::Move(AbortReply {
+                state: SealState::Published,
+                ..
+            })
+        ));
         assert!(source.admit(REF).is_ok());
-        assert_eq!(
-            source.client().abort(&cut(ID)).await.unwrap().handoff,
-            HandoffState::Aborted
-        );
+        assert!(matches!(
+            source.client().abort(&cut(ID)).await.unwrap(),
+            AbortResponse::Move(AbortReply {
+                handoff: HandoffState::Aborted,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -1772,10 +1778,13 @@ mod tests {
         }
         let (source, receiver, request) = fixture();
         source.client().seal(&request).await.unwrap();
-        assert_eq!(
-            source.client().abort(&cut(ID)).await.unwrap().state,
-            SealState::Aborted
-        );
+        assert!(matches!(
+            source.client().abort(&cut(ID)).await.unwrap(),
+            AbortResponse::Move(AbortReply {
+                state: SealState::Aborted,
+                ..
+            })
+        ));
         source.script("cut.status", Effect::Seal(SealState::Published, None));
         assert_eq!(
             source.client().status(&cut(ID)).await.unwrap().state,

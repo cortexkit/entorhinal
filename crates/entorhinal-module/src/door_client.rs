@@ -415,6 +415,7 @@ pub(crate) struct CutReadSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AbortReply {
     pub(crate) handoff: HandoffState,
     pub(crate) state: SealState,
@@ -432,6 +433,33 @@ pub(crate) enum ReleaseOutcome {
 pub(crate) struct ReleaseReply {
     pub(crate) outcome: ReleaseOutcome,
     pub(crate) reservation_dropped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HubAbortReply {
+    pub(crate) outcome: HubAbortOutcome,
+    pub(crate) reservation_dropped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum HubAbortOutcome {
+    Released(ReleaseOutcome),
+    Failed(FailedAbortOutcome),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) enum FailedAbortOutcome {
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum AbortResponse {
+    Move(AbortReply),
+    Hub(HubAbortReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -700,12 +728,11 @@ impl DoorClient {
         }))
         .await
     }
-    pub(crate) async fn abort(&self, cut: &CutRequest) -> Result<AbortReply, DoorError> {
+    pub(crate) async fn abort(&self, cut: &CutRequest) -> Result<AbortResponse, DoorError> {
         self.call(Request::Abort(cut.clone())).await
     }
     /// Aborts an archive or restore cut. Engram answers these with the
-    /// release shape `{outcome, reservationDropped}`, not a move cut's
-    /// `{handoff, state}`.
+    /// release shape `{outcome, reservationDropped}`.
     pub(crate) async fn abort_archive(&self, cut: &CutRequest) -> Result<ReleaseReply, DoorError> {
         self.call(Request::Abort(cut.clone())).await
     }
@@ -842,6 +869,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn failed_is_an_abort_outcome_but_not_a_release_outcome() {
+        let body = json!({"outcome":"failed","reservationDropped":true});
+        assert!(matches!(
+            serde_json::from_value::<AbortResponse>(body.clone()),
+            Ok(AbortResponse::Hub(_))
+        ));
+        assert!(serde_json::from_value::<ReleaseReply>(body).is_err());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn move_ops_match_literal_handler_wire_fixtures() {
         // Literal handler replies pin the wire independently of the in-tree fake,
@@ -882,10 +919,10 @@ mod tests {
         );
         assert_eq!(
             client.abort(&cut()).await.unwrap(),
-            AbortReply {
+            AbortResponse::Move(AbortReply {
                 handoff: HandoffState::Aborted,
                 state: SealState::Published
-            }
+            })
         );
         assert_eq!(client.accept(&cut()).await.unwrap().lifted, vec![REF]);
         assert_eq!(

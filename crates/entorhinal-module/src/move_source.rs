@@ -604,6 +604,7 @@ impl Source {
                 self.save(&mut row, &plan, true)
                     .await
                     .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
+                self.holds.cleared(&row);
             }
         }
         if plan.source.contract_violation.is_some() {
@@ -615,6 +616,7 @@ impl Source {
                 self.save(&mut row, &plan, true)
                     .await
                     .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
+                self.holds.cleared(&row);
                 return Ok(None);
             }
             return Ok(Some(POLL));
@@ -2350,6 +2352,71 @@ mod tests {
                 .filter(|(op, _)| op == "agent_data.prepare")
                 .count()
         })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_failed_upload_aborts_with_both_door_reply_shapes() {
+        for (body, finishes) in [
+            (json!({"outcome":"failed","reservationDropped":true}), true),
+            (json!({"outcome":"aborted","reservationDropped":true}), true),
+            (
+                json!({"outcome":"published","reservationDropped":true}),
+                true,
+            ),
+            (json!({"handoff":"aborted","state":"published"}), true),
+            (
+                json!({"outcome":"aborted","reservationDropped":true,"extra":1}),
+                false,
+            ),
+            (
+                json!({"handoff":"aborted","state":"published","extra":1}),
+                false,
+            ),
+            (json!({"outcome":"aborted"}), false),
+        ] {
+            let f = Fixture::new();
+            let mut row = f.row();
+            row.step = Step::Exported;
+            row.seal_sent = true;
+            f.slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .update_agent_move(&row)
+                .unwrap();
+            f.door.script("cut.status", DoorEffect::Reply(json!({
+                "state":"pending", "upload":{"state":"failed","code":"hub_unavailable","detail":{"stage":"upload"}}
+            })));
+            f.door.script("cut.abort", DoorEffect::Reply(body.clone()));
+            let mut source = f.source();
+            source.last_poll = Some(tokio::time::Instant::now());
+            let ((), lines) = RefusalLog::capture(async {
+                assert!(source.tick().await.unwrap().is_some());
+                let failed = f.row();
+                assert_eq!(failed.plan["_source"]["terminal_hub_seal"], true);
+                assert_eq!(
+                    failed.abort_requested.as_ref().unwrap()["reason"],
+                    "hub_unavailable"
+                );
+                let _ = source.tick().await.unwrap();
+            })
+            .await;
+            let row = f.row();
+            eprintln!(
+                "abort reply {body}: step={:?}; hold={:?}; logs={lines:?}",
+                row.step, row.hold
+            );
+            if finishes {
+                assert_eq!(row.step, Step::Aborted, "{body}; logs={lines:?}");
+                assert!(row.hold.is_none(), "{body}; logs={lines:?}");
+            } else {
+                assert_eq!(row.hold.as_ref().unwrap()["op"], "cut.abort", "{body}");
+                assert!(lines
+                    .iter()
+                    .any(|line| line.contains("WARN") && line.contains("cut.abort")));
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
