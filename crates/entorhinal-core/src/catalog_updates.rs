@@ -6,7 +6,7 @@ use std::{
 
 use entorhinal_catalog::{
     record::{self, Manifest},
-    resolver::RegistryVersion,
+    resolver::{RegistryVersion, ResolveError},
     semver::Version,
     status::State,
     Kind,
@@ -293,49 +293,67 @@ impl<'a> Fit<'a> {
             return Ok(false);
         }
 
-        let mut inputs = BTreeMap::new();
-        for pin in &self.lock.selection.closure {
-            if kept.contains(&pin.name) {
-                if !self.eligible(pin, None)? {
-                    return Ok(false);
+        let dependencies: Vec<_> = dependencies.into_iter().collect();
+        // As in an update review, other roots stay exact and the packages they
+        // reach keep their held versions while those still fit. A dependency
+        // that is not a selected root and whose held version no longer fits is
+        // released to the verified candidates, one package per pass, so the
+        // loop ends within the closure size.
+        let mut released = BTreeSet::new();
+        let (inputs, picks) = loop {
+            let mut inputs = BTreeMap::new();
+            for pin in &self.lock.selection.closure {
+                if kept.contains(&pin.name) {
+                    let eligible = self.eligible(pin, None)?;
+                    if !eligible && !released.contains(&pin.name) {
+                        return Ok(false);
+                    }
+                    if eligible {
+                        inputs.insert(
+                            (&pin.name, &pin.version),
+                            (pin, &self.lock.manifests[&pin.name]),
+                        );
+                    }
                 }
-                inputs.insert(
-                    (&pin.name, &pin.version),
-                    (pin, &self.lock.manifests[&pin.name]),
-                );
             }
-        }
-        inputs.insert((subject, &offer.pin.version), (&offer.pin, &offer.manifest));
-        for candidate in dependencies {
-            let pin = &candidate.pin;
-            if &pin.name != subject
-                && !kept.contains(&pin.name)
-                && self.eligible(pin, Some(candidate))?
-            {
-                inputs.insert((&pin.name, &pin.version), (pin, &candidate.manifest));
+            inputs.insert((subject, &offer.pin.version), (&offer.pin, &offer.manifest));
+            for &candidate in &dependencies {
+                let pin = &candidate.pin;
+                if &pin.name != subject
+                    && (!kept.contains(&pin.name) || released.contains(&pin.name))
+                    && self.eligible(pin, Some(candidate))?
+                {
+                    // A released package keeps its held identity for its held version.
+                    inputs
+                        .entry((&pin.name, &pin.version))
+                        .or_insert((pin, &candidate.manifest));
+                }
             }
-        }
-        let mut registry = BTreeMap::<_, Vec<_>>::new();
-        for ((name, version), (pin, manifest)) in &inputs {
-            registry
-                .entry((*name).clone())
-                .or_default()
-                .push(RegistryVersion {
-                    version: (*version).clone(),
-                    kind: pin.kind,
-                    role: pin.role,
-                    status: State::Available,
-                    requires: manifest.requires.clone(),
-                    refs: persona_refs(manifest),
-                });
-        }
-        // As in an update review, other roots and their dependencies are exact
-        // by construction: only their held identity entered the candidate set.
-        let subjects = roots.keys().cloned().collect::<Vec<_>>();
-        let Ok(picks) =
-            resolve_install_roots(registry, &roots, &subjects, &BTreeMap::new(), self.caps)
-        else {
-            return Ok(false);
+            let mut registry = BTreeMap::<_, Vec<_>>::new();
+            for ((name, version), (pin, manifest)) in &inputs {
+                registry
+                    .entry((*name).clone())
+                    .or_default()
+                    .push(RegistryVersion {
+                        version: (*version).clone(),
+                        kind: pin.kind,
+                        role: pin.role,
+                        status: State::Available,
+                        requires: manifest.requires.clone(),
+                        refs: persona_refs(manifest),
+                    });
+            }
+            let subjects = roots.keys().cloned().collect::<Vec<_>>();
+            match resolve_install_roots(registry, &roots, &subjects, &BTreeMap::new(), self.caps) {
+                Ok(picks) => break (inputs, picks),
+                Err(
+                    ResolveError::NoMatchingVersion { package, .. }
+                    | ResolveError::RangeConflict { package, .. },
+                ) if kept.contains(&package)
+                    && !roots.contains_key(&package)
+                    && released.insert(package.clone()) => {}
+                Err(_) => return Ok(false),
+            }
         };
         let manifests = picks.iter().map(|(name, version)| inputs[&(name, version)]);
         for (pin, manifest) in manifests.clone() {

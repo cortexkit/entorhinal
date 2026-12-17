@@ -1463,42 +1463,86 @@ impl Work {
                 roots.insert(add.name.clone(), "*".into());
             }
         }
-        let candidates = self
-            .candidates(
-                roots.keys().cloned().collect(),
-                &versions,
-                &held,
-                false,
-                review_recheck,
-            )
-            .await?;
-        for pin in held_pins {
-            if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
-                if package_pin(candidate, pin.root)? != *pin {
-                    return Err(HandlerError::new(
-                        "install_lock_mismatch",
-                        format!(
-                            "{}@{} no longer matches the held lock",
-                            pin.name, pin.version
-                        ),
-                    ));
-                }
-            }
-        }
         let caps = if roots.is_empty() {
             vec![]
         } else {
             self.caps().await?
         };
-        let mut closure = resolve(
-            &roots,
-            &candidates,
-            &caps,
-            &self.statuses(&candidates).await?,
-            None,
-            &held,
-            self.platform,
-        )?;
+        // An update keeps the other selected roots exact, and dependencies stay
+        // at their held versions while they still fit. When the new release
+        // needs a different version of a dependency that is not a selected
+        // root, that one dependency is released: it resolves to the highest
+        // version that every package depending on it accepts. Each pass releases
+        // a different held package, so the loop ends within the closure size.
+        let mut released: BTreeMap<String, HandlerError> = BTreeMap::new();
+        let (candidates, mut closure) = loop {
+            let fixed: BTreeMap<_, _> = held
+                .iter()
+                .filter(|(name, _)| !released.contains_key(*name))
+                .map(|(name, version)| (name.clone(), version.clone()))
+                .collect();
+            let mut exact = versions.clone();
+            exact.retain(|name, _| !released.contains_key(name));
+            let candidates = self
+                .candidates(
+                    roots.keys().cloned().collect(),
+                    &exact,
+                    &fixed,
+                    false,
+                    review_recheck,
+                )
+                .await?;
+            for pin in held_pins.clone() {
+                if let Some((candidate, _)) =
+                    candidates.get(&(pin.name.clone(), pin.version.clone()))
+                {
+                    if package_pin(candidate, pin.root)? != *pin {
+                        return Err(HandlerError::new(
+                            "install_lock_mismatch",
+                            format!(
+                                "{}@{} no longer matches the held lock",
+                                pin.name, pin.version
+                            ),
+                        ));
+                    }
+                }
+            }
+            let error = match resolve(
+                &roots,
+                &candidates,
+                &caps,
+                &self.statuses(&candidates).await?,
+                None,
+                &fixed,
+                self.platform,
+            ) {
+                Ok(closure) => break (candidates, closure),
+                Err(error) => error,
+            };
+            let package = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail["package"].as_str())
+                .map(str::to_owned);
+            match package {
+                Some(package)
+                    if catalog_update.is_some()
+                        && error.code == "pin_conflict"
+                        && fixed.contains_key(&package)
+                        && !roots.contains_key(&package) =>
+                {
+                    released.insert(package, error);
+                }
+                // A released dependency that no version fits reports the
+                // conflict with its held version that released it.
+                Some(package)
+                    if error.code != "pin_conflict" && released.contains_key(&package) =>
+                {
+                    return Err(released.remove(&package).expect("released package"));
+                }
+                _ => return Err(error),
+            }
+        };
         let github_edges = github.extend_closure(&mut closure, &candidates)?;
         let requires = requirements(&closure, &candidates, github_edges);
         if let Some(update) = change

@@ -20,6 +20,8 @@ mod phone_key_provider;
 mod plugin_picks;
 #[path = "review_v2_tests/replaces.rs"]
 mod replaces;
+#[path = "review_v2_tests/shared_dependency.rs"]
+mod shared_dependency;
 
 type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
