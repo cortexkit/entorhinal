@@ -27,8 +27,12 @@ const PLEXUS_CONNECTOR: &str =
     include_str!("../../../tests/fixtures/plexus-linear-04573168/connector.json");
 const PLEXUS_GUIDE: &str = include_str!("../../../tests/fixtures/plexus-linear-04573168/GUIDE.md");
 
-// A stand-in for Service Connections' check reply, shaped like its replies
-// for these packages: OAuth connectors whose tools come from the server.
+// A stand-in for Service Connections' check reply for these packages: OAuth
+// connectors whose tools come from the server. Service Connections ran the
+// Linear 1.0.0 to 2.0.0 update through its real handler; the update fact and
+// its `needs` below copy that reply exactly. Every connector here signs in
+// through the `mcp` OAuth profile at its server address, so each connector
+// fact needs that sign-in, with or without an update.
 fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
     let facts: Vec<_> = params["packages"]
         .as_array()
@@ -43,10 +47,18 @@ fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
                 _ => None,
             }
             .map(|(name, url)| json!({"name":name,"tools":"from_server","url":url}));
-            let update = from.map(|version| json!({"from_version":version,"keeps_access":false,
-                "rows":[{"after":LINEAR_URL,"before":SSE_URL,"change":"changed","label":"url"}]}));
+            let needs: Vec<_> = connector
+                .iter()
+                .map(|connector| json!({"provider":"mcp","resource":connector["url"]}))
+                .collect();
+            let update = from.map(|version| {
+                json!({"from_version":version,"keeps_access":false,"rows":[
+                    {"after":LINEAR_URL,"before":SSE_URL,"change":"changed","label":"url"},
+                    {"after":{"provider":"mcp","resource":LINEAR_URL},
+                        "before":{"provider":"mcp","resource":SSE_URL},"change":"changed","label":"sign_in"}]})
+            });
             json!({"package":pkg["name"],"version":pkg["version"],"connector":connector,"update":update,
-                "choices":[],"needs":[],"warnings":[]})
+                "choices":[],"needs":needs,"warnings":[]})
         })
         .collect();
     json!({"ok":true,"review":"compact/v2","facts":facts})
@@ -56,7 +68,8 @@ fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
 /// 2.0.0 keeps every file byte for byte and changes only the `ck.json`
 /// version. 1.0.0 keeps the published `ck.json` (already version 1.0.0) and
 /// changes only the server address in `connector.json`, plus that file's
-/// digest in `ck.json`, so an update review reports one changed URL.
+/// digest in `ck.json`, so an update review reports a changed URL and the
+/// matching change of the sign-in address.
 fn linear_release(registry: &FakeRegistry, version: &str) -> Value {
     let published = sha256_hex(PLEXUS_CONNECTOR.as_bytes());
     // The copied files must still match the digests the published manifest lists.

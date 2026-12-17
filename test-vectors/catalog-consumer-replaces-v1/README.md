@@ -69,7 +69,9 @@ The Linear archives derive from the Linear plugin published from plexus commit
 - `plugin-linear-1.0.0.tar` holds the published `ck.json` and `GUIDE.md`. Its
   `connector.json` changes only the server address to
   `https://mcp.linear.app/sse`, and its `ck.json` lists that file's new
-  `sha256`. The update therefore has one changed `url` row.
+  `sha256`. The update therefore has two changed rows: `url`, from the old
+  to the new server address, and `sign_in`, from the `mcp` sign-in at the old
+  address to the `mcp` sign-in at the new one.
 - `plugin-dependent-1.0.0.tar` has a full connector manifest in the same shape,
   copied from the Linear one with its own key, name, description, and address
   `https://mcp.example.com/dependent/mcp`.
@@ -78,7 +80,13 @@ The Linear archives derive from the Linear plugin published from plexus commit
 The request bytes and package archives are real end-to-end inputs for a
 plugin consumer. The consumer replies (`consumer_reply_bytes`, and the review
 facts inside the paired-phone `reply_bytes`) come from a stand-in shaped like
-Service Connections' replies for these packages.
+Service Connections' replies for these packages. The Linear `1.0.0` to
+`2.0.0` update fact, including its `needs`, is copied exactly from the reply
+Service Connections' real handler gave for these archives. Every connector
+fact, with or without an update, needs the `mcp` sign-in at its server
+address, so a successful paired-phone review also lists that sign-in in its
+review-level `needs`, with a masked `connect_ref`. The connectorless plugin
+needs nothing.
 
 Verify or regenerate from the worktree root (addition of the environment
 variable writes the samples):
