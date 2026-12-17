@@ -14,7 +14,21 @@ const MISMATCH_REASON: &str =
     "replaces_mismatch: the installed plugin does not match replaces by version and both digests";
 const UNAVAILABLE_REASON: &str =
     "replaced_package_unavailable: could not review the replaced package (catalog_read_failed: Entorhinal route unavailable)";
+const BASE_SKILLS: &str = "@cortexkit/plugin-base-skills";
+const DEPENDENT: &str = "@cortexkit/plugin-dependent";
+// Linear 1.0.0 differs from the published 2.0.0 only by this server address.
+const SSE_URL: &str = "https://mcp.linear.app/sse";
+const DEPENDENT_URL: &str = "https://mcp.example.com/dependent/mcp";
 
+// The Linear plugin as published from plexus commit 04573168, byte for byte.
+const PLEXUS_MANIFEST: &str =
+    include_str!("../../../tests/fixtures/plexus-linear-04573168/ck.json");
+const PLEXUS_CONNECTOR: &str =
+    include_str!("../../../tests/fixtures/plexus-linear-04573168/connector.json");
+const PLEXUS_GUIDE: &str = include_str!("../../../tests/fixtures/plexus-linear-04573168/GUIDE.md");
+
+// A stand-in for Service Connections' check reply, shaped like its replies
+// for these packages: OAuth connectors whose tools come from the server.
 fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
     let facts: Vec<_> = params["packages"]
         .as_array()
@@ -22,17 +36,114 @@ fn plugin_facts(params: &Value, from: Option<&str>) -> Value {
         .iter()
         .filter(|pkg| pkg["status"] != "present")
         .map(|pkg| {
-            let connector = (pkg["name"] == LINEAR).then(|| {
-                let (url, writes) = if pkg["version"] == AFTER { (NEW_URL, 2) } else { (LINEAR_URL, 1) };
-                json!({"name":"Linear","reads":2,"tools":"reviewed","url":url,"writes":writes})
-            });
+            let connector = match pkg["name"].as_str() {
+                Some(LINEAR) if pkg["version"] == AFTER => Some(("Linear", LINEAR_URL)),
+                Some(LINEAR) => Some(("Linear", SSE_URL)),
+                Some(DEPENDENT) => Some(("Dependent", DEPENDENT_URL)),
+                _ => None,
+            }
+            .map(|(name, url)| json!({"name":name,"tools":"from_server","url":url}));
             let update = from.map(|version| json!({"from_version":version,"keeps_access":false,
-                "rows":[{"after":NEW_URL,"before":LINEAR_URL,"change":"changed","label":"url"}]}));
+                "rows":[{"after":LINEAR_URL,"before":SSE_URL,"change":"changed","label":"url"}]}));
             json!({"package":pkg["name"],"version":pkg["version"],"connector":connector,"update":update,
                 "choices":[],"needs":[],"warnings":[]})
         })
         .collect();
     json!({"ok":true,"review":"compact/v2","facts":facts})
+}
+
+/// Serves `@cortexkit/plugin-linear` built from the published plexus files.
+/// 2.0.0 keeps every file byte for byte and changes only the `ck.json`
+/// version. 1.0.0 keeps the published `ck.json` (already version 1.0.0) and
+/// changes only the server address in `connector.json`, plus that file's
+/// digest in `ck.json`, so an update review reports one changed URL.
+fn linear_release(registry: &FakeRegistry, version: &str) -> Value {
+    let published = sha256_hex(PLEXUS_CONNECTOR.as_bytes());
+    // The copied files must still match the digests the published manifest lists.
+    assert!(PLEXUS_MANIFEST.contains(&published));
+    assert!(PLEXUS_MANIFEST.contains(&sha256_hex(PLEXUS_GUIDE.as_bytes())));
+    let (manifest, connector) = if version == AFTER {
+        let manifest =
+            PLEXUS_MANIFEST.replacen("\"version\": \"1.0.0\"", "\"version\": \"2.0.0\"", 1);
+        (manifest, PLEXUS_CONNECTOR.to_owned())
+    } else {
+        let connector = PLEXUS_CONNECTOR.replacen(LINEAR_URL, SSE_URL, 1);
+        // Both addresses have the same length, so the listed byte count holds.
+        assert_eq!(connector.len(), PLEXUS_CONNECTOR.len());
+        let manifest = PLEXUS_MANIFEST.replacen(&published, &sha256_hex(connector.as_bytes()), 1);
+        (manifest, connector)
+    };
+    assert!(manifest.contains(&format!("\"version\": \"{version}\"")));
+    serve_plugin_archive(
+        registry,
+        manifest,
+        &[
+            ("connector.json", connector.as_bytes()),
+            ("GUIDE.md", PLEXUS_GUIDE.as_bytes()),
+        ],
+    )
+}
+
+/// Serves `@cortexkit/plugin-dependent` 1.0.0. Its connector manifest is the
+/// published Linear one with its own key, name, description and address.
+fn dependent_release(registry: &FakeRegistry) -> Value {
+    let connector = PLEXUS_CONNECTOR
+        .replacen("cortexkit__linear", "cortexkit__dependent", 1)
+        .replacen("\"name\": \"Linear\"", "\"name\": \"Dependent\"", 1)
+        .replacen(
+            "Issues, projects, and team planning.",
+            "Work that builds on the base skills.",
+            1,
+        )
+        .replacen("Linear hosts", "The service hosts", 1)
+        .replacen(LINEAR_URL, DEPENDENT_URL, 1);
+    assert!(!connector.contains("inear"), "{connector}");
+    let guide = "# Dependent\n\nThe tools come from the service itself and may change. Tools that change data ask the person for approval first.\n";
+    let files = [
+        ("connector.json", connector.as_bytes()),
+        ("GUIDE.md", guide.as_bytes()),
+    ];
+    let manifest = json!({
+        "schema":"ck-package/v1","name":DEPENDENT,"version":BEFORE,"kind":"plugin",
+        "summary":"Depends on the base skills","license":"MIT","source":"https://example.invalid/",
+        "requires":{"capabilities":[],"packages":{(BASE_SKILLS):"=1.0.0"}},
+        "files":files.iter().map(|(path,bytes)| json!({"path":path,"sha256":sha256_hex(bytes),"bytes":bytes.len()})).collect::<Vec<_>>(),
+        "body":{"skills":[],"flows":[],
+            "connector":{"manifest":"connector.json","auth":{"method":"oauth","oauth_profile":"mcp"},"tools":"from_server"},
+            "capability":{"tag":"plugin:cortexkit.dependent/v1","title":"Dependent",
+                "summary":"Depends on the base skills","guide":"GUIDE.md"}},
+    });
+    let manifest = serde_json::to_string_pretty(&manifest).unwrap() + "\n";
+    serve_plugin_archive(registry, manifest, &files)
+}
+
+// Packs the members in `ck.json` file order, runs the publisher's own check,
+// and serves the archive signed with the first-party publishing key.
+fn serve_plugin_archive(
+    registry: &FakeRegistry,
+    manifest: String,
+    files: &[(&str, &[u8])],
+) -> Value {
+    let members = std::iter::once(archive::Member::regular("ck.json", manifest.as_bytes()))
+        .chain(
+            files
+                .iter()
+                .map(|(path, bytes)| archive::Member::regular(path, bytes)),
+        )
+        .collect::<Vec<_>>();
+    let bytes = archive::write(&members).unwrap();
+    let (checked, _) =
+        entorhinal_catalog::publish::check_for_publisher(&bytes, "@cortexkit").unwrap();
+    let (name, version) = (checked.manifest.name, checked.manifest.version);
+    serve_signed_archive(
+        registry,
+        &name,
+        &version,
+        manifest,
+        bytes,
+        Value::Null,
+        &vectors("statements")["keys"]["cortexkit_publish"][0],
+    )
 }
 
 async fn installed_plugin() -> (V2, Value) {
@@ -44,7 +155,7 @@ async fn installed_plugin() -> (V2, Value) {
     configure_first_party(&mut f);
     modules.plugin_check_replaces.store(true, Ordering::Relaxed);
     modules.answer("plexus", |params| plugin_facts(params, None));
-    let before = plugin_version(&f.registry, LINEAR, BEFORE, LINEAR_URL, None, Some(1));
+    let before = linear_release(&f.registry, BEFORE);
     list_section_versions(&f.registry, LINEAR, std::slice::from_ref(&before));
     let review = result(app(&f, PREPARE, add(LINEAR)).await);
     assert_eq!(review["complete"], true);
@@ -54,7 +165,7 @@ async fn installed_plugin() -> (V2, Value) {
         result(app(&f, APPLY, apply(&review, "install-plugin-before-update")).await)["state"],
         "applied"
     );
-    let after = plugin_version(&f.registry, LINEAR, AFTER, NEW_URL, None, Some(2));
+    let after = linear_release(&f.registry, AFTER);
     list_section_versions(&f.registry, LINEAR, &[before, after]);
     (
         V2 {
@@ -276,6 +387,8 @@ fn archive_sample(f: &Fixture, pin: &Value) {
     let published =
         std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert_eq!(sha256_hex(&published), digest, "{}", path.display());
+    entorhinal_catalog::publish::check_for_publisher(&published, "@cortexkit")
+        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
     let members = archive::read(&published).unwrap();
     assert_eq!(
         sha256_hex(members["ck.json"]),
@@ -316,23 +429,21 @@ async fn catalog_consumer_replaces_v1_update_vectors() {
 
 #[tokio::test]
 async fn catalog_consumer_replaces_v1_first_install_and_present_vectors() {
-    const BASE: &str = "@cortexkit/plugin-base-skills";
-    const ROOT: &str = "@cortexkit/plugin-dependent";
     let V2 { mut f, modules, .. } = v2_fixture().await;
     configure_first_party(&mut f);
     modules.plugin_check_replaces.store(true, Ordering::Relaxed);
     modules.answer("plexus", |params| plugin_facts(params, None));
     let base = section_package(
         &f.registry,
-        BASE,
+        BASE_SKILLS,
         BEFORE,
         "plugin",
         "Base skills",
         json!({"skills":[],"flows":[]}),
         &[],
     );
-    list_section_versions(&f.registry, BASE, &[base]);
-    let refresh = fixed_refresh(&f, "first-install", add(BASE)).await;
+    list_section_versions(&f.registry, BASE_SKILLS, &[base]);
+    let refresh = fixed_refresh(&f, "first-install", add(BASE_SKILLS)).await;
     let review = result(app(&f, PREPARE, refresh).await);
     let initial = modules.checks("plexus").pop().unwrap();
     assert!(initial["packages"][0].get("replaces").is_none());
@@ -343,27 +454,17 @@ async fn catalog_consumer_replaces_v1_first_install_and_present_vectors() {
         "applied"
     );
 
-    let manifest = json!({"schema":"ck-package/v1","name":ROOT,"version":BEFORE,"kind":"plugin",
-        "summary":"Depends on the base skills","license":"MIT","source":"https://example.invalid/",
-        "requires":{"capabilities":[],"packages":{(BASE):"=1.0.0"}},"body":{"skills":[],"flows":[]},"files":[]}).to_string();
-    let archive =
-        archive::write(&[archive::Member::regular("ck.json", manifest.as_bytes())]).unwrap();
-    let root = serve_signed_archive(
-        &f.registry,
-        ROOT,
-        BEFORE,
-        manifest,
-        archive,
-        Value::Null,
-        &vectors("statements")["keys"]["cortexkit_publish"][0],
-    );
-    list_section_versions(&f.registry, ROOT, &[root]);
-    let refresh = fixed_refresh(&f, "present-dependency", add(ROOT)).await;
+    let root = dependent_release(&f.registry);
+    list_section_versions(&f.registry, DEPENDENT, &[root]);
+    let refresh = fixed_refresh(&f, "present-dependency", add(DEPENDENT)).await;
     result(app(&f, PREPARE, refresh).await);
     let checked = modules.checks("plexus").pop().unwrap();
     let packages = checked["packages"].as_array().unwrap();
     assert_eq!(packages.len(), 2);
-    let present = packages.iter().find(|row| row["name"] == BASE).unwrap();
+    let present = packages
+        .iter()
+        .find(|row| row["name"] == BASE_SKILLS)
+        .unwrap();
     let mut expected = initial["packages"][0].clone();
     expected["status"] = json!("present");
     assert_eq!(present, &expected);
