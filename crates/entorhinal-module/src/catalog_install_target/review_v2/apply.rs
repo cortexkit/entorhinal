@@ -383,6 +383,7 @@ impl ProjectsHandler {
         summary: &str,
         peer: Option<FederatedPeerClass>,
         direct_operation: Option<&str>,
+        phone_operation: Option<&str>,
     ) -> Result<ConfirmationGuard, HandlerError> {
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         if !self.route_admissions().contains_key(&key) {
@@ -390,7 +391,10 @@ impl ProjectsHandler {
         }
         let paired_summary;
         let (summary, operation) = match peer {
-            Some(FederatedPeerClass::Phone) => (summary, Some(SET)),
+            // An install or update may use the daemon's declared install
+            // confirmation, which follows the person's safety level. Approving a
+            // release here passes no operation, so the phone always prompts.
+            Some(FederatedPeerClass::Phone) => (summary, phone_operation),
             Some(FederatedPeerClass::App) => {
                 let device = self
                     .admission_for(key)
@@ -483,9 +487,14 @@ impl ProjectsHandler {
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard =
-            Box::pin(self.confirm_review(key, &before.proposal.summary, peer, direct_operation))
-                .await?;
+        let mut guard = Box::pin(self.confirm_review(
+            key,
+            &before.proposal.summary,
+            peer,
+            direct_operation,
+            Some(SET),
+        ))
+        .await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
@@ -584,7 +593,7 @@ impl ProjectsHandler {
             review.body["subject"]["name"].as_str().unwrap_or_default(),
             review.digest
         );
-        let mut guard = self.confirm_review(key, &summary, peer, None).await?;
+        let mut guard = self.confirm_review(key, &summary, peer, None, None).await?;
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
             biased;

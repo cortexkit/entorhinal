@@ -88,6 +88,59 @@ async fn review_inventory(f: &Fixture, records: &mut Vec<String>, case: &str) ->
     local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
 }
 
+/// Records which confirmation path each prompt took.
+#[derive(Default)]
+struct ConfirmPaths(std::sync::Mutex<Vec<&'static str>>);
+
+#[async_trait]
+impl OperatorConfirmer for ConfirmPaths {
+    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+        self.0.lock().unwrap().push("prompt");
+        Ok(())
+    }
+
+    async fn confirm_operation(
+        &self,
+        _: &str,
+        _: RouteKey,
+        _: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        self.0.lock().unwrap().push("declared_operation");
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn catalog_review_v2_approval_here_on_a_phone_always_prompts() {
+    let V2 { mut f, .. } = approval_fixture().await;
+    let phone = select_on_phone(&f, NAME).await;
+    let paths = Arc::new(ConfirmPaths::default());
+    f.tools.handler.operator_confirmer = paths.clone();
+    let mut records = Vec::new();
+    let review = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-approve-here",
+        PREPARE,
+        approve_here(NAME, "1.0.0"),
+    )
+    .await;
+    let applied = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-approve-here-apply",
+        APPLY,
+        apply(&review["result"], "phone-approve-here"),
+    )
+    .await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    // Approving a release on this computer never takes the daemon's declared
+    // install confirmation, which a safety level may answer without a prompt.
+    assert_eq!(*paths.0.lock().unwrap(), ["prompt"]);
+}
+
 #[tokio::test]
 async fn catalog_installed_approval_here_marks_unapproved_selection() {
     let V2 { f, .. } = approval_fixture().await;
