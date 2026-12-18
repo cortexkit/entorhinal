@@ -21,6 +21,39 @@ fn approve_here(name: &str, version: &str) -> Value {
     json!({"change":{"approve_here":{"name":name,"version":version}},"review":"v2"})
 }
 
+fn serve_hello_skill_version(registry: &FakeRegistry, version: &str) {
+    use base64::Engine as _;
+
+    let records = vectors("record");
+    let skill = &records["packages"]["skill"];
+    let template = base64::engine::general_purpose::STANDARD
+        .decode(skill["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let parsed = archive::read(&template).unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(skill["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["version"] = json!(version);
+    let manifest = manifest.to_string();
+    let mut members = vec![archive::Member::regular("ck.json", manifest.as_bytes())];
+    members.extend(
+        parsed
+            .iter()
+            .filter(|(path, _)| path.as_str() != "ck.json")
+            .map(|(path, bytes)| archive::Member::regular(path, bytes)),
+    );
+    let bytes = archive::write(&members).unwrap();
+    let release = serve_signed_archive(
+        registry,
+        NAME,
+        version,
+        manifest,
+        bytes,
+        Value::Null,
+        &records["keys"]["trusted"],
+    );
+    list_section_versions(registry, NAME, &[release]);
+}
+
 async fn select_on_phone(f: &Fixture, name: &str) -> RouteKey {
     let phone = bind(f, 80, crate::tests::phone_stamp(None)).await;
     change_on_phone(f, phone, add(name), name).await;
@@ -144,7 +177,7 @@ async fn catalog_review_v2_phone_checked_apply_vectors() {
     assert_phone_prompts(&confirm, phone, 1);
 
     // Both removal refusals leave this key available for a different review.
-    serve_persona_version(&f.registry, NAME, "2.0.0", &[], None);
+    serve_hello_skill_version(&f.registry, "2.0.0");
     checked_phone_change(
         &f,
         phone,
@@ -246,6 +279,8 @@ async fn checked_phone_change(
 ) -> (Value, Value) {
     let review = routed(f, phone, records, case, PREPARE, change).await;
     assert_eq!(review["result"]["complete"], true, "{review}");
+    assert_eq!(review["result"]["subject"]["kind"], "skill", "{review}");
+    assert_eq!(row(&review["result"]["packages"], NAME)["kind"], "skill");
     let args = apply(&review["result"], key);
     let refused = routed(
         f,
@@ -796,7 +831,7 @@ async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
     assert_eq!(offered["result"]["subject"]["name"], NAME, "{offered}");
     let store = f.store();
     let original = store.catalog_install_selection().unwrap();
-    serve_persona_version(&f.registry, NAME, "2.0.0", &[], None);
+    serve_hello_skill_version(&f.registry, "2.0.0");
     change_on_phone(
         &f,
         phone,
