@@ -240,7 +240,7 @@ fn dependent_tables(source: &Connection, seed: &[&str]) -> rusqlite::Result<BTre
 
 fn copy_tables(source: &Connection, keep: impl Fn(&str) -> bool) -> rusqlite::Result<Connection> {
     let mut copy = Connection::open_in_memory()?;
-    copy.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    copy.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA temp_store=MEMORY;")?;
     let schema = source
         .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END,name")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?

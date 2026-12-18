@@ -37,6 +37,8 @@ cortexkit-role-agent-data = "0.4.2"
 cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
+cortexkit-doctor = "0.4.2"
+rusqlite = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -60,12 +62,12 @@ windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Jo
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.2.0"
+cortexkit-doctor-conformance = "0.4.2"
 cortexkit-bus-testkit = { workspace = true }
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"
 cortexkit-test-support = "0.1.0"
 cortexkit-role-agent-data = { version = "0.4.2", features = ["test-vectors"] }
-rusqlite = { workspace = true }
 # The e2e test spawns the daemon and the module as child processes, which
 # needs tokio's process feature. Declared here because nothing else in the
 # dependency graph enables it for this crate.

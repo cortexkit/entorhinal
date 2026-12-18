@@ -53,7 +53,7 @@ pub(crate) fn probe(
             let conn = Connection::open(copy)?;
             is_legacy(&conn, chain_max)?
         } else {
-            is_legacy(&open_immutable(path)?, chain_max)?
+            is_legacy(&open_immutable_store(Path::new(path))?, chain_max)?
         };
         refuse(legacy)?;
     }
@@ -68,21 +68,26 @@ pub(crate) fn probe(
     Ok(())
 }
 
-pub(crate) fn is_legacy(conn: &Connection, chain_max: u32) -> rusqlite::Result<bool> {
+/// Read the namespaced migration version that the registry writer uses.
+pub fn recorded_schema_version(conn: &Connection) -> rusqlite::Result<u32> {
     if conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema
          WHERE type = 'table' AND name = 'cortexkit_schema_version')",
         [],
         |row| row.get::<_, bool>(0),
     )? {
-        let recorded: u32 = conn.query_row(
+        return conn.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM cortexkit_schema_version WHERE namespace = ?1",
             [MIGRATION_NAMESPACE],
             |row| row.get(0),
-        )?;
-        if recorded > chain_max {
-            return Ok(false);
-        }
+        );
+    }
+    Ok(0)
+}
+
+pub(crate) fn is_legacy(conn: &Connection, chain_max: u32) -> rusqlite::Result<bool> {
+    if recorded_schema_version(conn)? > chain_max {
+        return Ok(false);
     }
 
     let columns = conn
@@ -139,17 +144,19 @@ pub(crate) fn refuse(legacy: bool) -> Result<(), RegistryError> {
     })
 }
 
-fn open_immutable(path: &str) -> rusqlite::Result<Connection> {
+/// Open a read-only snapshot without touching SQLite's sidecar files.
+/// The caller must first rule out sidecars or otherwise exclude the writer.
+pub fn open_immutable_store(path: &Path) -> rusqlite::Result<Connection> {
     // Escape the literal filename so a '?' or '#' in it cannot change the URI.
     let mut uri = String::from("file:");
-    for byte in path.bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             uri.push(char::from(byte));
         } else {
             write!(uri, "%{byte:02X}").expect("writing a String cannot fail");
         }
     }
-    uri.push_str("?immutable=1");
+    uri.push_str("?mode=ro&immutable=1");
     Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,

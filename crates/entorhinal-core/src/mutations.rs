@@ -1870,40 +1870,7 @@ impl RegistryStore {
         // The copy keeps every table: verify replays the whole journal and
         // compares every projection it rebuilds, so no table can be left out.
         let conn = self.read(super::read_connection::copy_snapshot)?;
-        (|| -> rusqlite::Result<VerifyReply> {
-            let tx = conn.unchecked_transaction()?;
-            let mut mismatches = Vec::new();
-            let local = tx.query_row(
-                "SELECT COUNT(*) FROM workspace_member WHERE ref_kind='local'",
-                [],
-                |r| r.get(0),
-            )?;
-            let pairs = tx.query_row("SELECT COUNT(*) FROM project_workspace", [], |r| r.get(0))?;
-            for query in [
-                "SELECT wm.workspace_id,wm.project_id FROM workspace_member wm LEFT JOIN project_workspace pw ON pw.workspace_id=wm.workspace_id AND pw.project_id=wm.project_id WHERE wm.ref_kind='local' AND pw.project_id IS NULL",
-                "SELECT pw.workspace_id,pw.project_id FROM project_workspace pw LEFT JOIN workspace_member wm ON wm.workspace_id=pw.workspace_id AND wm.project_id=pw.project_id AND wm.ref_kind='local' WHERE wm.project_id IS NULL",
-            ] {
-                let mut stmt = tx.prepare(query)?;
-                for row in stmt.query_map([], |r| {
-                    Ok(format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })? {
-                    mismatches.push(row?);
-                }
-            }
-            let generation = self.generation_from_connection(&tx)?;
-            mismatches.extend(super::root_keys::disk_mismatches(&tx)?);
-            mismatches.extend(super::agent::placement_mismatches(&tx)?);
-            let replay = replay_and_compare(&tx)?;
-            tx.rollback()?;
-            Ok(VerifyReply {
-                ok: mismatches.is_empty() && replay.ok,
-                local_members: local,
-                project_workspaces: pairs,
-                mismatches,
-                generation,
-                replay,
-            })
-        })().map_err(RegistryError::from)
+        verify_snapshot(&conn).map_err(RegistryError::from)
     }
 
     pub fn rebuild(&self) -> Result<RebuildReply, RegistryError> {
@@ -1916,6 +1883,55 @@ impl RegistryStore {
         })
         .map_err(RegistryError::Store)
     }
+}
+
+pub(crate) fn journal_generation(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM registry_journal",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Verify an existing read-only snapshot, replaying only in memory.
+pub fn verify_connection(source: &Connection) -> rusqlite::Result<VerifyReply> {
+    let copy = super::read_connection::copy_snapshot(source)?;
+    verify_snapshot(&copy)
+}
+
+fn verify_snapshot(conn: &Connection) -> rusqlite::Result<VerifyReply> {
+    let tx = conn.unchecked_transaction()?;
+    let mut mismatches = Vec::new();
+    let local = tx.query_row(
+        "SELECT COUNT(*) FROM workspace_member WHERE ref_kind='local'",
+        [],
+        |r| r.get(0),
+    )?;
+    let pairs = tx.query_row("SELECT COUNT(*) FROM project_workspace", [], |r| r.get(0))?;
+    for query in [
+                "SELECT wm.workspace_id,wm.project_id FROM workspace_member wm LEFT JOIN project_workspace pw ON pw.workspace_id=wm.workspace_id AND pw.project_id=wm.project_id WHERE wm.ref_kind='local' AND pw.project_id IS NULL",
+                "SELECT pw.workspace_id,pw.project_id FROM project_workspace pw LEFT JOIN workspace_member wm ON wm.workspace_id=pw.workspace_id AND wm.project_id=pw.project_id AND wm.ref_kind='local' WHERE wm.project_id IS NULL",
+            ] {
+                let mut stmt = tx.prepare(query)?;
+                for row in stmt.query_map([], |r| {
+                    Ok(format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })? {
+                    mismatches.push(row?);
+                }
+            }
+    let generation = journal_generation(&tx)?;
+    mismatches.extend(super::root_keys::disk_mismatches(&tx)?);
+    mismatches.extend(super::agent::placement_mismatches(&tx)?);
+    let replay = replay_and_compare(&tx)?;
+    tx.rollback()?;
+    Ok(VerifyReply {
+        ok: mismatches.is_empty() && replay.ok,
+        local_members: local,
+        project_workspaces: pairs,
+        mismatches,
+        generation,
+        replay,
+    })
 }
 
 // Setting a workspace's root writes the path and its timestamp to the
