@@ -11,6 +11,7 @@ mod advertisement;
 mod basal_carried;
 mod broca_activation_preflight;
 mod broca_incompatible_version;
+mod diverged;
 mod floor_unsupported;
 mod participant_refused;
 mod progress;
@@ -280,6 +281,9 @@ async fn served_agent_move_v1_records_match_published_files() {
     let progress = Box::pin(progress::run()).await;
     let outcomes = Box::pin(progress::outcomes()).await;
     let participant_refused = Box::pin(participant_refused::run()).await;
+    let diverged_advanced_reason = Box::pin(diverged::run("advanced", true)).await;
+    let diverged_advanced = Box::pin(diverged::run("advanced", false)).await;
+    let diverged_unknown = Box::pin(diverged::run("unknown", false)).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
     let check = |file, bytes: Vec<u8>| {
@@ -299,6 +303,9 @@ async fn served_agent_move_v1_records_match_published_files() {
     let mut sums = String::new();
     for (file, records) in [
         ("admission.json", admission),
+        ("diverged-advanced-reason.json", diverged_advanced_reason),
+        ("diverged-advanced.json", diverged_advanced),
+        ("diverged-unknown.json", diverged_unknown),
         ("outcomes.json", outcomes),
         ("participant-refused.json", participant_refused),
         ("progress.json", progress),

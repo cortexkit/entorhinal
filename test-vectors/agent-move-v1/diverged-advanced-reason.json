@@ -1,0 +1,52 @@
+[
+  {
+    "case": "move-for-diverged",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-diverged\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "receiver-status-diverged",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"reason\":\"diverged\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":2640700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":2820700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "receiver-moves-diverged",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":{\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"reason\":\"diverged\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":2640700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":2820700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "source-status-diverged",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":\"move-for-diverged\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2880700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "source-moves-diverged",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"module_id\":\"basal\",\"reason\":\"Automation 'Docs proposals' still exists here\",\"ref\":\"agent_0000000000000042\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":\"move-for-diverged\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2880700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

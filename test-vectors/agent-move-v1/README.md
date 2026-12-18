@@ -68,6 +68,13 @@ separate `agent.where` and `agent.move_status` replies.
   `lease_acquiring` rather than the original participant error. `operator-abort`,
   `status-operator-aborted`, and `moves-operator-aborted` record an operator
   abort before sealing, without a participant refusal.
+- `diverged-advanced-reason.json`: receiver and source status and list reads after an `advanced` divergence with a participant reason.
+- `diverged-advanced.json`: receiver and source status and list reads after an `advanced` divergence without a participant reason.
+- `diverged-unknown.json`: receiver and source status and list reads after an `unknown` divergence without a participant reason.
+
+When present, `detail.reason` is participant-written plain text. The agent-data
+contract validates it to contain no control characters and stay within a length
+limit. Display it as text, never markup.
 
 `agent.move` never answers `operator_approval_stale`. If a post-confirmation
 check finds a change, it returns that check's refusal (for example `not_holder`,
