@@ -1,4 +1,4 @@
-//! `catalog.review_apply`: the one approval of a v2 install review.
+//! Applying v2 install reviews, including approvals on this computer.
 use super::{change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION};
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
@@ -24,6 +24,45 @@ struct Apply {
     review_digest: String,
     #[serde(default)]
     selections: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyHere {
+    request_key: String,
+    review_id: String,
+    review_digest: String,
+}
+
+fn stored_change(review: &StoredReview) -> Result<ReviewChange, HandlerError> {
+    serde_json::from_value(review.body["change"].clone())
+        .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))
+}
+
+fn check_apply_kind(
+    store: &entorhinal_core::RegistryStore,
+    review_id: &str,
+    peer: Option<FederatedPeerClass>,
+    here_only: bool,
+) -> Result<(), HandlerError> {
+    if !here_only && peer != Some(FederatedPeerClass::Phone) {
+        return Ok(());
+    }
+    let review = store
+        .catalog_review_v2(review_id)?
+        .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
+    match (here_only, stored_change(&review)?) {
+        (false, ReviewChange::ApproveHere(_)) => Err(HandlerError::new(
+            "use_review_apply_here",
+            "use catalog.review_apply_here to approve a release on this computer from a phone",
+        )),
+        (true, ReviewChange::ApproveHere(_)) | (false, _) => Ok(()),
+        (true, _) => Err(HandlerError {
+            code: "invalid_params".into(),
+            message: "this operation applies only approvals of a release on this computer".into(),
+            detail: Some(json!({"field":"review_id"})),
+        }),
+    }
 }
 
 /// A refusal, and whether it came before anything could have been written.
@@ -123,8 +162,7 @@ pub(super) fn recover_attempt(
     let Some(review) = store.catalog_review_v2(&attempt.review_id)? else {
         return Ok(attempt);
     };
-    let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
-        .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+    let change = stored_change(&review)?;
     if matches!(change, ReviewChange::ApproveHere(_)) {
         // The local approval and the attempt outcome commit together.
         return Ok(attempt);
@@ -189,8 +227,23 @@ impl ProjectsHandler {
         key: RouteKey,
         peer: Option<FederatedPeerClass>,
         received: Instant,
+        here_only: bool,
     ) -> Result<Vec<u8>, HandlerError> {
-        let input: Apply = serde_json::from_value(params).map_err(invalid_params)?;
+        let input: Apply = if here_only {
+            let ApplyHere {
+                request_key,
+                review_id,
+                review_digest,
+            } = serde_json::from_value(params).map_err(invalid_params)?;
+            Apply {
+                request_key,
+                review_id,
+                review_digest,
+                selections: None,
+            }
+        } else {
+            serde_json::from_value(params).map_err(invalid_params)?
+        };
         if input.request_key.is_empty() || input.request_key.len() > 256 {
             return Err(HandlerError::new(
                 "invalid_params",
@@ -222,6 +275,8 @@ impl ProjectsHandler {
         };
         let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
+                // Refuse the wrong operation before it can bind or replay a request key.
+                check_apply_kind(&store, &attempt.review_id, peer, here_only)?;
                 let bound = store.catalog_review_v2_bind(&attempt, now)?;
                 recover_attempt(&store, bound, now, true)
             })
@@ -459,8 +514,7 @@ impl ProjectsHandler {
             return Err(review_changed(&review).into());
         }
         check_selections(&review, input.selections.as_ref())?;
-        let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
-            .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+        let change = stored_change(&review)?;
         let binding = Binding::default();
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
         if matches!(change, ReviewChange::ApproveHere(_)) {

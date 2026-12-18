@@ -2,7 +2,9 @@
 //! and paired phone routes. The published samples under
 //! `test-vectors/catalog-review-v2/` are these exchanges, byte for byte.
 use super::*;
-use crate::catalog_install_target::review_v2::{APPLY, COMPARE, GET, PREPARE, SOURCE, STATUS};
+use crate::catalog_install_target::review_v2::{
+    APPLY, APPLY_HERE, COMPARE, GET, PREPARE, SOURCE, STATUS,
+};
 use crate::catalog_install_target::SET;
 use std::collections::BTreeMap;
 use subc_protocol::scope::ScopeStamp;
@@ -606,7 +608,8 @@ fn publish(name: &str, mut records: Vec<String>) {
     normalize_review_handles(&mut records);
     if matches!(
         name,
-        "approve-here.json"
+        "approve-here-phone.json"
+            | "approve-here.json"
             | "cto-pair.json"
             | "compare.json"
             | "dependency-flow-update.json"

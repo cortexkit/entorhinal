@@ -111,12 +111,35 @@ impl OperatorConfirmer for ConfirmPaths {
 }
 
 #[tokio::test]
-async fn catalog_review_v2_approval_here_on_a_phone_always_prompts() {
+async fn catalog_review_v2_approval_here_phone_vectors() {
     let V2 { mut f, .. } = approval_fixture().await;
     let phone = select_on_phone(&f, NAME).await;
     let paths = Arc::new(ConfirmPaths::default());
     f.tools.handler.operator_confirmer = paths.clone();
     let mut records = Vec::new();
+    let request_key = "phone-approve-here";
+    let selection_review = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-prepare-remove",
+        PREPARE,
+        json!({"change":{"remove":{"name":NAME}},"review":"v2"}),
+    )
+    .await;
+    assert_eq!(selection_review["result"]["complete"], true);
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "apply-here-refuses-remove",
+        APPLY_HERE,
+        apply(&selection_review["result"], request_key),
+    )
+    .await;
+    assert_eq!(refused["code"], "invalid_params", "{refused}");
+    assert_eq!(refused["detail"]["field"], "review_id");
+
     let review = routed(
         &f,
         phone,
@@ -126,19 +149,68 @@ async fn catalog_review_v2_approval_here_on_a_phone_always_prompts() {
         approve_here(NAME, "1.0.0"),
     )
     .await;
+    let args = apply(&review["result"], request_key);
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-legacy-apply-refused",
+        APPLY,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_here", "{refused}");
+    assert!(paths.0.lock().unwrap().is_empty());
+
     let applied = routed(
         &f,
         phone,
         &mut records,
         "phone-approve-here-apply",
-        APPLY,
-        apply(&review["result"], "phone-approve-here"),
+        APPLY_HERE,
+        args.clone(),
     )
     .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    let status = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-approve-here-status",
+        STATUS,
+        json!({"request_key":request_key}),
+    )
+    .await;
+    assert_eq!(
+        status["result"],
+        json!({"state":"applied","generation":applied["result"]["generation"]}),
+    );
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut records,
+            "phone-approve-here-replay",
+            APPLY_HERE,
+            args.clone(),
+        )
+        .await,
+        applied,
+    );
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-legacy-replay-refused",
+        APPLY,
+        args,
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_here", "{refused}");
     // Approving a release on this computer never takes the daemon's declared
     // install confirmation, which a safety level may answer without a prompt.
     assert_eq!(*paths.0.lock().unwrap(), ["prompt"]);
+    publish("approve-here-phone.json", records);
 }
 
 #[tokio::test]
@@ -427,12 +499,23 @@ async fn catalog_review_v2_approval_here_vectors() {
     .await;
     assert_eq!(refused["code"], "caller_forbidden");
     assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-legacy-apply-refused",
+        APPLY,
+        applies.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_here");
+    assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
     let reply = routed(
         &f,
         phone,
         &mut records,
         "phone-apply",
-        APPLY,
+        APPLY_HERE,
         applies.clone(),
     )
     .await;
@@ -449,10 +532,7 @@ async fn catalog_review_v2_approval_here_vectors() {
     let confirms = confirm.calls.lock().unwrap().clone();
     assert_eq!(confirms.len(), prompt_count + 1);
     let (operation, summary, route) = confirms.last().unwrap();
-    assert_eq!(
-        operation.as_deref(),
-        Some(crate::catalog_install_target::SET)
-    );
+    assert_eq!(operation, &None);
     assert_eq!(*route, phone);
     assert!(summary.contains(first["review_digest"].as_str().unwrap()));
 
@@ -482,16 +562,29 @@ async fn catalog_review_v2_approval_here_vectors() {
         desktop_review["result"]["subject"]["name"], NAME,
         "{desktop_review}"
     );
+    let desktop_applies = apply(&desktop_review["result"], "desktop-approval");
     let applied = routed(
         &f,
         desktop,
         &mut records,
         "remote-desktop-apply",
         APPLY,
-        apply(&desktop_review["result"], "desktop-approval"),
+        desktop_applies.clone(),
     )
     .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut Vec::new(),
+            "desktop-approval-replayed-from-phone",
+            APPLY_HERE,
+            desktop_applies,
+        )
+        .await,
+        applied,
+    );
     let confirms = confirm.calls.lock().unwrap().clone();
     assert_eq!(confirms.len(), prompt_count + 2);
     let (operation, summary, route) = confirms.last().unwrap();
@@ -592,7 +685,17 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
     assert_eq!(prepared["result"]["subject"]["name"], NAME, "{prepared}");
     let args = apply(&prepared["result"], "target-approval-lost-reply");
     // Capture the server's reply in the trace, but do not use it to settle the apply.
-    drop(routed(&f, phone, records, "target-apply-reply-lost", APPLY, args).await);
+    drop(
+        routed(
+            &f,
+            phone,
+            records,
+            "target-apply-reply-lost",
+            APPLY_HERE,
+            args,
+        )
+        .await,
+    );
     let status = routed(
         &f,
         phone,
@@ -643,7 +746,7 @@ async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
         phone,
         records,
         "phone-apply-after-release-change",
-        APPLY,
+        APPLY_HERE,
         apply(&offered["result"], "stale-release"),
     )
     .await;
