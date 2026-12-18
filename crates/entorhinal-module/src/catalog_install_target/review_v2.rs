@@ -437,6 +437,7 @@ fn reached_packages(subject: &str, requires: &super::Requirements) -> BTreeSet<S
 }
 
 impl Work {
+    #[allow(clippy::too_many_arguments)]
     async fn review_sections(
         &self,
         prepared: &[PreparedPackage],
@@ -445,13 +446,23 @@ impl Work {
         pin_digest: &str,
         connect_ref: Option<&str>,
         deadline: Instant,
+        check_active_consumers: bool,
     ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Some(vec![]));
         }
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
-            let consumers = catalog_consumer::discover(self.daemon.as_ref(), prepared).await?;
+            let catalog = super::InstalledCatalog::read(self.daemon.as_ref()).await?;
+            if check_active_consumers {
+                let active = self
+                    .db_until(deadline, "read active install consumers", |store| {
+                        Ok(store.catalog_active_install_consumers()?)
+                    })
+                    .await?;
+                catalog.require_known_kinds(&active)?;
+            }
+            let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
             let replaced: Vec<_> = packages
                 .iter()
                 .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
@@ -498,7 +509,7 @@ impl Work {
         deadline: Instant,
     ) -> Result<Built, HandlerError> {
         Ok(self
-            .build_update_review(change, binding, connect_ref, now, deadline)
+            .build_update_review(change, binding, connect_ref, now, deadline, false)
             .await?
             .built)
     }
@@ -510,6 +521,7 @@ impl Work {
         connect_ref: &str,
         now: i64,
         deadline: Instant,
+        check_active_consumers: bool,
     ) -> Result<UpdateReview, HandlerError> {
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
@@ -632,6 +644,7 @@ impl Work {
                     .map_err(entorhinal_core::RegistryError::from)?,
                 Some(connect_ref),
                 deadline,
+                check_active_consumers,
             )
             .await?;
         complete &= sections.is_some();

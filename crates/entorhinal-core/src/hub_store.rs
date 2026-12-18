@@ -9,6 +9,26 @@ use crate::{
     RegistryError, RegistryStore,
 };
 
+fn check_hub_catalog_install(conn: &Connection, key: &str) -> Result<(), RegistryError> {
+    let (pins, old_selection): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT json_extract(continuation,'$.catalog_install_pins'),
+                json_extract(continuation,'$.install_replan.selection')
+         FROM hub_attempt WHERE request_key=?1 AND step='local:catalog.install_target_set'",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let pins = if let Some(pins) = pins {
+        serde_json::from_str(&pins).map_err(decode_error)?
+    } else if let Some(selection) = old_selection {
+        let selection: crate::catalog_install_target::InstallSelection =
+            serde_json::from_str(&selection).map_err(decode_error)?;
+        selection.closure
+    } else {
+        return Ok(());
+    };
+    crate::catalog_install_target::require_unblocked_pins(conn, &pins)
+}
+
 // NULL hub_log_base leaves a legacy store on its current backend. Zero is a
 // real base: a hub log started without engram history.
 pub(crate) const V26_HUB_STORE: &str = r#"
@@ -1081,6 +1101,16 @@ impl RegistryStore {
                     return Ok(false);
                 }
             }
+            if write.step == "local:catalog.install_target_set" {
+                if let Some(local) = continuation {
+                    crate::catalog_install_target::require_unblocked_pins(
+                        tx,
+                        &local.catalog_install_pins,
+                    )?;
+                } else {
+                    check_hub_catalog_install(tx, &write.request_key)?;
+                }
+            }
             save_attempt(tx, write, send)?;
             if let Some(continuation) = continuation {
                 tx.execute(
@@ -1123,6 +1153,21 @@ impl RegistryStore {
             let json: Option<String> = conn.query_row("SELECT continuation FROM hub_attempt WHERE request_key=?1 AND step='local:catalog.install_target_set' AND continuation IS NOT NULL", [key], |r| r.get(0)).optional()?;
             json.map(|json| serde_json::from_str(&json).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))).transpose()
         })
+    }
+
+    pub fn check_hub_catalog_install(&self, key: &str) -> Result<(), RegistryError> {
+        self.read(|conn| Ok(check_hub_catalog_install(conn, key)))?
+    }
+
+    pub fn check_catalog_install_pins(
+        &self,
+        pins: &[crate::catalog_agent::CatalogPin],
+    ) -> Result<(), RegistryError> {
+        self.read(|conn| {
+            Ok(crate::catalog_install_target::require_unblocked_pins(
+                conn, pins,
+            ))
+        })?
     }
 
     /// Close requests matching an applied operation and its current target.

@@ -4009,7 +4009,7 @@ pub(super) fn preview_local(
     let preview = captured.lock().unwrap().take();
     match (preview, result) {
         (Some((bytes, reply, approvals, generation)), Err(_)) => {
-            let body = serde_json::from_slice(&bytes).map_err(invalid_params)?;
+            let body: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
             let result = &reply["result"];
             let roots = result["projectId"].as_str().and_then(|id| {
                 let paths = |field: &str| {
@@ -4032,22 +4032,23 @@ pub(super) fn preview_local(
                     parents,
                 })
             });
-            Ok(HubPreview::Shared(
-                body,
-                Box::new(
-                    entorhinal_core::HubContinuation::prepare_with_approvals(
-                        store,
-                        entry_id,
-                        now,
-                        reply,
-                        roots,
-                        label,
-                        consent.cloned().map(Into::into),
-                        approvals,
-                    )?
-                    .with_catalog_generation(generation),
-                ),
-            ))
+            let mut continuation = entorhinal_core::HubContinuation::prepare_with_approvals(
+                store,
+                entry_id,
+                now,
+                reply,
+                roots,
+                label,
+                consent.cloned().map(Into::into),
+                approvals,
+            )?
+            .with_catalog_generation(generation);
+            if body["op"] == entorhinal_core::catalog_install_target::SET_OP {
+                let selection: entorhinal_core::catalog_install_target::InstallSelection =
+                    serde_json::from_value(body["selection"].clone()).map_err(invalid_params)?;
+                continuation.catalog_install_pins = selection.closure;
+            }
+            Ok(HubPreview::Shared(body, Box::new(continuation)))
         }
         (None, Err(error)) => Err(error),
         (None, Ok(reply)) => Ok(HubPreview::Local(reply)),
@@ -4067,13 +4068,28 @@ pub(super) fn hub_reply(bytes: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
                 .as_str()
                 .unwrap_or("local continuation refused"),
         );
-        failure.detail = error
-            .get("detail")
-            .filter(|detail| !detail.is_null())
-            .cloned();
+        // A stale automatic-updates write returns the current switch value.
+        // Other shared operations replay only the stored code and message.
+        if failure.code == "setting_changed" {
+            failure.detail = error
+                .get("detail")
+                .filter(|detail| !detail.is_null())
+                .cloned();
+        }
         return Err(failure);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_auto_updates_hub_reply_preserves_setting_changed_detail() {
+    let current = json!({"on":true,"log_position":7});
+    let reply =
+        json!({"error":{"code":"setting_changed","message":"switch changed","detail":current}});
+    let error = hub_reply(reply.to_string().into_bytes()).unwrap_err();
+    assert_eq!(error.code, "setting_changed");
+    assert_eq!(error.detail, Some(current));
 }
 
 fn preview_hub_create(

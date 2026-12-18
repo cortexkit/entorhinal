@@ -13,13 +13,15 @@ use crate::{
 
 pub const SWITCH_TABLE: &str = "catalog_auto_updates";
 pub const AUDIT_TABLE: &str = "catalog_auto_update_audit";
+pub const PROVENANCE_TABLE: &str = "catalog_auto_update_provenance";
 pub const TRIED_TABLE: &str = "catalog_auto_update_tried";
 pub const SET_OP: &str = "catalog.auto_updates_set";
 pub const AUDIT_OP: &str = "catalog.auto_update_audit";
 pub const TRIED_OP: &str = "catalog.auto_update_tried";
-pub const TABLE_OPS: [(&str, &str); 3] = [
+pub const TABLE_OPS: [(&str, &str); 4] = [
     (SWITCH_TABLE, SET_OP),
     (AUDIT_TABLE, AUDIT_OP),
+    (PROVENANCE_TABLE, AUDIT_OP),
     (TRIED_TABLE, TRIED_OP),
 ];
 
@@ -40,11 +42,16 @@ CREATE TABLE catalog_auto_update_audit (
     pin_digest TEXT NOT NULL, incarnation_digest TEXT NOT NULL,
     PRIMARY KEY(package,review_digest)
 ) WITHOUT ROWID;
+CREATE TABLE catalog_auto_update_provenance (
+    package TEXT PRIMARY KEY, review_digest TEXT NOT NULL,
+    FOREIGN KEY(package,review_digest) REFERENCES catalog_auto_update_audit(package,review_digest)
+) WITHOUT ROWID;
 CREATE TABLE catalog_auto_update_tried (
     package TEXT NOT NULL, version TEXT NOT NULL,
     reason TEXT NOT NULL CHECK(reason IN ('activation_failed','removed','rolled_back')),
-    computer TEXT NOT NULL CHECK(length(computer)=32 AND computer NOT GLOB '*[^0-9a-f]*'),
+    computer TEXT CHECK(length(computer)=32 AND computer NOT GLOB '*[^0-9a-f]*'),
     at_ms INTEGER NOT NULL CHECK(at_ms>=0),
+    CHECK(reason <> 'activation_failed' OR computer IS NOT NULL),
     PRIMARY KEY(package,version)
 ) WITHOUT ROWID;
 CREATE TABLE catalog_auto_update_offer (
@@ -386,14 +393,33 @@ pub(crate) fn updated_automatically(
     incarnation: &str,
 ) -> rusqlite::Result<Option<UpdatedAutomatically>> {
     conn.query_row(
-        "SELECT to_version,at_ms,computer FROM catalog_auto_update_audit a
-         WHERE package=?1 AND to_version=?2 AND incarnation=?3 AND NOT EXISTS (
-           SELECT 1 FROM catalog_auto_update_tried t WHERE t.package=a.package AND t.version=a.to_version
-             AND t.reason IN ('removed','rolled_back') AND t.at_ms>=a.at_ms
-         ) ORDER BY at_ms DESC,review_digest DESC LIMIT 1",
+        "SELECT a.to_version,a.at_ms,a.computer FROM catalog_auto_update_provenance p
+         JOIN catalog_auto_update_audit a USING(package,review_digest)
+         WHERE p.package=?1 AND a.to_version=?2 AND a.incarnation=?3",
         params![pin.name, pin.version, incarnation],
-        |r| Ok(UpdatedAutomatically {version: r.get(0)?, at_ms: r.get(1)?, computer: r.get(2)?}),
-    ).optional()
+        |r| {
+            Ok(UpdatedAutomatically {
+                version: r.get(0)?,
+                at_ms: r.get(1)?,
+                computer: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub(crate) fn clear_changed_provenance(
+    tx: &Transaction<'_>,
+    selection: &InstallSelection,
+) -> rusqlite::Result<()> {
+    let old = crate::catalog_install_target::read(tx)?;
+    let changed = changed(&old, selection).map(|(_, pin)| pin.name.as_str());
+    let leaving = old.leaving(selection);
+    let mut clear = tx.prepare("DELETE FROM catalog_auto_update_provenance WHERE package=?1")?;
+    for package in changed.chain(leaving) {
+        clear.execute([package])?;
+    }
+    Ok(())
 }
 
 pub fn changed<'a>(
@@ -512,6 +538,10 @@ impl Audit {
                 self.incarnation_digest
             ],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO catalog_auto_update_provenance VALUES(?1,?2)",
+            params![self.package, self.review_digest],
+        )?;
         Ok(())
     }
 }
@@ -530,7 +560,8 @@ pub(crate) struct Tried {
     package: String,
     version: String,
     reason: TriedReason,
-    pub(crate) computer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) computer: Option<String>,
     at_ms: i64,
 }
 
@@ -550,7 +581,10 @@ impl Tried {
             TriedReason::RolledBack => "rolled_back",
         };
         tx.execute(
-            "INSERT OR IGNORE INTO catalog_auto_update_tried VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO catalog_auto_update_tried VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(package,version) DO UPDATE SET
+               reason=excluded.reason, computer=excluded.computer, at_ms=excluded.at_ms
+             WHERE excluded.reason <> 'activation_failed'",
             params![
                 self.package,
                 self.version,
@@ -569,25 +603,33 @@ fn markers(
     package: &str,
     version: &str,
     reason: TriedReason,
-    computer: &str,
+    computer: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Vec<Tried>> {
-    let owners = conn.prepare(
-        "SELECT offer,offer_version FROM catalog_auto_update_audit WHERE package=?1 AND to_version=?2 AND incarnation=?3 ORDER BY review_digest",
-    )?.query_map(params![package, version, selection.incarnation(package)], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let owners = conn
+        .prepare(
+            "SELECT a.offer,a.offer_version FROM catalog_auto_update_provenance p
+         JOIN catalog_auto_update_audit a USING(package,review_digest)
+         WHERE p.package=?1 AND a.to_version=?2 AND a.incarnation=?3",
+        )?
+        .query_map(
+            params![package, version, selection.incarnation(package)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
         .collect::<rusqlite::Result<std::collections::BTreeSet<(String, String)>>>()?;
     let mut releases = owners;
-    if !releases.is_empty() {
+    let manual = !matches!(reason, TriedReason::ActivationFailed);
+    if manual || !releases.is_empty() {
         releases.insert((package.into(), version.into()));
     }
     let mut rows = Vec::new();
     for (package, version) in releases {
-        if !tried(conn, &package, &version)? {
+        if manual || !tried(conn, &package, &version)? {
             rows.push(Tried {
                 package,
                 version,
                 reason,
-                computer: computer.into(),
+                computer: computer.map(str::to_owned),
                 at_ms: now,
             });
         }
@@ -628,21 +670,13 @@ pub(crate) fn disengaged(
             }
             _ => continue,
         };
-        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM catalog_auto_update_audit WHERE package=?1 AND to_version=?2 AND incarnation=?3)",
-            params![held.name, held.version, old.incarnation(&held.name)], |r| r.get(0))? {
-            continue;
-        }
-        let computer = computer
-            .as_deref()
-            .filter(|id| computer_id(id))
-            .ok_or_else(|| domain("hub_not_ready", "the local computer id is unavailable"))?;
         rows.extend(markers(
             conn,
             old,
             &held.name,
             &held.version,
             reason,
-            computer,
+            computer.as_deref().filter(|id| computer_id(id)),
             now,
         )?);
     }
@@ -696,7 +730,7 @@ impl FailedActivation {
                             package,
                             version,
                             reason: TriedReason::ActivationFailed,
-                            computer: self.computer.clone(),
+                            computer: Some(self.computer.clone()),
                             at_ms: now,
                         });
                     }
@@ -744,7 +778,7 @@ impl FailedActivation {
                 &pin.name,
                 &pin.version,
                 TriedReason::ActivationFailed,
-                &self.computer,
+                Some(&self.computer),
                 now,
             )?);
         }

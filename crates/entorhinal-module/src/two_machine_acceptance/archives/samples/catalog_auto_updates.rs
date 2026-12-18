@@ -193,8 +193,7 @@ pub(crate) async fn fleet_switch_samples(records: &mut Vec<String>) {
     ArchiveMachine::close_all([a, b]).await;
 }
 
-#[tokio::test]
-async fn catalog_auto_updates_two_computers_commit_once() {
+async fn installed_fleet() -> (World, ArchiveMachine, ArchiveMachine, FakeRegistry) {
     let world = World::new().await;
     world
         .peers
@@ -233,6 +232,12 @@ async fn catalog_auto_updates_two_computers_commit_once() {
             PACKAGE
         );
     }
+    (world, a, b, registry)
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_two_computers_commit_once() {
+    let (world, a, b, _registry) = installed_fleet().await;
     advertise(
         &world,
         &b,
@@ -330,4 +335,125 @@ async fn catalog_auto_updates_two_computers_commit_once() {
         );
     }
     ArchiveMachine::close_all([a, b]).await;
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_late_tombstone() {
+    let (world, a, b, _registry) = installed_fleet().await;
+    let store = a.machine.store();
+    let fleet = store.catalog_auto_updates().unwrap().fleet.unwrap();
+    let on = module_result(
+        a.call(DIRECT, SET_OP, set(true, 0, &fleet, "turn-on"))
+            .await,
+    )["log_position"]
+        .as_i64()
+        .unwrap();
+    let mut next = store.catalog_install_selection().unwrap();
+    next.pins[0].version = "1.1.0".into();
+    *next
+        .closure
+        .iter_mut()
+        .find(|pin| pin.name == PACKAGE)
+        .unwrap() = next.pins[0].exact_pin();
+    let candidate = next.closure.clone();
+    let proof = AutomaticInstall {
+        switch_position: on,
+        switch_fleet: Some(fleet),
+        package: PACKAGE.into(),
+        version: "1.1.0".into(),
+        review_digest: "21".repeat(32),
+        computer: A.into(),
+        first_party: [PACKAGE.into()].into(),
+    };
+    let change = crate::catalog_install_target::Change::decode(json!({
+        "request_key":"auto-late-tombstone","update":{"name":PACKAGE,"version":"1.1.0"}
+    }))
+    .unwrap();
+    let work = a.machine.handler.install_work();
+    let (entered, resume) = world.broker.before_log_send.hold(A);
+    let result = {
+        let append = work.commit_prepared_automatic_for_test(change, next, proof);
+        tokio::pin!(append);
+        tokio::select! {
+            early = &mut append => panic!("update did not reach pre-dispatch: {early:?}"),
+            reached = entered => reached.unwrap(),
+        }
+        let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO catalog_status VALUES(?1,'1.1.0',NULL,1,'','',0,?2,'')",
+            rusqlite::params![
+                PACKAGE,
+                json!({"state":"tombstoned","name":PACKAGE,"version":"1.1.0"}).to_string()
+            ],
+        )
+        .unwrap();
+        assert!(store.catalog_blocked_pin(&candidate).unwrap().is_some());
+        assert_eq!(
+            store.identity_log_status().unwrap().last_applied_position,
+            on
+        );
+        resume.send(()).unwrap();
+        append.await
+    };
+    b.catch_up_catalog_log().await;
+    assert_eq!(
+        b.machine.store().catalog_install_selection().unwrap().pins[0].version,
+        "1.0.1",
+        "{result:?}"
+    );
+    assert_eq!(result.unwrap_err().code, "operator_approval_stale");
+    drop(store);
+    ArchiveMachine::close_all([a, b]).await;
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_manual_removal_respects_peer_capabilities() {
+    use crate::catalog_install_target::remove::{PREVIEW, REMOVE};
+    use entorhinal_core::{
+        catalog_auto_updates::{AUDIT_OP, TRIED_OP},
+        catalog_default_install::SHARED_OP as DEFAULTS,
+        catalog_install_target::{CUTOVER, INSTALL_SET},
+    };
+
+    for supports_tried in [false, true] {
+        let (world, a, b, _registry) = installed_fleet().await;
+        let store = a.machine.store();
+        let fleet = store.catalog_auto_updates().unwrap().fleet.unwrap();
+        if !supports_tried {
+            let mut capabilities = [CUTOVER, INSTALL_SET, SET_OP, AUDIT_OP, DEFAULTS];
+            capabilities.sort_unstable();
+            advertise(&world, &b, &capabilities).await;
+            let refused = refusal(
+                a.call(DIRECT, SET_OP, set(true, 0, &fleet, "turn-on"))
+                    .await,
+            );
+            assert_eq!(refused["code"], "peer_build_too_old", "{refused}");
+            assert_eq!(refused["detail"]["op"], TRIED_OP, "{refused}");
+            assert!(!store.catalog_auto_updates().unwrap().on);
+        }
+        let plan = module_result(a.call(DIRECT, PREVIEW, json!({"package":PACKAGE})).await);
+        let removed = module_result(a.call(DIRECT, REMOVE, json!({
+            "package":PACKAGE,"plan_digest":plan["plan_digest"],"request_key":"manual-remove"
+        })).await);
+        assert_eq!(removed["noop"], false, "{removed}");
+        b.catch_up_catalog_log().await;
+        for machine in [&a, &b] {
+            let store = machine.machine.store();
+            assert!(!store
+                .catalog_install_selection()
+                .unwrap()
+                .closure
+                .iter()
+                .any(|pin| pin.name == PACKAGE));
+            let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+            use rusqlite::OptionalExtension;
+            let reason: Option<String> = db.query_row(
+                "SELECT reason FROM catalog_auto_update_tried WHERE package=?1 AND version='1.0.1'",
+                [PACKAGE], |r| r.get(0),
+            ).optional().unwrap();
+            assert_eq!(reason.as_deref(), supports_tried.then_some("removed"));
+        }
+        drop(store);
+        ArchiveMachine::close_all([a, b]).await;
+    }
 }

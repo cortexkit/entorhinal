@@ -939,7 +939,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
 
     async fn check_shared_fields(
         &self,
-        body: &Value,
+        body: &mut Value,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         use entorhinal_core::catalog_install_target::{
@@ -951,10 +951,30 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 self.require_shared_op(capability, deadline).await?;
             }
         }
-        use entorhinal_core::catalog_auto_updates::{AUDIT_OP, TRIED_OP};
-        for (field, capability) in [("automatic_audit", AUDIT_OP), ("automatic_tried", TRIED_OP)] {
-            if body.get(field).is_some() {
-                self.require_shared_op(capability, deadline).await?;
+        use entorhinal_core::catalog_auto_updates::{AUDIT_OP, SET_OP as SWITCH_OP, TRIED_OP};
+        if body["op"] == SWITCH_OP && body["on"] == true {
+            self.require_shared_op(AUDIT_OP, deadline).await?;
+            self.require_shared_op(TRIED_OP, deadline).await?;
+        }
+        if body.get("automatic_audit").is_some() {
+            self.require_shared_op(AUDIT_OP, deadline).await?;
+        }
+        if body.get("automatic_tried").is_some() {
+            match self.require_shared_op(TRIED_OP, deadline).await {
+                Ok(()) => (),
+                Err(error) if error.code == "peer_build_too_old" => {
+                    // Older peers can apply the manual edit, but not its tried markers.
+                    if let Some(Value::Array(rows)) = body
+                        .as_object_mut()
+                        .and_then(|object| object.remove("automatic_tried"))
+                    {
+                        for row in rows {
+                            tracing::info!(package = %row["package"], version = %row["version"],
+                                "a fleet peer could not record the manual catalog tried marker");
+                        }
+                    }
+                }
+                Err(error) => return Err(error),
             }
         }
         if body["tables"].get(receipt::TABLE).is_some() {
@@ -1388,7 +1408,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
 
     async fn append_inner(
         &self,
-        plan: PlannedAppend<'_>,
+        mut plan: PlannedAppend<'_>,
         replan: ReplanKind,
         local: Option<Option<&entorhinal_core::HubContinuation>>,
         deadline: Instant,
@@ -1448,7 +1468,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         {
             self.check_shared_op(&kind, deadline).await?;
         }
-        self.check_shared_fields(&plan.body, deadline).await?;
+        self.check_shared_fields(&mut plan.body, deadline).await?;
+        if let Some(pins) = local
+            .flatten()
+            .map(|local| local.catalog_install_pins.clone())
+            .filter(|pins| !pins.is_empty())
+        {
+            self.sql
+                .run(
+                    deadline,
+                    "check catalog install before append",
+                    move |store| Ok(store.check_catalog_install_pins(&pins)?),
+                )
+                .await?;
+        }
         let planner = Planner {
             log: self,
             replan,
@@ -1552,9 +1585,9 @@ where
                             continue;
                         }
                         return Ok(match result? {
-                            Replanned::WithLocal(body, local) if op(&body)? == saved_op => {
+                            Replanned::WithLocal(mut body, local) if op(&body)? == saved_op => {
                                 if let Err(error) =
-                                    self.log.check_shared_fields(&body, deadline).await
+                                    self.log.check_shared_fields(&mut body, deadline).await
                                 {
                                     if error.code == "peer_build_too_old" {
                                         return Ok(Replanned::Refused(error));
@@ -1576,7 +1609,7 @@ where
                 }
                 ReplanKind::Sql(replan) => replan.clone(),
             };
-            let outcome = self
+            let mut outcome = self
                 .log
                 .sql
                 .run(deadline, "replan_hub_write", move |store| {
@@ -1600,7 +1633,7 @@ where
                     Ok(outcome)
                 })
                 .await?;
-            if let Replanned::Body(body) | Replanned::WithLocal(body, _) = &outcome {
+            if let Replanned::Body(body) | Replanned::WithLocal(body, _) = &mut outcome {
                 if let Err(error) = self.log.check_shared_fields(body, deadline).await {
                     return if error.code == "peer_build_too_old" {
                         Ok(Replanned::Refused(error))

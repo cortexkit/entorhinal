@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_install_target::{Change, ReviewUse};
 
 const DIR: &str = "catalog-auto-updates-v1";
 const READ: &str = "catalog.installed";
@@ -303,11 +304,15 @@ async fn activate(f: &Fixture, generation: &'static str) {
 }
 
 async fn plugin_offer(name: &str, next: &str, rule: &'static str) -> V2 {
+    plugin_offer_in(v2_fixture().await, name, next, rule).await
+}
+
+async fn plugin_offer_in(fixture: V2, name: &str, next: &str, rule: &'static str) -> V2 {
     let V2 {
         mut f,
         modules,
         confirm,
-    } = v2_fixture().await;
+    } = fixture;
     configure_first_party(&mut f);
     f.tools.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
     f.tools.handler.clock = if rule == "too_new" { young } else { mature };
@@ -527,6 +532,17 @@ async fn catalog_auto_updates_inventory_vectors() {
     );
     assert_eq!(confirm.calls.lock().unwrap().len(), prompts);
 
+    let (f, name) = removal_offer().await;
+    check(&f).await;
+    let removes = both(&f, &mut records, "removes").await;
+    assert_eq!(
+        package(&removes, name)["update"]["manual_reason"],
+        "removes"
+    );
+    published_file(DIR, "inventory.json", records);
+}
+
+async fn removal_offer() -> (Fixture, &'static str) {
     let V2 { mut f, modules, .. } = v2_fixture().await;
     configure_first_party(&mut f);
     f.tools.handler.clock = mature;
@@ -553,13 +569,7 @@ async fn catalog_auto_updates_inventory_vectors() {
         "applied"
     );
     list_section_versions(&f.registry, name, &[old, release(PATCH, json!({}))]);
-    check(&f).await;
-    let removes = both(&f, &mut records, "removes").await;
-    assert_eq!(
-        package(&removes, name)["update"]["manual_reason"],
-        "removes"
-    );
-    published_file(DIR, "inventory.json", records);
+    (f, name)
 }
 
 #[tokio::test]
@@ -719,4 +729,248 @@ async fn catalog_auto_updates_check_now_wakes_the_install_lane() {
         f.store().catalog_install_selection().unwrap().pins[0].version,
         PATCH
     );
+}
+
+fn pinned_version(f: &Fixture) -> String {
+    f.store().catalog_install_selection().unwrap().pins[0]
+        .version
+        .clone()
+}
+
+async fn inventory(f: &Fixture) -> Value {
+    json!({"result":result(app(f, READ, json!({})).await)})
+}
+
+async fn manual_update(f: &Fixture, version: &str, key: &str) {
+    let review = result(
+        app(
+            f,
+            PREPARE,
+            json!({
+                "change":{"update":{"name":FIRST,"version":version}}, "review":"v2"
+            }),
+        )
+        .await,
+    );
+    let applied = result(app(f, APPLY, apply(&review, key)).await);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    assert_eq!(pinned_version(f), version);
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_stopped_active_consumer() {
+    let fixture = v2_fixture().await;
+    fixture
+        .modules
+        .prefrontal_plugins
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    fixture
+        .modules
+        .answer("prefrontal", |params| plugin_facts(params, "none"));
+    let V2 { f, modules, .. } = plugin_offer_in(fixture, FIRST, PATCH, "none").await;
+    let acked = result(
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":"before-auto-update"}),
+        )
+        .await,
+    );
+    assert_eq!(acked["generation"]["state"], "active", "{acked}");
+    modules
+        .prefrontal_stopped
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    result(app(&f, SET, set(true, 0, "on")).await);
+    let _ = f.tools.handler.catalog_poll_once().await;
+    assert_eq!(
+        pinned_version(&f),
+        "1.0.0",
+        "selected without the stopped active consumer"
+    );
+    let inventory = inventory(&f).await;
+    assert_eq!(
+        package(&inventory, FIRST)["update"]["manual_reason"],
+        "review_incomplete"
+    );
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_manual_rollback() {
+    let V2 { f, .. } = plugin_offer(FIRST, PATCH, "none").await;
+    check(&f).await;
+    manual_update(&f, PATCH, "manual-update").await;
+    activate(&f, "manual-updated").await;
+    manual_update(&f, "1.0.0", "manual-rollback").await;
+    activate(&f, "rollback-active").await;
+    check(&f).await;
+    assert_eq!(
+        package(&inventory(&f).await, FIRST)["update"]["manual_reason"],
+        "tried"
+    );
+    result(app(&f, SET, set(true, 0, "on")).await);
+    f.tools
+        .handler
+        .install_work()
+        .check_automatic_updates()
+        .await
+        .unwrap();
+    assert_eq!(
+        pinned_version(&f),
+        "1.0.0",
+        "automatic apply undid the manual rollback"
+    );
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_legacy_asks() {
+    let V2 { f, modules, .. } = plugin_offer(FIRST, PATCH, "none").await;
+    let work = f.tools.handler.install_work();
+    let prepare = || {
+        work.propose(
+            Change::decode(
+                json!({"request_key":"legacy-asks","update":{"name":FIRST,"version":PATCH}}),
+            )
+            .unwrap(),
+            mature(),
+            None,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            ReviewUse::App,
+        )
+    };
+    modules.answer("plexus", |_| {
+        json!({"ok":true,"card_section":"Legacy facts",
+        "card_facts":{(FIRST):{"connector":null}}})
+    });
+    let without = prepare().await.unwrap();
+    modules.answer("plexus", |_| {
+        json!({"ok":true,"card_section":"Legacy facts",
+        "card_facts":{(FIRST):{"connector":null,"asks":false}}})
+    });
+    let with = prepare().await.unwrap();
+    assert_eq!(without.stamp, with.stamp, "legacy proposal stamp changed");
+    assert!(!serde_json::to_string(&with.review_detail.unwrap())
+        .unwrap()
+        .contains("\"asks\""));
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_manual_reselection_has_no_badge() {
+    for (next, failed) in [("1.0.1", true), ("1.2.0", false)] {
+        let V2 { f, modules, .. } = plugin_offer(FIRST, PATCH, "none").await;
+        result(app(&f, SET, set(true, 0, "on")).await);
+        let _ = f.tools.handler.catalog_poll_once().await;
+        assert_eq!(pinned_version(&f), PATCH);
+        let automatically_installed = inventory(&f).await;
+        assert_eq!(
+            package(&automatically_installed, FIRST)["updated_automatically"]["version"],
+            PATCH
+        );
+        let store = f.store();
+        assert!(store.verify().unwrap().ok);
+        store.rebuild().unwrap();
+        assert_eq!(
+            package(&inventory(&f).await, FIRST)["updated_automatically"],
+            package(&automatically_installed, FIRST)["updated_automatically"]
+        );
+        if failed {
+            modules.answer("plexus", |_| json!({"ok":false,"refusals":[{"package":FIRST,"version":PATCH,"reason":"unsupported"}]}));
+            let failure = f
+                .tools
+                .handler
+                .install_work()
+                .reconcile(|| Ok("failed-activation".into()), mature())
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code, "consumer_refused");
+            modules.answer("plexus", |params| plugin_facts(params, "none"));
+        } else {
+            activate(&f, "automatic-active").await;
+        }
+        let releases =
+            ["1.0.0", PATCH, next].map(|v| agent_plugins::new_plugin(&f.registry, FIRST, v, None));
+        list_section_versions(&f.registry, FIRST, &releases);
+        manual_update(&f, next, "move-away").await;
+        activate(&f, "other-version-active").await;
+        manual_update(&f, PATCH, "back-to-auto-version").await;
+        activate(&f, "manual-reselection-active").await;
+        let reselected = inventory(&f).await;
+        assert!(
+            package(&reselected, FIRST)
+                .get("updated_automatically")
+                .is_none(),
+            "{reselected}"
+        );
+        if failed {
+            let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+            let reason: String = db
+                .query_row(
+                    "SELECT reason FROM catalog_auto_update_tried WHERE package=?1 AND version=?2",
+                    [FIRST, PATCH],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(reason, "rolled_back");
+        }
+        assert!(store.verify().unwrap().ok);
+        store.rebuild().unwrap();
+        let rebuilt = inventory(&f).await;
+        assert!(
+            package(&rebuilt, FIRST)
+                .get("updated_automatically")
+                .is_none(),
+            "{rebuilt}"
+        );
+        assert!(store.verify().unwrap().ok);
+    }
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_regression_in_use_removal() {
+    let (f, name) = removal_offer().await;
+    report_uses(&f, FIRST, "plexus", 700..=700).await;
+    check(&f).await;
+    let inventory = inventory(&f).await;
+    assert_eq!(
+        package(&inventory, name)["update"]["manual_reason"],
+        "removes",
+        "{inventory}"
+    );
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_bootstrap_preserves_current_provenance() {
+    use entorhinal_core::{
+        catalog_auto_updates::PROVENANCE_TABLE, enable_state::HubSnapshot,
+        remote_apply::RemoteEntry,
+    };
+
+    let V2 { f, .. } = plugin_offer(FIRST, PATCH, "none").await;
+    result(app(&f, SET, set(true, 0, "on")).await);
+    let _ = f.tools.handler.catalog_poll_once().await;
+    let before = inventory(&f).await;
+    let badge = &package(&before, FIRST)["updated_automatically"];
+    assert_eq!(badge["version"], PATCH);
+
+    let store = f.store();
+    store.begin_hub_enable(&"ab".repeat(16), COMPUTER).unwrap();
+    let plan = store.hub_enable_plan().unwrap().unwrap();
+    let snapshot: HubSnapshot = serde_json::from_str(&plan.preimage).unwrap();
+    assert_eq!(snapshot.tables[PROVENANCE_TABLE].len(), 1);
+    let entry = RemoteEntry {
+        position: 1,
+        entry_id: "8f".repeat(16),
+        author: COMPUTER.into(),
+        signer: COMPUTER.into(),
+        key_id: "fixture".into(),
+        envelope_version: 1,
+        kind: "snapshot".into(),
+        entry: vec![],
+    };
+    store
+        .install_hub_snapshot(&snapshot, &[(entry, 0)], COMPUTER)
+        .unwrap();
+    store.rebuild().unwrap();
+    assert!(store.verify().unwrap().ok);
+    let rebuilt = inventory(&f).await;
+    assert_eq!(&package(&rebuilt, FIRST)["updated_automatically"], badge);
 }

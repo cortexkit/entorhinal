@@ -1612,7 +1612,8 @@ write. A retry of a saved request replays its reply without prompting;
 changing `on`, `expect_log_position`, or `expect_fleet` under the same key
 refuses `request_key_conflict`. A computer that isn't caught up refuses
 `hub_not_ready` before prompting. Local and remote switch changes wake
-`catalog.installed_watch`.
+`catalog.installed_watch`. Turning On also requires every fleet member to
+advertise automatic-updates support; otherwise it refuses `peer_build_too_old`.
 
 The hourly and manual update checks classify offers against the same v2
 review the apps show. An offer has `automatic: true` or `manual_reason`:
@@ -1631,13 +1632,20 @@ means it asks. The flag is not included in reviews or their digests.
 CortexKit's own releases do not need this flag.
 
 When On, the computer can apply an eligible update without prompting. Off
-wins if it lands before the install. Each changed or added installed release
-carries `updated_automatically {version, at_ms, computer}` from the shared
-audit, even on a computer that still needs local approval. The audit records
+wins if it lands before the install. A locally known revocation prevents a
+shared install up to the point when the request is sent. A revocation learned
+while the append is in flight can still leave the release selected, but the
+activation checks prevent a blocked release from running. Each release in
+its current automatic install carries `updated_automatically {version, at_ms,
+computer}` from the shared audit, even on a computer that still needs local
+approval. The audit records
 the previous version (if installed), new version, review digest, computer, and
 time in the same journal write as the install. A final activation
-refusal or a person's removal or rollback marks the affected release and the
-original offer tried; a later check won't automatically retry that version.
+refusal or a person's removal or rollback marks the affected release tried,
+as well as the original offer if an automatic install brought that release in.
+A later check won't automatically retry a tried version. A rollback made
+while some computer still ran an older build isn't remembered. If the switch
+is turned on later, automatic updates may offer that version again.
 See the [served samples](../test-vectors/catalog-auto-updates-v1/).
 
 The top-level `updates: {checked_at_ms, complete, failed?}` describes the latest

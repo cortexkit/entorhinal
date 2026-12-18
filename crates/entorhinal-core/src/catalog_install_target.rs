@@ -610,6 +610,7 @@ impl InstallPinSet {
         if let Some(history) = &self.default_install {
             history.restore(tx, &self.selection)?;
         }
+        crate::catalog_auto_updates::clear_changed_provenance(tx, &self.selection)?;
         for audit in &self.automatic_audit {
             audit.restore(tx, &self.selection)?;
         }
@@ -1112,6 +1113,16 @@ pub(crate) fn stale_confirmation() -> RegistryError {
         message: "computer install proposal changed before confirmation".into(),
         detail: None,
     }
+}
+
+pub(crate) fn require_unblocked_pins(
+    conn: &Connection,
+    pins: &[CatalogPin],
+) -> Result<(), RegistryError> {
+    if blocked_status(conn, pins)?.is_some() {
+        return Err(stale_confirmation());
+    }
+    Ok(())
 }
 
 fn saved_request_digest(conn: &Connection, key: &str) -> rusqlite::Result<String> {

@@ -36,6 +36,7 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     crate::project_removal_receipt::TABLE,
     crate::catalog_auto_updates::SWITCH_TABLE,
     crate::catalog_auto_updates::AUDIT_TABLE,
+    crate::catalog_auto_updates::PROVENANCE_TABLE,
     crate::catalog_auto_updates::TRIED_TABLE,
 ];
 const INSTALL_SET_TABLES: &[&str] = &[

@@ -725,7 +725,7 @@ fn apply(
                     || pins
                         .automatic_tried
                         .iter()
-                        .any(|row| row.computer != entry.author)
+                        .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
                 {
                     return Err(invalid(
                         "automatic update history differs from its log author",
@@ -742,7 +742,7 @@ fn apply(
                 if remove
                     .automatic_tried
                     .iter()
-                    .any(|row| row.computer != entry.author)
+                    .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
                 {
                     return Err(invalid(
                         "automatic update history differs from its log author",
@@ -769,7 +769,11 @@ fn apply(
             ("change", crate::catalog_auto_updates::TRIED_OP) => {
                 let tried: crate::catalog_auto_updates::TriedEntry =
                     serde_json::from_value(value).map_err(decode_error)?;
-                if tried.records.iter().any(|row| row.computer != entry.author) {
+                if tried
+                    .records
+                    .iter()
+                    .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
+                {
                     return Err(invalid(
                         "automatic update failure differs from its log author",
                     ));

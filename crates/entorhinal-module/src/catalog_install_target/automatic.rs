@@ -291,12 +291,13 @@ impl Work {
                 &entorhinal_core::catalog_agent::mint_connect_ref()?,
                 now,
                 deadline,
+                true,
             ),
         )
         .await
         {
             Ok(Ok(review)) => review,
-            Ok(Err(error)) if error.code == "pack_in_use" => return Ok(manual(Removes)),
+            Ok(Err(error)) if error.code == "package_in_use" => return Ok(manual(Removes)),
             _ => return Ok(manual(ReviewIncomplete)),
         };
         let body = &review.built.body;

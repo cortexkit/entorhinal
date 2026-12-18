@@ -9,6 +9,7 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "user_profile",
     "catalog_use",
     crate::catalog_auto_updates::SWITCH_TABLE,
+    crate::catalog_auto_updates::PROVENANCE_TABLE,
     crate::catalog_auto_updates::AUDIT_TABLE,
     crate::catalog_auto_updates::TRIED_TABLE,
     "catalog_kind_default",

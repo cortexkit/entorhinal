@@ -305,6 +305,11 @@ pub(super) struct Landed {
 pub(super) use crate::hub_transport::KvEntry;
 
 pub(super) trait Transport {
+    #[cfg(test)]
+    fn before_send(&self, _write: &HubAttemptWrite) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     fn log_entry(
         &self,
         sequence: u64,
@@ -328,6 +333,20 @@ pub(super) trait Transport {
         op_id: &str,
         deadline: Instant,
     ) -> impl Future<Output = Result<Option<u64>, HandlerError>> + Send;
+
+    fn send_checked(
+        &self,
+        write: &HubAttemptWrite,
+        op_id: &str,
+        deadline: Instant,
+        check: impl Future<Output = Result<(), HandlerError>> + Send,
+    ) -> impl Future<Output = Result<Option<u64>, HandlerError>> + Send {
+        let send = self.send(write, op_id, deadline);
+        async move {
+            check.await?;
+            send.await
+        }
+    }
 }
 
 impl Transport for Session {
@@ -391,6 +410,18 @@ impl Transport for Session {
             .map(Some)
         }
     }
+
+    async fn send_checked(
+        &self,
+        write: &HubAttemptWrite,
+        op_id: &str,
+        deadline: Instant,
+        check: impl Future<Output = Result<(), HandlerError>> + Send,
+    ) -> Result<Option<u64>, HandlerError> {
+        self.append_checked(write.value.clone(), write.expected, op_id, deadline, check)
+            .await
+            .map(Some)
+    }
 }
 
 impl Transport for Hub {
@@ -436,6 +467,29 @@ impl Transport for Hub {
         op_id: &str,
         deadline: Instant,
     ) -> Result<Option<u64>, HandlerError> {
+        self.send_inner(write, op_id, deadline, None::<std::future::Ready<_>>)
+            .await
+    }
+
+    async fn send_checked(
+        &self,
+        write: &HubAttemptWrite,
+        op_id: &str,
+        deadline: Instant,
+        check: impl Future<Output = Result<(), HandlerError>> + Send,
+    ) -> Result<Option<u64>, HandlerError> {
+        self.send_inner(write, op_id, deadline, Some(check)).await
+    }
+}
+
+impl Hub {
+    async fn send_inner(
+        &self,
+        write: &HubAttemptWrite,
+        op_id: &str,
+        deadline: Instant,
+        check: Option<impl Future<Output = Result<(), HandlerError>> + Send>,
+    ) -> Result<Option<u64>, HandlerError> {
         self.require_bucket()?;
         if !write.value.is_empty()
             && UnverifiedRecord::parse(&write.key, &write.value)?
@@ -450,7 +504,10 @@ impl Transport for Hub {
         }
         let session = self.session(deadline).await?;
         self.require_bucket()?;
-        session.send(write, op_id, deadline).await
+        match check {
+            Some(check) => session.send_checked(write, op_id, deadline, check).await,
+            None => session.send(write, op_id, deadline).await,
+        }
     }
 }
 
@@ -1011,7 +1068,26 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
         first_at_position: bool,
         deadline: Instant,
     ) -> Result<Option<(HubAttemptWrite, Settlement)>, HandlerError> {
-        match self.transport.send(write, op_id, deadline).await {
+        #[cfg(test)]
+        self.transport.before_send(write).await;
+        let result = if write.step == "local:catalog.install_target_set" {
+            let key = write.request_key.clone();
+            self.transport
+                .send_checked(
+                    write,
+                    op_id,
+                    deadline,
+                    self.sql.run(
+                        deadline,
+                        "check catalog install before dispatch",
+                        move |store| Ok(store.check_hub_catalog_install(&key)?),
+                    ),
+                )
+                .await
+        } else {
+            self.transport.send(write, op_id, deadline).await
+        };
+        match result {
             Err(error) if error.code == "hub_write_unsettled" && Instant::now() >= deadline => {
                 // We already know the durable send ID. Do not replace its
                 // unknown-ack reply with a timeout from a read after the budget.

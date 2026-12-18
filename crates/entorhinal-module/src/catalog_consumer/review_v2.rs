@@ -430,11 +430,7 @@ fn validate(
             _ => None,
         });
     if let Some(facts) = &mut card_facts {
-        for fact in facts.values_mut() {
-            if let Some(row) = fact.as_object_mut() {
-                row.remove("asks");
-            }
-        }
+        super::strip_asks(facts);
     }
     let proof = ConsumerCheck {
         module_id: module.into(),
