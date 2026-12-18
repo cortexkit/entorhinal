@@ -2,7 +2,7 @@
 
 [Served samples](served.json) capture a paired Desktop preview and removal on Studio with Workshop in the reviewed shared roster. They cover empty selections, a registration-only removal, an identical retry, refusals, both receipt queries (including a module-scoped read on Workshop after replay), and the `project.removal` change marker. The generator substitutes a fixed id for the random `removal_id` after checking the actual retry bytes and both reads; it also substitutes the marker incarnation.
 
-[Combined owners](combined-owners.json) captures one paired Desktop preview and removal with shared and local Magic Context groups and an empty local Prefrontal selection, followed by both receipt queries on Studio.
+[Combined owners](combined-owners.json) captures one paired Desktop preview and removal with five owner entries: Studio's shared and local Magic Context selections from one review, Studio's empty local Prefrontal selection, and Workshop's empty local Magic Context and Prefrontal selections. Both receipt queries run on Studio.
 
 Each `owners` entry contains a 32-character lowercase hex `computer` id, `scope`, `module`, 64-character lowercase hex `review_digest`, and `selected` group ids. Include a review even when no groups were selected. Send at most 32 entries in `(computer, module, scope)` order, without duplicates, and at most one `all_computers` review per module. Send up to 64 distinct selected ids of 1–128 bytes per entry. The canonical JSON of `owners` must fit in 65,536 bytes; an `invalid_params` size refusal reports `limit_bytes` and `actual_bytes`.
 

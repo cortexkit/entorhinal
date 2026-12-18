@@ -437,12 +437,17 @@ async fn project_removal_owners_hub_receipt_vectors() {
 async fn combined_owners_records(a: &ArchiveMachine, b: &ArchiveMachine) -> Vec<String> {
     let project_id = "pj-combined-owners";
     register_on_peer(a, b, project_id).await;
+    let studio_magic_context_digest = "a".repeat(64);
     let owners = json!([
-        {"computer":A,"scope":"all_computers","module":"magic-context","review_digest":"a".repeat(64),
-            "selected":["activity","project-memory"],"shared_with":[A,B]},
-        {"computer":A,"scope":"this_computer","module":"magic-context","review_digest":"b".repeat(64),
-            "selected":["project-cache","exports"]},
+        {"computer":A,"scope":"all_computers","module":"magic-context","review_digest":studio_magic_context_digest,
+            "selected":["memories_shared","answers_shared"],"shared_with":[A,B]},
+        {"computer":A,"scope":"this_computer","module":"magic-context","review_digest":studio_magic_context_digest,
+            "selected":["memories_local","notes"]},
         {"computer":A,"scope":"this_computer","module":"prefrontal","review_digest":"c".repeat(64),
+            "selected":[]},
+        {"computer":B,"scope":"this_computer","module":"magic-context","review_digest":"d".repeat(64),
+            "selected":[]},
+        {"computer":B,"scope":"this_computer","module":"prefrontal","review_digest":"e".repeat(64),
             "selected":[]},
     ]);
     let mut records = Vec::new();
@@ -464,7 +469,10 @@ async fn combined_owners_records(a: &ArchiveMachine, b: &ArchiveMachine) -> Vec<
             {"scope":"all_computers","module":"magic-context","computers":[studio,workshop],"selected_groups":2},
             {"scope":"this_computer","module":"magic-context","computers":[studio],"selected_groups":2},
             {"scope":"this_computer","module":"prefrontal","computers":[studio],"selected_groups":0},
-        ])
+            {"scope":"this_computer","module":"magic-context","computers":[workshop],"selected_groups":0},
+            {"scope":"this_computer","module":"prefrontal","computers":[workshop],"selected_groups":0},
+        ]),
+        "preview reply: {preview}"
     );
 
     request["plan_digest"] = preview["result"]["plan_digest"].clone();
