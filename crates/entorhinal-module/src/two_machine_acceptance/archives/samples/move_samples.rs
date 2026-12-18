@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 mod admission;
 mod advertisement;
+mod basal_carried;
 mod broca_activation_preflight;
 mod broca_incompatible_version;
 mod floor_unsupported;

@@ -570,7 +570,7 @@ fn ordinary_request_futures_keep_stack_budget() {
 mod moves {
     mod agent_data_request_vectors;
     mod basal_archive_samples;
-    mod basal_samples;
+    pub(super) mod basal_samples;
     mod move_refs;
     mod occipital_carried;
     pub(crate) mod occipital_samples;
