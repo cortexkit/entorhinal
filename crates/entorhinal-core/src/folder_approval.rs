@@ -388,7 +388,7 @@ fn parent_file(path: &str) -> Result<Option<String>, RegistryError> {
 }
 
 pub fn quote_folder(root: &str) -> String {
-    crate::prompt_text::quote_untrusted(root)
+    crate::prompt_text::quote_verbatim(root)
 }
 
 pub fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
@@ -1262,10 +1262,14 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    fn folder_presence_prompt_distinguishes_windows_separators_from_escapes() {
+    fn folder_presence_prompt_preserves_windows_separators_and_escapes_controls() {
         assert_eq!(
             folder_summary(r#"Register project "P": "#, r"C:\Users\a\repo", "").as_deref(),
-            Some(r#"Register project "P": "C:\\Users\\a\\repo""#)
+            Some(r#"Register project "P": "C:\Users\a\repo""#)
+        );
+        assert_eq!(
+            quote_folder("\\\\fileserver\\share\\a\u{2028}\u{2029}\u{202e}\n\\repo"),
+            r#""\\fileserver\share\a\u{2028}\u{2029}\u{202e}\u{a}\repo""#,
         );
         assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\u{a}c""#);
     }
@@ -1273,7 +1277,7 @@ mod tests {
     #[test]
     fn folder_presence_prompt_elides_windows_path_at_character_limit() {
         let path = format!(r"C:\Users\{}\Projects\long-name", "d".repeat(150));
-        let shortened = r#""C:\\…\\Projects\\long-name""#;
+        let shortened = r#""C:\…\Projects\long-name""#;
         let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
         assert_eq!(
             folder_summary(&prefix, &path, ""),

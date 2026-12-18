@@ -59,7 +59,7 @@ fn unknown_member_refusal(to: &str, known: Vec<String>) -> HandlerError {
 }
 
 fn move_summary(name: &str, id: &str, peer: &str) -> String {
-    use entorhinal_core::prompt_text::quote_untrusted as quote;
+    use entorhinal_core::prompt_text::quote_verbatim as quote;
     format!(
         "move Fonso {} ({}) to {}",
         quote(name),
@@ -73,6 +73,10 @@ fn prompt_text_move_escapes_fonso_and_destination_names() {
     entorhinal_core::prompt_text::fixtures::assert_prompt(
         r#"move Fonso "Sample Name" ("ID") to "Sample Name""#,
         |name| move_summary(name, "ID", name),
+    );
+    assert_eq!(
+        move_summary(r"Team\Fonso", "ID", r"Fleet\Computer"),
+        r#"move Fonso "Team\Fonso" ("ID") to "Fleet\Computer""#,
     );
 }
 

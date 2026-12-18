@@ -237,7 +237,7 @@ impl ProjectsHandler {
                 .await;
         }
         let guard = if direct || paired_app {
-            use entorhinal_core::prompt_text::quote_untrusted as quote;
+            use entorhinal_core::prompt_text::quote_verbatim as quote;
             let verb = if row.abort_stuck() {
                 "retry stuck abort of"
             } else {

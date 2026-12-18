@@ -97,15 +97,19 @@ impl Source {
 
 #[test]
 fn prompt_text_project_folder_creation_escapes_source_description() {
-    entorhinal_core::prompt_text::fixtures::assert_prompt(
-        r#"Create and approve project folder:"/path" from public URL https://example.test/Sample Name"#,
-        |name| {
-            let source = Source::Url {
-                url: format!("https://example.test/{name}"),
-            };
-            folder_creation_summary("/path", &source, "").unwrap()
-        },
-    );
+    for path in ["/path", r"C:\work\repo"] {
+        entorhinal_core::prompt_text::fixtures::assert_prompt(
+            &format!(
+                r#"Create and approve project folder:"{path}" from public URL https://example.test/Sample Name"#
+            ),
+            |name| {
+                let source = Source::Url {
+                    url: format!("https://example.test/{name}"),
+                };
+                folder_creation_summary(path, &source, "").unwrap()
+            },
+        );
+    }
 }
 
 fn folder_creation_summary(path: &str, source: &Source, suffix: &str) -> Option<String> {

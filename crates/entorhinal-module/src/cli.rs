@@ -4526,6 +4526,27 @@ mod agent_tests {
     }
 
     #[tokio::test]
+    async fn project_approval_batch_cli_keeps_windows_separators_in_preview() {
+        let root = "D:\\work\\repo\u{2028}\u{2029}\u{202e}\n\\u{202e}";
+        let script = Script::new(vec![
+            Ok(batch_preview("A", root, "bound", "unapproved")),
+            Ok(json!({})),
+        ]);
+        let mut preview = Vec::new();
+        execute_approve_projects(&script, json!({"canonicalRoots":[root]}), &mut preview)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(preview).unwrap(),
+            format!(
+                "{}\n{AGENT_WRITE_NOTICE}\n",
+                r#"to be approved "D:\work\repo\u{2028}\u{2029}\u{202e}\u{a}\u{202e}" (project "Project A")"#,
+            ),
+        );
+        assert_eq!(script.calls()[1].1["expected"][0]["root"], root);
+    }
+
+    #[tokio::test]
     async fn project_approval_batch_cli_refusal_names_fix_and_never_sends_write() {
         let script = Script::new(vec![
             Ok(batch_preview("A", "/a", "bound", "unapproved")),

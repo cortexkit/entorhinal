@@ -193,7 +193,7 @@ fn path_choices(path: &str, windows: bool) -> Vec<(String, usize)> {
                 continue;
             }
             // Cut only between raw path components, then measure the escaped candidate.
-            // Cutting the rendered path could split a Unicode or backslash escape.
+            // Cutting the rendered path could split a Unicode escape.
             let candidate = quote_folder(&format!("{head}{}…{}", &tail[..1], &tail[i..]));
             let len = candidate.chars().count();
             if len >= full_len || len > OPERATOR_SUMMARY_LIMIT {
@@ -238,9 +238,8 @@ mod tests {
         let component = "repo\u{2028}\u{2029}\u{202e}\n";
         let path = home.join("Projects").join("d".repeat(150)).join(component);
         let layouts = [vec![Folder::new("", path.to_str().unwrap(), "")]];
-        let escaped_sep = if cfg!(windows) { r"\\" } else { "/" };
-        let shown =
-            format!(r#""~{escaped_sep}…{escaped_sep}repo\u{{2028}}\u{{2029}}\u{{202e}}\u{{a}}""#);
+        let sep = std::path::MAIN_SEPARATOR;
+        let shown = format!(r#""~{sep}…{sep}repo\u{{2028}}\u{{2029}}\u{{202e}}\u{{a}}""#);
         let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
         assert_eq!(
             fit_with_home(&prefix, "", &layouts, || vec![home]),
@@ -266,7 +265,7 @@ mod tests {
         );
 
         let sep = std::path::MAIN_SEPARATOR;
-        let relative = quote_folder(&format!("~{sep}Projects{sep}repo"));
+        let relative = format!(r#""~{sep}Projects{sep}repo""#);
         let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - relative.chars().count());
         assert_eq!(
             fit_with_home(&prefix, "", &layouts, || vec![home]),

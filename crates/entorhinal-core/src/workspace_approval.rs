@@ -1051,6 +1051,20 @@ mod tests {
     }
 
     #[test]
+    fn prompt_text_workspace_root_keeps_native_path_separators() {
+        let f = fixture();
+        let root = f.dir("workspace-root");
+        let write = WorkspaceRootWrite::Set(set_request(Some(root.clone())));
+        let WorkspaceRootPrecheck::Ready(plan) = write.precheck(&f.store).unwrap() else {
+            panic!("expected a prompt");
+        };
+        assert_eq!(
+            plan.summary(),
+            format!(r#"Set and approve the root of workspace "Studio": "{root}""#),
+        );
+    }
+
+    #[test]
     fn workspace_approval_shortens_only_the_prompt_for_a_long_root() {
         let f = fixture();
         let base = f.dir("folders");

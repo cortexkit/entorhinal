@@ -12,20 +12,27 @@ pub fn is_invisible(ch: char) -> bool {
         )
 }
 
-fn push_escaped(text: &mut String, ch: char) {
-    match ch {
-        '\\' => text.push_str("\\\\"),
-        ch if is_invisible(ch) => text.extend(ch.escape_unicode()),
-        ch => text.push(ch),
+fn push_visible(text: &mut String, ch: char) {
+    if is_invisible(ch) {
+        text.extend(ch.escape_unicode());
+    } else {
+        text.push(ch);
     }
 }
 
-/// Escape raw text once, before interpolating it into a prompt. Literal
-/// backslashes are doubled so they cannot impersonate a generated escape.
+fn push_escaped(text: &mut String, ch: char) {
+    if ch == '\\' {
+        text.push_str("\\\\");
+    } else {
+        push_visible(text, ch);
+    }
+}
+
+/// Show invisible characters as Unicode escapes without changing literal backslashes.
 pub fn escape_untrusted(raw: &str) -> String {
     let mut text = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        push_escaped(&mut text, ch);
+        push_visible(&mut text, ch);
     }
     text
 }
@@ -36,7 +43,7 @@ pub fn escape_prefix(raw: &str, limit: usize) -> String {
     let mut used = 0;
     for ch in raw.chars() {
         let start = text.len();
-        push_escaped(&mut text, ch);
+        push_visible(&mut text, ch);
         used += text[start..].chars().count();
         if used > limit {
             text.truncate(start);
@@ -46,13 +53,18 @@ pub fn escape_prefix(raw: &str, limit: usize) -> String {
     text
 }
 
-/// Quote a raw field, keeping literal quotes distinguishable from the delimiters.
+/// Quote a raw field that traditionally escapes literal backslashes.
 pub fn quote_untrusted(raw: &str) -> String {
     quote_with(raw, push_escaped)
 }
 
+/// Quote display text while preserving literal backslashes, such as Windows path separators.
+pub fn quote_verbatim(raw: &str) -> String {
+    quote_with(raw, push_visible)
+}
+
 /// Preserve the non-printable escapes of Rust's Debug-quoted fields, but use
-/// the same Unicode spelling for controls and bidi formatting as other prompts.
+/// the same Unicode spelling for controls and bidirectional formatting as other prompts.
 pub fn quote_debug(raw: &str) -> String {
     quote_with(raw, |text, ch| {
         if ch.is_ascii() || is_invisible(ch) {
@@ -77,14 +89,23 @@ fn quote_with(raw: &str, push: impl Fn(&mut String, char)) -> String {
     text
 }
 
-/// Escape a raw label that the prompt encloses in `‹` and `›`.
+/// Escape delimiters and literal backslashes in a label enclosed in `‹` and `›`.
 pub fn escape_label(raw: &str) -> String {
+    escape_label_with(raw, push_escaped)
+}
+
+/// Escape delimiters in a label enclosed in `‹` and `›`, leaving backslashes as typed.
+pub fn escape_verbatim_label(raw: &str) -> String {
+    escape_label_with(raw, push_visible)
+}
+
+fn escape_label_with(raw: &str, push: impl Fn(&mut String, char)) -> String {
     let mut text = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '‹' | '›') {
             text.extend(ch.escape_unicode());
         } else {
-            push_escaped(&mut text, ch);
+            push(&mut text, ch);
         }
     }
     text
@@ -117,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_text_escape_distinguishes_all_unicode_scalars_from_literal_escapes() {
+    fn prompt_text_escape_renders_invisible_scalars_and_preserves_all_others() {
         let must_escape = [
             0..=0x1f,
             0x7f..=0x9f,
@@ -130,14 +151,18 @@ mod tests {
             let escaped = escape_untrusted(ch.encode_utf8(&mut [0; 4]));
             if must_escape.iter().any(|range| range.contains(&(ch as u32))) {
                 assert_eq!(escaped, format!("\\u{{{:x}}}", ch as u32));
-                assert_eq!(escape_untrusted(&escaped), format!("\\{escaped}"));
-            } else if ch == '\\' {
-                assert_eq!(escaped, r"\\");
             } else {
                 assert!(escaped.starts_with(ch) && escaped.len() == ch.len_utf8());
             }
         }
+        assert_eq!(escape_untrusted("A\\B\n"), r"A\B\u{a}");
+        assert_eq!(escape_prefix("A\\B\n", 3), r"A\B");
         assert_eq!(quote_untrusted("a\"b"), r#""a\"b""#);
+        assert_eq!(
+            quote_untrusted("\\u{202e}\u{202e}"),
+            r#""\\u{202e}\u{202e}""#
+        );
+        assert_eq!(quote_verbatim("\\u{202e}\u{202e}"), r#""\u{202e}\u{202e}""#);
         assert_eq!(escape_label("‹name›"), r"\u{2039}name\u{203a}");
         assert_eq!(escape_prefix("abc\u{202e}d", 10), "abc");
         assert_eq!(escape_prefix("abc\u{202e}d", 11), r"abc\u{202e}");

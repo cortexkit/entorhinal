@@ -305,12 +305,12 @@ fn restore_participant_state(row: &AgentMove, kind: &str, completed: &str) -> Va
 }
 
 fn archive_fonso_summary(verb: &str, name: &str, id: &str) -> String {
-    use entorhinal_core::prompt_text::quote_untrusted as quote;
+    use entorhinal_core::prompt_text::quote_verbatim as quote;
     format!("{verb} Fonso {} ({})", quote(name), quote(id))
 }
 
 fn cancel_archive_summary(cut: &str, id: &str) -> String {
-    use entorhinal_core::prompt_text::quote_untrusted as quote;
+    use entorhinal_core::prompt_text::quote_verbatim as quote;
     format!("cancel archive {} for Fonso {}", quote(cut), quote(id))
 }
 
@@ -321,6 +321,10 @@ fn prompt_text_archive_restore_and_cancel_escape_names() {
         assert_prompt(&format!(r#"{verb} Fonso "Sample Name" ("ID")"#), |name| {
             archive_fonso_summary(verb, name, "ID")
         });
+        assert_eq!(
+            archive_fonso_summary(verb, r"Team\Fonso", "ID"),
+            format!(r#"{verb} Fonso "Team\Fonso" ("ID")"#),
+        );
     }
     assert_prompt(r#"cancel archive "Sample Name" for Fonso "ID""#, |cut| {
         cancel_archive_summary(cut, "ID")

@@ -102,18 +102,18 @@ pub(super) fn paired_suffix_for_members(
         // Older daemons can omit the machine id from HELLO_ACK.
         (None, None) => "this computer".to_owned(),
     };
-    use entorhinal_core::prompt_text::escape_label;
+    use entorhinal_core::prompt_text::escape_verbatim_label;
     format!(
         "; on ‹{}›, asked from ‹{}›",
-        escape_label(&label),
-        escape_label(device)
+        escape_verbatim_label(&label),
+        escape_verbatim_label(device)
     )
 }
 
 #[test]
 fn prompt_text_paired_suffix_escapes_both_device_labels() {
     entorhinal_core::prompt_text::fixtures::assert_prompt(
-        r"; on ‹Sample Name›, asked from ‹Sample Name\u{203a}\\›",
+        r"; on ‹Sample Name›, asked from ‹Sample Name\u{203a}\›",
         |name| paired_suffix_for_members(&format!("{name}›\\"), Some(name), None, &[]),
     );
 }
