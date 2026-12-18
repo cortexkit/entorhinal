@@ -172,13 +172,27 @@ async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch
 }
 
 fn consumer_without_declarations(state: &str) -> DaemonSnapshot {
-    DaemonSnapshot::new(
-        1,
-        vec![],
-        vec![json!({
-            "module_id":"basal","state":state,"ready":false,"roles":[],"control_ops":[]
-        })],
-    )
+    consumer_in_state(state, false, None)
+}
+
+/// A `basal` catalog row in `state`, optionally listing its flow declarations
+/// and the `enabled` value from the daemon's settings file.
+fn consumer_in_state(
+    state: &str,
+    declared: bool,
+    configured_enabled: Option<bool>,
+) -> DaemonSnapshot {
+    let mut entry = json!({
+        "module_id":"basal","state":state,"ready":false,"roles":[],"control_ops":[]
+    });
+    if declared {
+        entry["roles"] = json!([consumer_role()]);
+        entry["capabilities"] = json!({"provides":[catalog_consumer::FLOW],"requires":[]});
+    }
+    if let Some(enabled) = configured_enabled {
+        entry["configured_enabled"] = json!(enabled);
+    }
+    DaemonSnapshot::new(1, vec![], vec![entry])
 }
 
 async fn install_flow_with_daemon(f: &mut Fixture, daemon: &FakeDaemon, path: &Path) -> WireDaemon {
@@ -235,24 +249,67 @@ async fn catalog_target_restarting_without_declarations_holds_until_catalog_chan
     assert_eq!(generation["ready"][0]["closure"][0]["name"], FLOW_NAME);
 }
 
+/// Only a module turned off in the daemon's settings counts as missing: its
+/// packages are skipped, whether or not its row lists declarations.
 #[tokio::test]
-async fn catalog_target_disabled_without_declarations_still_skips() {
-    let mut f = Fixture::flow().await;
-    let daemon = FakeDaemon::new(consumer_without_declarations("disabled"));
-    let scratch = cortexkit_test_support::ScratchDir::new("catalog-target-disabled");
-    let _wire = install_flow_with_daemon(&mut f, &daemon, &scratch.path().join("subc.json")).await;
+async fn catalog_target_turned_off_consumer_skips_its_packages() {
+    for declared in [false, true] {
+        let mut f = Fixture::flow().await;
+        let daemon = FakeDaemon::new(consumer_in_state("disabled", declared, Some(false)));
+        let scratch = cortexkit_test_support::ScratchDir::new(&format!(
+            "catalog-target-turned-off-{declared}"
+        ));
+        let _wire =
+            install_flow_with_daemon(&mut f, &daemon, &scratch.path().join("subc.json")).await;
 
-    assert!(f
-        .tools
-        .handler
-        .install_work()
-        .reconcile(|| Ok("without-basal".into()), 100)
-        .await
-        .unwrap());
-    let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
-    assert_eq!(
-        status["active"]["skipped"],
-        json!([{"name":FLOW_NAME,"version":"1.0.0","reason":"no_consumer"}])
-    );
-    assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+        assert!(f
+            .tools
+            .handler
+            .install_work()
+            .reconcile(|| Ok("without-basal".into()), 100)
+            .await
+            .unwrap());
+        let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+        assert_eq!(
+            status["active"]["skipped"],
+            json!([{"name":FLOW_NAME,"version":"1.0.0","reason":"no_consumer"}]),
+            "declared: {declared}"
+        );
+        assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+    }
+}
+
+/// The daemon also reports `disabled` for a module stopped for an in-place
+/// update. Unless its settings say it is turned off, the install target must
+/// wait for it rather than build a generation without its packages.
+#[tokio::test]
+async fn catalog_target_disabled_consumer_not_turned_off_holds() {
+    for declared in [false, true] {
+        for configured_enabled in [None, Some(true)] {
+            let case = format!("declared: {declared}, configured_enabled: {configured_enabled:?}");
+            let mut f = Fixture::flow().await;
+            let daemon =
+                FakeDaemon::new(consumer_in_state("disabled", declared, configured_enabled));
+            let scratch = cortexkit_test_support::ScratchDir::new(&format!(
+                "catalog-target-disabled-{declared}-{configured_enabled:?}"
+            ));
+            let _wire =
+                install_flow_with_daemon(&mut f, &daemon, &scratch.path().join("subc.json")).await;
+
+            let held = f
+                .tools
+                .handler
+                .install_work()
+                .reconcile(|| Ok("without-basal".into()), 100)
+                .await
+                .expect_err(&case);
+            assert_eq!(held.code, "consumer_unavailable", "{case}");
+            assert_eq!(held.detail.unwrap()["module_id"], "basal", "{case}");
+            assert!(
+                f.store().catalog_install_generations().unwrap().is_empty(),
+                "{case}"
+            );
+            assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+        }
+    }
 }

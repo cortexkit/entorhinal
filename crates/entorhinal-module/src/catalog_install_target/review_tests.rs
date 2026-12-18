@@ -32,7 +32,16 @@ impl ConsumerDiscovery for Consumers {
         self.catalog_read.notify_one();
         let mut modules = Vec::new();
         if state != "absent" {
+            // "off" is Plexus turned off in the daemon's settings; a bare
+            // "disabled" row carries no settings value, as during an update.
+            let (state, configured_enabled) = match state {
+                "off" => ("disabled", Some(false)),
+                state => (state, None),
+            };
             modules.push(json!({"module_id":PLEXUS,"display_name":"Service Connections","state":state,"ready":state == "running","roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PLUGIN],"requires":[]}}));
+            if let Some(enabled) = configured_enabled {
+                modules[0]["configured_enabled"] = json!(enabled);
+            }
         }
         modules.push(json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":self.other_kinds,"requires":[]}}));
         Ok(DaemonSnapshot::new(1, vec![], modules).catalog)
@@ -441,7 +450,7 @@ fn approve_local(f: &Fixture, packages: Vec<entorhinal_core::catalog_agent::Cata
 }
 
 #[tokio::test]
-async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_dependencies() {
+async fn catalog_install_target_local_skips_follow_turned_off_plexus_and_its_dependencies() {
     use crate::catalog_install_target::INSTALL_STATUS;
     let mut f = Fixture::flow().await;
     serve_plugin(&f.registry);
@@ -450,7 +459,7 @@ async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_depen
     let consumers = Arc::new(Consumers {
         plugin: plugin.clone(),
         skill: f.consumers.consumer.clone(),
-        plugin_state: Mutex::new("disabled"),
+        plugin_state: Mutex::new("off"),
         other_kinds: &[
             catalog_consumer::FLOW,
             catalog_consumer::SKILL,
@@ -492,7 +501,7 @@ async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_depen
     );
     assert!(plugin.calls.lock().unwrap().is_empty());
 
-    // Let the background task read the still-disabled catalog once. No store
+    // Let the background task read the still turned-off catalog once. No store
     // commit or retry tick is needed to wake it for the subsequent notice.
     consumers.catalog_read.notified().await;
     f.tools.handler.start_catalog_install_target();
@@ -563,7 +572,6 @@ async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_depen
     ])
     .unwrap();
     serve_install_archive(&f.registry, PERSONA, manifest, archive);
-    *consumers.plugin_state.lock().unwrap() = "disabled";
     result(
         f.op(
             Principal::Direct,
@@ -572,6 +580,10 @@ async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_depen
         )
         .await,
     );
+    // A runtime stop reads `disabled` with no settings value. Plexus is still
+    // installed, so the next generation waits for it instead of dropping the
+    // active plugin.
+    *consumers.plugin_state.lock().unwrap() = "disabled";
     let held = work
         .reconcile(
             || panic!("a runtime stop must not drop the active plugin"),

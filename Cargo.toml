@@ -5,17 +5,17 @@ members = ["crates/entorhinal-core", "crates/entorhinal-module", "crates/entorhi
 [workspace.dependencies]
 # Every CortexKit dependency comes from crates.io, so a fresh clone builds with
 # no sibling checkouts beside it.
-subc-client-rs = ">=0.50.2, <0.51"
-subc-control = "0.50.0"
+subc-client-rs = ">=0.52.7, <0.53"
+subc-control = "0.52.4"
 subc-os = "0.1.62"
-subc-protocol = "0.40.0"
+subc-protocol = "0.40.5"
 subc-transport = "0.20"
 
-cortexkit-bus-client = "0.5.6"
+cortexkit-bus-client = "0.6.2"
 cortexkit-bus-naming = "0.5.18"
 cortexkit-bus-nats = "0.5.6"
-cortexkit-bus-testkit = "0.14.0"
-cortexkit-claustrum-client = "0.22.2"
+cortexkit-bus-testkit = "0.16.0"
+cortexkit-claustrum-client = "0.22.3"
 cortexkit-paths = "0.1.1"
 cortexkit-role-tool-provider = "=0.15.33"
 cortexkit-store = { version = "0.5.5", features = ["sqlite"] }

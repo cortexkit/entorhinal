@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use subc_client_rs::{CatalogEntry, CatalogList, CatalogState};
+use subc_client_rs::{CatalogEntry, CatalogList};
 use subc_protocol::{manifest::ProviderRole, RouteTarget};
 
 pub const SKILL: &str = "ck-catalog-consumer-skill/v1";
@@ -168,9 +168,13 @@ impl Consumer {
             .flatten()
     }
 }
+/// The modules listed by the daemon, except those turned off in its settings.
+/// A module that is turned off counts as missing, so its packages are skipped
+/// on this computer. Any other module that is not running, including one the
+/// daemon reports as `disabled` while it is stopped for an update, stays here,
+/// so its packages wait for it instead of leaving the install generation.
 pub(super) struct InstalledCatalog {
     enabled: Vec<CatalogEntry>,
-    disabled: BTreeSet<String>,
 }
 
 fn strip_asks(facts: &mut serde_json::Map<String, Value>) {
@@ -185,15 +189,18 @@ impl InstalledCatalog {
             .installed_catalog()
             .await
             .map_err(|e| unavailable("daemon", e))?;
-        let (mut enabled, disabled): (Vec<_>, Vec<_>) = catalog
+        // `configured_enabled` is the `enabled` value from the daemon's
+        // settings file. The runtime state cannot tell a module turned off on
+        // purpose apart from one stopped for an update: both read `disabled`.
+        // An absent value (older daemon, or no settings entry) is unknown, so
+        // the module is kept and waited for rather than skipped.
+        let mut enabled: Vec<_> = catalog
             .modules
             .into_iter()
-            .partition(|entry| entry.state != Some(CatalogState::Disabled));
+            .filter(|entry| entry.configured_enabled != Some(false))
+            .collect();
         enabled.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-        Ok(Self {
-            enabled,
-            disabled: disabled.into_iter().map(|entry| entry.module_id).collect(),
-        })
+        Ok(Self { enabled })
     }
 
     pub(super) fn consumer_ids(&self) -> BTreeSet<String> {
@@ -208,15 +215,7 @@ impl InstalledCatalog {
         self.enabled.iter().flat_map(declared_kinds).collect()
     }
 
-    pub(super) fn require_known_kinds(
-        &self,
-        active_consumers: &BTreeSet<String>,
-    ) -> Result<(), HandlerError> {
-        // A runtime stop also looks disabled in the daemon catalog. Do not
-        // turn an active consumer's temporary stop into a package removal.
-        if let Some(module) = self.disabled.intersection(active_consumers).next() {
-            return Err(unavailable(module, Some(CatalogState::Disabled)));
-        }
+    pub(super) fn require_known_kinds(&self) -> Result<(), HandlerError> {
         // The daemon can list a non-running module without its declarations.
         // Missing declarations are not evidence that the module consumes nothing.
         if let Some(entry) = self

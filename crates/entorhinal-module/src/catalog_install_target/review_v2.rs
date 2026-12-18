@@ -495,7 +495,7 @@ impl Work {
         pin_digest: &str,
         connect_ref: Option<&str>,
         deadline: Instant,
-        check_active_consumers: bool,
+        require_known_kinds: bool,
     ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Some(vec![]));
@@ -503,13 +503,10 @@ impl Work {
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
             let catalog = super::InstalledCatalog::read(self.daemon.as_ref()).await?;
-            if check_active_consumers {
-                let active = self
-                    .db_until(deadline, "read active install consumers", |store| {
-                        Ok(store.catalog_active_install_consumers()?)
-                    })
-                    .await?;
-                catalog.require_known_kinds(&active)?;
+            // Automatic updates must not treat a non-running module whose row
+            // lists no declarations as consuming nothing.
+            if require_known_kinds {
+                catalog.require_known_kinds()?;
             }
             let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
             let replaced: Vec<_> = packages
@@ -570,7 +567,7 @@ impl Work {
         connect_ref: &str,
         now: i64,
         deadline: Instant,
-        check_active_consumers: bool,
+        require_known_kinds: bool,
     ) -> Result<UpdateReview, HandlerError> {
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
@@ -709,7 +706,7 @@ impl Work {
                     .map_err(entorhinal_core::RegistryError::from)?,
                 Some(connect_ref),
                 deadline,
-                check_active_consumers,
+                require_known_kinds,
             )
             .await?;
         complete &= sections.is_some();
