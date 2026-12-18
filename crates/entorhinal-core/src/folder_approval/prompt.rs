@@ -8,6 +8,7 @@ pub(super) struct Folder<'a> {
     before: &'static str,
     path: &'a str,
     after: &'static str,
+    is_path: bool,
 }
 
 impl<'a> Folder<'a> {
@@ -16,6 +17,22 @@ impl<'a> Folder<'a> {
             before,
             path,
             after,
+            is_path: true,
+        }
+    }
+
+    pub(super) fn name(before: &'static str, name: &'a str, after: &'static str) -> Self {
+        Self {
+            is_path: false,
+            ..Self::new(before, name, after)
+        }
+    }
+
+    fn quote(&self, text: &str) -> String {
+        if self.is_path {
+            quote_folder(text)
+        } else {
+            crate::prompt_text::quote_verbatim(text)
         }
     }
 }
@@ -50,7 +67,7 @@ pub(super) fn fit_with_home(
                 prefix,
                 suffix,
                 folders,
-                folders.iter().map(|f| quote_folder(f.path)),
+                folders.iter().map(|f| f.quote(f.path)),
             )
         })
         .min_by_key(len)?;
@@ -76,7 +93,7 @@ pub(super) fn fit_with_home(
                 prefix,
                 suffix,
                 folders,
-                paths.iter().map(|p| quote_folder(p)),
+                folders.iter().zip(paths).map(|(f, path)| f.quote(path)),
             )
         })
         .min_by_key(len)?;
@@ -129,7 +146,7 @@ fn elided_summary(
     let choices: Vec<_> = folders
         .iter()
         .zip(paths)
-        .map(|(f, path)| path_choices(path, windows_path(f.path)))
+        .map(|(f, path)| path_choices(f, path))
         .collect();
     let fixed = prefix.chars().count()
         + suffix.chars().count()
@@ -160,10 +177,11 @@ fn windows_path(path: &str) -> bool {
         || matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
 }
 
-fn path_choices(path: &str, windows: bool) -> Vec<(String, usize)> {
-    let full = quote_folder(path);
+fn path_choices(folder: &Folder<'_>, path: &str) -> Vec<(String, usize)> {
+    let full = folder.quote(path);
     let full_len = full.chars().count();
     let mut choices = Vec::new();
+    let windows = windows_path(folder.path);
     let is_separator = |c| c == '/' || (windows && c == '\\');
     let trimmed = path.trim_end_matches(is_separator);
     let first = trimmed.trim_start_matches(is_separator);
@@ -194,7 +212,7 @@ fn path_choices(path: &str, windows: bool) -> Vec<(String, usize)> {
             }
             // Cut only between raw path components, then measure the escaped candidate.
             // Cutting the rendered path could split a Unicode escape.
-            let candidate = quote_folder(&format!("{head}{}…{}", &tail[..1], &tail[i..]));
+            let candidate = folder.quote(&format!("{head}{}…{}", &tail[..1], &tail[i..]));
             let len = candidate.chars().count();
             if len >= full_len || len > OPERATOR_SUMMARY_LIMIT {
                 break;

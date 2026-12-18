@@ -392,7 +392,7 @@ fn parent_file(path: &str) -> Result<Option<String>, RegistryError> {
 }
 
 pub fn quote_folder(root: &str) -> String {
-    crate::prompt_text::quote_verbatim(root)
+    crate::prompt_text::quote_path(root)
 }
 
 pub fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
@@ -405,9 +405,9 @@ pub(crate) fn registration_summary(
     into: Option<&str>,
     suffix: &str,
 ) -> Option<String> {
-    let mut names = vec![prompt::Folder::new("", source, "")];
+    let mut names = vec![prompt::Folder::name("", source, "")];
     if let Some(into) = into {
-        names.push(prompt::Folder::new(" into ", into, ""));
+        names.push(prompt::Folder::name(" into ", into, ""));
     }
     // Names are not paths and must not be made relative to the operator's home.
     prompt::fit_with_home(prefix, suffix, &[names], Vec::new)
@@ -1276,6 +1276,47 @@ mod tests {
             r#""\\fileserver\share\a\u{2028}\u{2029}\u{202e}\u{a}\repo""#,
         );
         assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\u{a}c""#);
+    }
+
+    #[test]
+    fn folder_presence_prompt_marks_component_edge_spaces() {
+        let cases = [
+            ("/fixture/trailing /repo", r#""/fixture/trailing␠/repo""#),
+            ("/fixture/ leading/repo", r#""/fixture/␠leading/repo""#),
+            ("/fixture/ both /repo", r#""/fixture/␠both␠/repo""#),
+            ("/fixture/   /repo", r#""/fixture/␠␠␠/repo""#),
+            ("/fixture/ \t /repo", r#""/fixture/␠\u{9}␠/repo""#),
+            (
+                "/fixture/interior space/repo",
+                r#""/fixture/interior space/repo""#,
+            ),
+            (
+                r"C:\fixture\trailing \ leading\ both \   \interior space\repo",
+                r#""C:\fixture\trailing␠\␠leading\␠both␠\␠␠␠\interior space\repo""#,
+            ),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(quote_folder(path), expected, "raw path: {path:?}");
+        }
+    }
+
+    #[test]
+    fn folder_presence_prompt_leaves_registration_name_spaces_unchanged() {
+        assert_eq!(
+            registration_summary("Remove project ", " leading and trailing ", None, ""),
+            Some(r#"Remove project " leading and trailing ""#.into())
+        );
+    }
+
+    #[test]
+    fn folder_presence_prompt_marks_edge_spaces_before_elision() {
+        let path = format!("/fixture/{}/Projects/long-name ", "d".repeat(150));
+        let shortened = r#""/fixture/…/Projects/long-name␠""#;
+        let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
+        assert_eq!(
+            folder_summary(&prefix, &path, ""),
+            Some(format!("{prefix}{shortened}"))
+        );
     }
 
     #[test]

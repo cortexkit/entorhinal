@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use entorhinal_core::folder_approval::quote_folder;
+use entorhinal_core::{folder_approval::quote_folder, prompt_text::quote_verbatim};
 use serde_json::{json, Value};
 
 #[path = "catalog_cli.rs"]
@@ -1566,9 +1566,9 @@ async fn execute_approve_projects(
                 "invalid_params: approve at most 100 projects at once".into(),
             ));
         }
-        // Show folders and names as typed, so Windows backslashes appear once,
-        // matching the presence prompt and the module's refusals.
-        let name = quote_folder(project_name.as_deref().unwrap_or(&project_id));
+        // Keep Windows backslashes literal in names and folders, and use visible `␠`
+        // markers for spaces at folder component edges.
+        let name = quote_verbatim(project_name.as_deref().unwrap_or(&project_id));
         let mut all_approved = true;
         for folder in root_records {
             let root = folder.root;
@@ -1593,7 +1593,7 @@ async fn execute_approve_projects(
         if all_approved {
             already.push(format!(
                 "already approved project {name} ({})",
-                quote_folder(&project_id)
+                quote_verbatim(&project_id)
             ));
         }
     }
@@ -1657,8 +1657,8 @@ async fn execute_pack_seed(
     };
     let mut ready = false;
     for row in rows {
-        let name = quote_folder(row["project_name"].as_str().ok_or_else(invalid)?);
-        let id = quote_folder(row["project_id"].as_str().ok_or_else(invalid)?);
+        let name = quote_verbatim(row["project_name"].as_str().ok_or_else(invalid)?);
+        let id = quote_verbatim(row["project_id"].as_str().ok_or_else(invalid)?);
         match row["status"].as_str() {
             Some("ready") => {
                 let pack = row["pack"]["name"].as_str().ok_or_else(invalid)?;
@@ -1714,8 +1714,8 @@ async fn execute_kind_seed(
         return Ok(json!({"domain":params["domain"],"projects":[]}));
     }
     for row in projects {
-        let name = quote_folder(row["project_name"].as_str().ok_or_else(invalid)?);
-        let id = quote_folder(row["project_id"].as_str().ok_or_else(invalid)?);
+        let name = quote_verbatim(row["project_name"].as_str().ok_or_else(invalid)?);
+        let id = quote_verbatim(row["project_id"].as_str().ok_or_else(invalid)?);
         writeln!(
             stderr,
             "to be seeded {name} ({id}): {}",
@@ -2355,7 +2355,7 @@ fn render(command: &Command, value: &Value) {
             }
             Some("seed") => {
                 for row in value["projects"].as_array().into_iter().flatten() {
-                    let name = quote_folder(&text(&row["project_name"]));
+                    let name = quote_verbatim(&text(&row["project_name"]));
                     if row["status"] == "set" {
                         println!("set {name}: {}", text(&value["domain"]));
                     } else {
@@ -4543,6 +4543,28 @@ mod agent_tests {
                 r#"to be approved "D:\work\repo\u{2028}\u{2029}\u{202e}\u{a}\u{202e}" (project "Project A")"#,
             ),
         );
+        assert_eq!(script.calls()[1].1["expected"][0]["root"], root);
+    }
+
+    #[tokio::test]
+    async fn project_approval_batch_cli_marks_edge_spaces_without_changing_root() {
+        let root = "/fixture/project ";
+        let script = Script::new(vec![
+            Ok(batch_preview("A", root, "bound", "unapproved")),
+            Ok(json!({})),
+        ]);
+        let mut preview = Vec::new();
+        execute_approve_projects(&script, json!({"canonicalRoots":[root]}), &mut preview)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(preview).unwrap(),
+            format!(
+                "{}\n{AGENT_WRITE_NOTICE}\n",
+                r#"to be approved "/fixture/project␠" (project "Project A")"#,
+            ),
+        );
+        assert_eq!(script.calls()[0].1["canonicalRoot"], root);
         assert_eq!(script.calls()[1].1["expected"][0]["root"], root);
     }
 
