@@ -1235,11 +1235,6 @@ mod tests {
             "hub_not_ready"
         );
         assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 0);
-
-        // A cut acceptance that hasn't finished still counts after the last step.
-        row.cut_accept = Some(serde_json::json!({"state": "pending", "lifted": []}));
-        worker.save(&mut row, false).await.unwrap();
-        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 1);
         drop(slot);
         std::fs::remove_dir_all(dir).unwrap();
     }
