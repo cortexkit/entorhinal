@@ -1,0 +1,103 @@
+[
+  {
+    "name": "describe",
+    "reply": {
+      "result": {
+        "archive": true,
+        "external": false,
+        "features": [
+          "carried_import"
+        ],
+        "formats": {
+          "reads": [
+            "basal-flows/1"
+          ],
+          "writes": {
+            "agent": "basal-flows/1"
+          }
+        },
+        "ref_kinds": [
+          "agent"
+        ],
+        "stores": [
+          {
+            "name": "basal-flows",
+            "sync_class": "agent"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.describe",
+      "params": {}
+    }
+  },
+  {
+    "name": "import",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "digest": "2c0245271e1d44534fe23ddf0d15d7772654ce6a92aade145a390bf097597430",
+            "endOffset": 1351,
+            "sessionRef": "d5acbf637b6119cbd2a2b3f32cc6f140"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "carried": {
+          "agent_id": "agent_0123456789abcdef",
+          "kind": "late",
+          "streams": [
+            {
+              "digest": "2c0245271e1d44534fe23ddf0d15d7772654ce6a92aade145a390bf097597430",
+              "end": 1351,
+              "floor": 0,
+              "sessionRef": "d5acbf637b6119cbd2a2b3f32cc6f140"
+            }
+          ]
+        },
+        "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "activate",
+    "reply": {
+      "result": {}
+    },
+    "request": {
+      "method": "agent_data.activate",
+      "params": {
+        "carried": {
+          "agent_id": "agent_0123456789abcdef",
+          "kind": "late",
+          "streams": [
+            {
+              "digest": "2c0245271e1d44534fe23ddf0d15d7772654ce6a92aade145a390bf097597430",
+              "end": 1351,
+              "floor": 0,
+              "sessionRef": "d5acbf637b6119cbd2a2b3f32cc6f140"
+            }
+          ]
+        },
+        "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  }
+]

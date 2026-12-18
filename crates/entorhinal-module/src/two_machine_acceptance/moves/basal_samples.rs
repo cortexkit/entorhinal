@@ -46,37 +46,43 @@ const SUMS_SHA256: &str = "6d7084b347830584f2aaf07555f9f26f9359ff279054b0953dba7
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sample {
-    name: String,
-    request: SampleRequest,
-    reply: Option<Value>,
-    error: Option<Value>,
+pub(in crate::two_machine_acceptance) struct Sample {
+    pub name: String,
+    pub request: SampleRequest,
+    pub reply: Option<Value>,
+    pub error: Option<Value>,
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SampleRequest {
-    method: String,
-    params: Value,
+pub(in crate::two_machine_acceptance) struct SampleRequest {
+    pub method: String,
+    pub params: Value,
 }
 
 type Samples = BTreeMap<&'static str, Vec<Sample>>;
 
-fn load_samples() -> Samples {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/basal-agent-data-v1");
+pub(in crate::two_machine_acceptance) fn load_samples(
+    directory: &str,
+    files: &[&'static str],
+    sums_sha256: &str,
+) -> Samples {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(directory);
     let read =
         |name: &str| std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     let sums = read("SHA256SUMS");
     assert_eq!(
         format!("{:x}", Sha256::digest(&sums)),
-        SUMS_SHA256,
+        sums_sha256,
         "SHA256SUMS differs from the tagged list"
     );
     let sums = std::str::from_utf8(&sums).expect("SHA256SUMS is UTF-8");
-    assert_eq!(sums.lines().count(), FILES.len(), "SHA256SUMS file count");
+    assert_eq!(sums.lines().count(), files.len(), "SHA256SUMS file count");
 
     let mut samples = BTreeMap::new();
-    for (name, line) in FILES.into_iter().zip(sums.lines()) {
+    for (&name, line) in files.iter().zip(sums.lines()) {
         let (hash, listed) = line
             .split_once("  ")
             .unwrap_or_else(|| panic!("SHA256SUMS: invalid line {line:?}"));
@@ -237,7 +243,7 @@ async fn replay(file: &str, sample: &Sample) {
 
 #[tokio::test(start_paused = true)]
 async fn basal_agent_data_samples_match_entorhinal_move_driver() {
-    let samples = load_samples();
+    let samples = load_samples("basal-agent-data-v1", &FILES, SUMS_SHA256);
     for (&file, exchanges) in &samples {
         for exchange in exchanges {
             replay(file, exchange).await;
