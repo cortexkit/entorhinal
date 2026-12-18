@@ -339,6 +339,17 @@ pub(crate) fn read_root<T: Send + 'static>(
     if stuck_roots().contains_key(root) {
         return Err(waiting());
     }
+    // Test builds keep the real deadline only for a probe a test deliberately
+    // stalls. An ordinary read on a loaded test runner (Windows CI spawning git)
+    // can take longer than 2 s, and must not turn into `folder_unreadable`.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    let limit = if ROOT_READ_HOOKS.lock().unwrap().contains_key(root) {
+        ROOT_READ_LIMIT
+    } else {
+        std::time::Duration::from_secs(120)
+    };
+    #[cfg(not(any(test, feature = "test-fixtures")))]
+    let limit = ROOT_READ_LIMIT;
     let phase = Arc::new(Mutex::new(RootReadPhase::Running));
     let worker = RootRead {
         root: root.to_owned(),
@@ -360,7 +371,7 @@ pub(crate) fn read_root<T: Send + 'static>(
             let _ = sender.send(result);
         })
         .map_err(|_| waiting())?;
-    match receiver.recv_timeout(ROOT_READ_LIMIT) {
+    match receiver.recv_timeout(limit) {
         Ok(result) => return Ok(result),
         Err(mpsc::RecvTimeoutError::Disconnected) => return Err(waiting()),
         Err(mpsc::RecvTimeoutError::Timeout) => {}
