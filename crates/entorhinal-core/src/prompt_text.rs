@@ -63,6 +63,34 @@ pub fn quote_verbatim(raw: &str) -> String {
     quote_with(raw, push_visible)
 }
 
+/// Quote a filesystem path, marking each component's leading and trailing ASCII
+/// spaces with `␠`. Both separator spellings are recognized so a prompt can show
+/// a foreign path.
+pub fn quote_path(raw: &str) -> String {
+    let mut marked = String::with_capacity(raw.len());
+    for segment in raw.split_inclusive(['/', '\\']) {
+        let (component, separator) = match segment.chars().last() {
+            Some('/' | '\\') => (&segment[..segment.len() - 1], &segment[segment.len() - 1..]),
+            _ => (segment, ""),
+        };
+        push_marked_path_component(&mut marked, component);
+        marked.push_str(separator);
+    }
+    quote_verbatim(&marked)
+}
+
+fn push_marked_path_component(text: &mut String, component: &str) {
+    let leading_end = component.len() - component.trim_start_matches(' ').len();
+    let trailing_start = component.trim_end_matches(' ').len();
+    for (offset, ch) in component.char_indices() {
+        if ch == ' ' && (offset < leading_end || offset >= trailing_start) {
+            text.push('␠');
+        } else {
+            text.push(ch);
+        }
+    }
+}
+
 /// Preserve the non-printable escapes of Rust's Debug-quoted fields, but use
 /// the same Unicode spelling for controls and bidirectional formatting as other prompts.
 pub fn quote_debug(raw: &str) -> String {
