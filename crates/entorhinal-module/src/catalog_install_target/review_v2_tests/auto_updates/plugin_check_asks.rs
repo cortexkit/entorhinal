@@ -211,7 +211,7 @@ async fn replay(bytes: &[u8], asks: Option<bool>) {
     // Refresh the first review so providers keep the same reference for this
     // connection request; only the check reply should differ between reviews.
     request["replaces"] = recorded["review_id"].clone();
-    let control_review = prepare(&f, request).await;
+    let control_review = prepare(&f, request.clone()).await;
     let control_stored = stored_review(&f, &control_review);
     let content = |review: &StoredReview| {
         serde_json::to_vec(&(&review.body, &review.internal, &review.digest)).unwrap()
@@ -221,6 +221,31 @@ async fn replay(bytes: &[u8], asks: Option<bool>) {
         .unwrap()
         .contains("\"asks\""));
     assert_eq!(recorded_content, content(&control_stored));
+
+    if name == "@cortexkit/plugin-notes" {
+        assert_eq!(fact["update"]["keeps_access"], true);
+        let mut previous_reply = reply.clone();
+        previous_reply["result"]["facts"][0]["update"]["keeps_access"] = json!(false);
+        answer(
+            &modules,
+            serde_json::to_vec(&previous_reply).unwrap(),
+            &expected_package,
+            &target,
+            replaced.clone(),
+        );
+        request["replaces"] = control_review["review_id"].clone();
+        let previous = prepare(&f, request).await;
+        assert_ne!(recorded["review_digest"], previous["review_digest"]);
+        assert_eq!(
+            previous["sections"][0]["facts"][0]["update"]["keeps_access"],
+            false
+        );
+        let mut normalized = recorded.clone();
+        normalized["review_id"] = previous["review_id"].clone();
+        normalized["review_digest"] = previous["review_digest"].clone();
+        normalized["sections"][0]["facts"][0]["update"]["keeps_access"] = json!(false);
+        assert_eq!(normalized, previous);
+    }
 
     if let (Some(from), Some(pin)) = (from, update_pin) {
         // The recordings all cross a major version. The real offer stops at
