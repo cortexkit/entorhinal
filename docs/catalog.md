@@ -1649,6 +1649,19 @@ for a person. Each consumer checking an outside release must also report
 means it asks. The flag is not included in reviews or their digests.
 CortexKit's own releases do not need this flag.
 
+A text-only `card_section` reply carries the same decision in optional
+top-level `package_asks: [{package, version, asks}]`. Each entry names an
+added or updated non-present package from that consumer's check, with the new
+version. Only `asks: false` says there are no new asks; `asks: true` or an
+omitted package entry means it asks. `package_asks` must be an array of objects
+whose `package` and `version` are strings and whose `asks` is boolean. An
+unrequested or present package, a duplicate `(package, version)`, or a
+malformed entry refuses the check with `consumer_contract_violation` and
+`detail.field: "package_asks"`. The member is valid only on the text-content
+path, not with `facts` or `flows`. Like per-row `asks`, it is removed before
+anything enters the stored review or its digest, so otherwise identical
+replies have byte-identical review bodies, sections and digests.
+
 When On, the computer can apply an eligible update without prompting. Off
 wins if it lands before the install. A locally known revocation prevents a
 shared install up to the point when the request is sent. A revocation learned

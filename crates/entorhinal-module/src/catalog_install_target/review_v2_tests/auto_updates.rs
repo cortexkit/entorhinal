@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog_install_target::{Change, ReviewUse};
+use entorhinal_catalog::Kind;
 
 const DIR: &str = "catalog-auto-updates-v1";
 const READ: &str = "catalog.installed";
@@ -329,6 +330,77 @@ async fn plugin_offer_in(fixture: V2, name: &str, next: &str, rule: &'static str
     let release = agent_plugins::new_plugin(&f.registry, name, next, None);
     list_section_versions(&f.registry, name, &[old, release]);
     modules.answer("plexus", move |params| plugin_facts(params, rule));
+    V2 {
+        f,
+        modules,
+        confirm,
+    }
+}
+
+fn text_package_asks(params: &Value, asks: Option<bool>) -> Value {
+    let package_asks = asks.map_or_else(Vec::new, |asks| {
+        params["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|package| package["status"] != "present")
+            .map(|package| {
+                json!({"package":package["name"],"version":package["version"],"asks":asks})
+            })
+            .collect()
+    });
+    json!({"ok":true,"card_section":PACK_TEXT,"package_asks":package_asks})
+}
+
+async fn memory_profile_offer() -> V2 {
+    let V2 {
+        mut f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
+    configure_first_party(&mut f);
+    f.tools.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
+    f.tools.handler.clock = mature;
+    modules.answer("magic-context", |params| {
+        text_package_asks(params, Some(false))
+    });
+    let release = |version| {
+        section_package(
+            &f.registry,
+            PACK,
+            version,
+            "memory-profile",
+            "Project memory pack",
+            json!({"role":"project"}),
+            &[],
+        )
+    };
+    let old = release("1.0.0");
+    list_section_versions(&f.registry, PACK, std::slice::from_ref(&old));
+    let pin = entorhinal_core::catalog_agent::CatalogPin {
+        name: PACK.into(),
+        version: "1.0.0".into(),
+        kind: Kind::MemoryProfile,
+        role: Some(entorhinal_catalog::record::MemoryRole::Project),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: old["record"]["manifest_sha256"].as_str().unwrap().into(),
+                archive_sha256: old["record"]["archive_sha256"].as_str().unwrap().into(),
+                publisher_fingerprint: vectors("record")["keys"]["trusted"]["fingerprint"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            },
+        ),
+        root: true,
+        range: Some("=1.0.0".into()),
+    };
+    crate::catalog_agent::tests::install_target::replace_pins(
+        &f.store(),
+        vec![pin],
+        "memory-profile-before-auto-update",
+    );
+    list_section_versions(&f.registry, PACK, &[old, release(PATCH)]);
     V2 {
         f,
         modules,
@@ -683,6 +755,97 @@ async fn catalog_auto_updates_asks_is_stripped_from_review_and_digest() {
     assert_eq!(without["review_digest"], with["review_digest"]);
     assert_eq!(without["sections"], with["sections"]);
     assert!(!with.to_string().contains("\"asks\""));
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_text_package_asks_is_stripped_from_stored_review() {
+    let V2 { f, modules, .. } = plugin_offer(OUTSIDE, PATCH, "none").await;
+    modules.answer("plexus", |_| json!({"ok":true,"card_section":PACK_TEXT}));
+    let input = json!({"change":{"update":{"name":OUTSIDE,"version":PATCH}},"review":"v2"});
+    let without = result(app(&f, PREPARE, input.clone()).await);
+    let without_id = without["review_id"].as_str().unwrap().to_owned();
+    let store = f.store();
+    let mut previous = store.catalog_review_v2(&without_id).unwrap().unwrap();
+    previous.id = "review-text-package-asks-without".into();
+    previous.internal["connect_ref"] = json!("0123456789abcdef0123456789abcdef");
+    store
+        .catalog_review_v2_save(&previous, None, None, clock)
+        .unwrap();
+
+    modules.answer("plexus", |params| text_package_asks(params, Some(false)));
+    let mut replacement = input;
+    replacement["replaces"] = json!(previous.id);
+    let with = result(app(&f, PREPARE, replacement).await);
+    assert_eq!(without["review_digest"], with["review_digest"]);
+    assert_eq!(without["sections"], with["sections"]);
+    assert!(!with.to_string().contains("package_asks"));
+
+    let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+    let stored = |id: &str| {
+        db.query_row(
+            "SELECT body_json, internal_json, digest FROM catalog_review_v2 WHERE review_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stored(&previous.id),
+        stored(with["review_id"].as_str().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_text_package_asks_memory_profile_vectors() {
+    let V2 { f, modules, .. } = memory_profile_offer().await;
+    check(&f).await;
+    let offer = f
+        .store()
+        .catalog_auto_update_offers()
+        .unwrap()
+        .pop()
+        .unwrap();
+    approve_release(&f, &offer.pin);
+    let work = f.tools.handler.install_work();
+    let mut records = Vec::new();
+    for (case, asks, automatic) in [
+        ("automatic", Some(false), true),
+        ("asks-true", Some(true), false),
+        ("asks-entry-missing", None, false),
+    ] {
+        modules.answer("magic-context", move |params| {
+            text_package_asks(params, asks)
+        });
+        work.check_automatic_updates().await.unwrap();
+        let mut params = modules.checks("magic-context").pop().unwrap();
+        let reply = text_package_asks(&params, asks);
+        params["connect_ref"] = json!("0123456789abcdef0123456789abcdef");
+        records.push(format!(
+            "  {}",
+            json!({
+                "case":format!("consumer-{case}"),
+                "request_bytes":json!({"method":"catalog_consumer.check","params":params}).to_string(),
+                "outcome":"response",
+                "reply_bytes":json!({"result":reply}).to_string(),
+            })
+        ));
+        let inventory = local(&f, &mut records, case, READ, json!({})).await;
+        let update = &package(&inventory, PACK)["update"];
+        if automatic {
+            assert_eq!(update["automatic"], true, "{inventory}");
+            assert!(update.get("manual_reason").is_none());
+        } else {
+            assert_eq!(update["manual_reason"], "asks", "{inventory}");
+            assert!(update.get("automatic").is_none());
+        }
+    }
+    published_file(DIR, "memory-profile-package-asks.json", records);
 }
 
 #[tokio::test]
