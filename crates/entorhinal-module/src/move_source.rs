@@ -1054,7 +1054,13 @@ impl Source {
         }
         let mut waiting = Vec::new();
         for p in missing {
-            if readable && hub_moves::can_wait(&p.module_id) {
+            // Only a module the destination doesn't run at all leaves its
+            // data waiting there. One it runs without a planned ref kind
+            // can't import it now or later, so that stops the move as before.
+            let runs = target
+                .as_ref()
+                .is_some_and(|t| t.participants.iter().any(|q| q.module == p.module_id));
+            if !runs && readable && hub_moves::can_wait(&p.module_id) {
                 waiting.push(p.module_id.clone());
             } else if !p.optional || p.carried {
                 let mut failure = Failure::new("move.export", "participant_unavailable_on_target");

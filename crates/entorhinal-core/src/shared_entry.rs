@@ -1047,6 +1047,7 @@ mod tests {
                     "cortexkit_owner",
                     "agent_move",
                     "agent_waiting",
+                    "agent_waiting_discard",
                     "agent_waiting_marker",
                     "move_setting",
                     "project_folder_job",

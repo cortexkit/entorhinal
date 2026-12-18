@@ -656,7 +656,7 @@ impl Residence {
             && revision.is_none_or(|revision| watched.revisions.get(&key) == Some(&revision))
     }
 
-    pub(super) fn with_context<R>(&self, read: impl FnOnce(&HubClaimContext<'_>) -> R) -> R {
+    pub(crate) fn with_context<R>(&self, read: impl FnOnce(&HubClaimContext<'_>) -> R) -> R {
         read(&HubClaimContext {
             local_box: &self.box_id,
             fresh: &|agent, revision| self.fresh(agent, revision),

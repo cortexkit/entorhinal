@@ -51,7 +51,40 @@ pub(crate) const V68_AGENT_WAITING_IMPORT: &str = "
 ALTER TABLE agent_waiting ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE agent_waiting ADD COLUMN importing INTEGER NOT NULL DEFAULT 0
     CHECK(importing IN (0,1));
+CREATE TABLE agent_waiting_discard (
+    agent_id TEXT NOT NULL,
+    module TEXT NOT NULL,
+    session_ref TEXT NOT NULL,
+    queued_ms INTEGER NOT NULL,
+    PRIMARY KEY (agent_id, module, session_ref)
+);
 ";
+
+/// The outcome of trying to take a Fonso's move slot for a late import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateClaim {
+    /// The slot is taken; run the import.
+    Claimed,
+    /// A move, archive or restore of the Fonso is open, or its claim can't be
+    /// read yet. Both end without a catalog change, so try again later.
+    Busy,
+    /// Another computer holds the Fonso (or it is archived): its data here
+    /// must not become active. A later arrival replaces the row.
+    HeldElsewhere,
+    /// The Fonso is retired or merged; its row is to be discarded.
+    Terminal,
+    /// The row is gone or now names another cut.
+    Stale,
+}
+
+/// A stream an older waiting row named that a later arrival's row no longer
+/// does, queued for `cut.discard_waiting` like a retired Fonso's streams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingDiscard {
+    pub agent_id: String,
+    pub module: String,
+    pub session_ref: String,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedStream {
     #[serde(rename = "sessionRef")]
@@ -80,7 +113,8 @@ pub struct WaitingRow {
     pub reason: WaitingReason,
     /// A late import holds the Fonso's move slot.
     pub importing: bool,
-    /// The Fonso was retired, so the row's streams are to be discarded.
+    /// The Fonso was retired or merged, so the row's streams are to be
+    /// discarded.
     pub retired: bool,
 }
 
@@ -126,6 +160,35 @@ pub(crate) fn insert_waiting_modules(
     waiting: &[WaitingModule],
 ) -> rusqlite::Result<()> {
     for row in waiting {
+        // A row left from an earlier arrival of the Fonso is replaced: the
+        // newer cut supersedes it. Its streams the newer cut no longer names
+        // are queued for discard, as a retired Fonso's would be. A second row
+        // for one module in the same activation still fails on the key.
+        let older = tx
+            .query_row(
+                "SELECT streams_json FROM agent_waiting
+                 WHERE agent_id=?1 AND module=?2 AND cut_id<>?3",
+                params![agent_id, row.module, cut_id],
+                |r| decode_json::<Vec<CarriedStream>>(0, r.get(0)?),
+            )
+            .optional()?;
+        if let Some(older) = older {
+            for stream in older.iter().filter(|old| {
+                !row.streams
+                    .iter()
+                    .any(|new| new.session_ref == old.session_ref)
+            }) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO agent_waiting_discard(agent_id,module,session_ref,queued_ms)
+                     VALUES(?1,?2,?3,?4)",
+                    params![agent_id, row.module, stream.session_ref, since_ms],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM agent_waiting WHERE agent_id=?1 AND module=?2",
+                params![agent_id, row.module],
+            )?;
+        }
         let streams = serde_json::to_string(&row.streams)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let refs = serde_json::to_string(&row.refs)
@@ -230,11 +293,41 @@ pub(crate) fn waiting_module_names(
     rows.collect()
 }
 
+/// The modules whose waiting rows differ from what a move plan carries: a
+/// row the plan doesn't name, or a planned `(module, cut_id)` with no such
+/// row here any more. Sorted.
+pub(crate) fn changed_since_plan(
+    conn: &Connection,
+    agent_id: &str,
+    planned: &std::collections::BTreeMap<String, String>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut statement =
+        conn.prepare_cached("SELECT module,cut_id FROM agent_waiting WHERE agent_id=?1")?;
+    let rows = statement
+        .query_map([agent_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
+    let mut changed: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter(|(module, cut)| planned.get(*module) != Some(*cut))
+        .map(|(module, _)| module.clone())
+        .collect();
+    changed.extend(
+        planned
+            .iter()
+            .filter(|(module, cut)| rows.get(*module) != Some(*cut))
+            .map(|(module, _)| module.clone()),
+    );
+    Ok(changed.into_iter().collect())
+}
+
 fn waiting_rows(conn: &Connection, agent_id: Option<&str>) -> rusqlite::Result<Vec<WaitingRow>> {
     let mut statement = conn.prepare_cached(
         "SELECT w.agent_id,w.module,w.cut_id,w.since_ms,w.streams_json,w.refs_json,
                 w.reason,w.refusal_code,w.refusal_message,w.importing,
-                EXISTS(SELECT 1 FROM agent a WHERE a.agent_id=w.agent_id AND a.terminal_reason='retired')
+                EXISTS(SELECT 1 FROM agent a WHERE a.agent_id=w.agent_id
+                    AND a.terminal_reason IN ('retired','merged'))
          FROM agent_waiting w WHERE ?1 IS NULL OR w.agent_id=?1
          ORDER BY w.agent_id,w.module",
     )?;
@@ -265,36 +358,108 @@ impl RegistryStore {
         self.read(|conn| waiting_rows(conn, Some(agent_id)))
     }
 
-    /// Take the Fonso's move slot for a late import of this row. Refuses
-    /// (returns false) while a move, archive or restore of the Fonso is open,
-    /// once the row names a different cut or is gone, and for a Fonso that is
-    /// no longer live here. Move and archive admission refuse while the slot is
-    /// held, so an import never runs beside a later move of the same Fonso.
+    /// Take the Fonso's move slot for a late import of this row. The slot is
+    /// taken only while no move, archive or restore of the Fonso is open, the
+    /// row still names this cut, the Fonso is live, and its claim reads held
+    /// here: data must not become active on a computer that no longer holds
+    /// the Fonso. Move and archive admission refuse while the slot is held, so
+    /// an import never runs beside a later move of the same Fonso.
     pub fn claim_late_import(
         &self,
         agent_id: &str,
         module: &str,
         cut_id: &str,
-    ) -> Result<bool, RegistryError> {
+        context: &crate::claim_cache::HubClaimContext<'_>,
+    ) -> Result<LateClaim, RegistryError> {
         self.with_where_move_changes(|tx| {
-            let blocked: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_move WHERE agent_id=?1
-                     AND step NOT IN ('released','aborted','done','taken_over'))
-                 OR NOT EXISTS(SELECT 1 FROM agent WHERE agent_id=?1
-                     AND terminal_reason IS NULL)",
+            let live: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent WHERE agent_id=?1 AND terminal_reason IS NULL)",
                 [agent_id],
                 |row| row.get(0),
             )?;
-            if blocked {
-                return Ok(false);
+            if !live {
+                return Ok(LateClaim::Terminal);
             }
-            Ok(tx.execute(
+            let open: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_move WHERE agent_id=?1
+                     AND step NOT IN ('released','aborted','done','taken_over'))",
+                [agent_id],
+                |row| row.get(0),
+            )?;
+            if open {
+                return Ok(LateClaim::Busy);
+            }
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_waiting
+                     WHERE agent_id=?1 AND module=?2 AND cut_id=?3)",
+                [agent_id, module, cut_id],
+                |row| row.get(0),
+            )?;
+            if !current {
+                return Ok(LateClaim::Stale);
+            }
+            let view = crate::claim_cache::hub_claim_view(tx, agent_id, context)?;
+            if view.archive_id.is_none()
+                && (view.claim.integrity_failed || view.claim.stale || view.claim.epoch == 0)
+            {
+                return Ok(LateClaim::Busy);
+            }
+            if view.status() != "held_here" {
+                return Ok(LateClaim::HeldElsewhere);
+            }
+            tx.execute(
                 "UPDATE agent_waiting SET importing=1
                  WHERE agent_id=?1 AND module=?2 AND cut_id=?3",
                 [agent_id, module, cut_id],
-            )? == 1)
+            )?;
+            Ok(LateClaim::Claimed)
         })
         .map_err(RegistryError::Store)
+    }
+
+    /// Streams queued for `cut.discard_waiting` because a later arrival's
+    /// waiting row replaced the row that named them.
+    pub fn list_waiting_discards(&self) -> Result<Vec<WaitingDiscard>, RegistryError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT agent_id,module,session_ref FROM agent_waiting_discard
+                 ORDER BY agent_id,module,session_ref",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(WaitingDiscard {
+                    agent_id: row.get(0)?,
+                    module: row.get(1)?,
+                    session_ref: row.get(2)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Forget a queued stream once Backup and Restore discarded it (or no
+    /// longer holds it as waiting).
+    pub fn waiting_discard_done(&self, discard: &WaitingDiscard) -> Result<(), RegistryError> {
+        self.with_where_move_changes(|tx| {
+            tx.execute(
+                "DELETE FROM agent_waiting_discard
+                 WHERE agent_id=?1 AND module=?2 AND session_ref=?3",
+                [&discard.agent_id, &discard.module, &discard.session_ref],
+            )
+        })
+        .map_err(RegistryError::Store)?;
+        Ok(())
+    }
+
+    /// Whether the Fonso is retired or merged here.
+    pub fn agent_terminal(&self, agent_id: &str) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent WHERE agent_id=?1
+                     AND terminal_reason IS NOT NULL)",
+                [agent_id],
+                |row| row.get(0),
+            )
+        })
     }
 
     /// Settle a late import: `None` deletes the row after `activate`

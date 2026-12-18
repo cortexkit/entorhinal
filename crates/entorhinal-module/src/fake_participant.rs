@@ -44,6 +44,9 @@ struct State {
     scripts: BTreeMap<String, VecDeque<Effect>>,
     calls: Vec<Request>,
     wire_calls: Vec<(String, Value)>,
+    /// Run once after the next call of a method is handled, so a test can
+    /// change the world between two calls.
+    hooks: BTreeMap<String, Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) struct FakeParticipant {
@@ -74,6 +77,7 @@ impl FakeParticipant {
                 scripts: BTreeMap::new(),
                 calls: vec![],
                 wire_calls: vec![],
+                hooks: BTreeMap::new(),
             }),
         }
     }
@@ -86,6 +90,14 @@ impl FakeParticipant {
             .entry(op.into())
             .or_default()
             .push_back(effect);
+    }
+    /// Run `hook` once, right after the next `op` call is handled.
+    pub(crate) fn after(&self, op: &str, hook: impl FnOnce() + Send + 'static) {
+        self.state
+            .lock()
+            .unwrap()
+            .hooks
+            .insert(op.into(), Box::new(hook));
     }
     pub(crate) fn set_prepare(&self, reply: PrepareReply) {
         self.state.lock().unwrap().prepare = reply;
@@ -168,6 +180,15 @@ impl FakeParticipant {
         method: &str,
         params: Value,
     ) -> Result<Vec<u8>, TransportError> {
+        let answer = self.answer(caller, method, params);
+        let hook = self.state.lock().unwrap().hooks.remove(method);
+        if let Some(hook) = hook {
+            hook();
+        }
+        answer
+    }
+
+    fn answer(&self, caller: &str, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
         if !cortexkit_role_agent_data::caller_admitted(caller) {
             return Err(refuse(
                 cortexkit_role_agent_data::errors::codes::CALLER_FORBIDDEN,

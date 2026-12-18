@@ -111,10 +111,18 @@ struct Member {
 /// each ref kind the agent has there, the target must support that kind and
 /// declare that it reads the written format. Missing declarations are untested.
 /// With `waits`, a missing module that a chat doesn't need to run is reported
-/// as waiting for that module rather than as a different runner.
+/// as waiting for that module rather than as a different runner. Without it,
+/// every module whose data still waits here reports waiting for that module
+/// too: no move can carry that data until every computer reads `waiting`.
 fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
     let mut reasons = Vec::new();
     for module in source {
+        if module.carried && !waits {
+            reasons.push(Reason::WaitsForModule {
+                module: module.module.clone(),
+            });
+            continue;
+        }
         let Some(target) = node.participants.iter().find(|p| p.module == module.module) else {
             reasons.push(if waits && crate::hub_moves::can_wait(&module.module) {
                 Reason::WaitsForModule {
@@ -156,11 +164,13 @@ fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
 /// A computer can take the agent back unless something about it is unknown,
 /// any format pair is untested, or it lacks a module the agent can't do
 /// without. A missing optional module still shows as a reason, since that
-/// module's data stays behind in the file.
-fn can_take(source: &[SourceModule], reasons: &[Reason]) -> bool {
+/// module's data stays behind in the file. Waiting for a module clears it only
+/// while some computer can't read `waiting` (`waits` false), since `agent.move`
+/// then refuses `agent_data_waiting`.
+fn can_take(source: &[SourceModule], reasons: &[Reason], waits: bool) -> bool {
     reasons.iter().all(|reason| match reason {
         Reason::Unknown | Reason::VersionPairUntested { .. } => false,
-        Reason::WaitsForModule { .. } => true,
+        Reason::WaitsForModule { .. } => waits,
         Reason::DifferentRunner { module } | Reason::MissingRefKind { module, .. } => source
             .iter()
             .any(|source| &source.module == module && source.optional),
@@ -179,7 +189,7 @@ fn targets(source: Option<&[SourceModule]>, mut members: Vec<Member>, waits: boo
                 Target {
                     box_id: member.box_id,
                     name: member.name,
-                    can_take: can_take(source, &reasons),
+                    can_take: can_take(source, &reasons, waits),
                     reasons,
                     record_written_at: Some(node.written_at),
                 }
@@ -438,7 +448,7 @@ mod tests {
     use std::sync::{atomic::Ordering, Arc};
     use subc_client_rs::HandlerOutcome;
 
-    mod carried_audit;
+    mod carried_waiting;
 
     /// The local computer of the residence the hub fixtures install, and a
     /// second current member.
@@ -539,7 +549,7 @@ mod tests {
                     "writes":"s/2","reads":["s/1"]},
             ])
         );
-        assert!(!can_take(&source, &reasons));
+        assert!(!can_take(&source, &reasons, false));
     }
 
     #[test]
@@ -575,11 +585,19 @@ mod tests {
                 {"kind":"waits_for_module","module":"occipital"},
             ])
         );
-        assert!(!can_take(&source, &waits));
-        // Until every computer reads `waiting`, a missing module is a different runner.
-        assert!(reasons(&source, &bare, false)
-            .iter()
-            .all(|r| matches!(r, Reason::DifferentRunner { .. })));
+        assert!(!can_take(&source, &waits, true));
+        // Until every computer reads `waiting`, a missing module is a different
+        // runner, and data already waiting here can't travel at all.
+        let older = reasons(&source, &bare, false);
+        assert_eq!(
+            serde_json::to_value(&older).unwrap(),
+            json!([
+                {"kind":"different_runner","module":"broca"},
+                {"kind":"waits_for_module","module":"browser"},
+                {"kind":"different_runner","module":"occipital"},
+            ])
+        );
+        assert!(!can_take(&source, &older, false));
 
         let runner = node(
             B,
@@ -596,7 +614,7 @@ mod tests {
                 module: "occipital".into()
             }]
         );
-        assert!(can_take(&source, &reasons));
+        assert!(can_take(&source, &reasons, true));
     }
 
     #[test]
@@ -620,7 +638,7 @@ mod tests {
                 module: "mc".into()
             }]
         );
-        assert!(can_take(&source, &reasons_able));
+        assert!(can_take(&source, &reasons_able, false));
 
         let without_required = node(
             A,
@@ -638,7 +656,7 @@ mod tests {
                 },
             ]
         );
-        assert!(!can_take(&source, &reasons_missing));
+        assert!(!can_take(&source, &reasons_missing, false));
     }
 
     #[test]

@@ -871,6 +871,38 @@ impl RegistryStore {
                         ));
                     }
                 }
+                if row.kind != Some(MoveKind::Archive) {
+                    // The plan carries the waiting rows admission read before
+                    // the confirmation prompt. A late import may have finished
+                    // since (activating the module here and deleting its row),
+                    // or a row may have changed: the plan must match the rows
+                    // as they are now, or the move would leave data active here.
+                    let planned: std::collections::BTreeMap<String, String> = row
+                        .plan
+                        .get("carried")
+                        .and_then(serde_json::Value::as_object)
+                        .map(|carried| {
+                            carried
+                                .iter()
+                                .map(|(module, data)| {
+                                    (
+                                        module.clone(),
+                                        data["cut_id"].as_str().unwrap_or_default().to_owned(),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let modules =
+                        crate::agent_waiting::changed_since_plan(tx, &row.agent_id, &planned)?;
+                    if !modules.is_empty() {
+                        return Err(crate::session_refusal(
+                            "waiting_changed",
+                            "data waiting for a module changed while the move was being admitted",
+                            Some(serde_json::json!({"modules":modules})),
+                        ));
+                    }
+                }
                 let open = open_moves(tx)?;
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                     return Err(crate::session_refusal(
@@ -1567,7 +1599,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    mod carried_audit;
+    mod carried_waiting;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -1690,6 +1722,32 @@ mod tests {
             tx.execute("UPDATE identity_log_state SET state='enabled' WHERE id=1", [])?;
             Ok(())
         }).unwrap();
+    }
+
+    /// This computer's box id in claim views read with `here()`.
+    const HERE: &str = "01010101010101010101010101010101";
+
+    /// A claim context for this computer that reads every cached claim fresh.
+    fn here() -> crate::claim_cache::HubClaimContext<'static> {
+        crate::claim_cache::HubClaimContext {
+            local_box: HERE,
+            fresh: &|_, _| true,
+            holder_current: &|_, _, _| true,
+            seed_expected: &|_| false,
+        }
+    }
+
+    /// Cache the Fonso's residence claim as held by `holder`.
+    fn hold(f: &Fixture, agent: &str, holder: &str, revision: u64) {
+        let body = json!({"holder":holder,"holder_ep":1,"gen":revision,"cut_id":"cut"});
+        f.store
+            .record_hub_kv(
+                &format!("residence.{agent}"),
+                revision,
+                Some((b"value", Some(&body))),
+                9,
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1890,23 +1948,34 @@ mod tests {
         assert!(!rows[0].importing && !rows[0].retired);
 
         // The receiving move still holds the slot until it is done.
+        use crate::agent_waiting::LateClaim;
+        hold(&f, "agent_00000001", HERE, 1);
         let claim = || {
             f.store
-                .claim_late_import("agent_00000001", "browser", "cut")
+                .claim_late_import("agent_00000001", "browser", "cut", &here())
+                .unwrap()
         };
-        assert!(!claim().unwrap());
+        assert_eq!(claim(), LateClaim::Busy);
         received.step = MoveStep::Done;
         assert!(f.store.update_agent_move(&received).unwrap());
-        assert!(!f
-            .store
-            .claim_late_import("agent_00000001", "browser", "older-cut")
-            .unwrap());
-        assert!(claim().unwrap());
+        assert_eq!(
+            f.store
+                .claim_late_import("agent_00000001", "browser", "older-cut", &here())
+                .unwrap(),
+            LateClaim::Stale
+        );
+        // Data here must not become active while another computer holds the
+        // Fonso.
+        hold(&f, "agent_00000001", "02020202020202020202020202020202", 2);
+        assert_eq!(claim(), LateClaim::HeldElsewhere);
+        hold(&f, "agent_00000001", HERE, 3);
+        assert_eq!(claim(), LateClaim::Claimed);
         assert!(f.store.agent_waiting_rows("agent_00000001").unwrap()[0].importing);
 
         let mut next = checkpoint("next", MoveSide::Source);
         next.agent_id = "agent_00000001".into();
         next.abort_requested = None;
+        next.plan["carried"] = json!({"browser":{"cut_id":"cut"}});
         let refused = f.store.admit_agent_move(&next, &[]).unwrap_err();
         assert_eq!(refused.code, "move_in_progress");
         assert_eq!(refused.detail.unwrap()["late_import"], "browser");
@@ -1942,8 +2011,13 @@ mod tests {
         assert_eq!(refused.detail.unwrap(), json!({"modules":["browser"]}));
 
         // A plain move carries the row, and the open move keeps the late import out.
+        let mut stale = next.clone();
+        stale.plan.as_object_mut().unwrap().remove("carried");
+        let refused = f.store.admit_agent_move(&stale, &[]).unwrap_err();
+        assert_eq!(refused.code, "waiting_changed");
+        assert_eq!(refused.detail.unwrap(), json!({"modules":["browser"]}));
         f.store.admit_agent_move(&next, &[]).unwrap();
-        assert!(!claim().unwrap());
+        assert_eq!(claim(), LateClaim::Busy);
 
         // Retire discard forgets one stream at a time and then the row.
         assert!(!f

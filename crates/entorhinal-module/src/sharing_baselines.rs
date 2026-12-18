@@ -1206,6 +1206,25 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("agent_waiting_marker"),
             json!("CREATE TABLE agent_waiting_marker (\n    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL\n)"),
         ],
+        vec![
+            json!("table"),
+            json!("agent_waiting_discard"),
+            json!("agent_waiting_discard"),
+            json!(concat!(
+                "CREATE TABLE agent_waiting_discard (\n",
+                "    agent_id TEXT NOT NULL,\n",
+                "    module TEXT NOT NULL,\n",
+                "    session_ref TEXT NOT NULL,\n",
+                "    queued_ms INTEGER NOT NULL,\n",
+                "    PRIMARY KEY (agent_id, module, session_ref)\n)",
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_agent_waiting_discard_1"),
+            json!("agent_waiting_discard"),
+            Value::Null,
+        ],
     ]);
     for (name, action) in [("added", "INSERT"), ("removed", "DELETE")] {
         let name = format!("agent_waiting_{name}");
@@ -1275,6 +1294,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_failure",
         "catalog_update_poll",
         "agent_waiting",
+        "agent_waiting_discard",
         "project_removal_receipt",
         "catalog_auto_updates",
         "catalog_auto_update_audit",

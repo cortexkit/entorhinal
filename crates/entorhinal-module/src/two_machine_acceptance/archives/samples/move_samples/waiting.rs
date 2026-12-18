@@ -9,6 +9,7 @@ use crate::{
     hub_moves::MOVE_WAITING_OP,
     late_import::LateImports,
 };
+use entorhinal_core::agent_waiting::LateClaim;
 
 const BROWSER: &str = "browser";
 const OPTIONAL: &str = "optional";
@@ -229,7 +230,12 @@ pub(super) async fn late_import() -> MoveRecords {
     // A crash mid-import leaves the move slot held; a move waits for it.
     b.participants[BROWSER].set_features(&["carried_import", "newer_build"]);
     let store = b.machine.store();
-    assert!(store.claim_late_import(AGENT, BROWSER, &cut).unwrap());
+    assert_eq!(
+        b.hub
+            .with_context(|context| store.claim_late_import(AGENT, BROWSER, &cut, context))
+            .unwrap(),
+        LateClaim::Claimed
+    );
     claim_ready(&b, "held_here").await;
     claim_ready(&a, "held_elsewhere").await;
     let refused = records
@@ -419,4 +425,100 @@ pub(super) async fn retire() -> MoveRecords {
     drop(store);
     ArchiveMachine::close_all([a, b]).await;
     records
+}
+
+/// A retire that lands while a late import runs: the module imported the
+/// data, but a retired Fonso's data is never activated. The row is
+/// discarded instead.
+#[tokio::test(start_paused = true)]
+async fn a_fonso_retired_during_a_late_import_is_discarded_not_activated() {
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let mut records = MoveRecords::default();
+        let (a, b, _) = waiting_move(&mut records, &world).await;
+        let store = b.machine.store();
+        let browser = store.agent_waiting_rows(AGENT).unwrap()[0].streams[0]
+            .session_ref
+            .clone();
+        b.door.set_waiting_stream(BROWSER, &browser, 0);
+        b.set_running(&["runner", BROWSER]);
+        b.participants[BROWSER].set_features(&["carried_import"]);
+        let retiring = store.clone();
+        b.participants[BROWSER].after("agent_data.import", move || {
+            retiring
+                .apply_entry("fixture.retire", "{}", "fixture", None, |tx| {
+                    tx.execute(
+                        "UPDATE agent SET terminal_reason='retired',terminal_at_ms=800 WHERE agent_id=?1",
+                        [AGENT],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        });
+        let worker = b.worker();
+        let mut imports = LateImports::default();
+        imports.pass(&worker).await.unwrap();
+        assert_eq!(calls(&b, BROWSER, "agent_data.import").len(), 1);
+        assert!(calls(&b, BROWSER, "agent_data.activate").is_empty());
+        let rows = store.agent_waiting_rows(AGENT).unwrap();
+        let row = rows.iter().find(|r| r.module == BROWSER).unwrap();
+        assert!(row.retired && !row.importing);
+        // The next pass takes the discard path.
+        imports.pass(&worker).await.unwrap();
+        assert!(calls(&b, BROWSER, "agent_data.activate").is_empty());
+        assert!(!b.door.waiting_stream(BROWSER, &browser));
+        assert!(store.agent_waiting_rows(AGENT).unwrap().is_empty());
+        drop(store);
+        ArchiveMachine::close_all([a, b]).await;
+    }))
+    .await;
+}
+
+/// Only a module the destination doesn't run leaves its data waiting there.
+/// A destination that runs it but lacks a planned ref kind could never import
+/// it, so the move stops as before the waiting rows existed.
+#[tokio::test(start_paused = true)]
+async fn a_destination_running_the_module_without_its_ref_kind_stops_the_move() {
+    drive(Box::pin(async {
+        let world = World::new().await;
+        world
+            .peers
+            .0
+            .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+        let a = world.machine(A, MODULES);
+        let b = world.machine(B, MODULES);
+        ready(&a, &b).await;
+        advertise_edited(&world, &b, &a, |node| {
+            for participant in node["participants"].as_array_mut().unwrap() {
+                if participant["module"] == BROWSER {
+                    participant["ref_kinds"] = json!(["no_such_kind"]);
+                }
+            }
+        })
+        .await;
+        until(|| async {
+            a.watched_node(B).await.is_some_and(|node| {
+                node.advertises(MOVE_WAITING_OP)
+                    && node
+                        .participants
+                        .iter()
+                        .any(|p| p.module == BROWSER && p.ref_kinds == ["no_such_kind"])
+            })
+        })
+        .await;
+        let mut records = MoveRecords::default();
+        let cut = start(&mut records, &a, "move-without-ref-kind").await;
+        a.drive_to(&cut, MoveStep::Aborted).await;
+        let aborted = status(&mut records, "status", &a, &cut, MoveStep::Aborted).await;
+        assert_eq!(aborted["reason"], "participant_unavailable_on_target");
+        assert_eq!(aborted["detail"]["detail"]["module"], BROWSER);
+        assert!(b
+            .machine
+            .store()
+            .agent_waiting_rows(AGENT)
+            .unwrap()
+            .is_empty());
+        ArchiveMachine::close_all([a, b]).await;
+    }))
+    .await;
 }

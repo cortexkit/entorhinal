@@ -195,6 +195,26 @@ async fn advertise_without(
     modules: &[&str],
     ops: &[&str],
 ) {
+    advertise_edited(world, machine, observer, |node| {
+        node["participants"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| !modules.contains(&p["module"].as_str().unwrap()));
+        node["shared_ops"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|op| !ops.contains(&op.as_str().unwrap()));
+    })
+    .await;
+}
+
+/// Rewrite `machine`'s signed node record with `edit` applied to its body.
+async fn advertise_edited(
+    world: &World,
+    machine: &ArchiveMachine,
+    observer: &ArchiveMachine,
+    edit: impl FnOnce(&mut Value),
+) {
     use crate::{
         fleet_record::{self, Header, UnverifiedRecord},
         hub_write::Transport,
@@ -221,14 +241,7 @@ async fn advertise_without(
         .unwrap()
         .and_then(|row| row.body)
         .unwrap();
-    node["participants"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|p| !modules.contains(&p["module"].as_str().unwrap()));
-    node["shared_ops"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|op| !ops.contains(&op.as_str().unwrap()));
+    edit(&mut node);
     let bytes = fleet_record::prepare(
         &signer(&world.keys),
         world.keys.as_ref(),

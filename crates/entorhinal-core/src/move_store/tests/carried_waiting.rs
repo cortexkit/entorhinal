@@ -1,9 +1,8 @@
-//! Reproductions for the carried-move audit (moves that carry a module's
-//! data to a computer that lacks the module). Each test states the behaviour
-//! the design asks for, so it fails while the defect it names is present.
+//! Waiting rows (a module's data a move brought to a computer that lacks the
+//! module) against move admission, merges and later arrivals.
 
 use super::*;
-use crate::agent_waiting::{CarriedStream, WaitingModule};
+use crate::agent_waiting::{CarriedStream, LateClaim, WaitingModule};
 
 const AGENT: &str = "agent_00000001";
 
@@ -50,7 +49,7 @@ fn receive_with_browser_waiting(f: &Fixture, cut: &str) {
 /// If it does, Browser is never released on this computer (carried modules
 /// are skipped by release) while the destination imports the old streams.
 #[test]
-fn audit_admission_refuses_a_plan_carrying_a_row_a_late_import_already_deleted() {
+fn admission_refuses_a_plan_carrying_a_row_a_late_import_already_deleted() {
     let f = Fixture::new();
     view_agent(&f);
     receive_with_browser_waiting(&f, "cut");
@@ -62,7 +61,13 @@ fn audit_admission_refuses_a_plan_carrying_a_row_a_late_import_already_deleted()
 
     // Meanwhile the late import claims the slot, imports, activates and
     // deletes the row.
-    assert!(f.store.claim_late_import(AGENT, "browser", "cut").unwrap());
+    hold(&f, AGENT, HERE, 1);
+    assert_eq!(
+        f.store
+            .claim_late_import(AGENT, "browser", "cut", &here())
+            .unwrap(),
+        LateClaim::Claimed
+    );
     assert!(f
         .store
         .finish_late_import(AGENT, "browser", "cut", None)
@@ -83,10 +88,23 @@ fn audit_admission_refuses_a_plan_carrying_a_row_a_late_import_already_deleted()
         "carried": {"browser": {"cut_id": "cut", "streams": [stream("s1")]}},
     });
     let admitted = f.store.admit_agent_move(&next, &[]);
+    assert_eq!(
+        admitted.as_ref().err().map(|e| e.code.as_str()),
+        Some("waiting_changed"),
+        "{admitted:?}"
+    );
+    assert_eq!(
+        admitted.unwrap_err().detail,
+        Some(json!({"modules":["browser"]}))
+    );
+    // Admission's retry reads no waiting row and plans Browser as a normal
+    // participant; that plan carries nothing and is admitted.
+    let mut retried = next.clone();
+    retried.plan.as_object_mut().unwrap().remove("carried");
+    let admitted = f.store.admit_agent_move(&retried, &[]);
     assert!(
-        admitted.is_err(),
-        "a move carrying Browser's row from cut `cut` was admitted after a late \
-         import deleted that row and activated Browser here: {admitted:?}"
+        admitted.is_ok(),
+        "the retried plan without the deleted row is refused: {admitted:?}"
     );
 }
 
@@ -95,7 +113,7 @@ fn audit_admission_refuses_a_plan_carrying_a_row_a_late_import_already_deleted()
 /// (as a retired Fonso's does). Otherwise it is never imported, never
 /// discarded, and the driver retries the refused claim forever.
 #[test]
-fn audit_a_merged_fonso_waiting_row_is_imported_or_discarded() {
+fn a_merged_fonso_waiting_row_is_imported_or_discarded() {
     let f = Fixture::new();
     view_agent(&f);
     receive_with_browser_waiting(&f, "cut");
@@ -118,9 +136,15 @@ fn audit_a_merged_fonso_waiting_row_is_imported_or_discarded() {
 
     let rows = f.store.list_agent_waiting().unwrap();
     assert_eq!(rows.len(), 1);
-    let importable = f.store.claim_late_import(AGENT, "browser", "cut").unwrap();
+    hold(&f, AGENT, HERE, 1);
+    let claim = f
+        .store
+        .claim_late_import(AGENT, "browser", "cut", &here())
+        .unwrap();
+    // A refused claim for a terminal Fonso settles; the row is discarded.
+    assert_eq!(claim, LateClaim::Terminal);
     assert!(
-        importable || rows[0].retired,
+        rows[0].retired,
         "the merged Fonso's Browser row can be neither imported (claim refused) \
          nor discarded (retired: {}), so it stays waiting forever",
         rows[0].retired
@@ -133,7 +157,7 @@ fn audit_a_merged_fonso_waiting_row_is_imported_or_discarded() {
 /// commit runs after the hub record says `activated`, past the point of no
 /// return, so the receiving move cannot finish.
 #[test]
-fn audit_a_later_arrival_replaces_an_older_waiting_row_for_the_same_module() {
+fn a_later_arrival_replaces_an_older_waiting_row_for_the_same_module() {
     let f = Fixture::new();
     view_agent(&f);
     receive_with_browser_waiting(&f, "first");
@@ -153,4 +177,51 @@ fn audit_a_later_arrival_replaces_an_older_waiting_row_for_the_same_module() {
          first cut still waits: {:?}",
         committed.err().map(|e| (e.code, e.message))
     );
+    let rows = f.store.agent_waiting_rows(AGENT).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cut_id, "second");
+    // Both cuts name stream s1, so nothing of the first row is discarded.
+    assert!(f.store.list_waiting_discards().unwrap().is_empty());
+}
+
+/// A later arrival's row replaces an older one; the older row's streams the
+/// newer cut doesn't name are queued for `cut.discard_waiting`.
+#[test]
+fn a_replaced_waiting_row_queues_its_other_streams_for_discard() {
+    let f = Fixture::new();
+    view_agent(&f);
+    let mut first = view_row();
+    first.cut_id = "first".into();
+    first.request_key = Some("key-first".into());
+    first.step = MoveStep::Activating;
+    f.store.insert_agent_move(&first).unwrap();
+    first.step = MoveStep::Activated;
+    let mut older = browser_waiting();
+    older.streams.push(stream("s0"));
+    f.store
+        .activate_agent_move_with_waiting(&first, &[], &[], &[older])
+        .unwrap();
+    first.step = MoveStep::Done;
+    assert!(f.store.update_agent_move(&first).unwrap());
+
+    let mut again = view_row();
+    again.cut_id = "second".into();
+    again.request_key = Some("key-second".into());
+    again.step = MoveStep::Activating;
+    f.store.insert_agent_move(&again).unwrap();
+    again.step = MoveStep::Activated;
+    f.store
+        .activate_agent_move_with_waiting(&again, &[], &[], &[browser_waiting()])
+        .unwrap();
+    let queued = f.store.list_waiting_discards().unwrap();
+    assert_eq!(
+        queued,
+        [crate::agent_waiting::WaitingDiscard {
+            agent_id: AGENT.into(),
+            module: "browser".into(),
+            session_ref: "s0".into(),
+        }]
+    );
+    f.store.waiting_discard_done(&queued[0]).unwrap();
+    assert!(f.store.list_waiting_discards().unwrap().is_empty());
 }

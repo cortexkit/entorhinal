@@ -1,7 +1,9 @@
 //! Data waiting on this computer for a module it didn't run when the Fonso
 //! arrived. Once that module runs here and can read carried streams, its data
-//! is imported and activated (a late import); once the Fonso is retired, its
-//! waiting streams are discarded through Backup and Restore.
+//! is imported and activated (a late import); once the Fonso is retired or
+//! merged, its waiting streams are discarded through Backup and Restore. A
+//! later arrival that replaces a waiting row queues the older row's other
+//! streams for the same discard.
 //!
 //! A late import holds the Fonso's move slot through its waiting row's
 //! `importing` mark, which survives a restart: a crash mid-import resumes the
@@ -22,7 +24,9 @@ use std::time::Duration;
 use cortexkit_role_agent_data::{
     describe::CARRIED_IMPORT, errors::DriverAction, refs::CutId, request::CarriedKind,
 };
-use entorhinal_core::agent_waiting::{WaitingReason, WaitingRefusal, WaitingRow};
+use entorhinal_core::agent_waiting::{
+    LateClaim, WaitingDiscard, WaitingReason, WaitingRefusal, WaitingRow,
+};
 use subc_client_rs::{CatalogList, SupervisorListResponse};
 
 use crate::{
@@ -183,7 +187,12 @@ fn settle(op: &str, error: ClientError) -> Settle {
             if matches!(
                 participant_action(op, &refusal.code),
                 Some(
-                    DriverAction::Retry | DriverAction::RetryLater | DriverAction::RetryWithinStep
+                    DriverAction::Retry
+                        | DriverAction::RetryLater
+                        | DriverAction::RetryWithinStep
+                        // An operator clears the condition, not the module, so
+                        // no catalog change follows: retry on the timer.
+                        | DriverAction::RetryAfterOperator
                 )
             ) =>
         {
@@ -215,11 +224,13 @@ impl LateImports {
     /// the earliest timed retry of a transient failure, if one is pending.
     pub(crate) async fn pass(&mut self, worker: &Worker) -> Result<Option<Duration>, HandlerError> {
         let rows = worker.sql(|store| store.list_agent_waiting()).await?;
+        let queued = worker.sql(|store| store.list_waiting_discards()).await?;
         let now = (worker.clock)();
         let keys: Vec<RowKey> = rows
             .iter()
             .map(|row| (row.agent_id.clone(), row.module.clone(), row.cut_id.clone()))
             .collect();
+        let queued_ids: Vec<_> = queued.iter().map(queued_id).collect();
         // Forget rows that are gone, so a row written again starts fresh.
         self.settled.retain(|key, _| keys.contains(key));
         let lists_id = (
@@ -227,7 +238,8 @@ impl LateImports {
             String::new(),
         );
         self.retry
-            .retain(|(key, _), _| keys.contains(key) || *key == lists_id.0);
+            .retain(|id, _| keys.contains(&id.0) || *id == lists_id || queued_ids.contains(id));
+        self.discard_queued(worker, queued, now).await?;
         if self.entries.is_none() && rows.iter().any(|row| !row.retired) {
             if self.waiting_out(&lists_id, now) {
                 return Ok(self.next_retry(now));
@@ -359,14 +371,36 @@ impl LateImports {
         }
         if !row.importing {
             let (agent, module, cut) = key.clone();
-            if !worker
-                .sql(move |s| s.claim_late_import(&agent, &module, &cut))
-                .await?
-            {
-                // A move, archive or restore of the Fonso is open; it ends
-                // without a catalog change, so look again later.
-                self.back_off(retry_id, now);
-                return Ok(());
+            let claim = match worker.hub() {
+                // Without the hub's claim view nobody can say the Fonso is
+                // held here; the hub attaches shortly after start.
+                None => LateClaim::Busy,
+                Some(hub) => {
+                    worker
+                        .sql(move |s| {
+                            hub.with_context(|context| {
+                                s.claim_late_import(&agent, &module, &cut, context)
+                            })
+                        })
+                        .await?
+                }
+            };
+            match claim {
+                LateClaim::Claimed => {}
+                // A move, archive or restore of the Fonso is open, or its
+                // claim can't be read yet; both end without a catalog change,
+                // so look again later.
+                LateClaim::Busy => {
+                    self.back_off(retry_id, now);
+                    return Ok(());
+                }
+                // Held elsewhere, terminal (the next pass discards it), or the
+                // row changed: nothing to retry on a timer.
+                LateClaim::HeldElsewhere | LateClaim::Terminal | LateClaim::Stale => {
+                    self.retry.remove(&retry_id);
+                    self.settled.insert(key, Some(fingerprint));
+                    return Ok(());
+                }
             }
         }
         let outcome = match late_request(row) {
@@ -378,19 +412,34 @@ impl LateImports {
             }),
             Ok(request) => match client.import(&request).await {
                 Err(error) => settle("agent_data.import", error),
-                Ok(_) => match client.activate(&request).await {
-                    Err(error) => settle("agent_data.activate", error),
-                    Ok(_) => {
-                        self.settled.remove(&key);
+                Ok(_) => {
+                    // A retire or merge may have landed while the import ran:
+                    // a terminal Fonso's data is discarded, never activated.
+                    let agent_id = row.agent_id.clone();
+                    if worker.sql(move |s| s.agent_terminal(&agent_id)).await? {
                         self.retry.remove(&retry_id);
+                        self.settled.remove(&key);
                         worker
-                            .sql(move |s| s.finish_late_import(&agent, &module, &cut, None))
+                            .sql(move |s| s.release_late_import(&agent, &module, &cut))
                             .await?;
                         tracing::info!(target: "move_driver", agent_id = %row.agent_id,
-                            module = %row.module, "imported waiting data");
+                            module = %row.module, "Fonso ended during a late import; discarding");
                         return Ok(());
                     }
-                },
+                    match client.activate(&request).await {
+                        Err(error) => settle("agent_data.activate", error),
+                        Ok(_) => {
+                            self.settled.remove(&key);
+                            self.retry.remove(&retry_id);
+                            worker
+                                .sql(move |s| s.finish_late_import(&agent, &module, &cut, None))
+                                .await?;
+                            tracing::info!(target: "move_driver", agent_id = %row.agent_id,
+                                module = %row.module, "imported waiting data");
+                            return Ok(());
+                        }
+                    }
+                }
             },
         };
         match outcome {
@@ -430,29 +479,12 @@ impl LateImports {
         }
         for stream in &row.streams {
             let id = (key.clone(), stream.session_ref.clone());
-            if self.held.contains_key(&id) || self.waiting_out(&id, now) {
-                continue;
-            }
-            match worker
-                .door
-                .discard_waiting(&stream.session_ref, &row.module)
+            if !self
+                .discard_stream(worker, &row.agent_id, &row.module, id, now)
                 .await
             {
-                Ok(_) => {}
-                Err(DoorError::Refused { code, .. }) if code == "not_waiting" => {}
-                Err(DoorError::Refused { code, .. }) if DISCARD_HOLDS.contains(&code.as_str()) => {
-                    tracing::warn!(target: "move_driver", %code, agent_id = %row.agent_id,
-                        module = %row.module, session_ref = %stream.session_ref,
-                        "Backup and Restore refused to discard a retired Fonso's waiting stream");
-                    self.held.insert(id, code);
-                    continue;
-                }
-                Err(_) => {
-                    self.back_off(id, now);
-                    continue;
-                }
+                continue;
             }
-            self.retry.remove(&id);
             let (agent, module, cut) = key.clone();
             let session_ref = stream.session_ref.clone();
             worker
@@ -460,5 +492,100 @@ impl LateImports {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Discard the streams an older waiting row named that a later arrival's
+    /// row replaced and no longer names, under the same rules as a retired
+    /// Fonso's streams.
+    async fn discard_queued(
+        &mut self,
+        worker: &Worker,
+        queued: Vec<WaitingDiscard>,
+        now: i64,
+    ) -> Result<(), HandlerError> {
+        for discard in queued {
+            let id = queued_id(&discard);
+            if self
+                .discard_stream(worker, &discard.agent_id, &discard.module, id, now)
+                .await
+            {
+                worker
+                    .sql(move |s| s.waiting_discard_done(&discard))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask Backup and Restore to discard one waiting stream. True once the
+    /// stream is done: discarded, or no longer held as waiting there
+    /// (`not_waiting`: its module owns it now, or no move delivered it).
+    async fn discard_stream(
+        &mut self,
+        worker: &Worker,
+        agent_id: &str,
+        module: &str,
+        id: (RowKey, String),
+        now: i64,
+    ) -> bool {
+        if self.held.contains_key(&id) || self.waiting_out(&id, now) {
+            return false;
+        }
+        match worker.door.discard_waiting(&id.1, module).await {
+            Ok(_) => {}
+            Err(DoorError::Refused { code, .. }) if code == "not_waiting" => {}
+            Err(DoorError::Refused { code, .. }) if DISCARD_HOLDS.contains(&code.as_str()) => {
+                tracing::warn!(target: "move_driver", %code, %agent_id, %module,
+                    session_ref = %id.1, "Backup and Restore refused to discard a waiting stream");
+                self.held.insert(id, code);
+                return false;
+            }
+            Err(_) => {
+                self.back_off(id, now);
+                return false;
+            }
+        }
+        self.retry.remove(&id);
+        true
+    }
+}
+
+/// The retry and hold key of a queued discard. A cut id is hex, so the
+/// `queued` marker never names a row.
+fn queued_id(discard: &WaitingDiscard) -> (RowKey, String) {
+    (
+        (
+            discard.agent_id.clone(),
+            discard.module.clone(),
+            "queued".into(),
+        ),
+        discard.session_ref.clone(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::participant_client::Refusal;
+
+    /// A condition only the operator clears (an external resource missing)
+    /// brings no catalog change, so a late import refused that way retries on
+    /// the timer instead of waiting for the module to change.
+    #[test]
+    fn a_refusal_the_operator_clears_retries_on_the_timer() {
+        let code = "external_not_present";
+        assert!(matches!(
+            participant_action("agent_data.import", code),
+            Some(DriverAction::RetryAfterOperator)
+        ));
+        let refused = ClientError::Refused(Refusal {
+            code: code.into(),
+            detail: None,
+            message: None,
+        });
+        assert!(matches!(
+            settle("agent_data.import", refused),
+            Settle::Retry
+        ));
     }
 }

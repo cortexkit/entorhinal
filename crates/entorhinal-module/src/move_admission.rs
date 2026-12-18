@@ -87,6 +87,25 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        // The commit refuses `waiting_changed` when a late import finished, or
+        // a waiting row changed, after admission read the rows. Admission then
+        // reads them again and plans the move afresh, asking the person again
+        // since the plan they confirmed changed. A second change in that
+        // window reaches the caller.
+        match self.admit_move_once(params.clone(), key, received).await {
+            Err(error) if error.code == "waiting_changed" => {
+                self.admit_move_once(params, key, received).await
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn admit_move_once(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         let admission = self.admission_for(key);
         super::refuse_flow_write(MOVE, admission.flow_id.as_deref())?;
         let direct = admission.principal == Some(Principal::Direct);
@@ -307,7 +326,11 @@ impl ProjectsHandler {
             let mut modules: Vec<String> = freeze_participants(&plan)
                 .iter()
                 .chain(&carried)
-                .filter(|p| waits_readable && can_wait(&p.module_id) && !node.supports(p))
+                .filter(|p| {
+                    waits_readable
+                        && can_wait(&p.module_id)
+                        && !node.participants.iter().any(|t| t.module == p.module_id)
+                })
                 .map(|p| p.module_id.clone())
                 .collect();
             modules.sort();
