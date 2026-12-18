@@ -106,7 +106,12 @@ pub struct Checkout {
 
 impl Checkout {
     pub(crate) fn read(root: &str) -> Self {
-        binding::read_root(root, Self::read_now).unwrap_or_else(|failure| Self {
+        binding::read_shared_root(
+            root,
+            binding::RootReadKind::ApprovalCheckout,
+            Self::read_now,
+        )
+        .unwrap_or_else(|failure| Self {
             root_file: None,
             git_dir: None,
             token: None,
@@ -383,8 +388,7 @@ fn stale_on_domain(error: RegistryError) -> RegistryError {
 }
 
 fn parent_file(path: &str) -> Result<Option<String>, RegistryError> {
-    binding::read_root(path, |path| crate::file_id(Path::new(path)))
-        .map_err(|failure| failure.refusal(path))
+    binding::root_file_id(path).map_err(|failure| failure.refusal(path))
 }
 
 pub fn quote_folder(root: &str) -> String {

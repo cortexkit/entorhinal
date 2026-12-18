@@ -21,11 +21,13 @@
 //! reproduces the bindings without reading the disk.
 
 use std::{
+    any::Any,
     collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -259,48 +261,113 @@ impl IdentityFailure {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum RootLocation {
     Git(PathBuf),
     Folder(FolderIdentity),
 }
 
 /// How long one root's folder checks may take before the caller moves on.
-const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+const ROOT_READ_LIMIT: Duration = Duration::from_secs(2);
 
-/// Count only outstanding checks whose callers hit the deadline. Ordinary
-/// concurrent probes, including different probes of the same root, can run.
-static ROOT_READS_STUCK: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+// Keep abandoned entries until their worker exits, so another caller never
+// starts a second filesystem worker for the same path.
+static ROOT_READS: Mutex<BTreeMap<String, Arc<RootRead>>> = Mutex::new(BTreeMap::new());
 
+/// Each operation has one result type and performs the same read at a given path.
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootReadKind {
+    Location,
+    DiskIdentity,
+    Checkout,
+    ApprovalCheckout,
+    FolderIdentity,
+    FileId,
+    BindingIdentity,
+    GithubRemotes,
+}
+
+type RootReadValue = Box<dyn Any + Send>;
+
 enum RootReadPhase {
     Running,
     Abandoned,
-    Finished,
+    Finished {
+        at: Instant,
+        value: Option<RootReadValue>,
+    },
 }
 
-fn stuck_roots() -> MutexGuard<'static, BTreeMap<String, usize>> {
-    ROOT_READS_STUCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+fn active_root_reads() -> MutexGuard<'static, BTreeMap<String, Arc<RootRead>>> {
+    ROOT_READS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct RootRead {
-    root: String,
-    phase: Arc<Mutex<RootReadPhase>>,
+    kind: Option<RootReadKind>,
+    deadline: Instant,
+    phase: Mutex<RootReadPhase>,
+    changed: Condvar,
 }
 
-impl Drop for RootRead {
-    fn drop(&mut self) {
-        // Take the stuck map before the phase, including when a worker unwinds.
-        let mut stuck = stuck_roots();
-        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (RootReadPhase::Abandoned, Some(count)) = (*phase, stuck.get_mut(&self.root)) {
-            *count -= 1;
-            if *count == 0 {
-                stuck.remove(&self.root);
+impl RootRead {
+    fn phase(&self) -> MutexGuard<'_, RootReadPhase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait(&self, deadline: Instant) -> Result<MutexGuard<'_, RootReadPhase>, IdentityFailure> {
+        let mut phase = self.phase();
+        loop {
+            match *phase {
+                RootReadPhase::Finished { at, .. } if at < deadline => return Ok(phase),
+                RootReadPhase::Finished { .. } | RootReadPhase::Abandoned => {
+                    return Err(root_read_unavailable());
+                }
+                RootReadPhase::Running => {}
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // A caller may have less time left than this worker if it
+                // previously waited for another operation on the same path.
+                if deadline == self.deadline {
+                    *phase = RootReadPhase::Abandoned;
+                    self.changed.notify_all();
+                }
+                return Err(root_read_unavailable());
+            }
+            phase = self
+                .changed
+                .wait_timeout(phase, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
-        *phase = RootReadPhase::Finished;
+    }
+}
+
+struct RootReadWorker {
+    root: String,
+    read: Arc<RootRead>,
+    value: Option<RootReadValue>,
+}
+
+impl Drop for RootReadWorker {
+    fn drop(&mut self) {
+        // Clear the path and publish completion together, including on unwind.
+        // When taking both locks, take the map before the phase.
+        let mut active = active_root_reads();
+        let mut phase = self.read.phase();
+        let at = Instant::now();
+        if matches!(*phase, RootReadPhase::Running) {
+            *phase = RootReadPhase::Finished {
+                at,
+                value: if at < self.read.deadline {
+                    self.value.take()
+                } else {
+                    None
+                },
+            };
+        }
+        active.remove(&self.root);
+        self.read.changed.notify_all();
     }
 }
 
@@ -322,75 +389,130 @@ impl RegistryStore {
     }
 }
 
-/// A filesystem call can wait indefinitely for macOS folder permission. Run
-/// each probe on a helper thread. Refuse later probes of this path only once
-/// an earlier caller hit the deadline, and only until its worker exits.
-/// Probes must not call `read_root`.
+/// Bound an operation that needs its own result, without running it alongside
+/// another filesystem probe of this path. Probes must not call `read_root`.
 pub(crate) fn read_root<T: Send + 'static>(
     root: &str,
     read: impl FnOnce(&str) -> T + Send + 'static,
 ) -> Result<T, IdentityFailure> {
-    let waiting = || {
-        IdentityFailure::new(
-            IdentityReason::FolderUnreadable,
-            "the project folder cannot be read yet; the computer may be asking for permission",
-        )
-    };
-    if stuck_roots().contains_key(root) {
-        return Err(waiting());
-    }
+    run_root_read(root, None, read, |value| {
+        value.take().map(|value| {
+            *value
+                .downcast::<T>()
+                .expect("an unshared root read has one caller")
+        })
+    })
+}
+
+/// Share a filesystem result with callers of the same operation on this path.
+pub(crate) fn read_shared_root<T: Clone + Send + 'static>(
+    root: &str,
+    kind: RootReadKind,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
+    run_root_read(root, Some(kind), read, |value| {
+        value.as_ref().map(|value| {
+            value
+                .downcast_ref::<T>()
+                .expect("a root read kind has one result type")
+                .clone()
+        })
+    })
+}
+
+fn root_read_unavailable() -> IdentityFailure {
+    IdentityFailure::new(
+        IdentityReason::FolderUnreadable,
+        "the project folder cannot be read yet; the computer may be asking for permission",
+    )
+}
+
+fn root_read_limit(_root: &str) -> Duration {
     // Test builds keep the real deadline only for a probe a test deliberately
     // stalls. An ordinary read on a loaded test runner (Windows CI spawning git)
     // can take longer than 2 s, and must not turn into `folder_unreadable`.
     #[cfg(any(test, feature = "test-fixtures"))]
-    let limit = if ROOT_READ_HOOKS.lock().unwrap().contains_key(root) {
-        ROOT_READ_LIMIT
-    } else {
-        std::time::Duration::from_secs(120)
-    };
-    #[cfg(not(any(test, feature = "test-fixtures")))]
-    let limit = ROOT_READ_LIMIT;
-    let phase = Arc::new(Mutex::new(RootReadPhase::Running));
-    let worker = RootRead {
-        root: root.to_owned(),
-        phase: phase.clone(),
-    };
-    let (sender, receiver) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("root-read".into())
-        .spawn(move || {
-            #[cfg(any(test, feature = "test-fixtures"))]
-            {
-                let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&worker.root);
-                if let Some(hook) = hook {
-                    hook();
-                }
+    if !ROOT_READ_HOOKS.lock().unwrap().contains_key(_root) {
+        return Duration::from_secs(120);
+    }
+    ROOT_READ_LIMIT
+}
+
+fn run_root_read<T: Send + 'static>(
+    root: &str,
+    kind: Option<RootReadKind>,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+    result: impl FnOnce(&mut Option<RootReadValue>) -> Option<T>,
+) -> Result<T, IdentityFailure> {
+    // macOS may block a filesystem call indefinitely while asking permission.
+    // All callers on a path use the active worker's deadline. A different
+    // operation can start after it finishes, but only with the time left.
+    let mut deadline: Option<Instant> = None;
+    let (reading, deadline) = loop {
+        let mut active = active_root_reads();
+        let now = Instant::now();
+        if deadline.is_some_and(|deadline| deadline <= now) {
+            return Err(root_read_unavailable());
+        }
+        if let Some(reading) = active.get(root).cloned() {
+            drop(active);
+            let until = deadline.map_or(reading.deadline, |until| until.min(reading.deadline));
+            #[cfg(test)]
+            root_read_limit_tests::notify_join(root, until);
+            if kind.is_some() && kind == reading.kind {
+                break (reading, until);
             }
-            let result = read(&worker.root);
-            drop(worker);
-            let _ = sender.send(result);
-        })
-        .map_err(|_| waiting())?;
-    match receiver.recv_timeout(limit) {
-        Ok(result) => return Ok(result),
-        Err(mpsc::RecvTimeoutError::Disconnected) => return Err(waiting()),
-        Err(mpsc::RecvTimeoutError::Timeout) => {}
+            drop(reading.wait(until)?);
+            deadline = Some(until);
+            continue;
+        }
+
+        let deadline = deadline.unwrap_or_else(|| now + root_read_limit(root));
+        let reading = Arc::new(RootRead {
+            kind,
+            deadline,
+            phase: Mutex::new(RootReadPhase::Running),
+            changed: Condvar::new(),
+        });
+        active.insert(root.to_owned(), Arc::clone(&reading));
+        drop(active);
+
+        let mut worker = RootReadWorker {
+            root: root.to_owned(),
+            read: Arc::clone(&reading),
+            value: None,
+        };
+        std::thread::Builder::new()
+            .name("root-read".into())
+            .spawn(move || {
+                #[cfg(any(test, feature = "test-fixtures"))]
+                {
+                    let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&worker.root);
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }
+                worker.value = Some(Box::new(read(&worker.root)));
+                drop(worker);
+            })
+            .map_err(|_| root_read_unavailable())?;
+        break (reading, deadline);
+    };
+    let mut phase = reading.wait(deadline)?;
+    match &mut *phase {
+        RootReadPhase::Finished { value, .. } => result(value).ok_or_else(root_read_unavailable),
+        _ => unreachable!("waiting succeeded only if the read finished"),
     }
-    let mut stuck = stuck_roots();
-    let mut phase = phase.lock().unwrap_or_else(PoisonError::into_inner);
-    if *phase == RootReadPhase::Finished {
-        // The probe completed before the timeout could mark it abandoned.
-        drop(phase);
-        drop(stuck);
-        return receiver.recv().map_err(|_| waiting());
-    }
-    *phase = RootReadPhase::Abandoned;
-    *stuck.entry(root.to_owned()).or_default() += 1;
-    Err(waiting())
 }
 
 pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
-    read_root(root, root_location_now)?
+    read_shared_root(root, RootReadKind::Location, root_location_now)?
+}
+
+pub(crate) fn root_file_id(root: &str) -> Result<Option<String>, IdentityFailure> {
+    read_shared_root(root, RootReadKind::FileId, |root| {
+        super::file_id(Path::new(root))
+    })
 }
 
 pub(crate) fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
@@ -542,7 +664,8 @@ pub(crate) fn read_token(common: &Path) -> DiskIdentity {
 }
 
 fn disk_identity(root: &str) -> DiskIdentity {
-    read_root(root, disk_identity_now).unwrap_or_else(DiskIdentity::Unverifiable)
+    read_shared_root(root, RootReadKind::DiskIdentity, disk_identity_now)
+        .unwrap_or_else(DiskIdentity::Unverifiable)
 }
 
 fn disk_identity_now(root: &str) -> DiskIdentity {
@@ -565,12 +688,14 @@ pub(crate) struct Checkouts {
     exact_folder_ids: bool,
 }
 
+#[derive(Clone)]
 struct Checkout {
     identity: DiskIdentity,
     common: Option<CommonDirectory>,
     remotes: Result<Vec<GitRemote>, String>,
 }
 
+#[derive(Clone)]
 struct CommonDirectory {
     path: PathBuf,
     file_id: Option<String>,
@@ -602,7 +727,7 @@ impl Checkouts {
     /// Read one checkout's token and GitHub remotes from disk.
     pub(crate) fn probe(&mut self, root: &str) {
         self.read.entry(root.to_string()).or_insert_with(|| {
-            read_root(root, |root| {
+            read_shared_root(root, RootReadKind::Checkout, |root| {
                 let (identity, common) = match root_location_now(root) {
                     Ok(RootLocation::Git(path)) => {
                         let identity = read_token(&path);
@@ -747,6 +872,12 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
 /// whose `url` names github.com. Other hosts are left out; the reply's remote
 /// shape is GitHub's owner/repo.
 pub(crate) fn github_remotes(root: &Path) -> Result<Vec<GitRemote>, String> {
+    if let Some(root) = root.to_str() {
+        return read_shared_root(root, RootReadKind::GithubRemotes, |root| {
+            github_remotes_now(Path::new(root))
+        })
+        .map_err(|failure| failure.message)?;
+    }
     let path = root.to_path_buf();
     read_root(&root.to_string_lossy(), move |_| github_remotes_now(&path))
         .map_err(|failure| failure.message)?
@@ -1402,12 +1533,17 @@ pub struct BindReport {
 }
 
 fn prepare_binding(root: &str, ids: &IdSource) -> Result<PreparedBinding, RegistryError> {
-    let (disk, common) = read_root(root, |root| match root_location_now(root) {
-        Ok(RootLocation::Git(common)) => (read_token(&common), Some(common)),
-        Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
-        Err(failure) => (DiskIdentity::Unverifiable(failure), None),
-    })
-    .map_err(|failure| failure.refusal(root))?;
+    let (disk, common) =
+        read_shared_root(
+            root,
+            RootReadKind::BindingIdentity,
+            |root| match root_location_now(root) {
+                Ok(RootLocation::Git(common)) => (read_token(&common), Some(common)),
+                Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
+                Err(failure) => (DiskIdentity::Unverifiable(failure), None),
+            },
+        )
+        .map_err(|failure| failure.refusal(root))?;
     let (incarnation, folder) = match disk {
         DiskIdentity::Token(token) => (token, None),
         DiskIdentity::NoToken => {
@@ -4296,42 +4432,174 @@ mod root_membership_tests {
 #[cfg(test)]
 mod root_read_limit_tests {
     use super::*;
+    use std::sync::mpsc;
+
+    static JOIN_WATCHERS: Mutex<BTreeMap<String, mpsc::Sender<Instant>>> =
+        Mutex::new(BTreeMap::new());
+
+    fn watch_join(root: &str) -> mpsc::Receiver<Instant> {
+        let (joined, watcher) = mpsc::channel();
+        assert!(JOIN_WATCHERS
+            .lock()
+            .unwrap()
+            .insert(root.to_owned(), joined)
+            .is_none());
+        watcher
+    }
+
+    pub(super) fn notify_join(root: &str, deadline: Instant) {
+        if let Some(watcher) = JOIN_WATCHERS.lock().unwrap().remove(root) {
+            let _ = watcher.send(deadline);
+        }
+    }
+
+    fn hold_read(root: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>, Arc<AtomicU64>) {
+        let (entered, pending) = mpsc::channel();
+        let (release, stalled) = mpsc::channel();
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&calls);
+        RegistryStore::before_root_read(root.to_owned(), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        (pending, release, calls)
+    }
+
+    // The first worker consumed its hook. Rearm it to count any extra worker.
+    fn count_extra_read(root: &str, calls: &Arc<AtomicU64>) {
+        let calls = Arc::clone(calls);
+        RegistryStore::before_root_read(root.to_owned(), move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+
+    fn location_reader(root: &str) -> std::thread::JoinHandle<Option<IdentityReason>> {
+        let root = root.to_owned();
+        std::thread::spawn(move || root_location(&root).err().map(|failure| failure.reason))
+    }
+
+    fn is_stuck(root: &str) -> bool {
+        active_root_reads()
+            .get(root)
+            .is_some_and(|read| matches!(*read.phase(), RootReadPhase::Abandoned))
+    }
 
     #[test]
-    fn concurrent_reads_of_one_root_each_get_the_real_answer() {
+    fn concurrent_reads_of_one_root_share_one_filesystem_answer() {
         let fixture = crate::mutations::tests::Fixture::new("root-concurrent");
-        let root = Path::new(&fixture.dir("checkouts"))
-            .join("missing")
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let (release, blocked) = std::sync::mpsc::channel::<()>();
-        RegistryStore::before_root_read(root.clone(), move || {
-            let _ = blocked.recv();
-        });
-        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
-        let (answered, replies) = std::sync::mpsc::channel();
-        let readers = (0..16)
-            .map(|_| {
-                let (root, start, answered) = (root.clone(), start.clone(), answered.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    let reason = root_location(&root).err().map(|failure| failure.reason);
-                    answered.send(reason).unwrap();
-                })
-            })
-            .collect::<Vec<_>>();
-        drop(answered);
+        let root = super::tests::child_path(&fixture.dir("checkouts"), &["missing"]);
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let second = location_reader(&root);
+        joined.recv().unwrap();
 
-        // Keep one probe in flight through the other replies so the test cannot
-        // pass by accidentally running all sixteen reads serially.
-        let mut reasons = (0..15).map(|_| replies.recv().unwrap()).collect::<Vec<_>>();
         release.send(()).unwrap();
-        reasons.push(replies.recv().unwrap());
-        for reader in readers {
-            reader.join().unwrap();
-        }
-        assert_eq!(reasons, vec![Some(IdentityReason::FolderMissing); 16]);
+        assert_eq!(first.join().unwrap(), Some(IdentityReason::FolderMissing));
+        assert_eq!(second.join().unwrap(), Some(IdentityReason::FolderMissing));
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+    }
+
+    #[test]
+    fn concurrent_reads_of_one_root_share_the_first_deadline() {
+        let fixture = crate::mutations::tests::Fixture::new("root-shared-deadline");
+        let root = fixture.dir("checkout");
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let second = location_reader(&root);
+        assert_eq!(joined.recv().unwrap(), deadline);
+
+        // Neither caller can get a filesystem result while the hook is held.
+        assert_eq!(
+            first.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert_eq!(
+            second.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert!(is_stuck(&root));
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn different_roots_read_independently() {
+        let fixture = crate::mutations::tests::Fixture::new("root-independent");
+        let held = fixture.dir("held");
+        let other = super::tests::child_path(&fixture.dir("other"), &["missing"]);
+        let (entered, release, _) = hold_read(&held);
+        let first = location_reader(&held);
+        entered.recv().unwrap();
+        assert_eq!(
+            location_reader(&other).join().unwrap(),
+            Some(IdentityReason::FolderMissing)
+        );
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), None);
+    }
+
+    #[test]
+    fn a_different_operation_waits_and_uses_the_time_left_on_the_root() {
+        let fixture = crate::mutations::tests::Fixture::new("root-different-operation");
+        let root = fixture.dir("checkout");
+        let (entered, release, _) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+
+        let (next_entered, next_release, _) = hold_read(&root);
+        let joined = watch_join(&root);
+        let path = root.clone();
+        let second = std::thread::spawn(move || read_root(&path, |_| 42));
+        assert_eq!(joined.recv().unwrap(), deadline);
+        assert!(matches!(
+            next_entered.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), None);
+        next_entered.recv().unwrap();
+        assert_eq!(active_root_reads()[&root].deadline, deadline);
+        next_release.send(()).unwrap();
+        assert_eq!(second.join().unwrap().unwrap(), 42);
+    }
+
+    #[test]
+    fn a_different_operation_never_runs_after_its_wait_expires() {
+        let fixture = crate::mutations::tests::Fixture::new("root-different-deadline");
+        let root = fixture.dir("checkout");
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let path = root.clone();
+        let second = std::thread::spawn(move || read_root(&path, |_| 42));
+        assert_eq!(joined.recv().unwrap(), deadline);
+
+        assert_eq!(
+            first.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap_err().reason,
+            IdentityReason::FolderUnreadable
+        );
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+        release.send(()).unwrap();
     }
 
     #[test]
@@ -4351,7 +4619,7 @@ mod root_read_limit_tests {
             panic!("a timed-out checkout must be unverifiable");
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
-        assert_eq!(stuck_roots().get(&root), Some(&1));
+        assert!(is_stuck(&root));
         release.send(()).unwrap();
     }
 
@@ -4382,7 +4650,7 @@ mod root_read_limit_tests {
             result.err().unwrap().reason,
             IdentityReason::FolderUnreadable
         );
-        assert_eq!(stuck_roots().get(&root), Some(&1));
+        assert!(is_stuck(&root));
 
         // A real location probe would say the root is missing. It must not be
         // started while the worker that timed out is still blocked.
@@ -4391,7 +4659,7 @@ mod root_read_limit_tests {
             Ok(_) => panic!("a stuck root must not be read again"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
-        assert_eq!(stuck_roots().get(&root), Some(&1));
+        assert!(is_stuck(&root));
 
         release.send(()).unwrap();
         // The abandoned result is dropped after its worker clears the entry.
@@ -4401,6 +4669,6 @@ mod root_read_limit_tests {
             Ok(_) => panic!("the folder does not exist"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderMissing);
-        assert!(!stuck_roots().contains_key(&root));
+        assert!(!active_root_reads().contains_key(&root));
     }
 }

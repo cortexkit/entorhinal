@@ -2212,9 +2212,7 @@ pub fn file_id(_path: &Path) -> Option<String> {
 pub fn fill_file_ids(reply: &mut EnumerateReply) {
     for project in &mut reply.projects {
         for record in project.root_records.iter_mut().flatten() {
-            record.file_id = binding::read_root(&record.root, |root| file_id(Path::new(root)))
-                .ok()
-                .flatten();
+            record.file_id = binding::root_file_id(&record.root).ok().flatten();
         }
     }
 }

@@ -172,9 +172,13 @@ pub(crate) struct FolderIdentity {
 
 impl FolderIdentity {
     pub(crate) fn read(root: &str) -> Option<Self> {
-        crate::binding::read_root(root, Self::read_now)
-            .ok()
-            .flatten()
+        crate::binding::read_shared_root(
+            root,
+            crate::binding::RootReadKind::FolderIdentity,
+            Self::read_now,
+        )
+        .ok()
+        .flatten()
     }
 
     pub(crate) fn read_now(root: &str) -> Option<Self> {
