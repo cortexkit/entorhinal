@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use entorhinal_core::enable_state::HubSnapshot;
-use subc_client_rs::{CatalogList, CatalogState};
+use subc_client_rs::CatalogList;
 use tokio::time::Instant;
 
 use crate::{
@@ -27,14 +27,18 @@ pub(super) fn advertised_hub_cuts(catalog: &CatalogList, previous: bool) -> bool
     else {
         return false;
     };
-    match engram.state {
-        Some(CatalogState::Starting | CatalogState::Restarting) => previous,
-        _ if engram.is_running() => engram
-            .capabilities
-            .as_ref()
-            .is_some_and(|caps| caps.provides.iter().any(|cap| cap == CUTS)),
-        _ => false,
+    if !engram.is_present() {
+        return false;
     }
+    // Starting or restarting: keep the last answer until engram is running
+    // and its declarations are listed again.
+    if !engram.is_running() {
+        return previous;
+    }
+    engram
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.provides.iter().any(|cap| cap == CUTS))
 }
 
 #[derive(Clone)]

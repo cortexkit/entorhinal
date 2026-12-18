@@ -504,12 +504,7 @@ impl Work {
         let result = timeout_at(deadline, async {
             let catalog = super::InstalledCatalog::read(self.daemon.as_ref()).await?;
             if check_active_consumers {
-                let active = self
-                    .db_until(deadline, "read active install consumers", |store| {
-                        Ok(store.catalog_active_install_consumers()?)
-                    })
-                    .await?;
-                catalog.require_known_kinds(&active)?;
+                catalog.require_known_kinds()?;
             }
             let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
             let replaced: Vec<_> = packages

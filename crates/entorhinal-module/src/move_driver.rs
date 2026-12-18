@@ -27,7 +27,6 @@ use std::{
     },
     time::Duration,
 };
-use subc_client_rs::CatalogState;
 use subc_control::{ModuleProtocol, SupervisorEntry};
 
 pub(crate) const POLL: Duration = Duration::from_secs(30);
@@ -925,25 +924,23 @@ impl NodeAdvertisement {
                 skips.insert(module.into(), issue);
                 continue;
             }
-            if matches!(
-                entry.state,
-                Some(CatalogState::Starting | CatalogState::Restarting)
-            ) {
-                present.insert(module.to_owned());
+            if !entry.is_present() {
                 skips.insert(
                     module.into(),
                     DiscoveryIssue::with_detail(
-                        "catalog_transitioning",
+                        "catalog_not_running",
                         format!("{:?}", entry.state),
                     ),
                 );
                 continue;
             }
+            // Present but not yet running: starting or restarting.
             if !entry.is_running() {
+                present.insert(module.to_owned());
                 skips.insert(
                     module.into(),
                     DiscoveryIssue::with_detail(
-                        "catalog_not_running",
+                        "catalog_transitioning",
                         format!("{:?}", entry.state),
                     ),
                 );
