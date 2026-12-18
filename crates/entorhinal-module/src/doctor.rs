@@ -1,7 +1,8 @@
 use std::{
+    error::Error,
     ffi::OsString,
     fs::{self, File},
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::mpsc,
@@ -13,7 +14,6 @@ use cortexkit_doctor::{
     module::{self, CheckError, FixOutcome, FixRefusal},
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
 };
-use cortexkit_store_types::sqlite_store_path;
 use entorhinal_core::{
     catalog_install_target::install_set_waiting_trust, open_immutable_store,
     probe_registered_folder, recorded_schema_version, verify_connection, FolderPresence,
@@ -28,12 +28,20 @@ const FULL_BUDGET: Duration = Duration::from_secs(29 * 60);
 const FOLDER_BUDGET: Duration = Duration::from_secs(4);
 const ROOT_FINDING_LIMIT: usize = 32;
 
+type CheckResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
 pub(super) fn run(args: &[OsString]) -> ExitCode {
     module::run(
         args,
         |mode| {
-            let data = std::env::var_os("XDG_DATA_HOME").ok_or(CheckError)?;
-            check(PathBuf::from(data), mode)
+            let result = match std::env::var_os("XDG_DATA_HOME") {
+                Some(data) => check(PathBuf::from(data), mode),
+                None => Err("XDG_DATA_HOME is not set".into()),
+            };
+            result.map_err(|error| {
+                let _ = writeln!(io::stderr().lock(), "ck-entorhinal doctor: {error}");
+                CheckError
+            })
         },
         |_| Ok(()),
         |_| FixOutcome::refused(FixRefusal::PlanChanged),
@@ -41,14 +49,16 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     )
 }
 
-fn check(data: PathBuf, mode: Mode) -> Result<Vec<Finding>, CheckError> {
+fn check(data: PathBuf, mode: Mode) -> CheckResult<Vec<Finding>> {
     if !data.is_absolute() {
-        return Err(CheckError);
+        return Err("XDG_DATA_HOME must be absolute".into());
     }
-    let path = PathBuf::from(sqlite_store_path(
-        data.to_str().ok_or(CheckError)?,
-        crate::MODULE_ID,
-    ));
+    // Match the descriptor's location without its literal '/' joins, which
+    // Windows rejects when the data home is a verbatim path (\\?\...).
+    let path = data
+        .join("cortexkit")
+        .join(crate::MODULE_ID)
+        .join("store.db");
     let budget = match mode {
         Mode::Quick => QUICK_BUDGET,
         Mode::Full => FULL_BUDGET,
@@ -62,13 +72,13 @@ fn check(data: PathBuf, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         .spawn(move || {
             let _ = send.send(check_store(&path, mode, deadline));
         })
-        .map_err(|_| CheckError)?;
+        .map_err(|error| format!("starting the check worker: {error}"))?;
     receive
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| CheckError)?
+        .map_err(|error| format!("waiting for the check worker: {error}"))?
 }
 
-fn check_store(path: &Path, mode: Mode, deadline: Instant) -> Result<Vec<Finding>, CheckError> {
+fn check_store(path: &Path, mode: Mode, deadline: Instant) -> CheckResult<Vec<Finding>> {
     if sidecar_exists(path)? {
         return store_in_use(path);
     }
@@ -80,34 +90,40 @@ fn check_store(path: &Path, mode: Mode, deadline: Instant) -> Result<Vec<Finding
     checked
 }
 
-fn sidecar_exists(path: &Path) -> Result<bool, CheckError> {
+fn sidecar_exists(path: &Path) -> CheckResult<bool> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
         match fs::symlink_metadata(sidecar) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(_) => return Err(CheckError),
+            Err(error) => {
+                return Err(format!("checking the store.db{suffix} sidecar: {error}").into())
+            }
         }
     }
     Ok(false)
 }
 
-fn inspect_store(path: &Path, mode: Mode, deadline: Instant) -> Result<Vec<Finding>, CheckError> {
+fn inspect_store(path: &Path, mode: Mode, deadline: Instant) -> CheckResult<Vec<Finding>> {
     let mut store = match File::open(path) {
         Ok(store) => store,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(CheckError),
+        Err(error) => return Err(format!("opening store.db: {error}").into()),
     };
-    if !store.metadata().map_err(|_| CheckError)?.is_file() {
-        return Err(CheckError);
+    if !store
+        .metadata()
+        .map_err(|error| format!("reading store.db metadata: {error}"))?
+        .is_file()
+    {
+        return Err("store.db is not a regular file".into());
     }
     let mut header = [0; 100];
     match store.read_exact(&mut header) {
         Ok(()) if &header[..16] == b"SQLite format 3\0" => {}
         Ok(()) => return invalid_store(path, mode),
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => return invalid_store(path, mode),
-        Err(_) => return Err(CheckError),
+        Err(error) => return Err(format!("reading the store.db header: {error}").into()),
     }
     let header_version = u32::from_be_bytes(header[60..64].try_into().expect("four header bytes"));
     let mut findings = Vec::new();
@@ -122,12 +138,15 @@ fn inspect_store(path: &Path, mode: Mode, deadline: Instant) -> Result<Vec<Findi
     }
     match inspect_sqlite(path, mode, deadline, header_version) {
         Ok(mut sqlite) => findings.append(&mut sqlite),
-        Err(error) => match error.sqlite_error_code() {
+        Err(error) => match error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+        {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => return store_in_use(path),
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
                 findings.extend(invalid_store(path, mode)?);
             }
-            _ => return Err(CheckError),
+            _ => return Err(error),
         },
     }
     Ok(findings)
@@ -138,14 +157,14 @@ fn inspect_sqlite(
     mode: Mode,
     deadline: Instant,
     header_version: u32,
-) -> rusqlite::Result<Vec<Finding>> {
+) -> CheckResult<Vec<Finding>> {
     let conn = open_immutable_store(path)?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")?;
     if mode == Mode::Full {
         let intact =
             conn.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? == "ok";
         if !intact {
-            return invalid_store(path, mode).map_err(|_| rusqlite::Error::InvalidQuery);
+            return invalid_store(path, mode);
         }
     }
     if header_version > SCHEMA_VERSION {
@@ -155,9 +174,7 @@ fn inspect_sqlite(
     // even when SQLite's header user_version is zero.
     let version = recorded_schema_version(&conn)?;
     if version > SCHEMA_VERSION {
-        return Ok(vec![
-            newer_store(path, version).map_err(|_| rusqlite::Error::InvalidQuery)?
-        ]);
+        return Ok(vec![newer_store(path, version)?]);
     }
     // Projection queries and replay use this build's schema and never migrate a store.
     if version != SCHEMA_VERSION {
@@ -165,9 +182,9 @@ fn inspect_sqlite(
     }
     let roots = registered_roots(&conn)?;
     let packages = install_set_waiting_trust(&conn)?;
-    let mut findings = root_findings(roots, deadline).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let mut findings = root_findings(roots, deadline)?;
     if !packages.is_empty() {
-        findings.push(packages_finding(packages).map_err(|_| rusqlite::Error::InvalidQuery)?);
+        findings.push(packages_finding(packages)?);
     }
     if mode == Mode::Full && !verify_connection(&conn)?.ok {
         findings.push(finding(
@@ -175,12 +192,12 @@ fn inspect_sqlite(
             Severity::Error,
             "Fonsos and Projects' records don't match its own history. Send a doctor report before changing anything.",
             store_evidence(path),
-        ).map_err(|_| rusqlite::Error::InvalidQuery)?);
+        )?);
     }
     Ok(findings)
 }
 
-fn newer_store(path: &Path, version: u32) -> Result<Finding, CheckError> {
+fn newer_store(path: &Path, version: u32) -> CheckResult<Finding> {
     let mut evidence = store_evidence(path);
     evidence.push(count("store_version", u64::from(version))?);
     evidence.push(count("program_version", u64::from(SCHEMA_VERSION))?);
@@ -193,7 +210,7 @@ fn newer_store(path: &Path, version: u32) -> Result<Finding, CheckError> {
     )
 }
 
-fn store_in_use(path: &Path) -> Result<Vec<Finding>, CheckError> {
+fn store_in_use(path: &Path) -> CheckResult<Vec<Finding>> {
     let mut evidence = store_evidence(path);
     add_ref(&mut evidence, "command", "ck health entorhinal".into());
     Ok(vec![finding(
@@ -204,7 +221,7 @@ fn store_in_use(path: &Path) -> Result<Vec<Finding>, CheckError> {
     )?])
 }
 
-fn invalid_store(path: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
+fn invalid_store(path: &Path, mode: Mode) -> CheckResult<Vec<Finding>> {
     if mode == Mode::Quick {
         return Ok(Vec::new());
     }
@@ -245,11 +262,11 @@ fn registered_roots(conn: &Connection) -> rusqlite::Result<Vec<Root>> {
     .collect()
 }
 
-fn root_findings(roots: Vec<Root>, deadline: Instant) -> Result<Vec<Finding>, CheckError> {
+fn root_findings(roots: Vec<Root>, deadline: Instant) -> CheckResult<Vec<Finding>> {
     let deadline = (deadline - Duration::from_millis(500)).min(Instant::now() + FOLDER_BUDGET);
     let mut findings = Vec::new();
     let mut extra = 0;
-    let mut add = |code: &str, summary, root: &Root, command| {
+    let mut add = |code: &str, summary, root: &Root, command| -> CheckResult<()> {
         if findings.len() == ROOT_FINDING_LIMIT {
             extra += 1;
             return Ok(());
@@ -320,7 +337,7 @@ fn root_findings(roots: Vec<Root>, deadline: Instant) -> Result<Vec<Finding>, Ch
     Ok(findings)
 }
 
-fn packages_finding(packages: Vec<String>) -> Result<Finding, CheckError> {
+fn packages_finding(packages: Vec<String>) -> CheckResult<Finding> {
     let mut evidence = vec![count("package_count", packages.len() as u64)?];
     add_ref(
         &mut evidence,
@@ -375,8 +392,8 @@ fn add_ref(evidence: &mut Vec<Evidence>, name: &str, value: String) {
     }
 }
 
-fn count(name: &str, value: u64) -> Result<Evidence, CheckError> {
-    Evidence::new(name, EvidenceValue::Count(value)).map_err(|_| CheckError)
+fn count(name: &str, value: u64) -> CheckResult<Evidence> {
+    Ok(Evidence::new(name, EvidenceValue::Count(value))?)
 }
 
 fn finding(
@@ -384,9 +401,15 @@ fn finding(
     severity: Severity,
     summary: &str,
     evidence: Vec<Evidence>,
-) -> Result<Finding, CheckError> {
-    let id = FindingId::new(id).map_err(|_| CheckError)?;
-    Finding::new(id, severity, summary, evidence, Fix::none(false)).map_err(|_| CheckError)
+) -> CheckResult<Finding> {
+    let id = FindingId::new(id)?;
+    Ok(Finding::new(
+        id,
+        severity,
+        summary,
+        evidence,
+        Fix::none(false),
+    )?)
 }
 
 #[cfg(test)]

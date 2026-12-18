@@ -191,6 +191,33 @@ fn doctor_does_not_search_outside_the_descriptor_path() {
 }
 
 #[test]
+fn doctor_finds_store_under_a_canonical_data_home() {
+    let mut f = Fixture::new();
+    f.data = f.data.canonicalize().unwrap();
+    f.connection()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+    only(&f.check(Mode::Quick), "store.newer_than_program");
+}
+
+#[test]
+fn doctor_failed_check_explains_the_error_on_stderr() {
+    let output = Command::new(program())
+        .env_clear()
+        .env("XDG_DATA_HOME", "relative-data-home")
+        .args(["doctor", "check", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("XDG_DATA_HOME must be absolute"),
+        "{stderr:?}"
+    );
+}
+
+#[test]
 fn doctor_missing_root_identifies_project_and_remove_command() {
     let f = Fixture::new();
     let root = f.root("project folder", true);
@@ -469,7 +496,7 @@ fn print_conformance_child_output(program: &Path, rule: &str) {
     let data = root.join("data");
     let config = root.join("config");
     fs::create_dir(&config).unwrap();
-    let store = seed(&data);
+    seed(&data);
     let probes: &[&[&str]] = match rule {
         "check.full" => &[&["check", "--full", "--json"]],
         "manifest.valid" | "manifest.digest" => &[&["manifest"]],
@@ -500,14 +527,4 @@ fn print_conformance_child_output(program: &Path, rule: &str) {
             Err(error) => eprintln!("{rule}: doctor {}: launch failed: {error}", args.join(" ")),
         }
     }
-    eprintln!(
-        "{rule}: canonical scratch store {store:?}, immutable open and schema version: {:?}",
-        entorhinal_core::open_immutable_store(&store)
-            .and_then(|conn| entorhinal_core::recorded_schema_version(&conn)),
-    );
-    let derived = cortexkit_store_types::sqlite_store_path(data.to_str().unwrap(), "entorhinal");
-    eprintln!(
-        "{rule}: descriptor path {derived:?}, file metadata: {:?}",
-        fs::metadata(&derived).map(|metadata| metadata.is_file()),
-    );
 }
