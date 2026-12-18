@@ -382,6 +382,67 @@ async fn both(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
 }
 
 #[tokio::test]
+async fn catalog_auto_updates_needs_flow_update() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    f.tools.handler.clock = mature;
+    let review = result(app(&f, PREPARE, section_change("add", BOARD_TIDY, "1.0.0")).await);
+    assert_eq!(
+        result(app(&f, APPLY, apply(&review, "install-before-flow-offer")).await)["state"],
+        "applied"
+    );
+    prepare_generation(&f, "before-flow-offer").await;
+    let acked = result(
+        f.op(
+            crate::tests::reserved("basal"),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":"before-flow-offer"}),
+        )
+        .await,
+    );
+    assert_eq!(acked["generation"]["state"], "active", "{acked}");
+
+    let rows = ["1.0.0", PATCH].map(|version| {
+        flow_release(
+            &f.registry,
+            BOARD_TIDY,
+            version,
+            "flow.js",
+            &board_tidy_script(),
+            None,
+        )
+    });
+    list_section_versions(&f.registry, BOARD_TIDY, &rows);
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            assert_eq!(reply["flows"][0]["version"], PATCH);
+            reply["flows"][0]["asks"] = json!(false);
+            reply["flows"][0]["flow"]["update"] =
+                json!({"from_version":1,"changes":null,"rows":[]});
+            reply["needs"] = json!([{"provider":"github","package":BOARD_TIDY,"version":PATCH}]);
+        }),
+    );
+    check(&f).await;
+    let offer = f
+        .store()
+        .catalog_auto_update_offers()
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(offer.pin.name, BOARD_TIDY);
+    approve_release(&f, &offer.pin);
+    f.tools
+        .handler
+        .install_work()
+        .check_automatic_updates()
+        .await
+        .unwrap();
+    let inventory = inventory(&f).await;
+    let update = &package(&inventory, BOARD_TIDY)["update"];
+    assert_eq!(update["manual_reason"], "needs", "{update}");
+}
+
+#[tokio::test]
 async fn catalog_auto_updates_inventory_vectors() {
     let mut records = Vec::new();
     for (name, version, fact, reason) in [

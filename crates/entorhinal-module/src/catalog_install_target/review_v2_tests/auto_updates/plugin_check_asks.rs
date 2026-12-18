@@ -23,6 +23,106 @@ replay_check!(removes_connector, "removes-connector", None);
 replay_check!(first_install, "first-install", None);
 replay_check!(skills_only_update, "skills-only-update", Some(false));
 
+const GOOGLE_MAIL: &str = "@cortexkit/plugin-google-mail";
+const OUTSIDE_GOOGLE_MAIL: &str = "@example/plugin-google-mail";
+const KEEPS_ACCESS: &str = include_str!("../fixtures/plugin-check-asks-v1/keeps-access.json");
+
+#[tokio::test]
+async fn catalog_auto_updates_needs_keeps_installed_sign_in() {
+    let update = same_major_offer(KEEPS_ACCESS, OUTSIDE_GOOGLE_MAIL).await;
+    assert_eq!(update["automatic"], true, "{update}");
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_needs_sign_in_change() {
+    let reply = KEEPS_ACCESS.replace(
+        r#""rows":[]"#,
+        r#""rows":[{"before":{"provider":"old-google-workspace"},"after":{"provider":"google-workspace"},"change":"changed","label":"sign_in"}]"#,
+    );
+    let update = same_major_offer(&reply, OUTSIDE_GOOGLE_MAIL).await;
+    assert_eq!(update["manual_reason"], "needs", "{update}");
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_needs_added_scopes() {
+    let reply = include_str!("../fixtures/plugin-check-asks-v1/widens-scopes.json");
+    let update = same_major_offer(reply, OUTSIDE_GOOGLE_MAIL).await;
+    assert_eq!(update["manual_reason"], "needs", "{update}");
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_needs_first_party_without_asks() {
+    let reply = KEEPS_ACCESS.replacen(r#""asks":false,"#, "", 1);
+    let update = same_major_offer(&reply, GOOGLE_MAIL).await;
+    assert_eq!(update["automatic"], true, "{update}");
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_needs_unattributed_reply_need() {
+    let reply = KEEPS_ACCESS.replacen(r#""needs":[{"provider":"google-workspace"}],"#, "", 1);
+    let update = same_major_offer(&reply, OUTSIDE_GOOGLE_MAIL).await;
+    assert_eq!(update["manual_reason"], "needs", "{update}");
+}
+
+async fn same_major_offer(recorded: &str, name: &str) -> Value {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    f.tools.handler.clock = mature;
+    modules.plugin_check_replaces.store(true, Ordering::Relaxed);
+    let old = release(&f, name, "1.0.0");
+    list_section_versions(&f.registry, name, std::slice::from_ref(&old));
+    let first = include_str!("../fixtures/plugin-check-asks-v1/first-install.json");
+    let first = first.replace(GOOGLE_MAIL, name).into_bytes();
+    modules.answer_bytes("plexus", move |_| first.clone());
+    let review = prepare(&f, section_change("add", name, "1.0.0")).await;
+    assert_eq!(review["needs"][0]["provider"], "google-workspace");
+    assert!(review["sections"][0]["facts"][0]["update"].is_null());
+    let replaced = modules.checks("plexus").pop().unwrap()["packages"][0].clone();
+    assert_eq!(
+        result(app(&f, APPLY, apply(&review, "install-before-same-major")).await)["state"],
+        "applied"
+    );
+    activate(&f, "before-same-major").await;
+
+    let target = release(&f, name, PATCH);
+    list_section_versions(&f.registry, name, &[old, target.clone()]);
+    // Keep the installed version at 1.0.0 and move the target from 2.0.0 to
+    // 1.1.0. Use the @example package identity for an outside test signer.
+    let reply = recorded
+        .replace(GOOGLE_MAIL, name)
+        .replace(r#""version":"2.0.0""#, &format!(r#""version":"{PATCH}""#));
+    answer(
+        &modules,
+        reply.into_bytes(),
+        &(name.into(), PATCH.into()),
+        &target,
+        Some(replaced),
+    );
+    if name == OUTSIDE_GOOGLE_MAIL {
+        check(&f).await;
+        let offer = f
+            .store()
+            .catalog_auto_update_offers()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(!offer.first_party);
+        assert_eq!(offer.pin.version, PATCH);
+        approve_release(&f, &offer.pin);
+        f.tools
+            .handler
+            .install_work()
+            .check_automatic_updates()
+            .await
+            .unwrap();
+    } else {
+        check(&f).await;
+    }
+    let update = package(&inventory(&f).await, name)["update"].clone();
+    assert_eq!(update["version"], PATCH, "{update}");
+    update
+}
+
 async fn replay(bytes: &[u8], asks: Option<bool>) {
     let reply: Value = serde_json::from_slice(bytes).unwrap();
     let fact = &reply["result"]["facts"][0];

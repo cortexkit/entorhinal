@@ -376,7 +376,7 @@ impl Work {
         if facts.is_empty() {
             return Ok(manual(ReviewIncomplete));
         }
-        let verdict = eligibility(body, &facts, now, leaving);
+        let verdict = eligibility(body, &facts, now, leaving, review.manual_needs);
         Ok((
             verdict,
             (verdict.automatic == Some(true)).then_some(review.built),
@@ -590,6 +590,7 @@ fn eligibility(
     facts: &[ReleaseFacts],
     now: i64,
     leaving: bool,
+    manual_needs: bool,
 ) -> Verdict {
     use ManualReason::*;
     if facts.iter().any(|facts| facts.major_changed) {
@@ -609,7 +610,7 @@ fn eligibility(
     if body.get("picks").is_some() {
         return Verdict::manual(Picks);
     }
-    if body.get("needs").is_some() {
+    if manual_needs {
         return Verdict::manual(Needs);
     }
     if leaving {
