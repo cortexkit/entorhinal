@@ -545,19 +545,27 @@ impl Worker {
                 .count() as u64,
             Ordering::Relaxed,
         );
+        // Health reports moves that still need attention. A finished or aborted
+        // move keeps its retry diagnostics for `agent.where`, but they must not
+        // leave the module degraded forever. A pending cut acceptance or a held
+        // error still counts after the move's last step.
         let errors = rows
             .iter()
             .map(|r| {
-                let diagnostics = ["_source", "_receiver"]
-                    .iter()
-                    .map(|key| {
-                        r.plan
-                            .get(key)
-                            .and_then(|s| s.get("errors"))
-                            .and_then(serde_json::Value::as_array)
-                            .map_or(0, Vec::len)
-                    })
-                    .sum::<usize>();
+                let diagnostics = if r.step.is_terminal() {
+                    0
+                } else {
+                    ["_source", "_receiver"]
+                        .iter()
+                        .map(|key| {
+                            r.plan
+                                .get(key)
+                                .and_then(|s| s.get("errors"))
+                                .and_then(serde_json::Value::as_array)
+                                .map_or(0, Vec::len)
+                        })
+                        .sum::<usize>()
+                };
                 diagnostics
                     + usize::from(
                         r.cut_accept
@@ -1169,6 +1177,71 @@ mod tests {
                 Event::WaitReturned,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn retry_diagnostics_count_toward_health_only_while_the_move_is_open() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-driver-diagnostics");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let mut row = AgentMove {
+            cut_id: "diag".into(),
+            agent_id: "agent-diag".into(),
+            side: entorhinal_core::move_store::MoveSide::Source,
+            peer: "peer".into(),
+            step: entorhinal_core::move_store::MoveStep::Sealed,
+            plan: serde_json::json!({"_source": {"errors": [{"code": "hub_not_ready", "op": "hub.move"}]}}),
+            request_body: None,
+            record_version: 1,
+            claim_version: None,
+            claim_take_body: None,
+            claim_take_version: None,
+            claim_landed_version: None,
+            seal_sent: false,
+            abort_requested: None,
+            hold: None,
+            cut_accept: None,
+            reason: None,
+            detail: None,
+            request_key: None,
+            attempts: 0,
+            activated_at_ms: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            kind: None,
+            archive_id: None,
+            protection_ticket: None,
+        };
+        store.insert_agent_move(&row).unwrap();
+        let slot = Arc::new(Mutex::new(Some(store)));
+        let handler = ProjectsHandler::with_runtime("diag-test".into(), || 0);
+        let worker = Worker {
+            store: Arc::downgrade(&slot),
+            sql_operations: Arc::default(),
+            door: handler.door_client.clone(),
+            discovery: handler.participant_discovery.clone(),
+            health: handler.health.clone(),
+            clock: handler.clock,
+            wake: handler.move_wake.clone(),
+        };
+        worker.gauges().await.unwrap();
+        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 1);
+
+        // The same diagnostics on an aborted move stay readable but no longer
+        // keep the module degraded.
+        row.step = entorhinal_core::move_store::MoveStep::Aborted;
+        worker.save(&mut row, false).await.unwrap();
+        assert_eq!(
+            worker.row("diag").await.unwrap().plan["_source"]["errors"][0]["code"],
+            "hub_not_ready"
+        );
+        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 0);
+
+        // A cut acceptance that hasn't finished still counts after the last step.
+        row.cut_accept = Some(serde_json::json!({"state": "pending", "lifted": []}));
+        worker.save(&mut row, false).await.unwrap();
+        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 1);
+        drop(slot);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
