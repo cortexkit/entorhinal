@@ -1711,6 +1711,9 @@ fn node_with_install_readiness(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
     body["shared_ops"] = json!([
         "agent.set_supervisor",
+        "catalog.auto_update_audit",
+        "catalog.auto_update_tried",
+        "catalog.auto_updates_set",
         "catalog.cutover",
         "catalog.install.connect_ref",
         "catalog.install.defaults",

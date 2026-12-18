@@ -630,6 +630,61 @@ fn add_v59_default_install_tables(expected: &mut Vec<Vec<Value>>) {
     ]);
 }
 
+fn add_v67_auto_update_tables(expected: &mut Vec<Vec<Value>>) {
+    let tables = [
+        (
+            "catalog_auto_updates",
+            r#"CREATE TABLE catalog_auto_updates (
+    id INTEGER PRIMARY KEY CHECK(id=1), on_value INTEGER NOT NULL CHECK(on_value IN (0,1)),
+    changed_at_ms INTEGER NOT NULL CHECK(changed_at_ms>=0),
+    changed_on TEXT NOT NULL CHECK(length(changed_on)=32 AND changed_on NOT GLOB '*[^0-9a-f]*'),
+    log_position INTEGER NOT NULL CHECK(log_position>0)
+)"#,
+        ),
+        (
+            "catalog_auto_update_audit",
+            r#"CREATE TABLE catalog_auto_update_audit (
+    package TEXT NOT NULL, from_version TEXT, to_version TEXT NOT NULL,
+    review_digest TEXT NOT NULL CHECK(length(review_digest)=64 AND review_digest NOT GLOB '*[^0-9a-f]*'),
+    computer TEXT NOT NULL CHECK(length(computer)=32 AND computer NOT GLOB '*[^0-9a-f]*'),
+    at_ms INTEGER NOT NULL CHECK(at_ms>=0),
+    incarnation TEXT NOT NULL,
+    offer TEXT NOT NULL, offer_version TEXT NOT NULL,
+    pin_digest TEXT NOT NULL, incarnation_digest TEXT NOT NULL,
+    PRIMARY KEY(package,review_digest)
+) WITHOUT ROWID"#,
+        ),
+        (
+            "catalog_auto_update_provenance",
+            r#"CREATE TABLE catalog_auto_update_provenance (
+    package TEXT PRIMARY KEY, review_digest TEXT NOT NULL,
+    FOREIGN KEY(package,review_digest) REFERENCES catalog_auto_update_audit(package,review_digest)
+) WITHOUT ROWID"#,
+        ),
+        (
+            "catalog_auto_update_tried",
+            r#"CREATE TABLE catalog_auto_update_tried (
+    package TEXT NOT NULL, version TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(reason IN ('activation_failed','removed','rolled_back')),
+    computer TEXT CHECK(length(computer)=32 AND computer NOT GLOB '*[^0-9a-f]*'),
+    at_ms INTEGER NOT NULL CHECK(at_ms>=0),
+    CHECK(reason <> 'activation_failed' OR computer IS NOT NULL),
+    PRIMARY KEY(package,version)
+) WITHOUT ROWID"#,
+        ),
+        (
+            "catalog_auto_update_offer",
+            r#"CREATE TABLE catalog_auto_update_offer (
+    package TEXT PRIMARY KEY, version TEXT NOT NULL, archive TEXT NOT NULL,
+    base TEXT NOT NULL, verdict TEXT NOT NULL
+) WITHOUT ROWID"#,
+        ),
+    ];
+    expected.extend(
+        tables.map(|(name, sql)| vec![json!("table"), json!(name), json!(name), json!(sql)]),
+    );
+}
+
 fn add_v56_registry_root_state(expected: &mut [Vec<Value>]) {
     let signer = expected
         .iter_mut()
@@ -1194,6 +1249,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             Value::Null,
         ],
     ]);
+    add_v67_auto_update_tables(&mut expected_schema);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1219,6 +1275,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_update_poll",
         "agent_waiting",
         "project_removal_receipt",
+        "catalog_auto_updates",
+        "catalog_auto_update_audit",
+        "catalog_auto_update_provenance",
+        "catalog_auto_update_tried",
+        "catalog_auto_update_offer",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
@@ -1452,7 +1513,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=66).collect::<Vec<_>>(),
+                (28..=67).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }

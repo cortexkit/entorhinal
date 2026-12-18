@@ -357,9 +357,15 @@ mod tests {
                 tables
                     .iter()
                     .map(|table| {
-                        let mut stmt =
-                            conn.prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"))?;
-                        let columns = stmt.column_count();
+                        let sql = format!("SELECT * FROM \"{table}\"");
+                        let columns = conn.prepare(&sql)?.column_count();
+                        // Sort by row contents so tables without an implicit
+                        // row ID are included in the comparison too.
+                        let order = (1..=columns)
+                            .map(|column| column.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut stmt = conn.prepare(&format!("{sql} ORDER BY {order}"))?;
                         let rows = stmt
                             .query_map([], |row| {
                                 (0..columns).map(|column| row.get(column)).collect()
