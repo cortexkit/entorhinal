@@ -3,8 +3,8 @@
 //!
 //! Occipital (chat display rows for an agent) is an optional participant. Its
 //! owner recorded what its real handler answered, under
-//! `cortexkit-role-agent-data` 0.4.2; a byte-exact copy lives in
-//! `tests/fixtures/occipital-agent-data-v3/`, with its origin in `SOURCE.txt`
+//! `cortexkit-role-agent-data` 0.5.1; a byte-exact copy lives in
+//! `tests/fixtures/occipital-agent-data-v4/`, with its origin in `SOURCE.txt`
 //! and Occipital's description of every file in `README.md`. Each file is a
 //! list of `{op, principal, request, reply}` exchanges.
 //!
@@ -12,9 +12,10 @@
 //! answered with the recorded reply, so a reply entorhinal would reject or
 //! read differently fails naming its file and index. The other tests check
 //! what the driver does with the parts this set added over Occipital's
-//! earlier v1 and v2 sets:
-//! `describe`'s `archive` and `formats`, a release to an archive file, and a
-//! restore that names the archiving cut as `sourceCutId`.
+//! earlier v1 and v2 sets: `describe`'s `archive`, `formats` and
+//! `carried_import`, a release to an archive file, a restore that names the
+//! archiving cut as `sourceCutId`, and late and onward imports of carried
+//! streams.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +24,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use cortexkit_role_agent_data::describe::CARRIED_IMPORT;
 use cortexkit_role_agent_data::errors::{
     allowed_refusals, driver_action_for, DriverAction, RefusalCode,
 };
@@ -43,15 +45,17 @@ use crate::participant_client::{
 use crate::participant_discovery::Participant;
 
 const MODULE: &str = "occipital";
-const DIR: &str = "tests/fixtures/occipital-agent-data-v3";
+const DIR: &str = "tests/fixtures/occipital-agent-data-v4";
 const SOURCE: &str = "source.json";
 const RELEASE_FILE: &str = "release.json";
 const EMPTY: &str = "empty-agent.json";
 const REFUSALS: &str = "refusals.json";
 const ARCHIVE: &str = "archive.json";
 const RESTORE: &str = "restore.json";
+pub(crate) const CARRIED: &str = "carried.json";
+pub(crate) const CARRIED_REFUSALS: &str = "carried-refusals.json";
 /// Every sample file, in the order `SHA256SUMS` lists them.
-const FILES: [&str; 7] = [
+const FILES: [&str; 9] = [
     SOURCE,
     "receiver.json",
     RELEASE_FILE,
@@ -59,44 +63,81 @@ const FILES: [&str; 7] = [
     REFUSALS,
     ARCHIVE,
     RESTORE,
+    CARRIED,
+    CARRIED_REFUSALS,
 ];
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "062248e497cb246c729bd6a727df0a6e1020228df192e7e12d1a6f090d121e74";
+const SUMS_SHA256: &str = "48f7e5859ec25fb4ce11817fc5675b8e80dc768cef2767a62f3422d696fbb791";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "ce30cad4a354dd2a4b2beb1ad1b91e96c6f5a8f0ce6020d78d2631702d51a22b";
+const README_SHA256: &str = "0dec66c7dfa0959f6ec11c99a57898bdeb1832454b6fbc7a12a3969c751c0768";
 
-/// Every exchange whose reply is a refusal: file, index, op and code. Any
-/// other exchange must answer `{"result": ...}`.
-const REFUSAL_SAMPLES: [(&str, usize, &str, &str); 6] = [
-    (REFUSALS, 0, DESCRIBE, "caller_forbidden"),
-    (REFUSALS, 1, BUSY, "invalid_request"),
-    (REFUSALS, 2, EXPORT, "cut_unknown"),
-    (REFUSALS, 3, RELEASE, "id_reused"),
-    (ARCHIVE, 2, RELEASE, "id_reused"),
-    (RESTORE, 4, PREPARE, "invalid_request"),
+/// Every exchange whose reply is a refusal: file, index, op, code and the
+/// agent-data 0.5.1 table's driver action. Any other exchange must answer
+/// `{"result": ...}`.
+const REFUSAL_SAMPLES: [(&str, usize, &str, &str, DriverAction); 10] = [
+    (
+        REFUSALS,
+        0,
+        DESCRIBE,
+        "caller_forbidden",
+        DriverAction::Abort,
+    ),
+    (REFUSALS, 1, BUSY, "invalid_request", DriverAction::Abort),
+    (REFUSALS, 2, EXPORT, "cut_unknown", DriverAction::Abort),
+    (REFUSALS, 3, RELEASE, "id_reused", DriverAction::Abort),
+    (ARCHIVE, 2, RELEASE, "id_reused", DriverAction::Abort),
+    (RESTORE, 4, PREPARE, "invalid_request", DriverAction::Abort),
+    (
+        CARRIED_REFUSALS,
+        0,
+        IMPORT,
+        "floor_unsupported",
+        DriverAction::Abort,
+    ),
+    (
+        CARRIED_REFUSALS,
+        1,
+        IMPORT,
+        "not_waiting",
+        DriverAction::Abort,
+    ),
+    (
+        CARRIED_REFUSALS,
+        2,
+        ACTIVATE,
+        "carried_changed",
+        DriverAction::TerminalForStep,
+    ),
+    (
+        CARRIED_REFUSALS,
+        3,
+        PREPARE,
+        "agent_data_waiting",
+        DriverAction::Abort,
+    ),
 ];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Sample {
-    op: String,
-    principal: Principal,
-    request: SampleRequest,
-    reply: Value,
-}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SampleRequest {
-    method: String,
-    params: Value,
+pub(crate) struct Sample {
+    pub(crate) op: String,
+    pub(crate) principal: Principal,
+    pub(crate) request: SampleRequest,
+    pub(crate) reply: Value,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SampleRequest {
+    pub(crate) method: String,
+    pub(crate) params: Value,
 }
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR)
 }
 
-fn load_samples() -> BTreeMap<&'static str, Vec<Sample>> {
+pub(crate) fn load_samples() -> BTreeMap<&'static str, Vec<Sample>> {
     let root = samples_dir();
     let read =
         |name: &str| std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -171,6 +212,31 @@ fn request(samples: &BTreeMap<&str, Vec<Sample>>, file: &str, index: usize) -> R
         .unwrap_or_else(|e| panic!("{file}[{index}].request does not decode: {e:?}"))
 }
 
+/// Compares the JSON request body the client passed to its transport with the
+/// recorded request, without normalizing any field. Both are encoded from JSON
+/// values so insignificant fixture whitespace is not part of the comparison.
+#[track_caller]
+pub(crate) fn assert_recorded_request(at: &str, sample: &Sample, method: &str, params: &Value) {
+    assert_eq!(method, sample.request.method, "{at}.request.method");
+    let expected = serde_json::to_vec(&sample.request).unwrap();
+    let actual = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        String::from_utf8(expected).unwrap(),
+        "{at}: request bytes differ from the recording"
+    );
+}
+
+/// Turns a recorded response body into the transport's success or refusal.
+pub(crate) fn recorded_answer(reply: &Value) -> Result<Vec<u8>, TransportError> {
+    if reply.get("result").is_some() {
+        Ok(serde_json::to_vec(reply).unwrap())
+    } else {
+        let body: subc_protocol::ErrorBody = serde_json::from_value(reply.clone()).unwrap();
+        Err(service_call_error(subc_client_rs::CallError::Module(body)))
+    }
+}
+
 struct SampleTransport {
     at: String,
     expected: SampleRequest,
@@ -227,12 +293,13 @@ async fn send(client: &ParticipantClient, request: &Request) -> Result<Value, Cl
     })
 }
 
-async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
-    let expected_principal = if refusal == Some((DESCRIBE, "caller_forbidden")) {
-        "broca"
-    } else {
-        "entorhinal"
-    };
+async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str, DriverAction)>) {
+    let expected_principal =
+        if refusal.is_some_and(|(op, code, _)| (op, code) == (DESCRIBE, "caller_forbidden")) {
+            "broca"
+        } else {
+            "entorhinal"
+        };
     assert_eq!(
         sample.principal,
         Principal::Reserved {
@@ -247,7 +314,9 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
         // refuses it with the same code and reason Occipital answered; the
         // request is still built from the recorded params so the client
         // sends exactly the call Occipital refused.
-        Err(refused) if refusal == Some((PREPARE, "invalid_request")) => {
+        Err(refused)
+            if refusal.is_some_and(|(op, code, _)| (op, code) == (PREPARE, "invalid_request")) =>
+        {
             assert_eq!(
                 refused.code,
                 RefusalCode::InvalidRequest,
@@ -266,7 +335,7 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
     };
 
     let (answer, expected_error) = match refusal {
-        Some((method, code)) => {
+        Some((method, code, action)) => {
             assert_eq!(sample.op, method, "{at}.op");
             let body: subc_protocol::ErrorBody = serde_json::from_value(sample.reply.clone())
                 .unwrap_or_else(|e| panic!("{at}.reply: {e}"));
@@ -284,7 +353,7 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
             };
             (
                 Err(service_call_error(subc_client_rs::CallError::Module(body))),
-                Some(expected_error),
+                Some((expected_error, action)),
             )
         }
         None => {
@@ -308,7 +377,7 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
             sample.reply["result"],
             "{at}.reply.result"
         ),
-        Some(expected) => {
+        Some((expected, action)) => {
             let Err(ClientError::Refused(received)) = decoded else {
                 panic!(
                     "{at}.reply.code: expected an allowed refusal {expected:?}, got {decoded:?}"
@@ -322,17 +391,17 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
                 "{at}.reply.code: {code} is not allowed for {}",
                 op.method()
             );
-            // Every recorded refusal rejects this attempt rather than asking
-            // for a retry: a forbidden caller, a malformed request, an unknown
-            // cut, and a cut already released elsewhere all end the move.
+            // The expected action comes from agent-data 0.5.1's refusal table.
+            // Every carried refusal is final for this move or activation step;
+            // none asks the driver to retry it.
             assert_eq!(
                 driver_action_for(op, &code),
-                DriverAction::Abort,
+                action,
                 "{at}.reply.code: contract action"
             );
             assert_eq!(
                 participant_action(op.method(), &received.code),
-                Some(DriverAction::Abort),
+                Some(action),
                 "{at}.reply.code: driver action"
             );
         }
@@ -342,19 +411,24 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
 #[tokio::test(start_paused = true)]
 async fn occipital_agent_data_samples_match_entorhinal_move_driver() {
     let samples = load_samples();
-    for (file, index, _, _) in REFUSAL_SAMPLES {
+    for (file, index, _, _, _) in REFUSAL_SAMPLES {
         assert!(
             index < samples[file].len(),
             "{file}[{index}]: listed refusal is missing"
         );
     }
     assert_eq!(samples[REFUSALS].len(), 4, "{REFUSALS}: refusal count");
+    assert_eq!(
+        samples[CARRIED_REFUSALS].len(),
+        4,
+        "{CARRIED_REFUSALS}: refusal count"
+    );
     for name in FILES {
         for (index, sample) in samples[name].iter().enumerate() {
             let refusal = REFUSAL_SAMPLES
                 .iter()
-                .find(|(file, at, _, _)| *file == name && *at == index)
-                .map(|&(_, _, op, code)| (op, code));
+                .find(|(file, at, _, _, _)| *file == name && *at == index)
+                .map(|&(_, _, op, code, action)| (op, code, action));
             replay(&format!("{name}[{index}]"), sample, refusal).await;
         }
     }
@@ -405,6 +479,11 @@ async fn occipital_agent_data_samples_describe_archive_and_formats_reach_the_hub
         "source.json[0]: archive is read as true"
     );
     assert!(description.optional, "source.json[0]: optional");
+    assert_eq!(
+        description.features,
+        Some(vec![CARRIED_IMPORT.to_owned()]),
+        "source.json[0]: the driver reads carried_import"
+    );
     assert!(!description.external, "source.json[0]: external");
     assert_eq!(
         description.ref_kinds,

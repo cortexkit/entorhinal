@@ -1,0 +1,122 @@
+[
+  {
+    "op": "agent_data.import",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "code": "floor_unsupported",
+      "detail": null,
+      "message": "Occipital's stream must be read from its start"
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "carried": {
+          "agent_id": "agent_0000000000000101",
+          "kind": "move",
+          "streams": [
+            {
+              "digest": "756ea14344d886aafb5a1724837203d1d3adc0aae79664338fcab01bef83a7bf",
+              "end": 1372,
+              "floor": 9,
+              "sessionRef": "f7b4342b7a75b621b0ecb589aef60838"
+            }
+          ]
+        },
+        "cutId": "0000000000000000000000000000000e",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "op": "agent_data.import",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "code": "not_waiting",
+      "detail": null,
+      "message": "Occipital's data for this agent doesn't wait here under this cut"
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "carried": {
+          "agent_id": "agent_0000000000000101",
+          "kind": "late",
+          "streams": [
+            {
+              "digest": "756ea14344d886aafb5a1724837203d1d3adc0aae79664338fcab01bef83a7bf",
+              "end": 1372,
+              "floor": 0,
+              "sessionRef": "f7b4342b7a75b621b0ecb589aef60838"
+            }
+          ]
+        },
+        "cutId": "00000000000000000000000000000009",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "op": "agent_data.activate",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "code": "carried_changed",
+      "detail": null,
+      "message": "activate must name the carried value its import named"
+    },
+    "request": {
+      "method": "agent_data.activate",
+      "params": {
+        "cutId": "0000000000000000000000000000000e",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "op": "agent_data.prepare",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "code": "agent_data_waiting",
+      "detail": null,
+      "message": "Occipital's data for this agent still waits here for its import"
+    },
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "0000000000000000000000000000000f",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  }
+]

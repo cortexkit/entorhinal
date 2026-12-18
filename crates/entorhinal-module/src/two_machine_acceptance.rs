@@ -572,8 +572,11 @@ mod moves {
     mod basal_archive_samples;
     mod basal_samples;
     mod move_refs;
-    mod occipital_samples;
+    mod occipital_carried;
+    pub(crate) mod occipital_samples;
 }
+
+pub(crate) use moves::occipital_samples;
 
 mod archives;
 pub(crate) use archives::{

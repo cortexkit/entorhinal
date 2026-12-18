@@ -1,0 +1,133 @@
+[
+  {
+    "op": "agent_data.diverged",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "state": "at_cut"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.diverged",
+      "params": {
+        "cutId": "0000000000000000000000000000000d",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "op": "agent_data.import",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "digest": "00c7ade6831154103cab346a0e42ea9afc419ae6e21369912301f8528f231e8b",
+            "endOffset": 1444,
+            "sessionRef": "19bc324247f48e8a370a186e031f7063"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "cutId": "0000000000000000000000000000000d",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "0000000000000000000000000000000c"
+      }
+    }
+  },
+  {
+    "op": "agent_data.activate",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "result": {}
+    },
+    "request": {
+      "method": "agent_data.activate",
+      "params": {
+        "cutId": "0000000000000000000000000000000d",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "0000000000000000000000000000000c"
+      }
+    }
+  },
+  {
+    "op": "agent_data.status",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "result": {
+        "step": "activated"
+      }
+    },
+    "request": {
+      "method": "agent_data.status",
+      "params": {
+        "cutId": "0000000000000000000000000000000d",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "op": "agent_data.prepare",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "entorhinal"
+    },
+    "reply": {
+      "code": "invalid_request",
+      "detail": null,
+      "message": "sourceCutId is not allowed on agent_data.prepare"
+    },
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "0000000000000000000000000000000d",
+        "refs": [
+          {
+            "ref": "agent_0000000000000101",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "0000000000000000000000000000000c"
+      }
+    }
+  }
+]

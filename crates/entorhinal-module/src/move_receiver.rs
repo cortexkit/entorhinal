@@ -1826,11 +1826,15 @@ mod tests {
     use crate::{
         fake_daemon::{DaemonSnapshot, FakeDaemon},
         fake_door::FakeDoor,
-        fake_participant::FakeParticipant,
+        fake_participant::{Effect, FakeParticipant},
         log_client::TransportError,
         move_driver::{MoveWake, SqlOperations},
+        participant_client::Refusal,
         participant_discovery::{provider_role, ParticipantDiscovery},
         tests::scratch_descriptor,
+        two_machine_acceptance::occipital_samples::{
+            assert_recorded_request, load_samples, Sample, CARRIED, CARRIED_REFUSALS,
+        },
         HealthGauges,
     };
     use std::path::PathBuf;
@@ -1917,10 +1921,10 @@ mod tests {
                 wake: Arc::new(MoveWake::default()),
             };
             let row = AgentMove {
-                cut_id: "aabb0123456789abcdef0123456789ab".into(),
-                agent_id: "agent_0123456789abcdef".into(),
+                cut_id: plan.cut_id.clone(),
+                agent_id: plan.agent_id.clone(),
                 side: MoveSide::Receiver,
-                peer: "01".repeat(16),
+                peer: plan.from.clone(),
                 step: Step::PickedUp,
                 plan: json!(plan),
                 request_body: None,
@@ -1984,6 +1988,133 @@ mod tests {
             "reason":null,"detail":null
         }))
         .unwrap()
+    }
+
+    /// A receiver row and the cut's recorded stream items for one of
+    /// Occipital's onward-move requests. Its ids and stream descriptors stay
+    /// exactly as recorded.
+    fn occipital_move_fixture(
+        sample: &Sample,
+    ) -> (Fixture, MoveRecord, Progress, Arc<FakeParticipant>) {
+        let params = &sample.request.params;
+        let cut = params["cutId"].as_str().unwrap();
+        let agent = params["carried"]["agent_id"].as_str().unwrap();
+        let plan: MoveRecord = serde_json::from_value(json!({
+            "v":1,"cut_id":cut,"agent_id":agent,
+            "from":"01".repeat(16),"to":"02".repeat(16),
+            "claim_version":1,"state":"published",
+            "participants":[{
+                "module_id":"occipital","optional":true,
+                "refs":params["refs"],"external":[],"carried":true
+            }],
+            "reason":null,"detail":null
+        }))
+        .unwrap();
+        let items = params["carried"]["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stream| crate::door_client::CutItem {
+                session_ref: stream["sessionRef"].as_str().unwrap().into(),
+                stream: "reserved:occipital".into(),
+                floor: Some(stream["floor"].as_u64().unwrap()),
+                end_offset: stream["end"].as_u64().unwrap(),
+                digest: stream["digest"].as_str().unwrap().into(),
+            })
+            .collect();
+        let progress = Progress {
+            hub_items: Some(items),
+            ..Default::default()
+        };
+        let mut fixture = Fixture::new(&plan);
+        fixture.daemon.restart(DaemonSnapshot::new(
+            2,
+            vec![json!({"module_id":"occipital","state":"running","enabled":true,"live":true,"health":"ok"})],
+            vec![json!({"module_id":"occipital","ready":true,"roles":[provider_role()],"control_ops":[],
+                "capabilities":{"provides":["agent-data/v1"],"requires":[]}})],
+        ));
+        let participant = Arc::new(FakeParticipant::new(&["agent"], Vec::new()));
+        fixture.worker.discovery = Arc::new(BusyDiscovery {
+            daemon: fixture.daemon.clone(),
+            participant: participant.clone(),
+        });
+        (fixture, plan, progress, participant)
+    }
+
+    /// Occipital's recorded `describe` enables the receiver's carried path.
+    /// The receiver itself then builds diverged, import and activate; the fake
+    /// participant serves the corresponding recorded reply to each one.
+    #[tokio::test]
+    async fn occipital_carried_move_requests_and_replies_match_the_recording() {
+        let samples = load_samples();
+        let (fixture, plan, mut progress, participant) =
+            occipital_move_fixture(&samples[CARRIED][4]);
+        for index in [0, 4, 5, 6] {
+            let sample = &samples[CARRIED][index];
+            participant.script(&sample.op, Effect::Reply(sample.reply["result"].clone()));
+        }
+        let supervisor = fixture.worker.discovery.supervisor_list().await.unwrap();
+        let catalog = fixture.worker.discovery.catalog_list().await.unwrap();
+        let mut receiver = fixture.receiver();
+        let mut row = fixture.row.clone();
+        receiver
+            .decide_waiting(&mut row, &plan, &mut progress, &supervisor, &catalog)
+            .await
+            .unwrap_or_else(|error| panic!("describe carried_import: {}", error.code));
+        assert_eq!(progress.waiting_here, Some(Vec::new()));
+        receiver
+            .check_diverged(&mut row, &plan, &mut progress)
+            .await
+            .unwrap_or_else(|error| panic!("diverged: {}", error.code));
+        receiver
+            .import_participants(&mut row, &plan, &mut progress)
+            .await
+            .unwrap_or_else(|error| panic!("import: {}", error.code));
+        receiver
+            .activate_participants(&mut row, &plan, &mut progress)
+            .await
+            .unwrap_or_else(|error| panic!("activate: {}", error.code));
+        assert_eq!(progress.hub_activated, ["occipital"]);
+
+        let calls = participant.wire_calls();
+        assert_eq!(calls.len(), 4);
+        for (index, (method, params)) in [0, 4, 5, 6].into_iter().zip(calls) {
+            assert_recorded_request(
+                &format!("{CARRIED}[{index}]"),
+                &samples[CARRIED][index],
+                &method,
+                &params,
+            );
+        }
+    }
+
+    /// A whole-stream reader cannot import a stream whose floor is above zero.
+    /// The recorded refusal reaches the receiver as a final abort, not a retry.
+    #[tokio::test]
+    async fn occipital_carried_move_floor_unsupported_aborts() {
+        let samples = load_samples();
+        let sample = &samples[CARRIED_REFUSALS][0];
+        let (fixture, plan, mut progress, participant) = occipital_move_fixture(sample);
+        participant.script(
+            &sample.op,
+            Effect::Refuse(Refusal {
+                code: sample.reply["code"].as_str().unwrap().into(),
+                detail: serde_json::from_value(sample.reply["detail"].clone()).unwrap(),
+                message: Some(sample.reply["message"].as_str().unwrap().into()),
+            }),
+        );
+        let mut receiver = fixture.receiver();
+        let mut row = fixture.row.clone();
+        let error = receiver
+            .import_participants(&mut row, &plan, &mut progress)
+            .await
+            .expect_err("floor_unsupported refuses the import");
+        assert_eq!(error.code, "floor_unsupported");
+        assert_eq!(error.action, Some(DriverAction::Abort));
+        assert_eq!(error.reason, Some(MoveReason::ParticipantRefused));
+        let calls = participant.wire_calls();
+        assert_eq!(calls.len(), 1, "a final refusal is not retried");
+        assert_recorded_request("carried-refusals.json[0]", sample, &calls[0].0, &calls[0].1);
     }
 
     #[tokio::test]
