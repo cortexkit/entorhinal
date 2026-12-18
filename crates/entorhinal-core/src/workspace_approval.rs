@@ -323,7 +323,7 @@ impl WorkspaceRootWrite {
                 ))
             }
         };
-        let name = crate::prompt_text::quote_untrusted(&before.name);
+        let name = crate::prompt_text::quote_debug(&before.name);
         let summary = match (root.as_deref(), before.root.as_deref()) {
             (Some(root), _) => {
                 folder_summary(&format!("{action} workspace {name}: "), root, suffix)

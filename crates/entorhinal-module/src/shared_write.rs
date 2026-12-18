@@ -535,9 +535,9 @@ mod tests {
                 }
                 let calls = prompt.calls.lock().unwrap().clone();
                 let expected = [
-                    "create assistant Fonso \"Ada\" with tag \"q\\\"\\\\\\né\"".into(),
+                    r#"create assistant Fonso "Ada" with tag "q\"\\\u{a}é""#.into(),
                     format!("rename Fonso \"Ada\" ({target:?}) to \"Grace\""),
-                    format!("set tag of Fonso \"Grace\" ({target:?}) to \"q\\\"\\\\\\né\""),
+                    format!(r#"set tag of Fonso "Grace" ({target:?}) to "q\"\\\u{{a}}é""#),
                     format!("set labels of Fonso \"Grace\" ({target:?}) to \"one\", \"é\""),
                     format!("set labels of Fonso \"Grace\" ({target:?}) to none"),
                     "Change the avatar of \"Grace\" to creature.classic?".into(),
@@ -1074,12 +1074,18 @@ mod tests {
             // Literal escaped prefix, followed by a multibyte tag and an
             // interior newline (trailing whitespace would be trimmed).
             let prefix = "create assistant Fonso \"Ada\" with tag \"";
-            let n = 200 - prefix.chars().count() - 4;
-            let tag = format!("{}\nx", "é".repeat(50) + &"x".repeat(n - 50));
+            let suffix = r#"\u{a}x""#;
+            let n = 200 - prefix.chars().count() - suffix.chars().count();
+            let padding = "é".repeat(50) + &"x".repeat(n - 50);
+            let tag = format!("{padding}\nx");
             let mut params = new_request("cap");
             params["tag"] = json!(tag);
             write(&f, "agent.create", params.clone()).await.unwrap();
             assert_eq!(prompt.calls.lock().unwrap()[0].0.chars().count(), 200);
+            assert_eq!(
+                prompt.calls.lock().unwrap()[0].0,
+                format!("{prefix}{padding}{suffix}")
+            );
             params["request_key"] = json!("over");
             params["name"] = json!("Bob");
             params["tag"] = json!(format!("{tag}x"));

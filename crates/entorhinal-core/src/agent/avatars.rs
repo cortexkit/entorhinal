@@ -210,7 +210,7 @@ impl AvatarManifestPlan {
                 // Escaping an unusual name can make it too long even on its own.
                 format!(
                     "Change the avatar of {} to {target}",
-                    crate::prompt_text::quote_untrusted(&row.agent_id)
+                    crate::prompt_text::quote_debug(&row.agent_id)
                 )
             }
         } else {
@@ -317,7 +317,7 @@ fn prompt_name(name: &str) -> String {
         name.into()
     } else {
         // Keep list separators and control characters in names out of the prompt's wording.
-        crate::prompt_text::quote_untrusted(name)
+        crate::prompt_text::quote_debug(name)
     }
 }
 

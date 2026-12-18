@@ -771,7 +771,7 @@ impl FolderWrite {
         };
         let mut prefix = format!(
             "{action} project {}",
-            crate::prompt_text::quote_untrusted(&target.name)
+            crate::prompt_text::quote_debug(&target.name)
         );
         if let Some(workspace) = &workspace {
             prefix.push_str(&format!(" in {}", workspace.label()));

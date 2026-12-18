@@ -997,7 +997,7 @@ fn summary(
     request: &Mutation,
     prepared: &Prepared,
 ) -> Result<String, AgentMutationError> {
-    use crate::prompt_text::{escape_untrusted, quote_untrusted as quote};
+    use crate::prompt_text::{escape_untrusted, quote_debug as quote};
     let target = prepared.previous.as_ref().unwrap_or(&prepared.row);
     let target_name = quote(&target.name);
     let target_id = quote(&target.agent_id);

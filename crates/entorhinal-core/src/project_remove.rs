@@ -341,7 +341,7 @@ fn describe_owners(
     } else {
         format!(": {}", clauses.join(", "))
     };
-    let name = crate::prompt_text::quote_untrusted(name);
+    let name = crate::prompt_text::quote_debug(name);
     let summary =
         format!("Remove project {name} and delete {total} selected groups{detail}{suffix}");
     if summary.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {

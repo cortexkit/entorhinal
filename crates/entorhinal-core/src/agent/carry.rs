@@ -296,7 +296,7 @@ fn apply_moves(
 /// project id order, joined by `; `. Names that don't fit the prompt limit
 /// are counted in a trailing `and N more`.
 fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
-    use crate::prompt_text::quote_untrusted as quote;
+    use crate::prompt_text::quote_debug as quote;
     let total: usize = carries.iter().map(|carry| carry.moves.len()).sum();
     for shown in (0..=total).rev() {
         let mut left = shown;
@@ -401,7 +401,7 @@ impl JournalWriter<'_> {
         let Some(workspace_id) = workspace_id else {
             return self.admit_carry(conn, &[]);
         };
-        use crate::prompt_text::quote_untrusted as quote;
+        use crate::prompt_text::quote_debug as quote;
         let summary = format!("take {} out of {}", quote(project_id), quote(workspace_id));
         let fingerprint = blake3::hash(json!([project_id, workspace_id]).to_string().as_bytes())
             .to_hex()

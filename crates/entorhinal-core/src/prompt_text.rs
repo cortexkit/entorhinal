@@ -48,13 +48,29 @@ pub fn escape_prefix(raw: &str, limit: usize) -> String {
 
 /// Quote a raw field, keeping literal quotes distinguishable from the delimiters.
 pub fn quote_untrusted(raw: &str) -> String {
+    quote_with(raw, push_escaped)
+}
+
+/// Preserve the non-printable escapes of Rust's Debug-quoted fields, but use
+/// the same Unicode spelling for controls and bidi formatting as other prompts.
+pub fn quote_debug(raw: &str) -> String {
+    quote_with(raw, |text, ch| {
+        if ch.is_ascii() || is_invisible(ch) {
+            push_escaped(text, ch);
+        } else {
+            text.extend(ch.escape_debug());
+        }
+    })
+}
+
+fn quote_with(raw: &str, push: impl Fn(&mut String, char)) -> String {
     let mut text = String::with_capacity(raw.len() + 2);
     text.push('"');
     for ch in raw.chars() {
         if ch == '"' {
             text.push_str("\\\"");
         } else {
-            push_escaped(&mut text, ch);
+            push(&mut text, ch);
         }
     }
     text.push('"');
@@ -91,6 +107,14 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_text_debug_quoting_preserves_private_use_and_normalizes_controls() {
+        assert_eq!(
+            quote_debug("L'été\u{e000}\\n\n\t\r\0\u{202e}"),
+            r#""L'été\u{e000}\\n\u{a}\u{9}\u{d}\u{0}\u{202e}""#,
+        );
+    }
 
     #[test]
     fn prompt_text_escape_distinguishes_all_unicode_scalars_from_literal_escapes() {

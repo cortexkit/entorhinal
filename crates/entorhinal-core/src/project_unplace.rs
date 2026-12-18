@@ -164,14 +164,14 @@ impl AssignmentWorkspace {
         } else {
             ""
         };
-        use crate::prompt_text::quote_untrusted as quote;
+        use crate::prompt_text::quote_debug as quote;
         format!("{new}workspace {} ({})", quote(&self.name), quote(&self.id))
     }
 }
 
 impl AssignmentState {
     fn summary(&self) -> String {
-        use crate::prompt_text::quote_untrusted as quote;
+        use crate::prompt_text::quote_debug as quote;
         let project = format!(
             "project {} ({})",
             quote(&self.project_name),

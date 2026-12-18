@@ -67,7 +67,7 @@ fn project_name(conn: &Connection, row: &AgentRow) -> Result<Option<String>, Age
 }
 
 fn entry_label(row: &AgentRow, project: Option<&str>) -> String {
-    use crate::prompt_text::quote_untrusted as quote;
+    use crate::prompt_text::quote_debug as quote;
     let role = if row.role == "workspace_head" {
         "workspace head"
     } else {

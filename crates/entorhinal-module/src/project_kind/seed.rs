@@ -43,7 +43,7 @@ impl Plan {
             .projects
             .iter()
             .take(3)
-            .map(|project| entorhinal_core::prompt_text::quote_untrusted(&project.project_name))
+            .map(|project| entorhinal_core::prompt_text::quote_debug(&project.project_name))
             .collect();
         for kept in (1..=labels.len()).rev() {
             let mut summary = format!("{heading}: {}", labels[..kept].join(", "));
