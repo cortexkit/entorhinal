@@ -29,7 +29,7 @@ mod replaces;
 #[path = "review_v2_tests/shared_dependency.rs"]
 mod shared_dependency;
 
-type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+type Answer = Arc<dyn Fn(&Value) -> Vec<u8> + Send + Sync>;
 
 /// Stand-in consumers answer checks with replies supplied by the test;
 /// prefetch always reports ready.
@@ -56,7 +56,7 @@ impl LogTransport for Route {
             .lock()
             .unwrap()
             .push((self.1.into(), method.into(), params.clone()));
-        let result = if method == "catalog_consumer.check" {
+        if method == "catalog_consumer.check" {
             if let Some(error) = self.0.refusal.lock().unwrap().clone() {
                 return Err(error);
             }
@@ -67,11 +67,9 @@ impl LogTransport for Route {
                 }
             }
             let answer = self.0.answers.lock().unwrap()[self.1].clone();
-            answer(&params)
-        } else {
-            json!({"ready":true})
-        };
-        Ok(serde_json::to_vec(&json!({"result":result})).unwrap())
+            return Ok(answer(&params));
+        }
+        Ok(br#"{"result":{"ready":true}}"#.to_vec())
     }
 }
 
@@ -163,6 +161,16 @@ impl Modules {
         &self,
         module: &'static str,
         answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) {
+        self.answer_bytes(module, move |params| {
+            serde_json::to_vec(&json!({"result":answer(params)})).unwrap()
+        });
+    }
+
+    fn answer_bytes(
+        &self,
+        module: &'static str,
+        answer: impl Fn(&Value) -> Vec<u8> + Send + Sync + 'static,
     ) {
         self.answers
             .lock()
@@ -3786,12 +3794,14 @@ async fn record_text_sections(recorder: &mut SectionRecorder<'_>) {
 fn offer_picks(modules: &Modules, picks: &Value) {
     let answer = modules.answers.lock().unwrap()["basal"].clone();
     let picks = picks.clone();
-    modules.answer("basal", move |params| {
-        let mut reply = answer(params);
-        if params["review"] == "compact/v2" {
-            reply["card_picks"] = picks.clone();
+    modules.answer_bytes("basal", move |params| {
+        let bytes = answer(params);
+        if params["review"] != "compact/v2" {
+            return bytes;
         }
-        reply
+        let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+        reply["result"]["card_picks"] = picks.clone();
+        serde_json::to_vec(&reply).unwrap()
     });
 }
 

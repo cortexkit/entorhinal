@@ -56,6 +56,25 @@ fn review_change(offer: &Offer) -> review_v2::ReviewChange {
 
 impl Work {
     #[cfg(test)]
+    pub(crate) async fn build_automatic_review_for_test(
+        &self,
+        change: &review_v2::ReviewChange,
+        connect_ref: &str,
+    ) -> Result<(review_v2::Built, BTreeSet<(String, String)>), HandlerError> {
+        let review = self
+            .build_update_review(
+                change,
+                &review_v2::Binding::default(),
+                connect_ref,
+                (self.clock)(),
+                Instant::now() + BUDGET,
+                true,
+            )
+            .await?;
+        Ok((review.built, review.no_new_asks))
+    }
+
+    #[cfg(test)]
     pub(crate) async fn commit_prepared_automatic_for_test(
         &self,
         change: Change,

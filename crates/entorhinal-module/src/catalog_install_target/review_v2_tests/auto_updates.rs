@@ -1,6 +1,9 @@
 use super::*;
 use crate::catalog_install_target::{Change, ReviewUse};
 
+#[path = "auto_updates/plugin_check_asks.rs"]
+mod plugin_check_asks;
+
 const DIR: &str = "catalog-auto-updates-v1";
 const READ: &str = "catalog.installed";
 const SET: &str = "catalog.auto_updates_set";
