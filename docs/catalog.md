@@ -1641,8 +1641,13 @@ the offer hasn't been classified against the current lock. An unknown reason
 means the update needs a person. Reads never contact consumers.
 
 Automatic updates stay on the same major version, wait 24 hours after
-publication, and require a complete review with no picks, connection needs,
-or removals. Each added or changed release must be root-certified by CortexKit
+publication, and require a complete review with no picks or removals. A
+connection need waits for a person unless it belongs unambiguously to a plugin
+update that keeps its installed sign-in: the fact includes an `update` object,
+has no `sign_in` row in `update.rows`, and `update.added_scopes` is absent or
+an empty list. Removing scopes alone does not block the update. Flow needs and
+needs that cannot be tied to a qualifying plugin fact still require a person.
+Each added or changed release must be root-certified by CortexKit
 or already approved here; a new dependency from an outside publisher waits
 for a person. Each consumer checking an outside release must also report
 `asks: false` on that release's `catalog_consumer.check` fact. Absent or `true`

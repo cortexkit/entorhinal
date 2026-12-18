@@ -162,6 +162,7 @@ pub(crate) struct Built<T = super::Proposal> {
 pub(super) struct UpdateReview {
     pub(super) built: Built,
     pub(super) no_new_asks: BTreeSet<(String, String)>,
+    pub(super) manual_needs: bool,
     pub(super) old: super::InstallSelection,
     pub(super) candidates: super::Candidates,
 }
@@ -662,6 +663,10 @@ impl Work {
             .into_iter()
             .filter_map(|(package, safe)| safe.then_some(package))
             .collect();
+        let manual_needs = sections
+            .iter()
+            .flatten()
+            .any(|section| section.manual_needs);
         let (sections, sources, picks, needs, checks) =
             assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
         let mut proof = json!(checks);
@@ -740,6 +745,7 @@ impl Work {
                 authority,
             },
             no_new_asks,
+            manual_needs,
             old: facts.old,
             candidates: facts.candidates,
         })

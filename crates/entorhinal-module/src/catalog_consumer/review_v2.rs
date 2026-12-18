@@ -61,6 +61,8 @@ pub(crate) struct Section {
     pub proof: ConsumerCheck,
     /// Exact packages the consumer checked and said ask for nothing new.
     pub no_new_asks: BTreeSet<(String, String)>,
+    /// A need that is not attributable to a plugin keeping its sign-in.
+    pub manual_needs: bool,
 }
 
 fn violation(module: &str, field: &str, message: &str) -> HandlerError {
@@ -389,31 +391,83 @@ fn validate(
         && checked
             .iter()
             .all(|pkg| pkg.package.pin.kind == Kind::Plugin);
+    let top_level_needs = check_needs(reply, module);
     // Plugin facts already name the owner of each need. The top-level list
-    // is for legacy readers and can omit ownership or duplicate those needs.
+    // is for legacy readers and stays out of the review, but an unattributed
+    // need there must still prevent an automatic update.
     if !plugin_facts {
         let single = match added.as_slice() {
             [only] => Some(*only),
             _ => None,
         };
-        for (index, need) in check_needs(reply, module)?.into_iter().enumerate() {
+        for (index, need) in top_level_needs
+            .as_ref()
+            .map_err(Clone::clone)?
+            .iter()
+            .enumerate()
+        {
             let (name, version) = owner(module, checked, single, &reply["needs"][index])?;
-            needs.push((need, name, version));
+            needs.push((need.clone(), name, version));
         }
     }
+    let mut manual_needs = false;
+    let mut unchanged = BTreeSet::new();
+    // A provider and resource shared by several facts cannot supply ownership.
+    let mut need_owners = BTreeMap::new();
     if let Content::Facts(facts) = &content {
         for fact in facts {
             let name = fact["package"].as_str().expect("validated fact package");
             let version = fact["version"].as_str().expect("validated fact version");
-            let Some(rows) = fact.get("needs") else {
+            let identity = (name, version);
+            let keeps_sign_in = unchanged_plugin_sign_in(checked, fact, identity);
+            if keeps_sign_in {
+                unchanged.insert(identity);
+            }
+            let Some(rows) = fact["needs"].as_array() else {
                 continue;
             };
             let wrapped = json!({"needs":rows});
-            for need in check_needs(&wrapped, module)? {
+            for (row, need) in rows.iter().zip(check_needs(&wrapped, module)?) {
+                manual_needs |= !keeps_sign_in;
+                let key = (
+                    row["provider"].as_str().expect("validated need provider"),
+                    row["resource"].as_str(),
+                );
+                need_owners
+                    .entry(key)
+                    .and_modify(|owner| {
+                        if *owner != Some(identity) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert(Some(identity));
                 needs.push((need, name.to_owned(), version.to_owned()));
             }
         }
     }
+    manual_needs |= match top_level_needs {
+        Err(_) => true,
+        Ok(rows) => rows.iter().enumerate().any(|(index, need)| {
+            let row = &reply["needs"][index];
+            if row
+                .get("consumer")
+                .is_some_and(|consumer| consumer != module)
+            {
+                return true;
+            }
+            let identity = match (row.get("package"), row.get("version")) {
+                (Some(Value::String(name)), Some(Value::String(version))) => {
+                    Some((name.as_str(), version.as_str()))
+                }
+                (None, None) => need_owners
+                    .get(&(need.provider.as_str(), need.resource.as_deref()))
+                    .copied()
+                    .flatten(),
+                _ => None,
+            };
+            !identity.is_some_and(|identity| unchanged.contains(&identity))
+        }),
+    };
     let label = label(consumer, checked);
     let mut card_facts = reply
         .get("card_facts")
@@ -484,6 +538,7 @@ fn validate(
         needs,
         proof,
         no_new_asks,
+        manual_needs,
     })
 }
 
@@ -543,6 +598,32 @@ fn validate_package_asks(
         }
     }
     Ok(no_new_asks)
+}
+
+fn unchanged_plugin_sign_in(
+    checked: &[&ReviewPackage<'_>],
+    fact: &Value,
+    (name, version): (&str, &str),
+) -> bool {
+    let update = &fact["update"];
+    update.is_object()
+        && update["rows"].as_array().is_some_and(|rows| {
+            rows.iter().all(|row| {
+                row["label"]
+                    .as_str()
+                    .is_some_and(|label| label != "sign_in")
+            })
+        })
+        && update
+            .get("added_scopes")
+            .is_none_or(|scopes| scopes.as_array().is_some_and(Vec::is_empty))
+        && checked.iter().any(|pkg| {
+            let pin = &pkg.package.pin;
+            pin.kind == Kind::Plugin
+                && pkg.before.is_some()
+                && pin.name == name
+                && pin.version == version
+        })
 }
 
 /// The package a top-level need belongs to: the one it names, or the only
@@ -908,6 +989,59 @@ mod tests {
             "connector":{"name":"Notion","url":"https://mcp.notion.example","tools":"from_server"},
             "needs":[{"provider":"notion","resource":"https://mcp.notion.example"}],
             "update":null,"warnings":[],"choices":[]})
+    }
+
+    #[test]
+    fn catalog_auto_updates_needs_are_checked_per_fact_and_owner() {
+        let notion = package("@example/plugin-notion", Kind::Plugin);
+        let other = package("@example/plugin-other", Kind::Plugin);
+        let before = |pkg: &PreparedPackage| CatalogPin {
+            version: "0.9.0".into(),
+            ..pkg.pin.clone()
+        };
+        let notion_before = before(&notion);
+        let other_before = before(&other);
+        let notion = ReviewPackage {
+            package: &notion,
+            present: false,
+            before: Some(&notion_before),
+        };
+        let mut other = ReviewPackage {
+            package: &other,
+            present: false,
+            before: Some(&other_before),
+        };
+        let mut notion_fact = plexus_fact();
+        notion_fact["update"] = json!({"from_version":"0.9.0","rows":[]});
+        let mut other_fact = notion_fact.clone();
+        other_fact["package"] = json!("@example/plugin-other");
+        let mut reply = json!({"facts":[notion_fact, other_fact], "needs":notion_fact["needs"]});
+        let plexus = consumer("plexus", Kind::Plugin, false);
+        let manual = |reply: &Value, other: &ReviewPackage<'_>| {
+            validate(&plexus, &[&notion, other], &Replacements::new(), reply)
+                .unwrap()
+                .manual_needs
+        };
+
+        // Two unchanged facts list the same provider and resource, so the
+        // compatibility need has no unique owner unless it names its package.
+        assert!(manual(&reply, &other));
+        reply["needs"][0]["package"] = json!("@example/plugin-notion");
+        reply["needs"][0]["version"] = json!("1.0.0");
+        assert!(!manual(&reply, &other));
+        reply["needs"][0]["consumer"] = json!("basal");
+        assert!(manual(&reply, &other));
+        reply["needs"][0]["consumer"] = json!("plexus");
+
+        // A passing owner of the reply-level need does not excuse a different
+        // plugin's need on first install or an update with a new scope.
+        other.before = None;
+        reply["facts"][1]["update"] = Value::Null;
+        assert!(manual(&reply, &other));
+        other.before = Some(&other_before);
+        reply["facts"][1]["update"] =
+            json!({"from_version":"0.9.0","rows":[],"added_scopes":[{"scope":"write"}]});
+        assert!(manual(&reply, &other));
     }
 
     #[tokio::test]
