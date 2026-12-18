@@ -148,9 +148,12 @@ async fn catalog_install_target_cli_approves_review_with_same_edit_and_prompts()
 }
 
 #[tokio::test]
-async fn catalog_install_target_cli_choices_require_the_app_without_approval() {
+async fn catalog_install_target_cli_required_choices_need_the_app_without_approval() {
     let mut f = Fixture::new().await;
-    configure(&mut f);
+    let plugin = configure(&mut f);
+    let mut reply = check("Pick which Fonsos may use the plugin");
+    reply["card_picks"]["sections"][0]["min"] = json!(1);
+    *plugin.check_reply.lock().unwrap() = reply;
     let confirm = Arc::new(Confirm::default());
     f.tools.handler.operator_confirmer = confirm.clone();
     let served = Served::new(&f);
@@ -170,6 +173,30 @@ async fn catalog_install_target_cli_choices_require_the_app_without_approval() {
     let output = std::str::from_utf8(&output).unwrap();
     assert!(output.contains(&format!("{review:#}")));
     assert!(confirm.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_install_target_cli_install_can_decline_all_optional_choices() {
+    let mut f = Fixture::new().await;
+    configure(&mut f);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let served = Served::new(&f);
+    let result = served
+        .execute(&["install", "--computer", PLUGIN], &mut Vec::new())
+        .await
+        .unwrap();
+    let calls = served.calls.lock().unwrap();
+    let [(preview, _, review), (apply, approval, _)] = calls.as_slice() else {
+        panic!("expected a review call followed by one approval");
+    };
+    assert_eq!((preview.as_str(), apply.as_str()), (SET, SET));
+    assert_eq!(
+        approval["approve"],
+        json!({"review_digest":review["review_digest"],"selections":{"alfonsos":[]}})
+    );
+    assert_eq!(result["noop"], false);
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -341,10 +368,67 @@ async fn catalog_install_target_cli_update_approves_printed_review_and_returns_r
     );
 }
 
+const LINEAR_MCP: &str = "https://mcp.linear.app/mcp";
+
+fn linear_update_review(update: Value) -> Value {
+    let mut reply = check("Which other Fonsos may use Linear? Fonsos with access keep it.");
+    reply["review"] = json!("compact/v2");
+    reply["facts"] = json!([{
+        "package":PLUGIN,"version":"2.0.0","update":update,
+        "connector":{"name":"Linear","url":LINEAR_MCP,"tools":"from_server"},
+        "needs":[{"provider":"mcp","resource":LINEAR_MCP}]
+    }]);
+    reply
+}
+
 #[tokio::test]
-async fn catalog_install_target_cli_update_choices_require_the_app_without_applying() {
+async fn catalog_install_target_cli_update_keeps_access_without_selecting_new_fonsos() {
     let (f, plugin, confirm) = installed_plugin().await;
-    *plugin.check_reply.lock().unwrap() = check("Pick which Fonsos may use the update");
+    *plugin.check_reply.lock().unwrap() =
+        linear_update_review(json!({"from_version":"1.0.0","keeps_access":true,"rows":[]}));
+    let flushed = Mutex::new(Vec::new());
+    let before_approve = || {
+        assert!(confirm.0.lock().unwrap().is_empty());
+        let output = flushed.lock().unwrap();
+        let text = std::str::from_utf8(&output).unwrap();
+        let notice = text
+            .find("No new Fonsos get access. You can make choices later in the Alfonso app.")
+            .expect("the terminal explains what approving without choices does");
+        assert!(notice < text.find("Confirm the package change").unwrap());
+        assert!(text.contains(&format!("{LINEAR_MCP}, tools listed by the server")));
+        assert!(!text.contains("- read and - write tools"));
+        assert!(!text.contains("Connection needed:"));
+    };
+    let mut served = Served::new(&f);
+    served.before_approve = Some(&before_approve);
+    let result = served
+        .execute(
+            &["update", "--computer", &format!("{PLUGIN}@2.0.0")],
+            &mut Output {
+                pending: Vec::new(),
+                flushed: &flushed,
+            },
+        )
+        .await
+        .expect("a keep-access update needs neither new choices nor sign-in");
+    let calls = served.calls.lock().unwrap();
+    let [(prepare, _, review), (apply, approval, _)] = calls.as_slice() else {
+        panic!("expected a prepare call followed by one apply");
+    };
+    assert_eq!((prepare.as_str(), apply.as_str()), (PREPARE, APPLY));
+    assert_eq!(review["picks"]["sections"][0]["min"], 0);
+    assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
+    assert_eq!(approval["selections"], json!({"alfonsos":[]}));
+    assert_eq!(result["state"], "applied");
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_install_target_cli_update_required_choices_need_the_app_without_applying() {
+    let (f, plugin, confirm) = installed_plugin().await;
+    let mut reply = check("Pick which Fonsos may use the update");
+    reply["card_picks"]["sections"][0]["min"] = json!(1);
+    *plugin.check_reply.lock().unwrap() = reply;
     let served = Served::new(&f);
     let mut output = Vec::new();
     let (exit, message) = served
@@ -369,6 +453,177 @@ async fn catalog_install_target_cli_update_choices_require_the_app_without_apply
     assert!(output.contains(&format!("{review:#}")));
     assert!(!output.contains("Confirm the package change"));
     assert!(confirm.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_install_target_cli_install_connection_needs_the_app() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    let mut reply = check("Install Linear");
+    reply["needs"] = json!([{"provider":"mcp","resource":LINEAR_MCP}]);
+    *plugin.check_reply.lock().unwrap() = reply;
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let served = Served::new(&f);
+    let mut output = Vec::new();
+    let (exit, message) = served
+        .execute(&["install", "--computer", PLUGIN], &mut output)
+        .await
+        .unwrap_err();
+    assert_eq!(exit, 3);
+    assert!(message.contains("mcp") && message.contains(LINEAR_MCP));
+    assert!(message.contains("Alfonso app"));
+    let calls = served.calls.lock().unwrap();
+    let [(method, _, review)] = calls.as_slice() else {
+        panic!("expected only a review call");
+    };
+    assert_eq!(method, SET);
+    assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
+    let output = std::str::from_utf8(&output).unwrap();
+    assert!(!output.contains("Confirm the package change"));
+    assert!(confirm.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_install_target_cli_update_changed_sign_in_needs_the_app() {
+    let (f, plugin, confirm) = installed_plugin().await;
+    for update in [
+        json!({"from_version":"1.0.0","rows":[{"label":"sign_in"}]}),
+        json!({"from_version":"1.0.0","rows":[],"added_scopes":["write"]}),
+    ] {
+        *plugin.check_reply.lock().unwrap() = linear_update_review(update.clone());
+        let served = Served::new(&f);
+        let mut output = Vec::new();
+        let (exit, message) = served
+            .execute(
+                &["update", "--computer", &format!("{PLUGIN}@2.0.0"), "--json"],
+                &mut output,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(exit, 3, "{update}");
+        assert!(message.contains("mcp") && message.contains(LINEAR_MCP));
+        assert!(message.contains("Alfonso app"));
+        let calls = served.calls.lock().unwrap();
+        let [(method, _, review)] = calls.as_slice() else {
+            panic!("expected only a prepare call for {update}");
+        };
+        assert_eq!(method, PREPARE);
+        assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
+        let output = std::str::from_utf8(&output).unwrap();
+        assert!(output.contains(&format!("{review:#}")));
+        assert!(!output.contains("Confirm the package change"));
+        assert!(confirm.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn catalog_install_target_cli_batch_checks_each_pick_and_need() {
+    const OTHER: &str = "@example/plugin-other";
+    #[derive(Default)]
+    struct BatchConfirm(Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl OperatorConfirmer for BatchConfirm {
+        async fn confirm_operator(
+            &self,
+            summary: &str,
+            _: crate::RouteKey,
+        ) -> Result<(), OperatorConfirmError> {
+            self.0.lock().unwrap().push(summary.into());
+            Ok(())
+        }
+    }
+
+    let (mut f, plugin, _) = installed_plugin().await;
+    serve_versions(
+        &f.registry,
+        OTHER,
+        &[("1.0.0", None, 0), ("2.0.0", None, 0)],
+    );
+    assert_eq!(
+        result(
+            f.op(
+                Principal::Direct,
+                SET,
+                json!({"request_key":"seed-other","add":[{"name":OTHER,"version":"1.0.0"}],"remove":[]}),
+            )
+            .await
+        )["noop"],
+        false
+    );
+    let confirm = Arc::new(BatchConfirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+
+    let mut reply = linear_update_review(json!({"from_version":"1.0.0","rows":[]}));
+    let mut other = reply["facts"][0].clone();
+    other["package"] = json!(OTHER);
+    other["connector"]["url"] = json!("https://other.example.com/mcp");
+    other["needs"][0]["resource"] = other["connector"]["url"].clone();
+    reply["facts"].as_array_mut().unwrap().push(other);
+    let mut pick = reply["card_picks"]["sections"][0].clone();
+    reply["card_picks"]["sections"][0]["package"] = json!(PLUGIN);
+    reply["card_picks"]["sections"][0]["version"] = json!("2.0.0");
+    pick["key"] = json!("other_alfonsos");
+    pick["package"] = json!(OTHER);
+    pick["version"] = json!("2.0.0");
+    reply["card_picks"]["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(pick);
+
+    let args = [
+        "update",
+        "--computer",
+        &format!("{PLUGIN}@2.0.0"),
+        &format!("{OTHER}@2.0.0"),
+    ];
+    for (field, value, message) in [
+        (
+            "required",
+            json!(1),
+            "this batch needs choices; the terminal cannot approve it",
+        ),
+        (
+            "sign_in",
+            json!([{"label":"sign_in"}]),
+            "https://other.example.com/mcp",
+        ),
+    ] {
+        let mut blocking = reply.clone();
+        if field == "required" {
+            blocking["card_picks"]["sections"][1]["min"] = value;
+        } else {
+            blocking["facts"][1]["update"]["rows"] = value;
+        }
+        *plugin.check_reply.lock().unwrap() = blocking;
+        let served = Served::new(&f);
+        let (exit, error) = served.execute(&args, &mut Vec::new()).await.unwrap_err();
+        assert_eq!(exit, 3);
+        assert!(error.contains(message), "{error}");
+        assert_eq!(served.calls.lock().unwrap().len(), 1);
+        assert!(confirm.0.lock().unwrap().is_empty());
+    }
+
+    *plugin.check_reply.lock().unwrap() = reply;
+    let served = Served::new(&f);
+    let result = served.execute(&args, &mut Vec::new()).await.unwrap();
+    let calls = served.calls.lock().unwrap();
+    let [(prepare, _, review), (apply, approval, _)] = calls.as_slice() else {
+        panic!("expected a batch prepare followed by one apply");
+    };
+    assert_eq!((prepare.as_str(), apply.as_str()), (PREPARE, APPLY));
+    assert_eq!(review["needs"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        approval["selections"],
+        json!({"alfonsos":[],"other_alfonsos":[]})
+    );
+    assert_eq!(result["state"], "applied");
+    let prompts = confirm.0.lock().unwrap();
+    let [prompt] = prompts.as_slice() else {
+        panic!("expected one batch confirmation prompt");
+    };
+    assert!(prompt.contains(PLUGIN) && prompt.contains(OTHER));
 }
 
 #[tokio::test]

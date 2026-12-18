@@ -419,7 +419,14 @@ fn validate(
             let name = fact["package"].as_str().expect("validated fact package");
             let version = fact["version"].as_str().expect("validated fact version");
             let identity = (name, version);
-            let keeps_sign_in = unchanged_plugin_sign_in(checked, fact, identity);
+            let is_plugin_update = checked.iter().any(|pkg| {
+                let pin = &pkg.package.pin;
+                pin.kind == Kind::Plugin
+                    && pkg.before.is_some()
+                    && pin.name == name
+                    && pin.version == version
+            });
+            let keeps_sign_in = unchanged_plugin_sign_in(fact, is_plugin_update);
             if keeps_sign_in {
                 unchanged.insert(identity);
             }
@@ -600,13 +607,10 @@ fn validate_package_asks(
     Ok(no_new_asks)
 }
 
-fn unchanged_plugin_sign_in(
-    checked: &[&ReviewPackage<'_>],
-    fact: &Value,
-    (name, version): (&str, &str),
-) -> bool {
+pub(crate) fn unchanged_plugin_sign_in(fact: &Value, is_plugin_update: bool) -> bool {
     let update = &fact["update"];
-    update.is_object()
+    is_plugin_update
+        && update.is_object()
         && update["rows"].as_array().is_some_and(|rows| {
             rows.iter().all(|row| {
                 row["label"]
@@ -617,13 +621,6 @@ fn unchanged_plugin_sign_in(
         && update
             .get("added_scopes")
             .is_none_or(|scopes| scopes.as_array().is_some_and(Vec::is_empty))
-        && checked.iter().any(|pkg| {
-            let pin = &pkg.package.pin;
-            pin.kind == Kind::Plugin
-                && pkg.before.is_some()
-                && pin.name == name
-                && pin.version == version
-        })
 }
 
 /// The package a top-level need belongs to: the one it names, or the only

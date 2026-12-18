@@ -2,6 +2,7 @@ use super::{
     cli_path, cli_usage, CallFailure, CliCaller, Command, Value, AGENT_WRITE_NOTICE, EXIT_REFUSED,
     EXIT_TRANSPORT,
 };
+use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
 use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
 use crate::catalog_install_target::SET;
@@ -144,19 +145,39 @@ pub(crate) async fn execute_computer_edit(
     let print_error = |error| (EXIT_TRANSPORT, format!("print package review: {error}"));
     write_computer_review(output, &review, command.json).map_err(print_error)?;
     output.flush().map_err(print_error)?;
-    if review.get("picks").is_some() {
-        let message = if params["change"]["update"].is_array() {
-            "this batch needs choices; the terminal cannot approve it"
-        } else {
-            "this package needs choices and must be approved in the Alfonso app"
-        };
-        return Err((EXIT_REFUSED, message.into()));
+    let selections = if let Some(picks) = review.get("picks") {
+        Some(empty_selections(picks).ok_or_else(|| {
+            let message = if params["change"]["update"].is_array() {
+                "this batch needs choices; the terminal cannot approve it"
+            } else {
+                "this package needs choices and must be approved in the Alfonso app"
+            };
+            (EXIT_REFUSED, message.into())
+        })?)
+    } else {
+        None
+    };
+    if let Some(need) = blocking_needs(&review).next() {
+        let mut connection = super::text(&need["provider"]);
+        if let Some(resource) = need["resource"].as_str() {
+            connection.push_str(&format!(" ({resource})"));
+        }
+        connection.retain(|c| !c.is_control());
+        return Err((
+            EXIT_REFUSED,
+            format!("Connect {connection} in the Alfonso app before approving this change"),
+        ));
     }
     let digest = review["review_digest"]
         .as_str()
         .filter(|value| entorhinal_catalog::is_hex(value, 64))
         .ok_or_else(|| (EXIT_TRANSPORT, "invalid package review digest".into()))?;
 
+    let has_picks = selections.is_some();
+    let mut approval = json!({"review_digest":digest});
+    if let Some(selections) = selections {
+        approval["selections"] = selections;
+    }
     let (method, params) = if update {
         let id = review["review_id"]
             .as_str()
@@ -164,16 +185,22 @@ pub(crate) async fn execute_computer_edit(
             .ok_or_else(|| (EXIT_TRANSPORT, "invalid package review id".into()))?;
         let key = super::project_request_key()
             .map_err(|error| (EXIT_TRANSPORT, format!("generate request key: {error}")))?;
-        (
-            APPLY,
-            json!({"request_key":key,"review_id":id,"review_digest":digest}),
-        )
+        approval["request_key"] = json!(key);
+        approval["review_id"] = json!(id);
+        (APPLY, approval)
     } else {
         let mut params = params;
-        params["approve"] = json!({"review_digest":digest});
+        params["approve"] = approval;
         (SET, params)
     };
 
+    if has_picks {
+        writeln!(
+            output,
+            "No new Fonsos get access. You can make choices later in the Alfonso app."
+        )
+        .map_err(print_error)?;
+    }
     writeln!(output, "Confirm the package change on this computer.").map_err(print_error)?;
     output.flush().map_err(print_error)?;
     // The digest identifies the review; the daemon still asks the operator to confirm.
@@ -191,6 +218,46 @@ pub(crate) async fn execute_computer_edit(
         }
         other => other.map_err(CallFailure::display),
     }
+}
+
+fn empty_selections(picks: &Value) -> Option<Value> {
+    let mut selections = serde_json::Map::new();
+    for section in picks["sections"].as_array()? {
+        if section["min"].as_u64() != Some(0) {
+            return None;
+        }
+        selections.insert(section["key"].as_str()?.to_owned(), json!([]));
+    }
+    Some(Value::Object(selections))
+}
+
+fn blocking_needs(review: &Value) -> impl Iterator<Item = &Value> {
+    review["needs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |need| !need_keeps_sign_in(review, need))
+}
+
+fn need_keeps_sign_in(review: &Value, need: &Value) -> bool {
+    let is_plugin_update = review["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| {
+            row["name"] == need["package"]
+                && row["version"] == need["version"]
+                && row["kind"] == "plugin"
+                && row["status"] == "updated"
+        });
+    review["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|section| section["module_id"] == need["consumer"])
+        .flat_map(|section| section["facts"].as_array().into_iter().flatten())
+        .find(|fact| fact["package"] == need["package"] && fact["version"] == need["version"])
+        .is_some_and(|fact| unchanged_plugin_sign_in(fact, is_plugin_update))
 }
 
 fn write_computer_review(
@@ -272,7 +339,7 @@ fn write_computer_review(
             write_review_fact(output, fact, &text)?;
         }
     }
-    for need in review["needs"].as_array().into_iter().flatten() {
+    for need in blocking_needs(review) {
         writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
     }
     Ok(())
@@ -321,13 +388,20 @@ fn write_review_fact(
             }
         }
     } else if let Some(connector) = fact.get("connector").filter(|c| c.is_object()) {
+        let tools = if connector["tools"] == "from_server" {
+            "tools listed by the server".to_owned()
+        } else {
+            format!(
+                "{} read and {} write tools",
+                text(&connector["reads"]),
+                text(&connector["writes"])
+            )
+        };
         writeln!(
             output,
-            "  {} ({package}): {}, {} read and {} write tools",
+            "  {} ({package}): {}, {tools}",
             text(&connector["name"]),
             text(&connector["url"]),
-            text(&connector["reads"]),
-            text(&connector["writes"]),
         )?;
     } else {
         writeln!(output, "  {package}")?;
