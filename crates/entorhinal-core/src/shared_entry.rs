@@ -34,6 +34,9 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     crate::catalog_default_install::FLEET_TABLE,
     crate::catalog_default_install::RECORD_TABLE,
     crate::project_removal_receipt::TABLE,
+    crate::catalog_auto_updates::SWITCH_TABLE,
+    crate::catalog_auto_updates::AUDIT_TABLE,
+    crate::catalog_auto_updates::TRIED_TABLE,
 ];
 const INSTALL_SET_TABLES: &[&str] = &[
     "catalog_use",
@@ -51,7 +54,11 @@ pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
 }
 
 pub(crate) fn optional_snapshot_table(table: &str) -> bool {
-    table == crate::project_removal_receipt::TABLE || optional_install_snapshot_table(table)
+    table == crate::project_removal_receipt::TABLE
+        || crate::catalog_auto_updates::TABLE_OPS
+            .iter()
+            .any(|(name, _)| *name == table)
+        || optional_install_snapshot_table(table)
 }
 
 const RETIRED_WORKSPACE_DOCUMENT: &str = "workspace_document";
@@ -234,7 +241,10 @@ impl SharedState {
             if names.is_empty()
                 && (INSTALL_SET_TABLES.contains(table)
                     || SELF_ATTESTED_SHARED_TABLES.contains(table)
-                    || *table == crate::project_removal_receipt::TABLE)
+                    || *table == crate::project_removal_receipt::TABLE
+                    || crate::catalog_auto_updates::TABLE_OPS
+                        .iter()
+                        .any(|(name, _)| name == table))
             {
                 tables.insert((*table).into(), vec![]);
                 continue;
@@ -477,6 +487,8 @@ pub(crate) fn record_local_entry(
                     | "member.set_box"
                     | crate::catalog_cutover::OP
                     | "user.set"
+                    | crate::catalog_auto_updates::SET_OP
+                    | crate::catalog_auto_updates::TRIED_OP
                     | crate::project_pack::SET_OP
                     | crate::project_pack::defaults::ENTRY_OP
                     | crate::catalog_install_target::SET_OP
@@ -1057,6 +1069,7 @@ mod tests {
                     "catalog_scope_map",
                     "catalog_registry_key",
                     "catalog_registry_opt_out",
+                    "catalog_auto_update_offer",
                     "catalog_feed",
                     "catalog_defaults",
                     // Rebuild starts from the local creation fact. Failures are

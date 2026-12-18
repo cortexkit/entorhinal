@@ -26,6 +26,8 @@ pub struct CatalogInstalled {
     packages: Vec<InstalledPackage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     updates: Option<UpdateCheckStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_updates: Option<crate::catalog_auto_updates::Setting>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -54,6 +56,8 @@ struct InstalledPackage {
     approval_here: Option<ApprovalHere>,
     #[serde(skip_serializing_if = "Option::is_none")]
     update: Option<InstalledUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_automatically: Option<crate::catalog_auto_updates::UpdatedAutomatically>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for: Option<Vec<String>>,
 }
@@ -398,19 +402,18 @@ impl RegistryStore {
         &self,
         membership: Membership<'_>,
     ) -> Result<CatalogInstalled, RegistryError> {
-        self.read(|conn| read_installed(conn, membership, self.store_folder()))
+        self.read(|conn| read_installed(conn, membership, self.store_folder(), false))
     }
 
     pub fn catalog_installed_snapshot(
         &self,
         membership: Membership<'_>,
+        hub_ready: bool,
     ) -> Result<(i64, CatalogInstalled), RegistryError> {
         self.read(|conn| {
             let revision = crate::catalog_install_target::read_install_revision(conn)?;
-            Ok((
-                revision,
-                read_installed(conn, membership, self.store_folder())?,
-            ))
+            let inventory = read_installed(conn, membership, self.store_folder(), hub_ready)?;
+            Ok((revision, inventory))
         })
     }
 }
@@ -419,6 +422,7 @@ fn read_installed(
     conn: &Connection,
     membership: Membership<'_>,
     folder: &Path,
+    hub_ready: bool,
 ) -> rusqlite::Result<CatalogInstalled> {
     let members = membership.at(conn)?;
     let mut uses = BTreeMap::<String, UsedBy>::new();
@@ -492,9 +496,22 @@ fn read_installed(
                 here,
                 approval_here,
                 update: pinned.then(|| offers.remove(&pin.name)).flatten(),
+                updated_automatically: if pinned {
+                    crate::catalog_auto_updates::updated_automatically(
+                        conn,
+                        pin,
+                        selection.incarnation(&pin.name),
+                    )?
+                } else {
+                    None
+                },
                 waiting_for,
             })
         })
         .collect::<rusqlite::Result<_>>()?;
-    Ok(CatalogInstalled { packages, updates })
+    Ok(CatalogInstalled {
+        packages,
+        updates,
+        auto_updates: crate::catalog_auto_updates::read_current(conn, hub_ready),
+    })
 }

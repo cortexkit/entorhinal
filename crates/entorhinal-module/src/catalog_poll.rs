@@ -164,6 +164,7 @@ struct Worker {
     defaults_wake: Arc<tokio::sync::Notify>,
     defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
     update_work: Option<crate::catalog_install_target::Work>,
+    automatic_wake: tokio::sync::Notify,
     checks: Arc<UpdateChecks>,
     #[cfg(test)]
     test_update_caps: Option<Vec<String>>,
@@ -560,7 +561,28 @@ impl Worker {
             self.run_packs(),
             self.run_defaults(),
             self.run_signed_installs(),
+            self.run_automatic(),
         );
+    }
+
+    async fn run_automatic(&self) {
+        while self.store.upgrade().is_some() {
+            self.automatic_wake.notified().await;
+            self.classify_automatic().await;
+        }
+    }
+
+    async fn classify_automatic(&self) {
+        if self.store().is_none() {
+            return;
+        }
+        if let Some(work) = &self.update_work {
+            if let Err(error) = work.check_automatic_updates().await {
+                tracing::debug!(code = %error.code, "automatic update classification did not finish");
+            }
+        }
+        #[cfg(test)]
+        self.checks.automatic_done.notify_waiters();
     }
     async fn run_polls(&self, initial_delay: Duration) {
         let mut offset = None;
@@ -684,7 +706,20 @@ impl ProjectsHandler {
     pub(super) async fn catalog_poll_once(&self) -> Result<(), Cow<'static, str>> {
         let worker = self.catalog_poll_worker();
         worker.listen();
-        worker.pass().await
+        let result = worker.pass().await;
+        tokio::select! {
+            biased;
+            _ = worker.automatic_wake.notified() => worker.classify_automatic().await,
+            _ = std::future::ready(()) => (),
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) async fn catalog_poll_unchecked_once(
+        &self,
+    ) -> Result<Option<Instant>, Cow<'static, str>> {
+        self.catalog_poll_worker().maybe_updates(false).await
     }
 
     #[cfg(test)]
@@ -696,7 +731,7 @@ impl ProjectsHandler {
         }
         // Aborting the task leaves its blocking jobs, and the startup seed's,
         // still running with a store handle; wait until they have all ended.
-        self.catalog_sql.wait().await;
+        tokio::join!(self.catalog_sql.wait(), self.hub_sql.wait());
     }
 
     #[cfg(test)]
@@ -712,7 +747,10 @@ impl ProjectsHandler {
                 let manual = worker.checks.wake.notified();
                 ready.send(()).unwrap();
                 manual.await;
-                worker.run_polls(Duration::from_secs(3_600)).await;
+                tokio::join!(
+                    worker.run_polls(Duration::from_secs(3_600)),
+                    worker.run_automatic()
+                );
             }));
         }
         waiting.await.unwrap();
@@ -744,6 +782,7 @@ impl ProjectsHandler {
             defaults_wake: Arc::default(),
             defaults: Some(self.kind_default_work()),
             update_work: Some(self.install_work()),
+            automatic_wake: tokio::sync::Notify::new(),
             checks: self.catalog_update_checks.clone(),
             #[cfg(test)]
             test_update_caps: None,

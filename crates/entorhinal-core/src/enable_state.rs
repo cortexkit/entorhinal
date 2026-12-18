@@ -378,6 +378,15 @@ pub(crate) fn restore_hub_snapshot(
     if !hub_tables(tx)?.iter().eq(restored_tables()) {
         return Err(invalid_hub_snapshot());
     }
+    if tables.contains_key(crate::catalog_auto_updates::SWITCH_TABLE) {
+        // Keep the signed snapshot bytes, but a standalone journal position
+        // is not a fleet position. During rebuild, the journal row still has
+        // the identity-log position where the computer accepted the snapshot.
+        tx.execute(
+            "UPDATE catalog_auto_updates SET log_position=(SELECT log_position FROM registry_journal WHERE seq=?1)",
+            [seq],
+        )?;
+    }
     Ok(())
 }
 
@@ -405,6 +414,150 @@ fn ensure_cutover(tx: &Transaction<'_>, now: i64, principal: &str) -> rusqlite::
 mod tests {
     use super::*;
     use crate::remote_apply::RemoteEntry;
+
+    #[test]
+    fn catalog_auto_updates_join_rebases_the_switch_and_rebuilds() {
+        use crate::catalog_auto_updates::SetRequest;
+        let source = crate::mutations::tests::Fixture::new("auto-updates-snapshot-source");
+        let target = crate::mutations::tests::Fixture::new("auto-updates-snapshot-target");
+        let holder = "ab".repeat(16);
+        let joiner = "cd".repeat(16);
+        let request = SetRequest {
+            on: true,
+            expect_log_position: 0,
+            expect_fleet: None,
+            request_key: "on".into(),
+        };
+        let writer = source.store.with_principal("direct");
+        writer
+            .set_catalog_auto_updates(&request, &holder, 1)
+            .unwrap();
+        let standalone = source.store.catalog_auto_updates().unwrap();
+        let again = SetRequest {
+            request_key: "on-again".into(),
+            expect_log_position: standalone.log_position,
+            ..request
+        };
+        writer.set_catalog_auto_updates(&again, &holder, 2).unwrap();
+        let before = source.store.catalog_auto_updates().unwrap();
+        source
+            .store
+            .begin_hub_enable(&"ef".repeat(16), &holder)
+            .unwrap();
+        let plan = source.store.hub_enable_plan().unwrap().unwrap();
+        let snapshot: HubSnapshot = serde_json::from_str(&plan.preimage).unwrap();
+        let entries = [(
+            RemoteEntry {
+                position: 1,
+                entry_id: "11".repeat(16),
+                author: holder.clone(),
+                signer: "test".into(),
+                key_id: "test".into(),
+                envelope_version: 1,
+                kind: "snapshot".into(),
+                entry: vec![],
+            },
+            0,
+        )];
+        for (f, machine) in [(&source, &holder), (&target, &joiner)] {
+            f.store
+                .install_hub_snapshot(&snapshot, &entries, machine)
+                .unwrap();
+            let setting = f.store.catalog_auto_updates().unwrap();
+            assert_ne!(before.log_position, setting.log_position);
+            assert_eq!(setting.log_position, 1);
+            assert_eq!(
+                setting.fleet.as_deref(),
+                Some(entries[0].0.entry_id.as_str())
+            );
+            assert_eq!(setting.changed_on.as_deref(), Some(holder.as_str()));
+            assert!(setting.on);
+            assert!(SetRequest {
+                expect_log_position: before.log_position,
+                ..again.clone()
+            }
+            .check(setting.clone())
+            .is_err());
+            f.store.rebuild().unwrap();
+            assert_eq!(f.store.catalog_auto_updates().unwrap(), setting);
+            assert!(f.store.verify().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn catalog_auto_updates_refuses_a_press_from_a_previous_fleet() {
+        use crate::catalog_auto_updates::SetRequest;
+        let source = crate::mutations::tests::Fixture::new("auto-updates-new-fleet");
+        let target = crate::mutations::tests::Fixture::new("auto-updates-old-fleet");
+        let machine = "ba".repeat(16);
+        source
+            .store
+            .begin_hub_enable(&"ef".repeat(16), &machine)
+            .unwrap();
+        let plan = source.store.hub_enable_plan().unwrap().unwrap();
+        let snapshot: HubSnapshot = serde_json::from_str(&plan.preimage).unwrap();
+        let first = |entry_id: String| {
+            [(
+                RemoteEntry {
+                    position: 1,
+                    entry_id,
+                    author: machine.clone(),
+                    signer: "test".into(),
+                    key_id: "test".into(),
+                    envelope_version: 1,
+                    kind: "snapshot".into(),
+                    entry: vec![],
+                },
+                0,
+            )]
+        };
+        let old_fleet = "11".repeat(16);
+        let new_fleet = "22".repeat(16);
+        let store = &target.store;
+        store
+            .install_hub_snapshot(&snapshot, &first(old_fleet.clone()), &machine)
+            .unwrap();
+        let old = store.catalog_current_auto_updates(true).unwrap().unwrap();
+        assert_eq!(old.fleet.as_ref(), Some(&old_fleet));
+        assert_eq!(old.log_position, 0);
+        let press = SetRequest {
+            on: true,
+            expect_log_position: old.log_position,
+            expect_fleet: old.fleet,
+            request_key: "held-press".into(),
+        };
+
+        assert!(store
+            .begin_hub_join("new-hub", &new_fleet, &old_fleet, &json!({}))
+            .unwrap());
+        store.reset_for_hub_join(0, 1).unwrap();
+        store
+            .install_hub_snapshot(&snapshot, &first(new_fleet.clone()), &machine)
+            .unwrap();
+        store.finish_hub_join(1, &json!({}), &json!([]), 1).unwrap();
+        let current = store.catalog_current_auto_updates(true).unwrap().unwrap();
+        assert_eq!(current.fleet.as_ref(), Some(&new_fleet));
+        assert_eq!(current.log_position, press.expect_log_position);
+        let writer = store.with_principal("direct");
+        let error = writer
+            .set_catalog_auto_updates(&press, &machine, 2)
+            .unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Domain {code, detail: Some(detail), ..}
+            if code == "setting_changed" && detail == json!(current))
+        );
+        assert!(!store.catalog_auto_updates().unwrap().on);
+        writer
+            .set_catalog_auto_updates(
+                &SetRequest {
+                    expect_fleet: Some(new_fleet),
+                    ..press
+                },
+                &machine,
+                2,
+            )
+            .unwrap();
+    }
 
     #[test]
     fn hub_snapshot_replay_reproduces_existing_agents_and_filters_both_feeds() {

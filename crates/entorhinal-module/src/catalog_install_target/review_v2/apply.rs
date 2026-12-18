@@ -377,30 +377,53 @@ impl ProjectsHandler {
         Ok(review_changed(&next))
     }
 
-    async fn confirm_review(
+    async fn confirm_catalog_action(
         &self,
         key: RouteKey,
         summary: &str,
         peer: Option<FederatedPeerClass>,
         direct_operation: Option<&str>,
     ) -> Result<ConfirmationGuard, HandlerError> {
+        // The daemon can waive prompts for operations listed in the module manifest.
+        let operation = match peer {
+            Some(FederatedPeerClass::Phone) => Some(SET),
+            Some(FederatedPeerClass::App) => None,
+            _ => direct_operation,
+        };
+        self.confirm_catalog_presence(key, summary, peer, operation)
+            .await
+    }
+
+    pub(crate) async fn confirm_catalog_operator(
+        &self,
+        key: RouteKey,
+        summary: &str,
+        peer: Option<FederatedPeerClass>,
+    ) -> Result<ConfirmationGuard, HandlerError> {
+        // Don't name a manifest operation: the daemon must prompt at every safety level.
+        self.confirm_catalog_presence(key, summary, peer, None)
+            .await
+    }
+
+    async fn confirm_catalog_presence(
+        &self,
+        key: RouteKey,
+        summary: &str,
+        peer: Option<FederatedPeerClass>,
+        operation: Option<&str>,
+    ) -> Result<ConfirmationGuard, HandlerError> {
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }
         let paired_summary;
-        let (summary, operation) = match peer {
-            Some(FederatedPeerClass::Phone) => (summary, Some(SET)),
-            Some(FederatedPeerClass::App) => {
-                let device = self
-                    .admission_for(key)
-                    .paired_app_device()
-                    .map(str::to_owned);
-                paired_summary =
-                    format!("{summary}{}", self.paired_prompt_suffix(device.as_deref()));
-                (paired_summary.as_str(), None)
-            }
-            _ => (summary, direct_operation),
+        let summary = if peer == Some(FederatedPeerClass::App) {
+            let admission = self.admission_for(key);
+            let suffix = self.paired_prompt_suffix(admission.paired_app_device());
+            paired_summary = format!("{summary}{suffix}");
+            paired_summary.as_str()
+        } else {
+            summary
         };
         let deadline = Instant::now() + Duration::from_secs(270);
         let confirm = async {
@@ -483,9 +506,13 @@ impl ProjectsHandler {
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard =
-            Box::pin(self.confirm_review(key, &before.proposal.summary, peer, direct_operation))
-                .await?;
+        let mut guard = Box::pin(self.confirm_catalog_action(
+            key,
+            &before.proposal.summary,
+            peer,
+            direct_operation,
+        ))
+        .await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
@@ -501,6 +528,7 @@ impl ProjectsHandler {
             attempt_key: Some(input.request_key.clone()),
         });
         let approval = self
+            .install_work()
             .legacy_proof(
                 &edit,
                 &change,
@@ -584,7 +612,9 @@ impl ProjectsHandler {
             review.body["subject"]["name"].as_str().unwrap_or_default(),
             review.digest
         );
-        let mut guard = self.confirm_review(key, &summary, peer, None).await?;
+        let mut guard = self
+            .confirm_catalog_action(key, &summary, peer, None)
+            .await?;
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
             biased;
@@ -689,11 +719,11 @@ fn applied_reply(bytes: &[u8]) -> Result<Value, Failure> {
     )
 }
 
-impl ProjectsHandler {
+impl super::Work {
     /// Records the approval the way an approved `catalog.install_target_set`
     /// review does, so consumers read the same proof and selections through
     /// `catalog.card_status` with the generation's `card_id`.
-    pub(super) async fn legacy_proof(
+    pub(in crate::catalog_install_target) async fn legacy_proof(
         &self,
         edit: &crate::catalog_install_target::Change,
         change: &ReviewChange,
@@ -731,7 +761,6 @@ impl ProjectsHandler {
         let update = proposal.update_review.clone();
         let saved_detail = detail.clone();
         let (mut request, legacy) = self
-            .install_work()
             .db_until(deadline, "record install review proof", move |store| {
                 let request = store.consent_transaction(|tx| tx.begin_request(&request))?;
                 let current = match &request.elicitation_id {

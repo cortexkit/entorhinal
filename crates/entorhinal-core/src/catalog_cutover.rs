@@ -185,6 +185,8 @@ impl Entry {
         }
         InstallPinSet {
             default_install: None,
+            automatic_audit: vec![],
+            automatic_tried: vec![],
             op: install::SET_OP.into(),
             selection: self.selection.clone(),
             edit: None,

@@ -120,7 +120,7 @@ impl ReviewChange {
         })
     }
 
-    fn subject(&self) -> &str {
+    pub(super) fn subject(&self) -> &str {
         match self {
             Self::Add(add) => &add.name,
             Self::Update(update) => &update.name,
@@ -158,7 +158,14 @@ pub(crate) struct Built<T = super::Proposal> {
     authority: Value,
 }
 
-fn review_id() -> Result<String, HandlerError> {
+pub(super) struct UpdateReview {
+    pub(super) built: Built,
+    pub(super) no_new_asks: BTreeSet<(String, String)>,
+    pub(super) old: super::InstallSelection,
+    pub(super) candidates: super::Candidates,
+}
+
+pub(super) fn review_id() -> Result<String, HandlerError> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes)
         .map_err(|_| HandlerError::new("entropy_unavailable", "cannot allocate review id"))?;
@@ -490,6 +497,20 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<Built, HandlerError> {
+        Ok(self
+            .build_update_review(change, binding, connect_ref, now, deadline)
+            .await?
+            .built)
+    }
+
+    pub(super) async fn build_update_review(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        connect_ref: &str,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<UpdateReview, HandlerError> {
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
         let review_use = if binding.hire.is_some() {
@@ -614,6 +635,19 @@ impl Work {
             )
             .await?;
         complete &= sections.is_some();
+        let mut asks = BTreeMap::new();
+        for section in sections.iter().flatten() {
+            for package in &section.packages {
+                let safe = section.no_new_asks.contains(package);
+                asks.entry(package.clone())
+                    .and_modify(|previous| *previous &= safe)
+                    .or_insert(safe);
+            }
+        }
+        let no_new_asks = asks
+            .into_iter()
+            .filter_map(|(package, safe)| safe.then_some(package))
+            .collect();
         let (sections, sources, picks, needs, checks) =
             assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
         let mut proof = json!(checks);
@@ -683,12 +717,17 @@ impl Work {
             internal["used_by_digest"] = json!(digest);
             internal["uses_by_package"] = json!(facts.uses_by_package);
         }
-        Ok(Built {
-            body,
-            internal,
-            digest,
-            proposal,
-            authority,
+        Ok(UpdateReview {
+            built: Built {
+                body,
+                internal,
+                digest,
+                proposal,
+                authority,
+            },
+            no_new_asks,
+            old: facts.old,
+            candidates: facts.candidates,
         })
     }
 

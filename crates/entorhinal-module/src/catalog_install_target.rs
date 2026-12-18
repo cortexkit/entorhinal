@@ -51,6 +51,7 @@ tokio::task_local! {
     pub(super) static INSTALL_WORKER_EVENTS: tokio::sync::mpsc::UnboundedSender<InstallWorkerEvent>;
 }
 
+mod automatic;
 pub(super) mod defaults;
 pub(super) mod github;
 mod persona_review;
@@ -308,6 +309,12 @@ pub(super) struct Work {
     residence: Option<Arc<crate::hub_residence::Residence>>,
     hub_switch: Option<crate::hub_switch::Switch>,
     machine_id: Option<String>,
+    shared_residence: Arc<Mutex<Option<crate::hub_residence::Running>>>,
+    shared_log: Arc<Mutex<Option<Arc<dyn crate::hub_identity_log::SharedLog>>>>,
+    hub_sql: crate::hub_write::HubSql,
+    writer: Arc<tokio::sync::Mutex<()>>,
+    health: Arc<crate::HealthGauges>,
+    clock: fn() -> i64,
 }
 
 #[derive(Clone)]
@@ -860,6 +867,8 @@ pub(super) struct Proposal {
     pub(super) approved_connect_refs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_fence: Option<entorhinal_core::catalog_review_v2::ReviewFence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<entorhinal_core::catalog_auto_updates::AutomaticInstall>,
 }
 
 impl Proposal {
@@ -933,24 +942,30 @@ impl Proposal {
         selection
             .connect_refs
             .extend(self.approved_connect_refs.clone());
-        writer.catalog_set_install_pins_fenced(
-            entorhinal_core::catalog_install_target::InstallPinRequest {
-                request_digest: digest,
-                request_key: change.request_key,
-                selection,
-                base_pin_digest: self.base_pin_digest.clone(),
-                base_incarnation_digest: self.base_incarnation_digest.clone(),
-                confirmation_stamp: self.confirmation_stamp.clone(),
-            },
-            Some(entorhinal_core::catalog_install_target::InstallEditCheck {
-                edit,
-                membership,
-                used_by_digest: self.used_by_digest(),
-            }),
-            approval,
-            now,
-            self.review_fence.as_ref().zip(clock),
-        )
+        let req = entorhinal_core::catalog_install_target::InstallPinRequest {
+            request_digest: digest,
+            request_key: change.request_key,
+            selection,
+            base_pin_digest: self.base_pin_digest.clone(),
+            base_incarnation_digest: self.base_incarnation_digest.clone(),
+            confirmation_stamp: self.confirmation_stamp.clone(),
+        };
+        let check = entorhinal_core::catalog_install_target::InstallEditCheck {
+            edit,
+            membership,
+            used_by_digest: self.used_by_digest(),
+        };
+        if let Some(automatic) = &self.automatic {
+            writer.catalog_set_install_pins_automatic(req, check, approval, now, automatic)
+        } else {
+            writer.catalog_set_install_pins_fenced(
+                req,
+                Some(check),
+                approval,
+                now,
+                self.review_fence.as_ref().zip(clock),
+            )
+        }
     }
     pub(super) fn serializes_review(&self) -> bool {
         self.review_detail.as_ref().is_some_and(|detail| {
@@ -1341,6 +1356,7 @@ impl Work {
         let proposal = Proposal {
             base_pin_digest,
             review_fence: None,
+            automatic: None,
             base_incarnation_digest: old.incarnation_digest(),
             selection,
             confirmation_stamp: trust,
@@ -1677,6 +1693,15 @@ impl Work {
         .await
         .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
         if let Err(error) = &result {
+            if let Err(marker_error) = self
+                .record_automatic_activation_failure(
+                    (digest.clone(), incarnation_digest.clone()),
+                    error,
+                )
+                .await
+            {
+                tracing::warn!(code = %marker_error.code, "automatic activation failure could not be shared");
+            }
             if error.code == "source_hash_mismatch" {
                 let detail = error
                     .detail
@@ -2275,6 +2300,12 @@ impl ProjectsHandler {
             residence: self.residence(),
             hub_switch: self.hub_switch.clone(),
             machine_id: self.health.origin.daemon_id().map(str::to_owned),
+            shared_residence: self.hub_residence.clone(),
+            shared_log: self.hub_shared_log.clone(),
+            hub_sql: self.served_hub_sql(),
+            writer: self.writer.clone(),
+            health: self.health.clone(),
+            clock: self.clock,
         }
     }
 
@@ -2453,8 +2484,9 @@ impl ProjectsHandler {
             None
         };
         let now = (self.clock)();
-        let acknowledging = ack.is_some();
-        let result = timeout_at(deadline, self.install_work().db(move |store| {
+        let attempted = ack.clone();
+        let work = self.install_work();
+        let result = timeout_at(deadline, work.db(move |store| {
             if let Some(ack) = &ack {
                 store.catalog_ack_install_generation(ack, &module_id, now)?;
                 let generations = store.catalog_install_generations()?;
@@ -2476,8 +2508,40 @@ impl ProjectsHandler {
             if let Some(code) = snapshot.error { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;
-        if acknowledging && result.is_ok() {
-            self.commits.notify_waiters();
+        if let Some(attempted) = attempted {
+            match &result {
+                Ok(_) => self.commits.notify_waiters(),
+                Err(error) if error.code == "activation_blocked" => {
+                    // The release may have been blocked after preparation, just
+                    // before the consumer tried to acknowledge activation.
+                    let failed = work
+                        .db_until(
+                            deadline,
+                            crate::catalog_agent::ACK_ACTIVATION,
+                            move |store| {
+                                Ok(store
+                                    .catalog_install_generations()?
+                                    .into_iter()
+                                    .find(|(generation, _)| generation.generation_id == attempted)
+                                    .and_then(|(generation, facts)| {
+                                        facts
+                                            .incarnation_digest
+                                            .map(|incarnation| (generation.pin_digest, incarnation))
+                                    }))
+                            },
+                        )
+                        .await;
+                    if let Ok(Some(failed)) = failed {
+                        if let Err(marker_error) = work
+                            .record_automatic_activation_failure(failed, error)
+                            .await
+                        {
+                            tracing::warn!(code = %marker_error.code, "automatic activation failure could not be shared");
+                        }
+                    }
+                }
+                Err(_) => (),
+            }
         }
         result
     }

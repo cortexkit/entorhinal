@@ -918,6 +918,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
             entorhinal_core::agent::SET_SUPERVISOR_OP
+            | entorhinal_core::catalog_auto_updates::SET_OP
+            | entorhinal_core::catalog_auto_updates::TRIED_OP
             | entorhinal_core::UNPLACE_PROJECT_OP
             | entorhinal_core::folder_presence::OP => op,
             entorhinal_core::catalog_remove::OP
@@ -944,6 +946,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, SET_OP,
         };
         use entorhinal_core::project_removal_receipt as receipt;
+        for (table, capability) in entorhinal_core::catalog_auto_updates::TABLE_OPS {
+            if body["tables"].get(table).is_some() {
+                self.require_shared_op(capability, deadline).await?;
+            }
+        }
+        use entorhinal_core::catalog_auto_updates::{AUDIT_OP, TRIED_OP};
+        for (field, capability) in [("automatic_audit", AUDIT_OP), ("automatic_tried", TRIED_OP)] {
+            if body.get(field).is_some() {
+                self.require_shared_op(capability, deadline).await?;
+            }
+        }
         if body["tables"].get(receipt::TABLE).is_some() {
             self.require_shared_op(receipt::SHARED_OP, deadline).await?;
         }

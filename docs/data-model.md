@@ -198,6 +198,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 55 | Adds `folder_presence`. A background reconciler reports existing folders after open; the migration itself does not backfill rows or write journal entries. |
 | 57 | Adds `project_folder_job`, a machine-local table. Opening a store from this computer recovers unfinished jobs; the migration itself does not touch checkout folders. |
 | 58 | Adds the machine-local `catalog_review_v2` and `catalog_review_v2_attempt` tables for install review v2. No journal row is written. |
+| 67 | Adds the shared `catalog_auto_updates`, `catalog_auto_update_audit`, and `catalog_auto_update_tried` projections, and a machine-local `catalog_auto_update_offer` cache bound to the exact offer and installed base. Migration does not set the switch. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

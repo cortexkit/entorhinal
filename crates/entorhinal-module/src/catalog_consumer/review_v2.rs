@@ -59,6 +59,8 @@ pub(crate) struct Section {
     /// Connection needs with the package each one belongs to.
     pub needs: Vec<(ConnectionNeed, String, String)>,
     pub proof: ConsumerCheck,
+    /// Exact packages the consumer checked and said ask for nothing new.
+    pub no_new_asks: BTreeSet<(String, String)>,
 }
 
 fn violation(module: &str, field: &str, message: &str) -> HandlerError {
@@ -299,7 +301,7 @@ fn validate(
             .iter()
             .any(|entry| entry.pointer("/flow/source/text").is_some())
     });
-    let content = if reply.get("flows").is_some()
+    let mut content = if reply.get("flows").is_some()
         && !inline_source
         && consumer.declared_kinds.contains(&Kind::Flow)
         && flows_checked
@@ -326,6 +328,39 @@ fn validate(
             }
         }
     };
+    let mut no_new_asks = BTreeSet::new();
+    let asks_rows = match &mut content {
+        Content::Facts(rows) => Some(("package", rows)),
+        Content::Flows(rows) => Some(("name", rows)),
+        Content::Text(_) => None,
+    };
+    if let Some((name_key, rows)) = asks_rows {
+        for row in rows {
+            let asks = row.as_object_mut().expect("validated fact").remove("asks");
+            match asks {
+                Some(Value::Bool(false)) => {
+                    no_new_asks.insert((
+                        row[name_key]
+                            .as_str()
+                            .expect("validated package name")
+                            .into(),
+                        row["version"]
+                            .as_str()
+                            .expect("validated package version")
+                            .into(),
+                    ));
+                }
+                None | Some(Value::Bool(true)) => (),
+                _ => {
+                    return Err(violation(
+                        module,
+                        "asks",
+                        "returned a non-boolean asks fact",
+                    ))
+                }
+            }
+        }
+    }
     let picks = reply
         .get("card_picks")
         .map(|picks| pick_packages(module, checked, picks))
@@ -365,7 +400,7 @@ fn validate(
         }
     }
     let label = label(consumer, checked);
-    let card_facts = reply
+    let mut card_facts = reply
         .get("card_facts")
         .map(|facts| {
             facts.as_object().cloned().ok_or_else(|| {
@@ -394,6 +429,13 @@ fn validate(
             ),
             _ => None,
         });
+    if let Some(facts) = &mut card_facts {
+        for fact in facts.values_mut() {
+            if let Some(row) = fact.as_object_mut() {
+                row.remove("asks");
+            }
+        }
+    }
     let proof = ConsumerCheck {
         module_id: module.into(),
         kinds: consumer
@@ -430,6 +472,7 @@ fn validate(
         picks,
         needs,
         proof,
+        no_new_asks,
     })
 }
 
@@ -607,7 +650,7 @@ fn validate_flows(
         } else {
             "added"
         };
-        if !exact_fields(entry, &["name", "version", "status", "flow"], &[])
+        if !exact_fields(entry, &["name", "version", "status", "flow"], &["asks"])
             || entry["status"] != status
             || !valid_v2_flow(&entry["flow"])
             || (requested.before.is_some() && entry["flow"].get("update").is_none())

@@ -246,6 +246,24 @@ pub(crate) fn retain_hub_log_entry(
     Ok(())
 }
 
+/// Read the same first entry ID used to name the fleet on the wire, from the
+/// verified journal. The hub's first position is after any migrated prefix.
+pub(crate) fn fleet_identity(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    let base: Option<i64> = conn.query_row(
+        "SELECT hub_log_base FROM identity_log_state WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    base.map(|base| {
+        conn.query_row(
+            "SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=?1+1",
+            [base],
+            |r| r.get(0),
+        )
+    })
+    .transpose()
+}
+
 impl RegistryStore {
     pub fn hub_log_wire_complete(&self) -> Result<bool, RegistryError> {
         self.read(log_wire_complete)

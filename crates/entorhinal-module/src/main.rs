@@ -66,6 +66,7 @@ mod bus_changes;
 mod bus_health;
 mod catalog_agent;
 mod catalog_app_install;
+mod catalog_auto_updates;
 mod catalog_blob;
 mod catalog_builtin;
 mod catalog_card_status;
@@ -957,6 +958,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
     catalog_install_target::review_v2::APPLY,
+    catalog_auto_updates::SET,
     catalog_install_target::remove::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -2108,6 +2110,14 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_auto_updates::SET {
+            return match Box::pin(self.catalog_auto_updates_set(request.params, key, received))
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_installed::METHOD {
             return match self.catalog_installed(request.params, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -2446,6 +2456,7 @@ impl ProjectsHandler {
             | catalog_install_target::review_v2::SOURCE
             | catalog_install_target::review_v2::COMPARE
             | catalog_install_target::review_v2::APPLY
+            | catalog_auto_updates::SET
             | catalog_install_target::review_v2::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes, release preview and blob reads require the asynchronous served path",
@@ -3163,6 +3174,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
     (catalog_installed::METHOD, &["app", "phone"]),
+    (catalog_auto_updates::SET, &["app", "phone"]),
     (catalog_poll::CHECK_UPDATES, &["app", "phone"]),
     (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
     (
@@ -3294,6 +3306,7 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::review_v2::SOURCE, ManagementOperationKind::Query, "Read a script a review names, in chunks, re-verified against the review."),
                      management_operation(catalog_install_target::review_v2::COMPARE, ManagementOperationKind::Query, "Compare the verified files of a package between a review's exact from and to archives."),
                      management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Approve an install review v2 after the route's device check, then recheck and save the change for the fleet."),
+                     management_operation(catalog_auto_updates::SET, ManagementOperationKind::Mutate, "Change the fleet's automatic package updates setting after confirmation on the asking device."),
                      management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of one review_apply attempt by request key or review id."),
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
@@ -6384,6 +6397,7 @@ mod tests {
             "attach_root",
             "catalog.check_updates",
             "catalog.review_apply",
+            "catalog.auto_updates_set",
             "catalog.review_prepare",
             "catalog.preview_release",
             "catalog.publish_release",
@@ -6432,6 +6446,7 @@ mod tests {
                 "assign_workspace",
                 "attach_root",
                 catalog_poll::CHECK_UPDATES,
+                catalog_auto_updates::SET,
                 "catalog.installed",
                 "catalog.installed_watch",
                 "catalog.preview_release",
@@ -6495,6 +6510,7 @@ mod tests {
                 "approve_workspace_root_confirmed",
                 "attach_root",
                 "catalog.check_updates",
+                catalog_auto_updates::SET,
                 "catalog.install_target_set",
                 "catalog.installed",
                 "catalog.installed_watch",

@@ -577,5 +577,6 @@ mod moves {
 
 mod archives;
 pub(crate) use archives::{
-    fleet_project_computers, rootless_fleet_outcomes, unplace_project_fleet_outcome,
+    fleet_project_computers, fleet_switch_samples, rootless_fleet_outcomes,
+    unplace_project_fleet_outcome,
 };

@@ -25,6 +25,7 @@ pub mod agent_waiting;
 mod binding;
 pub mod catalog;
 pub mod catalog_agent;
+pub mod catalog_auto_updates;
 pub mod catalog_blob;
 pub mod catalog_cutover;
 pub mod catalog_default_install;
@@ -311,7 +312,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 66] = [
+const MIGRATIONS: [Migration; 67] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -575,6 +576,10 @@ const MIGRATIONS: [Migration; 66] = [
     Migration {
         version: 66,
         statements: project_removal_receipt::V66_PROJECT_REMOVAL_RECEIPT,
+    },
+    Migration {
+        version: 67,
+        statements: catalog_auto_updates::V67_AUTO_UPDATES,
     },
 ];
 

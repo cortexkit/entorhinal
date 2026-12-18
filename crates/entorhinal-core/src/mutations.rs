@@ -693,7 +693,10 @@ impl super::JournalWriter<'_> {
             };
             let mut value = action.value;
             if let Value::Object(ref mut map) = value {
-                if op != crate::user_profile::SET_OP {
+                if !matches!(
+                    op,
+                    crate::user_profile::SET_OP | crate::catalog_auto_updates::SET_OP
+                ) {
                     map.insert("generation".to_string(), json!(generation));
                     // Agent replies keep core's reply keys, which have no `noop`.
                     if with_noop
@@ -2595,6 +2598,8 @@ type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
 fn typed_replay(op: &str) -> Option<Replay> {
     Some(match op {
         crate::user_profile::SET_OP => super::user_profile::replay_user,
+        crate::catalog_auto_updates::SET_OP => crate::catalog_auto_updates::replay,
+        crate::catalog_auto_updates::TRIED_OP => crate::catalog_auto_updates::replay_tried,
         crate::folder_presence::OP => crate::folder_presence::replay,
         _ => return crate::catalog_replay::for_op(op),
     })
