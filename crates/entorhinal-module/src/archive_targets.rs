@@ -438,6 +438,8 @@ mod tests {
     use std::sync::{atomic::Ordering, Arc};
     use subc_client_rs::HandlerOutcome;
 
+    mod carried_audit;
+
     /// The local computer of the residence the hub fixtures install, and a
     /// second current member.
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
