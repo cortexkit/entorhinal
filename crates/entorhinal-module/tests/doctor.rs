@@ -429,7 +429,16 @@ fn doctor_v1_conformance() {
             Ok(())
         }
     }
-    let results = cortexkit_doctor_conformance::run(&mut Entorhinal(program()));
+    let program = program();
+    let results = cortexkit_doctor_conformance::run(&mut Entorhinal(program.clone()));
+    for rule in &results {
+        eprintln!("{}: {:?}", rule.name, rule.outcome);
+        let expected_skip =
+            rule.name.starts_with("fix.") && matches!(rule.outcome, Outcome::Skipped { .. });
+        if rule.outcome != Outcome::Passed && !expected_skip {
+            print_conformance_child_output(&program, rule.name);
+        }
+    }
     for expected in [
         "output.valid",
         "check.read_only",
@@ -441,7 +450,6 @@ fn doctor_v1_conformance() {
         assert_eq!(rule.outcome, Outcome::Passed, "{expected}");
     }
     for rule in results {
-        eprintln!("{}: {:?}", rule.name, rule.outcome);
         if rule.name.starts_with("fix.") {
             assert!(
                 matches!(rule.outcome, Outcome::Skipped { .. }),
@@ -451,4 +459,55 @@ fn doctor_v1_conformance() {
             assert_eq!(rule.outcome, Outcome::Passed, "{}", rule.name);
         }
     }
+}
+
+fn print_conformance_child_output(program: &Path, rule: &str) {
+    // The conformance runner discards stderr. Repeat the read-only invocation
+    // with freshly seeded, canonical scratch homes to capture it for CI.
+    let scratch = ScratchDir::new("doctor-conformance-diagnostic");
+    let root = scratch.path().canonicalize().unwrap();
+    let data = root.join("data");
+    let config = root.join("config");
+    fs::create_dir(&config).unwrap();
+    let store = seed(&data);
+    let probes: &[&[&str]] = match rule {
+        "check.full" => &[&["check", "--full", "--json"]],
+        "manifest.valid" | "manifest.digest" => &[&["manifest"]],
+        "cli.help" => &[
+            &["--help"],
+            &["manifest", "--help"],
+            &["check", "--help"],
+            &["fix", "--help"],
+            &["check", "--json", "--help"],
+        ],
+        _ => &[&["check", "--json"]],
+    };
+    for args in probes {
+        match Command::new(program)
+            .env_clear()
+            .env("XDG_DATA_HOME", &data)
+            .env("XDG_CONFIG_HOME", &config)
+            .arg("doctor")
+            .args(*args)
+            .output()
+        {
+            Ok(output) => eprintln!(
+                "{rule}: doctor {}: {}; stderr: {:?}",
+                args.join(" "),
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            ),
+            Err(error) => eprintln!("{rule}: doctor {}: launch failed: {error}", args.join(" ")),
+        }
+    }
+    eprintln!(
+        "{rule}: canonical scratch store {store:?}, immutable open and schema version: {:?}",
+        entorhinal_core::open_immutable_store(&store)
+            .and_then(|conn| entorhinal_core::recorded_schema_version(&conn)),
+    );
+    let derived = cortexkit_store_types::sqlite_store_path(data.to_str().unwrap(), "entorhinal");
+    eprintln!(
+        "{rule}: descriptor path {derived:?}, file metadata: {:?}",
+        fs::metadata(&derived).map(|metadata| metadata.is_file()),
+    );
 }
