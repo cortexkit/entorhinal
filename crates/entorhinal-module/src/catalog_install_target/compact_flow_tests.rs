@@ -616,6 +616,118 @@ async fn catalog_install_compact_flow_review_vectors() {
 }
 
 #[tokio::test]
+async fn catalog_flow_asks_legacy_review_and_consent_card() {
+    use crate::catalog_install_target::review_v2::PREPARE;
+
+    let bytes = include_bytes!("../../tests/fixtures/catalog-flow-asks-v1/keeper-v2-changed.json");
+    assert_eq!(
+        entorhinal_catalog::sha256_hex(bytes),
+        "f29a313138f08480933902da82113518a47f8c72bce093540986d46e8d0a38cf"
+    );
+    let with: Value = serde_json::from_slice(bytes).unwrap();
+    let mut without = with.clone();
+    assert_eq!(
+        without["card_facts"][KEEPER]
+            .as_object_mut()
+            .unwrap()
+            .remove("asks"),
+        Some(json!(false))
+    );
+    let expected_facts = without["card_facts"].clone();
+    let mut samples = Vec::new();
+    let mut outer_replies = Vec::new();
+    let mut card_requests = Vec::new();
+    for (case, reply) in [("with-asks", with), ("without-asks", without)] {
+        let (mut f, keeper) = recorded_fixture().await;
+        use_proof_fixture_agent(&mut f);
+        let (status_key, status_key_id) = cortexkit_status_key();
+        serve_flow_versions(
+            &keeper,
+            KEEPER,
+            &cortexkit_record_key(),
+            &status_key,
+            &status_key_id,
+            &["1.0.0", "2.0.0"],
+        );
+        send_recorded(&f, &reply);
+        let mut records = Vec::new();
+        let outcome = call(
+            &f,
+            &mut records,
+            case,
+            Principal::Direct,
+            SET,
+            json!({"request_key":"keeper-asks","add":[{"name":KEEPER,"version":"2.0.0"}]}),
+        )
+        .await;
+        let HandlerOutcome::Response(outer) = &outcome else {
+            panic!("expected a legacy review: {outcome:?}");
+        };
+        let outer = std::str::from_utf8(outer).unwrap().to_owned();
+        let review = result(outcome);
+        assert_eq!(review["state"], "review");
+        assert_eq!(review["sections"][0]["value"], reply["card_section"]);
+        assert_eq!(review["sections"][0]["flow"], reply["flows"][0]["flow"]);
+
+        let id = review["review_id"].as_str().unwrap();
+        let saved = f.store().catalog_review(id).unwrap().unwrap();
+        assert_eq!(saved.reply(), review);
+        assert_eq!(saved.digest, review["review_digest"]);
+        let saved = f.store().catalog_install_card(id).unwrap().unwrap();
+        assert_eq!(saved.facts[crate::WRITER_MODULE], expected_facts);
+        assert!(!outer.contains("\"asks\""));
+        outer_replies.push(outer.replace(id, "<review-1>"));
+        samples.extend(records.into_iter().map(|row| row.replace(id, "<review-1>")));
+
+        // The v2 flow validator refuses inline scripts before reading
+        // card_facts, whether or not a proof row contains asks.
+        let refused = f
+            .op(
+                Principal::Direct,
+                PREPARE,
+                json!({"change":{"add":{"name":KEEPER,"version":"2.0.0"}},"review":"v2"}),
+            )
+            .await;
+        let HandlerOutcome::ErrorWithDetail {
+            code,
+            detail,
+            message,
+        } = refused
+        else {
+            panic!("expected the legacy flow view to be refused: {refused:?}");
+        };
+        assert_eq!(code, "consumer_unavailable");
+        assert_eq!(
+            message,
+            format!("catalog consumer {} is unavailable", crate::WRITER_MODULE)
+        );
+        assert_eq!(
+            detail,
+            json!({"module_id":crate::WRITER_MODULE,"reason":"review_v2_unsupported"})
+        );
+
+        let waiting = tool_result(f.install_package(KEEPER).await);
+        assert_eq!(waiting["state"], "waiting_for_approval", "{waiting}");
+        let card = agent_requests_install_card(&f);
+        assert_eq!(card["facts"][0]["value"], reply["card_section"]);
+        let target = &card["scope"]["target"]["target"];
+        assert_eq!(
+            target["prepared"]["checks"][0]["card_facts"],
+            expected_facts
+        );
+        let request = crate::consent_client::request_bytes("consent.request", &card).unwrap();
+        let request = String::from_utf8(request).unwrap();
+        assert!(!request.contains("\"asks\""));
+        // This reference is freshly minted for every install proposal.
+        let connect_ref = target["prepared"]["connect_ref"].as_str().unwrap();
+        card_requests.push(request.replace(connect_ref, "<connect-ref-1>"));
+    }
+    assert_eq!(outer_replies[0], outer_replies[1]);
+    assert_eq!(card_requests[0], card_requests[1]);
+    published_file("catalog-flow-asks-v1", "keeper-v2-changed.json", samples);
+}
+
+#[tokio::test]
 async fn catalog_install_compact_flow_omits_absent_and_out_of_scope_data() {
     let mut f = Fixture::flow().await;
     f.tools.handler.install_platform_override = Some("macos");

@@ -20,6 +20,8 @@ mod agent_plugins;
 mod approve_here;
 #[path = "review_v2_tests/auto_updates.rs"]
 mod auto_updates;
+#[path = "review_v2_tests/flow_asks.rs"]
+mod flow_asks;
 #[path = "review_v2_tests/phone_key_provider.rs"]
 mod phone_key_provider;
 #[path = "review_v2_tests/plugin_picks.rs"]
