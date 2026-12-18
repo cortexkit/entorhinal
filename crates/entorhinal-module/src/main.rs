@@ -6744,6 +6744,7 @@ mod tests {
             serde_json::json!([
                 "project-identity/v1",
                 "agent-identity/v1",
+                "doctor/v1",
                 "bind-no-project/v1",
                 "scope-federated/v1",
                 "permissions/v1",
