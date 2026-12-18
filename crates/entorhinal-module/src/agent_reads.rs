@@ -1987,7 +1987,7 @@ mod tests {
             "catalog.registry_remove",
             "catalog.install_target_set",
             "catalog.review_apply",
-            "catalog.review_apply_here",
+            "catalog.review_apply_checked",
             "catalog.remove_from_all",
             "catalog.use_set",
             "catalog.use_clear",

@@ -36,7 +36,7 @@ async fn change_on_phone(f: &Fixture, phone: RouteKey, change: Value, key: &str)
         phone,
         &mut records,
         "select-apply",
-        APPLY,
+        APPLY_CHECKED,
         apply(&review["result"], key),
     )
     .await;
@@ -88,36 +88,23 @@ async fn review_inventory(f: &Fixture, records: &mut Vec<String>, case: &str) ->
     local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
 }
 
-/// Records which confirmation path each prompt took.
-#[derive(Default)]
-struct ConfirmPaths(std::sync::Mutex<Vec<&'static str>>);
-
-#[async_trait]
-impl OperatorConfirmer for ConfirmPaths {
-    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
-        self.0.lock().unwrap().push("prompt");
-        Ok(())
-    }
-
-    async fn confirm_operation(
-        &self,
-        _: &str,
-        _: RouteKey,
-        _: &str,
-    ) -> Result<(), OperatorConfirmError> {
-        self.0.lock().unwrap().push("declared_operation");
-        Ok(())
-    }
-}
-
 #[tokio::test]
-async fn catalog_review_v2_approval_here_phone_vectors() {
-    let V2 { mut f, .. } = approval_fixture().await;
-    let phone = select_on_phone(&f, NAME).await;
-    let paths = Arc::new(ConfirmPaths::default());
-    f.tools.handler.operator_confirmer = paths.clone();
+async fn catalog_review_v2_phone_checked_apply_vectors() {
+    let V2 { f, confirm, .. } = approval_fixture().await;
+    let phone = bind(&f, 80, crate::tests::phone_stamp(None)).await;
     let mut records = Vec::new();
-    let request_key = "phone-approve-here";
+    checked_phone_change(
+        &f,
+        phone,
+        &mut records,
+        "phone-install",
+        add(NAME),
+        "phone-install",
+    )
+    .await;
+    assert_phone_prompts(&confirm, phone, 1);
+
+    let request_key = "phone-update";
     let selection_review = routed(
         &f,
         phone,
@@ -128,50 +115,59 @@ async fn catalog_review_v2_approval_here_phone_vectors() {
     )
     .await;
     assert_eq!(selection_review["result"]["complete"], true);
-    let refused = routed(
+    for (case, method, code) in [
+        (
+            "phone-apply-remove-refused",
+            APPLY,
+            "use_review_apply_checked",
+        ),
+        (
+            "phone-checked-refuses-remove",
+            APPLY_CHECKED,
+            "invalid_params",
+        ),
+    ] {
+        let refused = routed(
+            &f,
+            phone,
+            &mut records,
+            case,
+            method,
+            apply(&selection_review["result"], request_key),
+        )
+        .await;
+        assert_eq!(refused["code"], code, "{refused}");
+        if method == APPLY_CHECKED {
+            assert_eq!(refused["detail"]["field"], "review_id");
+        }
+    }
+    assert_phone_prompts(&confirm, phone, 1);
+
+    // Both removal refusals leave this key available for a different review.
+    serve_persona_version(&f.registry, NAME, "2.0.0", &[], None);
+    checked_phone_change(
         &f,
         phone,
         &mut records,
-        "apply-here-refuses-remove",
-        APPLY_HERE,
-        apply(&selection_review["result"], request_key),
+        "phone-update",
+        json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"}),
+        request_key,
     )
     .await;
-    assert_eq!(refused["code"], "invalid_params", "{refused}");
-    assert_eq!(refused["detail"]["field"], "review_id");
+    assert_phone_prompts(&confirm, phone, 2);
 
-    let review = routed(
+    let request_key = "phone-approve-here";
+    let (args, applied) = checked_phone_change(
         &f,
         phone,
         &mut records,
         "phone-approve-here",
-        PREPARE,
-        approve_here(NAME, "1.0.0"),
+        approve_here(NAME, "2.0.0"),
+        request_key,
     )
     .await;
-    let args = apply(&review["result"], request_key);
-    let refused = routed(
-        &f,
-        phone,
-        &mut records,
-        "phone-legacy-apply-refused",
-        APPLY,
-        args.clone(),
-    )
-    .await;
-    assert_eq!(refused["code"], "use_review_apply_here", "{refused}");
-    assert!(paths.0.lock().unwrap().is_empty());
+    assert_phone_prompts(&confirm, phone, 3);
 
-    let applied = routed(
-        &f,
-        phone,
-        &mut records,
-        "phone-approve-here-apply",
-        APPLY_HERE,
-        args.clone(),
-    )
-    .await;
-    assert_eq!(applied["result"]["state"], "applied", "{applied}");
     let status = routed(
         &f,
         phone,
@@ -191,7 +187,7 @@ async fn catalog_review_v2_approval_here_phone_vectors() {
             phone,
             &mut records,
             "phone-approve-here-replay",
-            APPLY_HERE,
+            APPLY_CHECKED,
             args.clone(),
         )
         .await,
@@ -203,14 +199,86 @@ async fn catalog_review_v2_approval_here_phone_vectors() {
         &mut records,
         "phone-legacy-replay-refused",
         APPLY,
-        args,
+        args.clone(),
     )
     .await;
-    assert_eq!(refused["code"], "use_review_apply_here", "{refused}");
-    // Approving a release on this computer never takes the daemon's declared
-    // install confirmation, which a safety level may answer without a prompt.
-    assert_eq!(*paths.0.lock().unwrap(), ["prompt"]);
-    publish("approve-here-phone.json", records);
+    assert_eq!(refused["code"], "use_review_apply_checked", "{refused}");
+
+    // Review retention and attempt retention are independent.
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    let purged = db
+        .execute(
+            "DELETE FROM catalog_review_v2 WHERE review_id = ?1",
+            [args["review_id"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(purged, 1);
+    for (case, method) in [
+        ("phone-legacy-purged-review", APPLY),
+        ("phone-checked-purged-review", APPLY_CHECKED),
+    ] {
+        let refused = routed(&f, phone, &mut records, case, method, args.clone()).await;
+        assert_eq!(refused["code"], "review_unknown", "{refused}");
+    }
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut records,
+            "phone-purged-review-status",
+            STATUS,
+            json!({"request_key":request_key}),
+        )
+        .await,
+        status,
+    );
+    assert_phone_prompts(&confirm, phone, 3);
+    publish("phone-checked.json", records);
+}
+
+async fn checked_phone_change(
+    f: &Fixture,
+    phone: RouteKey,
+    records: &mut Vec<String>,
+    case: &str,
+    change: Value,
+    key: &str,
+) -> (Value, Value) {
+    let review = routed(f, phone, records, case, PREPARE, change).await;
+    assert_eq!(review["result"]["complete"], true, "{review}");
+    let args = apply(&review["result"], key);
+    let refused = routed(
+        f,
+        phone,
+        records,
+        &format!("{case}-legacy-apply-refused"),
+        APPLY,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_checked", "{refused}");
+    let applied = routed(
+        f,
+        phone,
+        records,
+        &format!("{case}-apply"),
+        APPLY_CHECKED,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    (args, applied)
+}
+
+fn assert_phone_prompts(confirm: &AppConfirmation, phone: RouteKey, count: usize) {
+    let calls = confirm.calls.lock().unwrap();
+    assert_eq!(calls.len(), count);
+    assert!(
+        calls
+            .iter()
+            .all(|(op, _, route)| op.is_none() && *route == phone),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]
@@ -508,14 +576,14 @@ async fn catalog_review_v2_approval_here_vectors() {
         applies.clone(),
     )
     .await;
-    assert_eq!(refused["code"], "use_review_apply_here");
+    assert_eq!(refused["code"], "use_review_apply_checked");
     assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
     let reply = routed(
         &f,
         phone,
         &mut records,
         "phone-apply",
-        APPLY_HERE,
+        APPLY_CHECKED,
         applies.clone(),
     )
     .await;
@@ -579,7 +647,7 @@ async fn catalog_review_v2_approval_here_vectors() {
             phone,
             &mut Vec::new(),
             "desktop-approval-replayed-from-phone",
-            APPLY_HERE,
+            APPLY_CHECKED,
             desktop_applies,
         )
         .await,
@@ -691,7 +759,7 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
             phone,
             records,
             "target-apply-reply-lost",
-            APPLY_HERE,
+            APPLY_CHECKED,
             args,
         )
         .await,
@@ -746,7 +814,7 @@ async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
         phone,
         records,
         "phone-apply-after-release-change",
-        APPLY_HERE,
+        APPLY_CHECKED,
         apply(&offered["result"], "stale-release"),
     )
     .await;

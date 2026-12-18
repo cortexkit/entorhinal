@@ -2246,7 +2246,7 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             super::catalog_install_target::SET
                 | super::catalog_install_target::review_v2::PREPARE
                 | super::catalog_install_target::review_v2::APPLY
-                | super::catalog_install_target::review_v2::APPLY_HERE
+                | super::catalog_install_target::review_v2::APPLY_CHECKED
         )
         || catalog::is_remove(method)
     {

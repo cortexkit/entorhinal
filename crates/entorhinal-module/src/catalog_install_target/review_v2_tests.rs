@@ -3,7 +3,7 @@
 //! `test-vectors/catalog-review-v2/` are these exchanges, byte for byte.
 use super::*;
 use crate::catalog_install_target::review_v2::{
-    APPLY, APPLY_HERE, COMPARE, GET, PREPARE, SOURCE, STATUS,
+    APPLY, APPLY_CHECKED, COMPARE, GET, PREPARE, SOURCE, STATUS,
 };
 use crate::catalog_install_target::SET;
 use std::collections::BTreeMap;
@@ -608,7 +608,7 @@ fn publish(name: &str, mut records: Vec<String>) {
     normalize_review_handles(&mut records);
     if matches!(
         name,
-        "approve-here-phone.json"
+        "phone-checked.json"
             | "approve-here.json"
             | "cto-pair.json"
             | "compare.json"
@@ -1225,7 +1225,7 @@ async fn catalog_review_v2_phone_vectors() {
         phone,
         &mut records,
         "phone-apply-cto",
-        APPLY,
+        APPLY_CHECKED,
         apply(&review, "phone-cto-apply"),
     )
     .await;
@@ -1312,9 +1312,46 @@ async fn catalog_review_v2_phone_vectors() {
     assert_eq!(added["new_sha256"], sha256_hex(BOARD_TIDY_UPDATE_README));
     let calls = confirm.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0.as_deref(), Some(SET));
+    assert_eq!(calls[0].0, None);
     assert_eq!(calls[0].2, phone);
     publish("phone.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_checked_install_preserves_desktop_apply() {
+    for (method, paired, expected_operation) in [
+        (APPLY, false, Some(SET)),
+        (APPLY_CHECKED, false, None),
+        (APPLY_CHECKED, true, None),
+    ] {
+        let V2 { mut f, confirm, .. } = v2_fixture().await;
+        serve_first_party(&mut f, false);
+        let review = result(app(&f, PREPARE, add(FIRST_PARTY)).await);
+        assert_eq!(review["packages"][0]["publisher"]["first_party"], true);
+        let args = apply(&review, "desktop-first-party");
+        let desktop = if paired {
+            Some(bind(&f, 63, crate::tests::app_stamp()).await)
+        } else {
+            None
+        };
+        let applied = match desktop {
+            Some(route) => result(on_route(&f, route, method, &args).await),
+            None => result(app(&f, method, args.clone()).await),
+        };
+        assert_eq!(applied["state"], "applied");
+        let phone = bind(&f, 62, crate::tests::phone_stamp(None)).await;
+        assert_eq!(
+            result(on_route(&f, phone, APPLY_CHECKED, &args).await),
+            applied
+        );
+        let calls = confirm.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.as_deref(), expected_operation);
+        if let Some(route) = desktop {
+            assert_eq!(calls[0].2, route);
+            assert!(calls[0].1.ends_with(", asked from ‹Paired device›"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -1346,18 +1383,14 @@ async fn catalog_review_v2_plain_skill_and_phone_vectors() {
         phone,
         &mut records,
         "phone-apply",
-        APPLY,
+        APPLY_CHECKED,
         apply(&review, "skill-apply"),
     )
     .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
     let calls = confirm.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].0.as_deref(),
-        Some(SET),
-        "the phone confirms like install_target_set"
-    );
+    assert_eq!(calls[0].0, None);
     assert_eq!(calls[0].2, phone);
     // The same key answers the same way, without another prompt or write.
     let again = routed(
@@ -1365,7 +1398,7 @@ async fn catalog_review_v2_plain_skill_and_phone_vectors() {
         phone,
         &mut records,
         "phone-apply-again",
-        APPLY,
+        APPLY_CHECKED,
         apply(&review, "skill-apply"),
     )
     .await;
@@ -2318,7 +2351,7 @@ async fn record_pending_apply_replacement(records: &mut Vec<String>) {
     let review =
         routed(&f, route, records, "phone-prepare", PREPARE, add(NAME)).await["result"].clone();
     let args = apply(&review, "pending-replacement");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         let mut replacement = add(NAME);
         replacement["replaces"] = review["review_id"].clone();
@@ -2326,7 +2359,13 @@ async fn record_pending_apply_replacement(records: &mut Vec<String>) {
         gate.release.notify_one();
         assert_eq!(replaced["code"], "review_applying");
     });
-    let applied = record("pending-apply-commits", APPLY, &args, applied, records);
+    let applied = record(
+        "pending-apply-commits",
+        APPLY_CHECKED,
+        &args,
+        applied,
+        records,
+    );
     assert_eq!(applied["result"]["state"], "applied");
 }
 
@@ -2402,7 +2441,7 @@ async fn catalog_review_v2_expiry_during_confirmation_prevents_write() {
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let args = apply(&review, "expires-during-prompt");
     let before = f.store().generation().unwrap();
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         EXPIRED.store(true, Ordering::Relaxed);
         gate.release.notify_one();
@@ -2423,7 +2462,7 @@ async fn catalog_review_v2_conflicting_key_precedes_lease_and_review_lookup() {
     let route = bind(&f, 66, crate::tests::phone_stamp(None)).await;
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let args = apply(&review, "conflicting-key");
-    let (applied, conflict) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, conflict) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         let mut other = args.clone();
         other["review_id"] = json!("never-prepared");
@@ -2447,7 +2486,7 @@ async fn catalog_review_v2_route_closed_after_confirmation_cancels_apply() {
     let route = bind(&f, 67, crate::tests::phone_stamp(None)).await;
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let args = apply(&review, "gone-after-confirmation");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         confirm.wait().await;
         *modules.next_v2_check.lock().unwrap() = Some(recheck.clone());
         confirm.release.notify_one();
@@ -2569,7 +2608,7 @@ async fn catalog_review_v2_binds_exact_archive_across_registries() {
     let route = bind(&f, 68, crate::tests::phone_stamp(None)).await;
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let args = apply(&review, "archive-changed");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         store
             .catalog_registry_add_test(
@@ -2788,15 +2827,20 @@ async fn catalog_review_v2_removal_vectors() {
     assert_eq!(review["subject"]["name"], NAME);
     assert_eq!(review["packages"][0]["status"], "present");
     assert_eq!(review["packages"][0]["parents"], json!([FIRST_PARTY]));
+    let args = apply(&review, "remove-root");
+    let refused = refusal(app(&f, APPLY_CHECKED, args.clone()).await);
+    assert_eq!(refused["code"], "invalid_params", "{refused}");
+    assert_eq!(refused["detail"]["field"], "review_id");
     let applied = local(
         &f,
         &mut records,
         "apply-remove-retained-root",
         APPLY,
-        apply(&review, "remove-root"),
+        args.clone(),
     )
     .await;
     assert_eq!(applied["result"]["state"], "applied");
+    assert_eq!(refusal(app(&f, APPLY_CHECKED, args).await), refused);
     let selection = f.store().catalog_install_selection().unwrap();
     assert!(!selection.pins.iter().any(|pin| pin.name == NAME));
     assert!(selection.closure.iter().any(|pin| pin.name == NAME));
@@ -2900,7 +2944,7 @@ async fn catalog_review_v2_binds_the_base_selection() {
     let route = bind(&f, 69, crate::tests::phone_stamp(None)).await;
     let review = result(on_route(&f, route, PREPARE, &add(BOARD_TIDY)).await);
     let args = apply(&review, "peer-edited");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         let store = f.store();
         let held = store.catalog_install_selection().unwrap();
@@ -2945,7 +2989,7 @@ async fn catalog_review_v2_binds_uses_outside_the_visible_prefix() {
     let review = result(on_route(&f, route, PREPARE, &update).await);
     assert_eq!(review["update"]["used_by_total"], 257);
     let args = apply(&review, "hidden-use-change");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         assert_eq!(
             db.execute(
@@ -3020,7 +3064,7 @@ async fn catalog_review_v2_new_provider_need_changes_review() {
     });
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let args = apply(&review, "provider-added");
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         modules.answer("prefrontal", |params| {
             let mut answer = coordination(params);
@@ -3066,7 +3110,7 @@ async fn catalog_review_v2_proof_uses_v2_facts_and_pick_labels() {
     let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
     let mut args = apply(&review, "v2-approved-facts");
     args["selections"] = json!({"calendar":["cal-personal"],"digest":["room-updates"]});
-    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY_CHECKED, &args), async {
         gate.wait().await;
         legacy_changed.store(true, std::sync::atomic::Ordering::Relaxed);
         gate.release.notify_one();
@@ -3738,7 +3782,7 @@ fn assert_picks(review: &Value, picks: &Value, version: &str) {
     assert_eq!(review["picks"], expected);
 }
 
-async fn record_pick_sections(recorder: &mut SectionRecorder<'_>, modules: &Modules) {
+async fn record_pick_sections(recorder: &mut SectionRecorder<'_>, modules: &Modules, method: &str) {
     let picks = card_picks_case("check_answer_with_picks")["reply"]["card_picks"].clone();
     offer_picks(modules, &picks);
     let review = recorder
@@ -3748,7 +3792,7 @@ async fn record_pick_sections(recorder: &mut SectionRecorder<'_>, modules: &Modu
     let mut args = apply(&review, "install-with-picks");
     args["selections"] = card_picks_case("approve_answer")["request"]["selections"].clone();
     let applied = recorder
-        .call("apply-with-selections", APPLY, args.clone())
+        .call("apply-with-selections", method, args.clone())
         .await;
     assert_eq!(applied["state"], "applied");
     let store = recorder.f.store();
@@ -3772,9 +3816,9 @@ async fn record_pick_sections(recorder: &mut SectionRecorder<'_>, modules: &Modu
 #[tokio::test]
 async fn catalog_review_v2_sections_vectors() {
     let mut records = Vec::new();
-    for (prefix, stamp) in [
-        ("app", crate::tests::app_stamp()),
-        ("phone", crate::tests::phone_stamp(None)),
+    for (prefix, stamp, method) in [
+        ("app", crate::tests::app_stamp(), APPLY),
+        ("phone", crate::tests::phone_stamp(None), APPLY_CHECKED),
     ] {
         let V2 { mut f, modules, .. } = v2_fixture().await;
         serve_sections(&mut f, &modules);
@@ -3787,7 +3831,7 @@ async fn catalog_review_v2_sections_vectors() {
         };
         record_plugin_sections(&mut recorder).await;
         record_text_sections(&mut recorder).await;
-        record_pick_sections(&mut recorder, &modules).await;
+        record_pick_sections(&mut recorder, &modules, method).await;
     }
     publish("sections.json", records);
 }

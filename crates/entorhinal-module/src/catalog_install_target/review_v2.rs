@@ -1,7 +1,7 @@
 //! Install review v2: a read-only review an app prepares, reads and applies
 //! by id (`catalog.review_prepare`, `catalog.review_get`,
 //! `catalog.review_source`, `catalog.review_compare`, `catalog.review_apply`,
-//! `catalog.review_apply_here` and `catalog.review_status`). Preparing resolves,
+//! `catalog.review_apply_checked` and `catalog.review_status`). Preparing resolves,
 //! verifies and checks the change, but never prompts or writes the selection;
 //! the review is stored in a machine-local table.
 use super::{Candidates, Change, InstallAdd, InstallUpdate, Requirements, ReviewUse, Work};
@@ -31,9 +31,9 @@ pub(crate) const GET: &str = "catalog.review_get";
 pub(crate) const SOURCE: &str = "catalog.review_source";
 pub(crate) const COMPARE: &str = "catalog.review_compare";
 pub(crate) const APPLY: &str = "catalog.review_apply";
-pub(crate) const APPLY_HERE: &str = "catalog.review_apply_here";
+pub(crate) const APPLY_CHECKED: &str = "catalog.review_apply_checked";
 pub(crate) const STATUS: &str = "catalog.review_status";
-pub(crate) const METHODS: [&str; 7] = [PREPARE, GET, SOURCE, COMPARE, APPLY, APPLY_HERE, STATUS];
+pub(crate) const METHODS: [&str; 7] = [PREPARE, GET, SOURCE, COMPARE, APPLY, APPLY_CHECKED, STATUS];
 pub(super) const FLEET_KEY_PREFIX: &str = "review-v2-";
 /// A whole review reply (prepare, get, and a `review_changed` detail).
 pub(crate) const MAX_REVIEW: usize = 2 * 1_048_576;
@@ -880,8 +880,9 @@ impl ProjectsHandler {
             }
             SOURCE => self.review_source(params, received).await,
             COMPARE => self.review_compare(params, received).await,
-            APPLY | APPLY_HERE => {
-                Box::pin(self.review_apply(params, key, peer, received, method == APPLY_HERE)).await
+            APPLY | APPLY_CHECKED => {
+                Box::pin(self.review_apply(params, key, peer, received, method == APPLY_CHECKED))
+                    .await
             }
             STATUS => self.review_status(params, received).await,
             _ => unreachable!("review method was matched by handles"),

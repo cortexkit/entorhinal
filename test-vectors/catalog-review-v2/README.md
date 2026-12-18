@@ -13,7 +13,7 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`agent-plugin-present-dependency.json`, `approve-here-phone.json`, `approve-here.json`,
+`agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
 `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
@@ -34,8 +34,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `@example/persona-cto` and `@example/persona-second-root`, both require
   `@example/flow-board-tidy`. A review naming either root lists board-tidy
   as the only release needing approval. Applying through the CTO root from
-  a paired phone with `catalog.review_apply_here` approves the shared flow for
-  both; `catalog.review_apply` from the phone refuses `use_review_apply_here`.
+  a paired phone with `catalog.review_apply_checked` approves the shared flow for
+  both; `catalog.review_apply` from the phone refuses `use_review_apply_checked`.
   The next inventory includes the second root and the flow without approval
   markers. A paired desktop also approves a release; unpaired routes still
   refuse prepare and apply. The
@@ -47,11 +47,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   the same release. The `other-computer-already-approved`,
   `target-computer-still-needs-approval`, and `target-computer-now-approved`
   inventory reads use the local operator route on the named computer.
-- `approve-here-phone.json`: the phone's `catalog.review_apply_here` rejects
-  a removal review with `invalid_params` and `detail.field: "review_id"`.
-  The old operation rejects `approve_here` with `use_review_apply_here` before
-  and after approval. The phone reuses the unbound key to apply via the new
-  operation with one plain prompt, reads status, and replays without a prompt.
+- `phone-checked.json`: the phone installs, updates, and approves a release on
+  the target computer through `catalog.review_apply_checked`. Each takes one
+  plain prompt. `catalog.review_apply` refuses every stored review on the phone,
+  before and after approval. The checked operation refuses removal with
+  `invalid_params` and `detail.field: "review_id"`. Neither removal refusal binds
+  the key, so the phone can use it for the update. The approval status is
+  readable, and replay does not prompt again. After the review is purged,
+  apply returns `review_unknown` on both methods while status still reports the
+  retained attempt.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown
@@ -59,9 +63,9 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `catalog.installed` on a paired desktop showing mixed readiness: board-tidy
   `active`, the new packages `waiting` for their consumers.
 - `plain-skill.json`: a plain skill with no consumer facts, prepared and
-  applied on a paired phone (the phone confirms like
-  `catalog.install_target_set`). The same request key answers the same reply
-  again; status by review id, and `unknown` for a key never sent.
+  applied on a paired phone with the checked operation. The same request key
+  answers the same reply again; status by review id, and `unknown` for a key
+  never sent.
 - `outside-publisher.json`: a root-certified package that depends on a
   package from another publisher; only the root has `first_party: true`.
 - The `agent-plugin-*.json` samples come from the paired-phone review
@@ -243,6 +247,40 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   are missing. After an apply commits but its reply is lost, status by the
   same request key and an apply retry return `applied` with the original
   generation and no new confirmation.
+
+### Apply routes
+
+Phone calls use `catalog.review_apply_checked` except when testing that
+`catalog.review_apply` is refused. Local Desktop here means the local Direct
+test route, not a paired device. No apply case invokes the terminal CLI.
+
+| File | Apply case(s) | Route |
+| --- | --- | --- |
+| `approve-here.json` | `phone-legacy-apply-refused`, `phone-apply`, `phone-apply-after-release-change`, `target-apply-reply-lost` | Phone |
+| `approve-here.json` | `remote-desktop-apply`, `selection-changed-during-prompt` | Paired Desktop |
+| `approve-here.json` | `apply-retry`, `apply-dependency-only` | Local Desktop (Direct) |
+| `approve-here.json` | `unpaired-apply` | Unpaired route (refused) |
+| `cto-pair.json` | `apply` | Paired Desktop |
+| `dependency-flow-update.json` | `apply-flow-patch` | Local Desktop (Direct) |
+| `hire.json` | `apply-proposal-review` | Local Desktop (Direct) |
+| `phone-checked.json` | `phone-install-apply`, `phone-update-apply`, `phone-approve-here-apply`, `phone-install-legacy-apply-refused`, `phone-update-legacy-apply-refused`, `phone-approve-here-legacy-apply-refused` | Phone |
+| `phone-checked.json` | `phone-apply-remove-refused`, `phone-checked-refuses-remove`, `phone-approve-here-replay`, `phone-legacy-replay-refused`, `phone-legacy-purged-review`, `phone-checked-purged-review` | Phone |
+| `phone.json` | `phone-apply-cto` | Phone |
+| `plain-skill.json` | `phone-apply`, `phone-apply-again` | Phone |
+| `plugin-connectorless.json` | `phone-connectorless-apply-empty-selections`, `phone-connectorless-apply` | Phone |
+| `plugin-install-scopes-google.json`, `plugin-install-slack.json` | `phone-plugin-install-scopes-google-apply`, `phone-plugin-install-slack-apply` | Phone |
+| `plugin-picks-empty.json` | `phone-picks-empty-apply-empty-object`, `phone-picks-empty-apply-omitted`, `phone-picks-empty-apply` | Phone |
+| `plugin-picks.json` | `published-linear-with-picks-apply-invalid`, `published-linear-with-picks-apply`, `linear-with-picks-apply` | Paired Desktop |
+| `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json` | `phone-plugin-update-action-rows-apply`, `phone-plugin-update-action-rows-keeps-access-apply` | Phone |
+| `plugin-update-connector-added.json`, `plugin-update-connector-dropped.json` | `phone-plugin-update-connector-added-apply`, `phone-plugin-update-connector-dropped-apply` | Phone |
+| `plugin-update-keeps-access.json`, `plugin-update-url.json` | `phone-plugin-update-keeps-access-apply`, `phone-plugin-update-url-apply` | Phone |
+| `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, `plugin-update-tools-changed.json` | `phone-plugin-update-sign-in-added-apply`, `phone-plugin-update-sign-in-changed-apply`, `phone-plugin-update-tools-changed-apply` | Phone |
+| `refusals.json` | `apply-changed`, `apply-changed-again`, `apply-replaced`, `request-key-conflict`, `apply-replaced-first`, `apply-expired` | Local Desktop (Direct) |
+| `removal.json` | `apply-remove-retained-root`, `apply-remove-last-root` | Local Desktop (Direct) |
+| `sections.json` | `app-apply-with-selections` | Paired Desktop |
+| `sections.json` | `phone-apply-with-selections` | Phone |
+| `states.json` | `pending-apply-commits` | Phone |
+| `states.json` | `apply-incomplete`, `apply-reply-lost`, `retry-after-lost-reply` | Local Desktop (Direct) |
 
 Regenerate with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- review_v2_tests`,

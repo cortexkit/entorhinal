@@ -1012,16 +1012,31 @@ that update row's exact `from` and `to` archives. Source and compare refuse
 replaced or expired reviews before opening blobs. Compare reports the reviewed
 package's stored use total even when the displayed list was clipped.
 
-`catalog.review_apply {request_key, review_id, review_digest, selections?}`
-is the approval. It refuses a review with `requested_by`
+On a paired phone, apply only with
+`catalog.review_apply_checked {request_key, review_id, review_digest, selections?}`.
+It accepts installs, updates, and `approve_here` on the same routes as prepare.
+A new approval always prompts on the asking device; it does not rely on the
+daemon's operation policy, which can skip prompts at some safety levels. Paired
+Desktop's prompt still names the target and asking devices. Do not fall back
+to `catalog.review_apply` if an older computer lacks the checked operation.
+
+On a computer, `catalog.review_apply {request_key, review_id, review_digest,
+selections?}` keeps its existing device checks, including the trusted local
+Desktop's one-press path for eligible CortexKit installs. Removal stays on the
+computer and uses `catalog.review_apply`. For every stored review a phone sends
+to `catalog.review_apply`, the server refuses `use_review_apply_checked`.
+`catalog.review_apply_checked` refuses removal reviews on every route with
+`invalid_params` and `detail.field: "review_id"`. Neither wrong-operation
+refusal binds the request key.
+
+Both apply operations refuse a review with `requested_by`
 (`review_bound_to_proposal`), a replaced or expired one, a digest that is not
 the review's (`review_changed`), and selections that do not match its picks
 (`pick_invalid`). It prepares the review again; if the digest differs, it
 stores the new review as the replacement and refuses `review_changed` with
-it in `detail`, without a prompt. Otherwise it asks for the route's device
-check exactly as `catalog.install_target_set` does (the computer, the asking
-paired desktop or the paired phone), checks everything again, and saves the
-change to the fleet's install selection, as `catalog.install_target_set` does.
+it in `detail`, without a prompt. After the device check, apply checks
+everything again. Installs, updates and removals save the change to the
+fleet's install selection, as `catalog.install_target_set` does.
 A route that closes during the post-confirmation checks cancels the apply.
 A local transaction checks the
 review's currentness before committing. For a hub write, current at commit
@@ -1059,29 +1074,19 @@ consumer sections as for other present packages, with no `update`, `picks`,
 or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
 
-Prepare and apply use the same local operator, paired Alfonso Desktop, and
-paired phone routes as add, update, and remove. Apply with
-`catalog.review_apply_here {request_key, review_id, review_digest}`. This
-operation accepts only `approve_here` reviews; another kind refuses
-`invalid_params` with `detail.field: "review_id"`. A phone must use this
-operation: `catalog.review_apply` refuses `approve_here` from a phone with
-`use_review_apply_here`. Local operator and paired Desktop routes can still
-use `catalog.review_apply` for `approve_here`. Phone clients must not fall
-back to `catalog.review_apply` on older computers that lack the new operation.
-Neither wrong-operation refusal binds the request key.
-
-The app shows the target computer. A new approval always prompts on the
-device the person is using, at every safety level, even on trusted local
-Alfonso Desktop. The client sends neither `confirm` nor `selections` to
-`catalog.review_apply_here`. The digest binds the target computer and the exact
+Apply with `catalog.review_apply_checked`; local operator and paired Desktop
+routes can also use `catalog.review_apply`. The app shows the target computer.
+A new approval always prompts on the asking device, even on trusted local
+Alfonso Desktop. The client sends neither `confirm` nor `selections` for this
+kind of review. The digest binds the target computer and the exact
 package identities (name, version, manifest and archive digests) to approve. Apply
 refuses `review_changed` if the selection changes. If the selection changed
 or the release no longer needs approval, the refusal does not include a
 replacement review. After a lost reply, check `catalog.review_status` on the
 target using the same `request_key`. Replay returns the existing outcome
-without another prompt, but apply refuses `review_unknown` if the review has
-been removed and its kind cannot be checked. Status can still report a retained
-attempt.
+without another prompt on a route and operation that allow the review's kind.
+If the review has been purged, the checked operation and both phone apply paths
+refuse `review_unknown`; status can still report a retained attempt.
 
 Success has the ordinary `{state: "applied", generation, pin_digest}` shape.
 Apply records approval only for the marked packages, in one local transaction

@@ -957,7 +957,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
     catalog_install_target::review_v2::APPLY,
-    catalog_install_target::review_v2::APPLY_HERE,
+    catalog_install_target::review_v2::APPLY_CHECKED,
     catalog_install_target::remove::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -2447,7 +2447,7 @@ impl ProjectsHandler {
             | catalog_install_target::review_v2::SOURCE
             | catalog_install_target::review_v2::COMPARE
             | catalog_install_target::review_v2::APPLY
-            | catalog_install_target::review_v2::APPLY_HERE
+            | catalog_install_target::review_v2::APPLY_CHECKED
             | catalog_install_target::review_v2::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes, release preview and blob reads require the asynchronous served path",
@@ -3168,7 +3168,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (catalog_poll::CHECK_UPDATES, &["app", "phone"]),
     (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
     (
-        catalog_install_target::review_v2::APPLY_HERE,
+        catalog_install_target::review_v2::APPLY_CHECKED,
         &["app", "phone"],
     ),
     (
@@ -3299,8 +3299,8 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::review_v2::GET, ManagementOperationKind::Query, "Read a stored install review v2 by id."),
                      management_operation(catalog_install_target::review_v2::SOURCE, ManagementOperationKind::Query, "Read a script a review names, in chunks, re-verified against the review."),
                      management_operation(catalog_install_target::review_v2::COMPARE, ManagementOperationKind::Query, "Compare the verified files of a package between a review's exact from and to archives."),
-                     management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Approve an install review v2 after the route's device check, then recheck and save the change for the fleet."),
-                     management_operation(catalog_install_target::review_v2::APPLY_HERE, ManagementOperationKind::Mutate, "Approve the exact releases marked in an approve_here review on this computer. Always prompts on the asking device for a new approval."),
+                     management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Apply an install review v2 on a computer after the route's device check. Phones must use catalog.review_apply_checked."),
+                     management_operation(catalog_install_target::review_v2::APPLY_CHECKED, ManagementOperationKind::Mutate, "Apply an install, update, or approve_here review. Always prompts on the asking device for a new approval. Does not apply removal reviews."),
                      management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of an install review apply attempt by request key or review id."),
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
@@ -6391,7 +6391,7 @@ mod tests {
             "attach_root",
             "catalog.check_updates",
             "catalog.review_apply",
-            "catalog.review_apply_here",
+            "catalog.review_apply_checked",
             "catalog.review_prepare",
             "catalog.preview_release",
             "catalog.publish_release",
@@ -6446,7 +6446,7 @@ mod tests {
                 "catalog.publish_release",
                 "catalog.publishable_scopes",
                 "catalog.review_apply",
-                "catalog.review_apply_here",
+                "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
                 "catalog.review_prepare",
@@ -6511,7 +6511,7 @@ mod tests {
                 "catalog.publish_release",
                 "catalog.publishable_scopes",
                 "catalog.review_apply",
-                "catalog.review_apply_here",
+                "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
                 "catalog.review_prepare",

@@ -26,12 +26,10 @@ struct Apply {
     selections: Option<Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ApplyHere {
-    request_key: String,
-    review_id: String,
-    review_digest: String,
+struct ApplyRoute {
+    key: RouteKey,
+    peer: Option<FederatedPeerClass>,
+    checked: bool,
 }
 
 fn stored_change(review: &StoredReview) -> Result<ReviewChange, HandlerError> {
@@ -43,25 +41,25 @@ fn check_apply_kind(
     store: &entorhinal_core::RegistryStore,
     review_id: &str,
     peer: Option<FederatedPeerClass>,
-    here_only: bool,
+    checked: bool,
 ) -> Result<(), HandlerError> {
-    if !here_only && peer != Some(FederatedPeerClass::Phone) {
+    if !checked && peer != Some(FederatedPeerClass::Phone) {
         return Ok(());
     }
     let review = store
         .catalog_review_v2(review_id)?
         .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
-    match (here_only, stored_change(&review)?) {
-        (false, ReviewChange::ApproveHere(_)) => Err(HandlerError::new(
-            "use_review_apply_here",
-            "use catalog.review_apply_here to approve a release on this computer from a phone",
+    match (checked, stored_change(&review)?) {
+        (false, _) => Err(HandlerError::new(
+            "use_review_apply_checked",
+            "use catalog.review_apply_checked to apply a review from a phone",
         )),
-        (true, ReviewChange::ApproveHere(_)) | (false, _) => Ok(()),
-        (true, _) => Err(HandlerError {
+        (true, ReviewChange::Remove(_)) => Err(HandlerError {
             code: "invalid_params".into(),
-            message: "this operation applies only approvals of a release on this computer".into(),
+            message: "removal reviews cannot be applied with this operation".into(),
             detail: Some(json!({"field":"review_id"})),
         }),
+        (true, _) => Ok(()),
     }
 }
 
@@ -227,23 +225,9 @@ impl ProjectsHandler {
         key: RouteKey,
         peer: Option<FederatedPeerClass>,
         received: Instant,
-        here_only: bool,
+        checked: bool,
     ) -> Result<Vec<u8>, HandlerError> {
-        let input: Apply = if here_only {
-            let ApplyHere {
-                request_key,
-                review_id,
-                review_digest,
-            } = serde_json::from_value(params).map_err(invalid_params)?;
-            Apply {
-                request_key,
-                review_id,
-                review_digest,
-                selections: None,
-            }
-        } else {
-            serde_json::from_value(params).map_err(invalid_params)?
-        };
+        let input: Apply = serde_json::from_value(params).map_err(invalid_params)?;
         if input.request_key.is_empty() || input.request_key.len() > 256 {
             return Err(HandlerError::new(
                 "invalid_params",
@@ -276,7 +260,7 @@ impl ProjectsHandler {
         let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
                 // Refuse the wrong operation before it can bind or replay a request key.
-                check_apply_kind(&store, &attempt.review_id, peer, here_only)?;
+                check_apply_kind(&store, &attempt.review_id, peer, checked)?;
                 let bound = store.catalog_review_v2_bind(&attempt, now)?;
                 recover_attempt(&store, bound, now, true)
             })
@@ -328,8 +312,14 @@ impl ProjectsHandler {
                     .await
             }
             None => {
-                self.apply_review(&input, &fleet_key, review, key, peer, received)
-                    .await
+                self.apply_review(
+                    &input,
+                    &fleet_key,
+                    review,
+                    ApplyRoute { key, peer, checked },
+                    received,
+                )
+                .await
             }
         };
         let (state, code, reply, result) = match outcome {
@@ -438,7 +428,6 @@ impl ProjectsHandler {
         summary: &str,
         peer: Option<FederatedPeerClass>,
         direct_operation: Option<&str>,
-        phone_operation: Option<&str>,
     ) -> Result<ConfirmationGuard, HandlerError> {
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         if !self.route_admissions().contains_key(&key) {
@@ -446,10 +435,7 @@ impl ProjectsHandler {
         }
         let paired_summary;
         let (summary, operation) = match peer {
-            // An install or update may use the daemon's declared install
-            // confirmation, which follows the person's safety level. Approving a
-            // release here passes no operation, so the phone always prompts.
-            Some(FederatedPeerClass::Phone) => (summary, phone_operation),
+            Some(FederatedPeerClass::Phone) => (summary, None),
             Some(FederatedPeerClass::App) => {
                 let device = self
                     .admission_for(key)
@@ -490,10 +476,10 @@ impl ProjectsHandler {
         input: &Apply,
         fleet_key: &str,
         review: StoredReview,
-        key: RouteKey,
-        peer: Option<FederatedPeerClass>,
+        route: ApplyRoute,
         received: Instant,
     ) -> Result<Value, Failure> {
+        let ApplyRoute { key, peer, checked } = route;
         if review.requested_by.is_some() {
             return Err(HandlerError::new(
                 "review_bound_to_proposal",
@@ -536,19 +522,14 @@ impl ProjectsHandler {
         let edit = change.change(fleet_key)?;
         let (direct_operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (None, InstallApprovalSource::FedPhone),
-            None if before.proposal.allows_desktop_press(&edit) => {
+            None if !checked && before.proposal.allows_desktop_press(&edit) => {
                 (Some(SET), InstallApprovalSource::DesktopSkipped)
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard = Box::pin(self.confirm_review(
-            key,
-            &before.proposal.summary,
-            peer,
-            direct_operation,
-            Some(SET),
-        ))
-        .await?;
+        let mut guard =
+            Box::pin(self.confirm_review(key, &before.proposal.summary, peer, direct_operation))
+                .await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
@@ -647,7 +628,7 @@ impl ProjectsHandler {
             review.body["subject"]["name"].as_str().unwrap_or_default(),
             review.digest
         );
-        let mut guard = self.confirm_review(key, &summary, peer, None, None).await?;
+        let mut guard = self.confirm_review(key, &summary, peer, None).await?;
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
             biased;

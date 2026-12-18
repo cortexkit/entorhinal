@@ -47,7 +47,7 @@ async fn catalog_consumer_replaces_v1_phone_update_vectors() {
         route,
         &mut records,
         "phone-apply",
-        APPLY,
+        APPLY_CHECKED,
         apply(review, key),
     )
     .await;
@@ -162,7 +162,7 @@ async fn record_phone_apply_with_new_key(
         route,
         records,
         &case("apply-unavailable"),
-        APPLY,
+        APPLY_CHECKED,
         request,
     )
     .await;
@@ -205,7 +205,7 @@ async fn record_phone_apply_with_new_key(
         route,
         records,
         &case("apply-new-key"),
-        APPLY,
+        APPLY_CHECKED,
         apply(&fresh["result"], &key),
     )
     .await;

@@ -118,7 +118,9 @@ async fn catalog_review_v2_plugin_first_install_vectors() {
             }])
         );
         assert!(review.get("picks").is_none());
-        let applied = recorder.call("apply", APPLY, apply(&review, prefix)).await;
+        let applied = recorder
+            .call("apply", APPLY_CHECKED, apply(&review, prefix))
+            .await;
         assert_eq!(applied["state"], "applied");
         let status = recorder
             .call("status", STATUS, json!({"request_key":prefix}))
@@ -333,7 +335,7 @@ async fn catalog_review_v2_plugin_connectorless_vectors() {
         recorder.route,
         recorder.records,
         "phone-connectorless-apply-empty-selections",
-        APPLY,
+        APPLY_CHECKED,
         invalid,
     )
     .await;
@@ -342,7 +344,7 @@ async fn catalog_review_v2_plugin_connectorless_vectors() {
         json!({"code":"pick_invalid","message":"the review did not offer any picks","detail":null})
     );
     let applied = recorder
-        .call("apply", APPLY, apply(&review, "connectorless"))
+        .call("apply", APPLY_CHECKED, apply(&review, "connectorless"))
         .await;
     assert_eq!(applied["state"], "applied");
 
@@ -454,7 +456,11 @@ async fn catalog_review_v2_plugin_update_connector_dropped_vectors() {
     );
 
     let applied = recorder
-        .call("apply", APPLY, apply(&review, "google-mail-drop-connector"))
+        .call(
+            "apply",
+            APPLY_CHECKED,
+            apply(&review, "google-mail-drop-connector"),
+        )
         .await;
     assert_eq!(applied["state"], "applied");
     let card = f.store().catalog_pending_install_card().unwrap().unwrap();
@@ -644,7 +650,9 @@ async fn catalog_review_v2_plugin_linear_updates_vectors() {
             review["sections"],
             json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
         );
-        let applied = recorder.call("apply", APPLY, apply(&review, prefix)).await;
+        let applied = recorder
+            .call("apply", APPLY_CHECKED, apply(&review, prefix))
+            .await;
         assert_eq!(applied["state"], "applied");
         let card = f.store().catalog_pending_install_card().unwrap().unwrap();
         let params = json!({"card_id":card});
@@ -770,7 +778,7 @@ async fn catalog_review_v2_plugin_update_connector_added_vectors() {
     let selections = json!({"alfonsos":["agent_0000000000000001"]});
     let mut args = apply(&review, PREFIX);
     args["selections"] = selections.clone();
-    let applied = recorder.call("apply", APPLY, args).await;
+    let applied = recorder.call("apply", APPLY_CHECKED, args).await;
     assert_eq!(applied["state"], "applied");
     assert_eq!(installed(&f), vec![(LINEAR.to_owned(), UPDATE.to_owned())]);
     let card = f.store().catalog_pending_install_card().unwrap().unwrap();
@@ -892,7 +900,7 @@ async fn catalog_review_v2_plugin_picks_empty_vectors() {
             recorder.route,
             recorder.records,
             &format!("phone-picks-empty-apply-{case}"),
-            APPLY,
+            APPLY_CHECKED,
             args,
         )
         .await;
@@ -903,7 +911,7 @@ async fn catalog_review_v2_plugin_picks_empty_vectors() {
     }
     let mut args = apply(&review, "picks-empty-array");
     args["selections"] = json!({"alfonsos":[]});
-    let applied = recorder.call("apply", APPLY, args).await;
+    let applied = recorder.call("apply", APPLY_CHECKED, args).await;
     assert_eq!(applied["state"], "applied");
     let card = f.store().catalog_pending_install_card().unwrap().unwrap();
     let params = json!({"card_id":card});

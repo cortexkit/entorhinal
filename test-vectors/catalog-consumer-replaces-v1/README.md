@@ -16,7 +16,7 @@ fixture connection reference, so it does not have to mask request bytes.
 | `null-update.json` | An opted-in consumer answers with `update: null`. The review fails with `consumer_contract_violation`. |
 | `replaces-mismatch.json` | An opted-in consumer reports `replaces_mismatch`. The review fails with `consumer_refused`. |
 | `replaced-package-unavailable.json` | An opted-in consumer reports `replaced_package_unavailable`. The review fails with retryable `consumer_unavailable`. |
-| `phone-update.json` | The paired phone prepares a successful update review, applies it, and reads its applied status. |
+| `phone-update.json` | The paired phone prepares a successful update review, applies it with `catalog.review_apply_checked`, and reads its applied status. |
 | `phone-null-update.json` | The paired phone's prepare fails with `consumer_contract_violation`. |
 | `phone-replaces-mismatch.json` | The paired phone's prepare fails with `consumer_refused`, preserving `replaces_mismatch`. |
 | `phone-replaced-package-unavailable.json` | The paired phone's prepare gets a retryable refusal. A read failure at apply finishes that key as refused. A new review applies with a fresh key, both with and without `replaces` on prepare. The two recovery flows start from separate copies of the same installed version. |
@@ -30,6 +30,10 @@ after the leading code and colon.
 The paired-phone samples record the app's requests and handler outcomes as
 `request_bytes` and `reply_bytes`. These samples mask generated review IDs,
 connection references, and review digests consistently across each exchange.
+Every apply uses `catalog.review_apply_checked` on the paired phone route:
+`phone-apply` in `phone-update.json`, and `phone-replacement-apply-unavailable`,
+`phone-replacement-apply-new-key`, `phone-plain-apply-unavailable`, and
+`phone-plain-apply-new-key` in `phone-replaced-package-unavailable.json`.
 Only apply creates a review status entry. If the consumer is unavailable
 before the write, the immediate apply refusal has `detail.retryable: true`.
 `catalog.review_status` reports `{state: "refused", code: "consumer_unavailable"}`
