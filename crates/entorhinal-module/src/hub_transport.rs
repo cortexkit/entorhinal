@@ -1181,10 +1181,23 @@ impl Session {
         op_id: &str,
         deadline: Instant,
     ) -> Result<u64, HandlerError> {
+        self.append_checked(bytes, expected, op_id, deadline, std::future::ready(Ok(())))
+            .await
+    }
+
+    pub(super) async fn append_checked(
+        &self,
+        bytes: Vec<u8>,
+        expected: u64,
+        op_id: &str,
+        deadline: Instant,
+        check: impl std::future::Future<Output = Result<(), HandlerError>> + Send,
+    ) -> Result<u64, HandlerError> {
         let mut headers = HeaderMap::new();
         headers.insert(NATS_EXPECTED_LAST_SEQUENCE, HeaderValue::from(expected));
         headers.insert(NATS_MESSAGE_ID, op_id);
         self.confirm_hub(deadline, self.log()).await?;
+        check.await?;
         self.publish(
             LOG_SUBJECT.into(),
             headers,

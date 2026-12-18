@@ -52,6 +52,7 @@ impl SeedPlan {
     }
 
     fn summary(&self) -> String {
+        use entorhinal_core::prompt_text::escape_untrusted as escape;
         let count = self.ready.len();
         let labels = self
             .ready
@@ -59,7 +60,9 @@ impl SeedPlan {
             .map(|(_, target, pack)| {
                 format!(
                     "{} → {}@{}",
-                    target.project.project_name, pack.name, pack.version
+                    escape(&target.project.project_name),
+                    escape(&pack.name),
+                    escape(&pack.version)
                 )
             })
             .collect::<Vec<_>>();
@@ -80,6 +83,38 @@ impl SeedPlan {
         }
         format!("Seed default memory packs for {count} projects listed by ck?")
     }
+}
+
+#[test]
+fn prompt_text_pack_seed_escapes_project_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Seed default memory packs for 1 projects: Sample Name → @scope/pack@1",
+        |name| {
+            SeedPlan {
+                rows: vec![],
+                ready: vec![(
+                    0,
+                    DefaultTarget {
+                        project: SeedProject {
+                            project_id: "P".into(),
+                            project_name: name.into(),
+                            domain: "domain".into(),
+                        },
+                        registry_url: String::new(),
+                        pack_name: "@scope/pack".into(),
+                    },
+                    PackIdentity {
+                        name: "@scope/pack".into(),
+                        version: "1".into(),
+                        manifest_sha256: String::new(),
+                        archive_sha256: String::new(),
+                        publisher_fingerprint: String::new(),
+                    },
+                )],
+            }
+            .summary()
+        },
+    );
 }
 
 fn skipped(project: &SeedProject, reason: &str) -> Value {

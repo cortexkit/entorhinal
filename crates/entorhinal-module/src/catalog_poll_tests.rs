@@ -100,6 +100,7 @@ impl Fixture {
             defaults_wake: Arc::default(),
             defaults: None,
             update_work: None,
+            automatic_wake: tokio::sync::Notify::new(),
             checks: Arc::default(),
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),

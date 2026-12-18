@@ -936,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn project_reads_add_only_incarnation_and_legacy_resolve_matches_the_unchanged_golden() {
+    fn project_reads_add_only_incarnation_and_resolve_includes_root_records() {
         let mut f = Fixture::new(false);
         let root = f.project("pj-openai-auth", None);
         f.handler
@@ -954,12 +954,8 @@ mod tests {
                 .remove("incarnation"),
             Some(json!(INCARNATION))
         );
-        actual["result"]["canonicalRoot"] = json!("/fixture/openai-auth");
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../entorhinal-core/tests/golden/resolve/legacy-resolve-root.json"
-        ))
-        .unwrap();
-        assert_eq!(actual, golden);
+        assert_eq!(actual["result"]["canonicalRoot"], root);
+        assert_eq!(actual["result"]["rootRecords"][0]["root"], root);
         for (method, params) in [
             ("resolve", json!({"canonicalRoot":root})),
             ("resolve_project_id", json!({"projectId":"pj-openai-auth"})),
@@ -976,7 +972,11 @@ mod tests {
                         store.resolve_project_id("pj-openai-auth")?,
                     )
                     .unwrap()),
-                    "enumerate" => Ok(serde_json::to_value(store.enumerate(None)?).unwrap()),
+                    "enumerate" => {
+                        let mut reply = store.enumerate(None)?;
+                        entorhinal_core::fill_file_ids(&mut reply);
+                        Ok(serde_json::to_value(reply).unwrap())
+                    }
                     "journal_tail" => {
                         Ok(serde_json::to_value(store.journal_tail(0, 100)?).unwrap())
                     }
@@ -1713,12 +1713,16 @@ mod tests {
     #[test]
     fn fleet_tokens_use_pair_invalidate_on_every_listed_append_and_restart() {
         let mut f = Fixture::new(true);
-        let root = f.project("pj-P", Some("W"));
+        // Make the folder a checkout before registering it: a plain folder that
+        // is bound first and becomes a checkout later reads as replaced.
+        let folder = f.root.join("pj-P");
+        std::fs::create_dir_all(&folder).unwrap();
         assert!(std::process::Command::new("git")
-            .args(["init", "--quiet", &root])
+            .args(["init", "--quiet", folder.to_str().unwrap()])
             .status()
             .unwrap()
             .success());
+        let root = f.project("pj-P", Some("W"));
         f.handler
             .with_store(|store| store.bind_unbound_roots("test"))
             .unwrap();
@@ -1983,6 +1987,8 @@ mod tests {
             "catalog.registry_remove",
             "catalog.install_target_set",
             "catalog.review_apply",
+            "catalog.review_apply_checked",
+            "catalog.auto_updates_set",
             "catalog.remove_from_all",
             "catalog.use_set",
             "catalog.use_clear",

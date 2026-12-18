@@ -186,11 +186,12 @@ fn vault_error(credential: &SigningCredential<'_>, e: CredentialResolverError) -
     result
 }
 fn summary(checked: &catalog::publish::CheckedArchive) -> Result<String, HandlerError> {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
     let kind = serde_json::to_value(checked.manifest.kind).map_err(storage)?;
     let summary = format!(
         "Publish {} {} {} SHA256 {}",
-        checked.manifest.name,
-        checked.manifest.version,
+        escape(&checked.manifest.name),
+        escape(&checked.manifest.version),
         kind.as_str().unwrap_or_default(),
         checked.archive_sha256
     );
@@ -268,6 +269,13 @@ fn check_package(directory: &Path, scope: &str) -> Result<CheckedPackage, Handle
                 message: "ability.json app command review failed".into(),
                 detail: serde_json::to_value(e).ok(),
             },
+            catalog::publish::PublisherRefusal::Plugin(e) => {
+                let mut error = refused(e);
+                if let Some(Value::Object(detail)) = &mut error.detail {
+                    detail.remove("code");
+                }
+                error
+            }
         })?;
     Ok(CheckedPackage {
         archive,
@@ -478,16 +486,33 @@ impl Destination {
         archive: &[u8],
     ) -> Result<(PublishReply, Publication), HandlerError> {
         let (reply, publication) = self.client.publish(signed, archive).await.map_err(|e| {
+            // These outcomes can succeed when the identical publish is repeated.
+            const RETRYABLE_FAILED_CODES: &[&str] = &[
+                "registry_transport",
+                "registry_timeout",
+                "storage_limit",
+                "rate_limited",
+                "custom_quota_exceeded",
+            ];
             let message = match &e {
-                crate::catalog_network::NetworkError::Failed(error) => error.message.clone(),
+                crate::catalog_network::NetworkError::Failed(error) => {
+                    if RETRYABLE_FAILED_CODES.contains(&error.code.as_ref()) {
+                        format!("{}; repeat the identical publish to retry", error.message)
+                    } else {
+                        error.message.clone()
+                    }
+                }
                 crate::catalog_network::NetworkError::Retryable { retry_after, .. } => {
-                    format!("{e}: retry after {} seconds", retry_after.delay.as_secs())
+                    format!(
+                        "{e}: retry after {} seconds; repeat the identical publish to retry",
+                        retry_after.delay.as_secs()
+                    )
                 }
                 _ => e.to_string(),
             };
             HandlerError {
                 code: e.code().into(),
-                message: format!("{message}; repeat the identical publish to retry"),
+                message,
                 detail: e.detail().cloned(),
             }
         })?;

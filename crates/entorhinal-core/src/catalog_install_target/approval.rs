@@ -57,6 +57,7 @@ pub enum InstallApprovalSource {
     HireAsk,
     NoQuestion,
     Default,
+    Automatic,
 }
 
 impl InstallApprovalSource {

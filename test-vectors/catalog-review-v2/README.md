@@ -13,8 +13,10 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
+`cto-pair.json`, `compare.json`, `in-use.json`, `multi-update-direct.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
+`plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
 `plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
@@ -32,9 +34,11 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `@example/persona-cto` and `@example/persona-second-root`, both require
   `@example/flow-board-tidy`. A review naming either root lists board-tidy
   as the only release needing approval. Applying through the CTO root from
-  a paired phone approves the shared flow for both; the next inventory includes
-  the second root and the flow without approval markers. A paired desktop also
-  approves a release; unpaired routes still refuse prepare and apply. The
+  a paired phone with `catalog.review_apply_checked` approves the shared flow for
+  both; `catalog.review_apply` from the phone refuses `use_review_apply_checked`.
+  The next inventory includes the second root and the flow without approval
+  markers. A paired desktop also approves a release; unpaired routes still
+  refuse prepare and apply. The
   recorder includes `review_changed` when a release changes after prepare or
   the selection changes during confirmation. A review can also name board-tidy
   directly as a dependency-only release and approve it without selecting it as
@@ -43,6 +47,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   the same release. The `other-computer-already-approved`,
   `target-computer-still-needs-approval`, and `target-computer-now-approved`
   inventory reads use the local operator route on the named computer.
+- `phone-checked.json`: the phone installs, updates, and approves a release on
+  the target computer through `catalog.review_apply_checked`. Each takes one
+  plain prompt. `catalog.review_apply` refuses every stored review on the phone,
+  before and after approval. The checked operation refuses removal with
+  `invalid_params` and `detail.field: "review_id"`. Neither removal refusal binds
+  the key, so the phone can use it for the update. The approval status is
+  readable, and replay does not prompt again. After the review is purged,
+  apply returns `review_unknown` on both methods while status still reports the
+  retained attempt.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown
@@ -50,11 +63,27 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `catalog.installed` on a paired desktop showing mixed readiness: board-tidy
   `active`, the new packages `waiting` for their consumers.
 - `plain-skill.json`: a plain skill with no consumer facts, prepared and
-  applied on a paired phone (the phone confirms like
-  `catalog.install_target_set`). The same request key answers the same reply
-  again; status by review id, and `unknown` for a key never sent.
+  applied on a paired phone with the checked operation. The same request key
+  answers the same reply again; status by review id, and `unknown` for a key
+  never sent.
 - `outside-publisher.json`: a root-certified package that depends on a
   package from another publisher; only the root has `first_party: true`.
+- The `agent-plugin-*.json` samples come from the paired-phone review
+  handler with signed Agent Plugins 1.1.0 packages. As with the other plugin
+  samples, a Service Connections stand-in supplies compact section facts for
+  plugins being added; these samples do not contact a server. The catalog reads
+  the signed archives to populate `packages[].bundled_skills`, sorted by path.
+  - `agent-plugin-skills-only.json`: one bundled skill, no server or sign-in.
+  - `agent-plugin-server.json`: CortexKit's `Linear` has a server and two skills.
+  - `agent-plugin-third-party.json`: `@example`'s `Linear` uses a different
+    server, and its plugin row identifies the third-party publisher.
+  - `agent-plugin-third-party-dependency.json`: a CortexKit skill requires the
+    same third-party plugin. The service fact names the dependency and its
+    publisher stays on the dependency row, not the root.
+  - `agent-plugin-present-dependency.json`: the same CortexKit skill requires
+    `@example`'s `Linear` after the plugin is installed. Its dependency row is
+    `present` and lists `skills/a-b/SKILL.md` before `skills/a/SKILL.md`;
+    Service Connections returns no fact for the installed plugin.
 - `subject-titles.json`: titled and untitled subjects, including a titled persona
   from `@example`. Package rows keep their original shape.
 - `refusals.json`: a change after the review (`review_changed` with the new
@@ -66,6 +95,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   and `replace_mismatch`, `source_mismatch` on read, and `review_expired`.
 - `compare.json`: an update review with `from`/`to` `{version,
   archive_sha256}` rows and `catalog.review_compare` over those archives.
+- `multi-update-direct.json`: four signed stand-in session roots cannot update
+  individually because their installed versions constrain one another. On the
+  local operator route, the array accepts all four exact target versions in
+  one review, including the Service Connections facts and every update row.
+  One confirmation applies all four changes; repeating the request key returns
+  the original generation without prompting again.
 - `in-use.json`: paired desktop and phone update reviews of the same
   board-tidy flow as `phone.json`, with use reported by Automations through
   `catalog.use_sync`. First both Fonsos are listed (`used_by_total: 2`).
@@ -142,6 +177,23 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   a paired phone updates Linear from 1.0.0 to 2.0.0. The first review removes,
   changes and adds actions, while the second removes an action and keeps access.
   Apply and the consumer's card status preserve the recorded facts.
+- `plugin-update-connector-added.json`: a paired phone updates Linear from
+  connectorless 1.0.0 to 2.0.0, which adds an MCP OAuth connector whose tools
+  come from the server. Service Connections advertises
+  `ck-catalog-consumer-check-replaces/v1`, so the check names the installed
+  1.0.0 package in `replaces`. The review preserves the
+  [tagged v2.5 reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-connector-added.json):
+  added connector and sign-in rows, a resource-scoped MCP connection need, and
+  an optional `alfonsos` pick. Apply selects one Fonso, and `reserved:plexus`
+  reads the approved fact, selection and picks digest through
+  `catalog.card_status`.
+- `plugin-update-replaces-mismatch.json` and
+  `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
+  where Service Connections refuses the `replaces` pin with its tagged v2.5
+  `replaces_mismatch` and `replaced_package_unavailable` replies. Prepare fails
+  with `consumer_refused` (not retryable) and `consumer_unavailable`
+  (retryable) respectively, carrying the consumer's refusals; 1.0.0 stays
+  installed.
 - `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
   from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
   The review preserves Service Connections' [tagged check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
@@ -154,7 +206,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   that fact.
 - `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, and
   `plugin-update-tools-changed.json`: a paired phone updates Linear from 1.0.0
-  to 2.0.0 using [Service Connections v2.5 pre-tag replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  to 2.0.0 using [Service Connections v2.5 replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/).
+  Each update check names the installed 1.0.0 package in `replaces`.
   The reviews show a new Linear sign-in, a change to resource-scoped MCP sign-in,
   and a switch to server-listed tools with the reviewed actions removed,
   respectively. Apply omits `selections`; `reserved:plexus` reads the approved
@@ -201,8 +254,43 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   same request key and an apply retry return `applied` with the original
   generation and no new confirmation.
 
+### Apply routes
+
+Phone calls use `catalog.review_apply_checked` except when testing that
+`catalog.review_apply` is refused. Local Desktop here means the local Direct
+test route, not a paired device. No apply case invokes the terminal CLI.
+
+| File | Apply case(s) | Route |
+| --- | --- | --- |
+| `approve-here.json` | `phone-legacy-apply-refused`, `phone-apply`, `phone-apply-after-release-change`, `target-apply-reply-lost` | Phone |
+| `approve-here.json` | `remote-desktop-apply`, `selection-changed-during-prompt` | Paired Desktop |
+| `approve-here.json` | `apply-retry`, `apply-dependency-only` | Local Desktop (Direct) |
+| `approve-here.json` | `unpaired-apply` | Unpaired route (refused) |
+| `cto-pair.json` | `apply` | Paired Desktop |
+| `dependency-flow-update.json` | `apply-flow-patch` | Local Desktop (Direct) |
+| `hire.json` | `apply-proposal-review` | Local Desktop (Direct) |
+| `multi-update-direct.json` | `apply`, `apply-replay` | Local Desktop (Direct) |
+| `phone-checked.json` | `phone-install-apply`, `phone-update-apply`, `phone-approve-here-apply`, `phone-install-legacy-apply-refused`, `phone-update-legacy-apply-refused`, `phone-approve-here-legacy-apply-refused` | Phone |
+| `phone-checked.json` | `phone-apply-remove-refused`, `phone-checked-refuses-remove`, `phone-approve-here-replay`, `phone-legacy-replay-refused`, `phone-legacy-purged-review`, `phone-checked-purged-review` | Phone |
+| `phone.json` | `phone-apply-cto` | Phone |
+| `plain-skill.json` | `phone-apply`, `phone-apply-again` | Phone |
+| `plugin-connectorless.json` | `phone-connectorless-apply-empty-selections`, `phone-connectorless-apply` | Phone |
+| `plugin-install-scopes-google.json`, `plugin-install-slack.json` | `phone-plugin-install-scopes-google-apply`, `phone-plugin-install-slack-apply` | Phone |
+| `plugin-picks-empty.json` | `phone-picks-empty-apply-empty-object`, `phone-picks-empty-apply-omitted`, `phone-picks-empty-apply` | Phone |
+| `plugin-picks.json` | `published-linear-with-picks-apply-invalid`, `published-linear-with-picks-apply`, `linear-with-picks-apply` | Paired Desktop |
+| `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json` | `phone-plugin-update-action-rows-apply`, `phone-plugin-update-action-rows-keeps-access-apply` | Phone |
+| `plugin-update-connector-added.json`, `plugin-update-connector-dropped.json` | `phone-plugin-update-connector-added-apply`, `phone-plugin-update-connector-dropped-apply` | Phone |
+| `plugin-update-keeps-access.json`, `plugin-update-url.json` | `phone-plugin-update-keeps-access-apply`, `phone-plugin-update-url-apply` | Phone |
+| `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, `plugin-update-tools-changed.json` | `phone-plugin-update-sign-in-added-apply`, `phone-plugin-update-sign-in-changed-apply`, `phone-plugin-update-tools-changed-apply` | Phone |
+| `refusals.json` | `apply-changed`, `apply-changed-again`, `apply-replaced`, `request-key-conflict`, `apply-replaced-first`, `apply-expired` | Local Desktop (Direct) |
+| `removal.json` | `apply-remove-retained-root`, `apply-remove-last-root` | Local Desktop (Direct) |
+| `sections.json` | `app-apply-with-selections` | Paired Desktop |
+| `sections.json` | `phone-apply-with-selections` | Phone |
+| `states.json` | `pending-apply-commits` | Phone |
+| `states.json` | `apply-incomplete`, `apply-reply-lost`, `retry-after-lost-reply` | Local Desktop (Direct) |
+
 Regenerate with
-`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_review_v2`,
+`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- review_v2_tests`,
 then `shasum -a 256 README.md *.json > SHA256SUMS` in this folder.
 
 The inventory reads in `cto-pair.json` and `phone.json` omit the newer

@@ -22,6 +22,8 @@ pub const MEMORY_PROFILE: &str = "ck-catalog-consumer-memory-profile/v1";
 pub const ROLE: &str = "ck-catalog-consumer-role/v1";
 pub const PLUGIN: &str = "ck-catalog-consumer-plugin/v1";
 pub const ABILITY: &str = "ck-catalog-consumer-ability/v1";
+pub(crate) const CHECK_REPLACES: &str = "ck-catalog-consumer-check-replaces/v1";
+const REPLACED_PACKAGE_UNAVAILABLE: &str = "replaced_package_unavailable";
 #[cfg(test)]
 pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, PLUGIN, ABILITY];
 pub const SERVICE: &str = "catalog-consumer";
@@ -86,15 +88,47 @@ pub(super) fn is_missing_role(error: &HandlerError) -> bool {
         && error.detail.as_ref().and_then(|d| d["reason"].as_str()) == Some(ROLE_NOT_PROVIDED)
 }
 
-/// A consumer's explicit refusal, carrying its reasons. Both `check` and
-/// `prefetch` report it as `consumer_refused` with the same detail shape,
-/// so a refusal never looks like the consumer being unreachable.
+/// A final consumer refusal, carrying the refusal details unchanged.
 fn refused(module: &str, refusals: Value) -> HandlerError {
     HandlerError {
         code: "consumer_refused".into(),
         message: format!("{module} refused the plan"),
         detail: Some(json!({"module_id":module,"refusals":refusals})),
     }
+}
+
+fn check_refused(consumer: &Consumer, refusals: Value) -> HandlerError {
+    if consumer.check_replaces
+        && refusals.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["reason"].as_str())
+                .any(|reason| {
+                    reason
+                        .split_once(':')
+                        .map_or(reason, |(code, _)| code)
+                        .trim()
+                        == REPLACED_PACKAGE_UNAVAILABLE
+                })
+        })
+    {
+        return HandlerError {
+            detail: Some(
+                json!({"module_id":consumer.module,"reason":REPLACED_PACKAGE_UNAVAILABLE,
+                "refusals":refusals,"retryable":true}),
+            ),
+            ..unavailable(&consumer.module, REPLACED_PACKAGE_UNAVAILABLE)
+        };
+    }
+    refused(&consumer.module, refusals)
+}
+
+pub(super) fn is_replaced_package_unavailable(error: &HandlerError) -> bool {
+    error.code == "consumer_unavailable"
+        && error
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail["reason"] == REPLACED_PACKAGE_UNAVAILABLE)
 }
 fn route_unavailable(module: &str, error: TransportError) -> HandlerError {
     let mut refusal = unavailable(module, &error);
@@ -113,11 +147,36 @@ pub struct Consumer {
     display_name: String,
     kinds: Vec<Kind>,
     declared_kinds: Vec<Kind>,
+    check_replaces: bool,
     route: Arc<dyn LogTransport>,
+}
+
+pub(super) type Replacements = BTreeMap<String, PreparedPackage>;
+
+impl Consumer {
+    pub(super) fn checks_replacements_for(&self, kind: Kind) -> bool {
+        self.check_replaces && self.kinds.contains(&kind)
+    }
+
+    fn replacement<'a>(
+        &self,
+        package: &PreparedPackage,
+        replacements: &'a Replacements,
+    ) -> Option<&'a PreparedPackage> {
+        self.check_replaces
+            .then(|| replacements.get(&package.pin.name))
+            .flatten()
+    }
 }
 pub(super) struct InstalledCatalog {
     enabled: Vec<CatalogEntry>,
     disabled: BTreeSet<String>,
+}
+
+fn strip_asks(facts: &mut serde_json::Map<String, Value>) {
+    for row in facts.values_mut().filter_map(Value::as_object_mut) {
+        row.remove("asks");
+    }
 }
 
 impl InstalledCatalog {
@@ -222,6 +281,7 @@ impl InstalledCatalog {
                 display_name,
                 kinds,
                 declared_kinds: declared_kinds(entry).collect(),
+                check_replaces: declared_capabilities(entry).any(|s| s == CHECK_REPLACES),
                 route,
             });
         }
@@ -240,12 +300,16 @@ impl InstalledCatalog {
     }
 }
 
-fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
+fn declared_capabilities(entry: &CatalogEntry) -> impl Iterator<Item = &str> {
     entry
         .capabilities
         .iter()
         .flat_map(|caps| &caps.provides)
-        .filter_map(|s| parse_kind(s))
+        .map(String::as_str)
+}
+
+fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
+    declared_capabilities(entry).filter_map(parse_kind)
 }
 
 pub async fn discover(
@@ -281,14 +345,16 @@ pub(super) fn dependency_closure<'a>(
 fn wire_packages(packages: &[&PreparedPackage]) -> Vec<Value> {
     packages
         .iter()
-        .map(|package| {
-            if package.pin.source.github().is_some() {
-                json!(package.pin)
-            } else {
-                json!(package)
-            }
-        })
+        .map(|package| wire_package(package))
         .collect()
+}
+
+fn wire_package(package: &PreparedPackage) -> Value {
+    if package.pin.source.github().is_some() {
+        json!(package.pin)
+    } else {
+        json!(package)
+    }
 }
 async fn call(
     consumer: &Consumer,
@@ -366,6 +432,7 @@ pub(super) struct ReviewChecks {
 
 pub(super) struct ReviewContext<'a> {
     pub installed: &'a [&'a PreparedPackage],
+    pub replacements: &'a Replacements,
     pub requires: &'a BTreeMap<String, Vec<String>>,
     pub persona_flows: Option<&'a [PreparedPackage]>,
 }
@@ -407,6 +474,13 @@ async fn request_check<'a>(
         }
     }
     let mut wire = wire_packages(&checked);
+    if let Some(context) = context {
+        for (row, package) in wire.iter_mut().zip(&checked[..added_count]) {
+            if let Some(held) = consumer.replacement(package, context.replacements) {
+                row["replaces"] = wire_package(held);
+            }
+        }
+    }
     for package in &mut wire[added_count..] {
         package["status"] = json!("present");
     }
@@ -454,7 +528,7 @@ async fn check_details(
         }
         let reply = reply?;
         if reply["ok"] != true {
-            return Err(refused(&consumer.module, reply["refusals"].clone()));
+            return Err(check_refused(consumer, reply["refusals"].clone()));
         }
         let invalid_section = || HandlerError {
             code: "consumer_contract_violation".into(),
@@ -493,9 +567,10 @@ async fn check_details(
                     ),
                     detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
                 };
-                let object = facts.as_object().ok_or_else(contract_error)?;
-                let canonical =
-                    entorhinal_catalog::jcs::to_string(facts).map_err(|_| contract_error())?;
+                let mut object = facts.as_object().cloned().ok_or_else(contract_error)?;
+                strip_asks(&mut object);
+                let canonical = entorhinal_catalog::jcs::to_string(&Value::Object(object.clone()))
+                    .map_err(|_| contract_error())?;
                 if canonical.len() > CARD_FACTS_MAX_BYTES {
                     return Err(HandlerError {
                         code: "card_facts_too_large".into(),
@@ -506,7 +581,7 @@ async fn check_details(
                         detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
                     });
                 }
-                Ok(object.clone())
+                Ok(object)
             })
             .transpose()?;
         let picks = reply
@@ -777,6 +852,7 @@ async fn catalog_consumer_checks_overlap_in_module_order() {
         display_name: name.into(),
         kinds: vec![Kind::Persona],
         declared_kinds: vec![Kind::Persona],
+        check_replaces: false,
         route: route.clone(),
     });
     let checks = tokio::time::timeout(

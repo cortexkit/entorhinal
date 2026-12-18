@@ -142,12 +142,13 @@ pub(crate) fn digest_reason(code: &str, detail: Option<&serde_json::Value>) -> O
     body.digest_mismatch_detail().ok().flatten()?.reason
 }
 
-/// What a move driver keeps from a refusal the door or a participant sent,
-/// beyond its code and detail. Drivers hold it boxed inside their failure
-/// value so that `Result<_, Failure>` stays small.
+/// A peer refusal's diagnostic fields, boxed to keep `Result<_, Failure>` small.
 pub(crate) struct PeerRefusal {
     /// The refusal's human-readable reason from the wire error body.
     pub(crate) message: Option<String>,
+    /// The peer's detail when it is not otherwise retained in the failure.
+    pub(crate) detail: Option<serde_json::Value>,
+    pub(crate) op: Option<&'static str>,
 }
 
 impl PeerRefusal {
@@ -231,6 +232,92 @@ impl RefusalLog {
                 "move step refused"
             );
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HoldLog {
+    current: Option<(String, String, String, u64)>,
+}
+
+pub(crate) fn hold_module<'a>(op: &str, module: Option<&'a str>) -> &'a str {
+    module.unwrap_or(if op.starts_with("cut.") {
+        "engram"
+    } else {
+        "local"
+    })
+}
+
+impl HoldLog {
+    pub(crate) fn succeeded(&mut self, row: &AgentMove, op: &str, module: &str) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(held_op, held_module, _, _)| held_op == op && held_module == module)
+        {
+            self.cleared(row);
+        }
+    }
+
+    pub(crate) fn held(
+        &mut self,
+        row: &AgentMove,
+        op: &str,
+        module: &str,
+        code: &str,
+        message: Option<&str>,
+        detail: &serde_json::Value,
+    ) {
+        if let Some((old_op, old_module, old_code, attempts)) = &mut self.current {
+            if old_op == op && old_module == module && old_code == code {
+                *attempts = attempts.saturating_add(1);
+                return;
+            }
+        }
+        self.current = Some((op.into(), module.into(), code.into(), 1));
+        let mut detail = detail.to_string();
+        if detail.len() > 512 {
+            let mut end = 512;
+            while !detail.is_char_boundary(end) {
+                end -= 1;
+            }
+            detail.truncate(end);
+        }
+        let message = PeerRefusal {
+            message: message.map(str::to_owned),
+            detail: None,
+            op: None,
+        }
+        .hold_message()
+        .unwrap_or_default();
+        let side = match row.side {
+            MoveSide::Source => "source",
+            MoveSide::Receiver => "receiver",
+        };
+        #[cfg(test)]
+        {
+            let line = format!("WARN cut={};agent={};side={side};op={op};module={module};code={code};message={message};detail={detail};attempts=1", row.cut_id, row.agent_id);
+            let _ = REFUSAL_LINES.try_with(|lines| lines.borrow_mut().push(line));
+        }
+        tracing::warn!(target: "move", cut_id = %row.cut_id, agent_id = %row.agent_id,
+            side, op, module, code, message, detail, attempts = 1, "move held");
+    }
+
+    pub(crate) fn cleared(&mut self, row: &AgentMove) {
+        let Some((op, module, code, attempts)) = self.current.take() else {
+            return;
+        };
+        let side = match row.side {
+            MoveSide::Source => "source",
+            MoveSide::Receiver => "receiver",
+        };
+        #[cfg(test)]
+        {
+            let line = format!("INFO cut={};agent={};side={side};op={op};module={module};code={code};cleared after {attempts} attempts", row.cut_id, row.agent_id);
+            let _ = REFUSAL_LINES.try_with(|lines| lines.borrow_mut().push(line));
+        }
+        tracing::info!(target: "move", cut_id = %row.cut_id, agent_id = %row.agent_id,
+            side, op, module, code, attempts, "move hold cleared after {attempts} attempts");
     }
 }
 
@@ -461,19 +548,27 @@ impl Worker {
                 .count() as u64,
             Ordering::Relaxed,
         );
+        // Health reports moves that still need attention. A finished or aborted
+        // move keeps its retry diagnostics for `agent.where`, but they must not
+        // leave the module degraded forever. A pending cut acceptance or a held
+        // error still counts after the move's last step.
         let errors = rows
             .iter()
             .map(|r| {
-                let diagnostics = ["_source", "_receiver"]
-                    .iter()
-                    .map(|key| {
-                        r.plan
-                            .get(key)
-                            .and_then(|s| s.get("errors"))
-                            .and_then(serde_json::Value::as_array)
-                            .map_or(0, Vec::len)
-                    })
-                    .sum::<usize>();
+                let diagnostics = if r.step.is_terminal() {
+                    0
+                } else {
+                    ["_source", "_receiver"]
+                        .iter()
+                        .map(|key| {
+                            r.plan
+                                .get(key)
+                                .and_then(|s| s.get("errors"))
+                                .and_then(serde_json::Value::as_array)
+                                .map_or(0, Vec::len)
+                        })
+                        .sum::<usize>()
+                };
                 diagnostics
                     + usize::from(
                         r.cut_accept
@@ -1091,6 +1186,66 @@ mod tests {
                 Event::WaitReturned,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn retry_diagnostics_count_toward_health_only_while_the_move_is_open() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-driver-diagnostics");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let mut row = AgentMove {
+            cut_id: "diag".into(),
+            agent_id: "agent-diag".into(),
+            side: entorhinal_core::move_store::MoveSide::Source,
+            peer: "peer".into(),
+            step: entorhinal_core::move_store::MoveStep::Sealed,
+            plan: serde_json::json!({"_source": {"errors": [{"code": "hub_not_ready", "op": "hub.move"}]}}),
+            request_body: None,
+            record_version: 1,
+            claim_version: None,
+            claim_take_body: None,
+            claim_take_version: None,
+            claim_landed_version: None,
+            seal_sent: false,
+            abort_requested: None,
+            hold: None,
+            cut_accept: None,
+            reason: None,
+            detail: None,
+            request_key: None,
+            attempts: 0,
+            activated_at_ms: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            kind: None,
+            archive_id: None,
+            protection_ticket: None,
+        };
+        store.insert_agent_move(&row).unwrap();
+        let slot = Arc::new(Mutex::new(Some(store)));
+        let handler = ProjectsHandler::with_runtime("diag-test".into(), || 0);
+        let worker = Worker {
+            store: Arc::downgrade(&slot),
+            sql_operations: Arc::default(),
+            door: handler.door_client.clone(),
+            discovery: handler.participant_discovery.clone(),
+            health: handler.health.clone(),
+            clock: handler.clock,
+            wake: handler.move_wake.clone(),
+        };
+        worker.gauges().await.unwrap();
+        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 1);
+
+        // The same diagnostics on an aborted move stay readable but no longer
+        // keep the module degraded.
+        row.step = entorhinal_core::move_store::MoveStep::Aborted;
+        worker.save(&mut row, false).await.unwrap();
+        assert_eq!(
+            worker.row("diag").await.unwrap().plan["_source"]["errors"][0]["code"],
+            "hub_not_ready"
+        );
+        assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 0);
+        drop(slot);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

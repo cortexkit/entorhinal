@@ -703,6 +703,9 @@ fn prompt(
 ) -> Result<String, RegistryError> {
     let limit = crate::agent::OPERATOR_SUMMARY_LIMIT;
     if let Some(pack) = pack {
+        use crate::prompt_text::escape_untrusted as escape;
+        let name = escape(&pack.name);
+        let version = escape(&pack.version);
         let impact = affected.map_or_else(
             || "Magic Context can't count affected memories right now.".to_owned(),
             |count| format!("Nightly upkeep skips {count} memories in absent categories."),
@@ -716,11 +719,11 @@ fn prompt(
         } else {
             "New tasks replace old ones."
         };
-        for project in [project, project_id] {
+        for project in [escape(project), escape(project_id)] {
             for summary in [
-                format!("Use memory pack {} {} for project {project}? Memories and end dates stay. {impact} {explanation}", pack.name, pack.version),
-                format!("Use memory pack {} {} for project {project}? Memories and end dates stay. {compact_impact}", pack.name, pack.version),
-                format!("{} {} for {project}? {compact_impact}", pack.name, pack.version),
+                format!("Use memory pack {name} {version} for project {project}? Memories and end dates stay. {impact} {explanation}"),
+                format!("Use memory pack {name} {version} for project {project}? Memories and end dates stay. {compact_impact}"),
+                format!("{name} {version} for {project}? {compact_impact}"),
             ] {
                 if summary.chars().count() <= limit {
                     return Ok(summary);
@@ -741,12 +744,18 @@ fn clear_prompt(
     project_id: &str,
     preview: Option<&ClearPreview>,
 ) -> Result<String, RegistryError> {
+    use crate::prompt_text::escape_untrusted as escape;
+    let project = escape(project);
+    let project_id = escape(project_id);
     let impact = match preview {
         Some(ClearPreview {
             affected,
             default: ClearDefault::Chosen { name, .. },
         }) => {
-            format!("{name} takes over; nightly upkeep skips {affected} memories.")
+            format!(
+                "{} takes over; nightly upkeep skips {affected} memories.",
+                escape(name)
+            )
         }
         Some(ClearPreview {
             affected,

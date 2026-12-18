@@ -365,6 +365,10 @@ fn reserved(id: &str) -> bool {
 }
 
 pub(crate) fn canonical(raw: &str) -> Result<String, RegistryError> {
+    super::binding::read_root(raw, canonical_now).map_err(|failure| failure.refusal(raw))?
+}
+
+pub(crate) fn canonical_now(raw: &str) -> Result<String, RegistryError> {
     match ProjectRootId::from_path(raw) {
         Ok(id) => {
             let value = super::unicode_path(&id.into_path_buf())?;
@@ -565,8 +569,15 @@ impl super::JournalWriter<'_> {
             // The placement precheck runs the whole write, with its own
             // refusals, on a throwaway copy of the committed store and then
             // discards it: nothing reaches the live file, the journal or the
-            // log. The write records what it would carry in the probe.
-            let copy = self.read(super::read_connection::copy_snapshot)?;
+            // log. The write records what it would carry in the probe. The
+            // copy holds only the tables such writes use, so its cost does not
+            // grow with the store's sessions.
+            let copy = self.read(|conn| {
+                super::read_connection::copy_snapshot_of(
+                    conn,
+                    super::read_connection::WRITE_PRECHECK_TABLES,
+                )
+            })?;
             let tx = copy.unchecked_transaction().map_err(RegistryError::from)?;
             if let Some(commit) = &self.consent {
                 super::agent::consent::admit_commit(&tx, commit)
@@ -682,7 +693,10 @@ impl super::JournalWriter<'_> {
             };
             let mut value = action.value;
             if let Value::Object(ref mut map) = value {
-                if op != crate::user_profile::SET_OP {
+                if !matches!(
+                    op,
+                    crate::user_profile::SET_OP | crate::catalog_auto_updates::SET_OP
+                ) {
                     map.insert("generation".to_string(), json!(generation));
                     // Agent replies keep core's reply keys, which have no `noop`.
                     if with_noop
@@ -1853,6 +1867,8 @@ impl RegistryStore {
     pub fn verify(&self) -> Result<VerifyReply, RegistryError> {
         // Replay deletes and rewrites projections. Copy one committed snapshot
         // first so those writes never touch the live file or wait for its writer.
+        // The copy keeps every table: verify replays the whole journal and
+        // compares every projection it rebuilds, so no table can be left out.
         let conn = self.read(super::read_connection::copy_snapshot)?;
         (|| -> rusqlite::Result<VerifyReply> {
             let tx = conn.unchecked_transaction()?;
@@ -2582,6 +2598,8 @@ type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
 fn typed_replay(op: &str) -> Option<Replay> {
     Some(match op {
         crate::user_profile::SET_OP => super::user_profile::replay_user,
+        crate::catalog_auto_updates::SET_OP => crate::catalog_auto_updates::replay,
+        crate::catalog_auto_updates::TRIED_OP => crate::catalog_auto_updates::replay_tried,
         crate::folder_presence::OP => crate::folder_presence::replay,
         _ => return crate::catalog_replay::for_op(op),
     })

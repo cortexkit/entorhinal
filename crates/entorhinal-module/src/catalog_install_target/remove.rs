@@ -128,7 +128,14 @@ impl Work {
                         ..InstallEdit::default()
                     };
                     if let Ok(mut candidate) = self
-                        .resolve_edit_holding(&selection, &add, Some(&before), now, deadline, false)
+                        .resolve_edit_holding(
+                            &selection,
+                            super::ResolutionEdit::Single(&add),
+                            Some(&before),
+                            now,
+                            deadline,
+                            false,
+                        )
                         .await
                     {
                         // A replacement may keep a held dependency, but cannot require
@@ -207,6 +214,19 @@ fn validate_name(package: &str) -> Result<(), HandlerError> {
             "expected a canonical package name",
         ))
     }
+}
+
+fn removal_prompt(package: &str, uses: usize) -> String {
+    let package = entorhinal_core::prompt_text::escape_prefix(package, 145);
+    format!("Remove {package} from all computers ({uses} uses)")
+}
+
+#[test]
+fn prompt_text_catalog_fleet_remove_escapes_package_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Remove Sample Name from all computers (2 uses)",
+        |name| removal_prompt(name, 2),
+    );
 }
 
 impl ProjectsHandler {
@@ -305,11 +325,7 @@ impl ProjectsHandler {
                 .await
                 .map_err(|_| catalog_sql::expired(REMOVE))??;
             planned.plan.check(Some(&request.plan_digest))?;
-            let package: String = request.package.chars().take(145).collect();
-            let summary = format!(
-                "Remove {package} from all computers ({} uses)",
-                planned.plan.uses.len()
-            );
+            let summary = removal_prompt(&request.package, planned.plan.uses.len());
             Some(
                 self.confirm_catalog_install(route, received, &summary, REMOVE)
                     .await?,

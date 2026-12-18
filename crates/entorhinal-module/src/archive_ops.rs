@@ -304,6 +304,33 @@ fn restore_participant_state(row: &AgentMove, kind: &str, completed: &str) -> Va
     json!({"kind":kind,"module":module})
 }
 
+fn archive_fonso_summary(verb: &str, name: &str, id: &str) -> String {
+    use entorhinal_core::prompt_text::quote_verbatim as quote;
+    format!("{verb} Fonso {} ({})", quote(name), quote(id))
+}
+
+fn cancel_archive_summary(cut: &str, id: &str) -> String {
+    use entorhinal_core::prompt_text::quote_verbatim as quote;
+    format!("cancel archive {} for Fonso {}", quote(cut), quote(id))
+}
+
+#[test]
+fn prompt_text_archive_restore_and_cancel_escape_names() {
+    use entorhinal_core::prompt_text::fixtures::assert_prompt;
+    for verb in ["archive", "restore"] {
+        assert_prompt(&format!(r#"{verb} Fonso "Sample Name" ("ID")"#), |name| {
+            archive_fonso_summary(verb, name, "ID")
+        });
+        assert_eq!(
+            archive_fonso_summary(verb, r"Team\Fonso", "ID"),
+            format!(r#"{verb} Fonso "Team\Fonso" ("ID")"#),
+        );
+    }
+    assert_prompt(r#"cancel archive "Sample Name" for Fonso "ID""#, |cut| {
+        cancel_archive_summary(cut, "ID")
+    });
+}
+
 impl ProjectsHandler {
     pub(super) async fn read_archive_protection(
         &self,
@@ -378,10 +405,7 @@ impl ProjectsHandler {
             if !row.needs_archive_cancel()? {
                 return encode_result(json!({"cut_id":row.cut_id,"state":cut_state(&row, kind)}));
             }
-            let summary = format!(
-                "cancel archive \"{}\" for Fonso \"{}\"",
-                row.cut_id, row.agent_id
-            );
+            let summary = cancel_archive_summary(&row.cut_id, &row.agent_id);
             Some(self.confirm_move_control(&summary, key, received).await?)
         } else {
             None
@@ -624,10 +648,8 @@ impl ProjectsHandler {
         }
         let mut confirmation = None;
         if confirm {
-            let summary = format!(
-                "archive Fonso \"{}\" (\"{}\")",
-                snapshot.label.name, snapshot.label.agent_id
-            );
+            let summary =
+                archive_fonso_summary("archive", &snapshot.label.name, &snapshot.label.agent_id);
             let deadline = received + super::shared_write::OPERATOR_BOUND;
             let mut guard = self.confirm_move_control(&summary, key, received).await?;
             let refreshed = tokio::select! {
@@ -819,10 +841,8 @@ impl ProjectsHandler {
             if !self.route_admissions().contains_key(&key) {
                 return Err(OperatorConfirmError::Declined.into());
             }
-            let summary = format!(
-                "restore Fonso \"{}\" (\"{}\")",
-                snapshot.agent.name, snapshot.agent.agent_id
-            );
+            let summary =
+                archive_fonso_summary("restore", &snapshot.agent.name, &snapshot.agent.agent_id);
             tokio::select! {
                 biased;
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),

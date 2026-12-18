@@ -36,14 +36,14 @@ impl Plan {
         let target = if self.domain == "@cortexkit/domain-software" {
             format!("Software ({})", self.domain)
         } else {
-            self.domain.clone()
+            entorhinal_core::prompt_text::escape_untrusted(&self.domain)
         };
         let heading = format!("Set the kind of {count} projects to {target}");
         let labels: Vec<_> = self
             .projects
             .iter()
             .take(3)
-            .map(|project| format!("{:?}", project.project_name))
+            .map(|project| entorhinal_core::prompt_text::quote_debug(&project.project_name))
             .collect();
         for kept in (1..=labels.len()).rev() {
             let mut summary = format!("{heading}: {}", labels[..kept].join(", "));
@@ -56,6 +56,23 @@ impl Plan {
         }
         heading
     }
+}
+
+#[test]
+fn prompt_text_kind_seed_escapes_project_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        r#"Set the kind of 1 projects to domain: "Sample Name""#,
+        |name| {
+            Plan {
+                domain: "domain".into(),
+                projects: vec![KindSeedProject {
+                    project_id: "P".into(),
+                    project_name: name.into(),
+                }],
+            }
+            .summary()
+        },
+    );
 }
 
 impl ProjectsHandler {

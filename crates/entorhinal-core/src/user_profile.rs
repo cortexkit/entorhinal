@@ -254,13 +254,16 @@ impl UserSetRequest {
         }
     }
     fn summary(&self) -> Result<String, RegistryError> {
+        use crate::prompt_text::quote_untrusted as quote;
         let scope = self
             .scope
             .as_ref()
-            .map(|s| format!(" of {} {}", s.kind, json!(s.id)))
+            .map(|s| format!(" of {} {}", s.kind, quote(&s.id)))
             .unwrap_or_default();
         let value = if self.value.is_null() {
             "clear".into()
+        } else if let Some(value) = self.value.as_str() {
+            quote(value)
         } else {
             self.value.to_string()
         };
@@ -274,6 +277,27 @@ impl UserSetRequest {
         Ok(summary)
     }
 }
+#[test]
+fn prompt_text_user_setting_escapes_scope_and_value() {
+    crate::prompt_text::fixtures::assert_prompt(
+        r#"set user expertise of project "Sample Name" to "Sample Name""#,
+        |name| {
+            UserSetRequest {
+                field: "expertise".into(),
+                scope: Some(UserScope {
+                    kind: "project".into(),
+                    id: name.into(),
+                }),
+                value: json!(name),
+                request_key: "user-set".into(),
+                actor: None,
+            }
+            .summary()
+            .unwrap()
+        },
+    );
+}
+
 impl UserEntry {
     pub(crate) fn validate(&self, conn: &Connection) -> Result<(), RegistryError> {
         if self.op != SET_OP {

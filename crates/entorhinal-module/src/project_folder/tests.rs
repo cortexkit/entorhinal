@@ -1119,7 +1119,7 @@ async fn project_folder_existing_project_vectors() {
     );
     assert!(f.root.join("Annex/.git").is_dir());
     f.no_staging();
-    let resolved = call(
+    let mut resolved = call(
         &f.handler,
         "resolve",
         json!({"canonicalRoot":f.root.join("Annex")}),
@@ -1130,6 +1130,13 @@ async fn project_folder_existing_project_vectors() {
         Some(project.as_str()),
         "{resolved}"
     );
+    let record = &mut resolved["result"]["rootRecords"][0];
+    assert_eq!(record["identity"], "bound");
+    assert_eq!(record["approval"]["state"], "approved");
+    assert!(record["incarnation"]["value"].is_string());
+    assert!(record["registrationEpoch"].is_string());
+    record["incarnation"]["value"] = json!("<root incarnation>");
+    record["registrationEpoch"] = json!("<registration epoch>");
 
     let different = json!({"request_key":"Annex other","name":"Other","source":{"kind":"empty"},"project":{"project_id":project}});
     let refused = call(&f.handler, ADD, different.clone()).await;

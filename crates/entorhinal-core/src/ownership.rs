@@ -261,9 +261,7 @@ mod tests {
     use std::{fs, process::Command};
 
     fn fixture(label: &str) -> Fixture {
-        let mut f = Fixture::new(label);
-        f.store.set_root_records(true);
-        f
+        Fixture::new(label)
     }
 
     fn git(root: &str, args: &[&str]) {
@@ -359,9 +357,15 @@ mod tests {
                 tables
                     .iter()
                     .map(|table| {
-                        let mut stmt =
-                            conn.prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"))?;
-                        let columns = stmt.column_count();
+                        let sql = format!("SELECT * FROM \"{table}\"");
+                        let columns = conn.prepare(&sql)?.column_count();
+                        // Sort by row contents so tables without an implicit
+                        // row ID are included in the comparison too.
+                        let order = (1..=columns)
+                            .map(|column| column.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut stmt = conn.prepare(&format!("{sql} ORDER BY {order}"))?;
                         let rows = stmt
                             .query_map([], |row| {
                                 (0..columns).map(|column| row.get(column)).collect()
@@ -733,8 +737,7 @@ mod tests {
         }).unwrap();
         let before = old.journal_tail(0, 100).unwrap();
         drop(old);
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         assert_eq!(
             serde_json::to_value(store.journal_tail(0, 100).unwrap()).unwrap(),
             serde_json::to_value(before).unwrap()

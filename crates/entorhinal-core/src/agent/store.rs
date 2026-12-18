@@ -497,16 +497,30 @@ fn validate_create(
     r: &Create,
     now: i64,
 ) -> Result<(AgentRow, NameEdit), AgentMutationError> {
+    let detail = |reason| {
+        json!({
+            "role": r.role.as_str(),
+            "project_id": r.project_id.is_some(),
+            "workspace_id": r.workspace_id.is_some(),
+            "reason": reason,
+        })
+    };
     let mut project_id = r
         .project_id
         .as_deref()
         .map(validate_project_id)
-        .transpose()?;
+        .transpose()
+        .map_err(|error| {
+            AgentMutationError::from(error).with_detail(detail("invalid_project_id"))
+        })?;
     let mut workspace_id = r
         .workspace_id
         .as_deref()
         .map(validate_workspace_id)
-        .transpose()?;
+        .transpose()
+        .map_err(|error| {
+            AgentMutationError::from(error).with_detail(detail("invalid_workspace_id"))
+        })?;
     let shape = match r.role {
         Role::Assistant => project_id.is_none() && workspace_id.is_none(),
         Role::WorkspaceHead => project_id.is_none() && workspace_id.is_some(),
@@ -516,7 +530,8 @@ fn validate_create(
         return Err(AgentMutationError::new(
             "invalid_role_shape",
             "role does not match project_id and workspace_id",
-        ));
+        )
+        .with_detail(detail("shape")));
     }
     let name = normalize_agent_name(&r.name)?;
     let tag = validate_agent_tag(&r.tag)?;
@@ -976,13 +991,16 @@ impl Prepared {
 }
 
 /// Build the exact text both before prompting and inside each write attempt.
-/// Names and IDs use Debug escaping; IDs are never abbreviated.
+/// Quote names and IDs so their contents cannot alter the prompt; IDs are never abbreviated.
 fn summary(
     conn: &Connection,
     request: &Mutation,
     prepared: &Prepared,
 ) -> Result<String, AgentMutationError> {
+    use crate::prompt_text::{escape_untrusted, quote_debug as quote};
     let target = prepared.previous.as_ref().unwrap_or(&prepared.row);
+    let target_name = quote(&target.name);
+    let target_id = quote(&target.agent_id);
     Ok(match request {
         Mutation::Create(_) => {
             let row = &prepared.row;
@@ -991,54 +1009,54 @@ fn summary(
             } else {
                 &row.role
             };
-            let mut text = format!("create {role} Fonso {:?}", row.name);
+            let mut text = format!("create {role} Fonso {}", quote(&row.name));
             if let Some(project) = &row.project_id {
-                text.push_str(&format!(" for project {project:?}"));
+                text.push_str(&format!(" for project {}", quote(project)));
                 // A head or hiree stores no workspace; name the placement its
                 // claim is keyed on instead.
                 if let Some(name) = &prepared.name {
-                    text.push_str(&format!(" in workspace {:?}", name.key));
+                    text.push_str(&format!(" in workspace {}", quote(&name.key)));
                 }
             } else if let Some(workspace) = &row.workspace_id {
-                text.push_str(&format!(" for workspace {workspace:?}"));
+                text.push_str(&format!(" for workspace {}", quote(workspace)));
             }
             if let Some(id) = &row.supervisor_agent_id {
                 let supervisor = load_row(conn, id)?.ok_or_else(|| {
                     AgentMutationError::new("invalid_supervisor", "supervisor disappeared")
                 })?;
-                text.push_str(&format!(" supervised by {:?} ({id:?})", supervisor.name));
+                text.push_str(&format!(
+                    " supervised by {} ({})",
+                    quote(&supervisor.name),
+                    quote(id)
+                ));
             }
-            text.push_str(&format!(" with tag {:?}", row.tag));
+            text.push_str(&format!(" with tag {}", quote(&row.tag)));
             text
         }
         Mutation::Rename(_) => format!(
-            "rename Fonso {:?} ({:?}) to {:?}",
-            target.name, target.agent_id, prepared.row.name
+            "rename Fonso {target_name} ({target_id}) to {}",
+            quote(&prepared.row.name)
         ),
-        Mutation::Dispose(_) => format!("retire Fonso {:?} ({:?})", target.name, target.agent_id),
+        Mutation::Dispose(_) => format!("retire Fonso {target_name} ({target_id})"),
         Mutation::Supervisor(_) => match &prepared.row.supervisor_agent_id {
             Some(id) => {
                 let supervisor = load_row(conn, id)?.ok_or_else(|| {
                     AgentMutationError::new("invalid_supervisor", "supervisor disappeared")
                 })?;
                 format!(
-                    "set supervisor of Fonso {:?} ({:?}) to {:?} ({id:?})",
-                    target.name, target.agent_id, supervisor.name
+                    "set supervisor of Fonso {target_name} ({target_id}) to {} ({})",
+                    quote(&supervisor.name),
+                    quote(id)
                 )
             }
-            None => format!(
-                "clear supervisor of Fonso {:?} ({:?})",
-                target.name, target.agent_id
-            ),
+            None => format!("clear supervisor of Fonso {target_name} ({target_id})"),
         },
         Mutation::Tag(_) => format!(
-            "set tag of Fonso {:?} ({:?}) to {:?}",
-            target.name, target.agent_id, prepared.row.tag
+            "set tag of Fonso {target_name} ({target_id}) to {}",
+            quote(&prepared.row.tag)
         ),
         Mutation::Labels(_) => format!(
-            "set labels of Fonso {:?} ({:?}) to {}",
-            target.name,
-            target.agent_id,
+            "set labels of Fonso {target_name} ({target_id}) to {}",
             if prepared.row.labels.is_empty() {
                 "none".into()
             } else {
@@ -1046,21 +1064,18 @@ fn summary(
                     .row
                     .labels
                     .iter()
-                    .map(|label| format!("{label:?}"))
+                    .map(|label| quote(label))
                     .collect::<Vec<_>>()
                     .join(", ")
             }
         ),
         Mutation::Avatar(r) => {
-            let avatar_type = r.avatar_type.as_deref().unwrap();
-            let text = format!("Change the avatar of {:?} to {avatar_type}?", target.name);
+            let avatar_type = escape_untrusted(r.avatar_type.as_deref().unwrap());
+            let text = format!("Change the avatar of {target_name} to {avatar_type}?");
             if text.chars().count() <= OPERATOR_SUMMARY_LIMIT {
                 text
             } else {
-                format!(
-                    "Change the avatar of {:?} to {avatar_type}?",
-                    target.agent_id
-                )
+                format!("Change the avatar of {target_id} to {avatar_type}?")
             }
         }
         _ => {
@@ -1436,6 +1451,41 @@ mod tests {
             .as_str()
             .unwrap()
             .into()
+    }
+
+    #[test]
+    fn prompt_text_agent_create_and_rename_escape_prepared_names() {
+        use crate::prompt_text::fixtures::assert_prompt;
+        let f = fixture("prompt-agent");
+        let id = assistant(&f, "Ada", "ada");
+        for (request, plain) in [
+            (
+                Mutation::decode(
+                    "agent.create",
+                    json!({"role":"assistant","name":"New","tag":"assistant","request_key":"new"}),
+                )
+                .unwrap(),
+                r#"create assistant Fonso "Sample Name" with tag "assistant""#.to_owned(),
+            ),
+            (
+                Mutation::decode(
+                    "agent.rename",
+                    json!({"agent_id":id,"name":"New","request_key":"rename"}),
+                )
+                .unwrap(),
+                format!(r#"rename Fonso "Ada" ("{id}") to "Sample Name""#),
+            ),
+        ] {
+            assert_prompt(&plain, |name| {
+                f.store
+                    .read_agent(|conn| {
+                        let mut prepared = validate(conn, &request, 20, None)?;
+                        prepared.row.name = name.into();
+                        summary(conn, &request, &prepared)
+                    })
+                    .unwrap()
+            });
+        }
     }
 
     fn row(f: &Fixture, id: &str) -> AgentRow {

@@ -239,8 +239,17 @@ fn memory_context_project_is_one_read_transaction() {
         }))
     });
     let snapshot = f.store.context_project(&f.folder(), "fixed").unwrap();
-    assert_eq!(snapshot["domain"], Value::Null);
-    assert_eq!(snapshot["stamp"]["generation"], before);
+    // The write lands inside the first read pass. When that pass needed a
+    // root it had not probed, the read runs again in a fresh snapshot, so the
+    // reply may show either side of the write, but never a mix of the two.
+    let after = f.store.generation().unwrap();
+    assert!(after > before);
+    if snapshot["stamp"]["generation"] == before {
+        assert_eq!(snapshot["domain"], Value::Null);
+    } else {
+        assert_eq!(snapshot["stamp"]["generation"], after);
+        assert_eq!(snapshot["domain"], "@scope/new");
+    }
     assert_eq!(snapshot["stamp"]["logPosition"], 0);
     assert_eq!(snapshot["members_digest"], sha256_hex("pj-P"));
     assert_eq!(

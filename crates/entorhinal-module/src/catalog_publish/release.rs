@@ -196,8 +196,9 @@ fn scan_release<T>(
 }
 
 fn release_summary(scope: &str, preview: &Preview, suffix: &str) -> Result<String, HandlerError> {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
     let count = preview.packages.len();
-    let heading = format!("Publish {count} packages to {scope}");
+    let heading = format!("Publish {count} packages to {}", escape(scope));
     let tail = format!("; release SHA256 {}{suffix}", preview.release_digest);
     let fits = |summary: &str| summary.chars().count() <= OPERATOR_SUMMARY_LIMIT;
     let mut best = format!("{heading}{tail}");
@@ -218,7 +219,11 @@ fn release_summary(scope: &str, preview: &Preview, suffix: &str) -> Result<Strin
             .name
             .split_once('/')
             .map_or(package.name.as_str(), |(_, name)| name);
-        listed.push_str(&format!("{separator}{name} {}", package.version));
+        listed.push_str(&format!(
+            "{separator}{} {}",
+            escape(name),
+            escape(&package.version)
+        ));
         let remaining = count - index - 1;
         let candidate = if remaining == 0 {
             format!("{listed}{tail}")
@@ -230,6 +235,30 @@ fn release_summary(scope: &str, preview: &Preview, suffix: &str) -> Result<Strin
         }
     }
     Ok(best)
+}
+
+#[test]
+fn prompt_text_catalog_release_escapes_scope_and_preview_package() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Publish 1 packages to Sample Name: Sample Name 1; release SHA256 digest",
+        |name| {
+            release_summary(
+                name,
+                &Preview {
+                    packages: vec![Package {
+                        name: format!("@scope/{name}"),
+                        version: "1".into(),
+                        kind: catalog::Kind::Skill,
+                        archive_sha256: String::new(),
+                        ability: None,
+                    }],
+                    release_digest: "digest".into(),
+                },
+                "",
+            )
+            .unwrap()
+        },
+    );
 }
 
 impl ReleaseRequest {

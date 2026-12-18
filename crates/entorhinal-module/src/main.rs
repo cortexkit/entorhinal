@@ -66,6 +66,7 @@ mod bus_changes;
 mod bus_health;
 mod catalog_agent;
 mod catalog_app_install;
+mod catalog_auto_updates;
 mod catalog_blob;
 mod catalog_builtin;
 mod catalog_card_status;
@@ -182,6 +183,7 @@ mod permissions;
 mod retired_chats;
 mod role_leases;
 mod roles;
+mod root_maintenance;
 #[cfg(test)]
 mod served_vectors;
 mod session_move;
@@ -789,6 +791,7 @@ struct ProjectsHandler {
     /// Counts the catalog's blocking jobs that hold a store handle: the poll
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
+    root_maintenance_sql: Arc<move_driver::SqlOperations>,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
     move_driver_task: Mutex<Option<move_driver::MoveDriver>>,
@@ -956,6 +959,8 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
     catalog_install_target::review_v2::APPLY,
+    catalog_install_target::review_v2::APPLY_CHECKED,
+    catalog_auto_updates::SET,
     catalog_install_target::remove::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -1322,6 +1327,7 @@ impl ProjectsHandler {
             catalog_poll_wake: Arc::default(),
             catalog_update_checks: Arc::default(),
             catalog_sql: Arc::default(),
+            root_maintenance_sql: Arc::default(),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
             )),
@@ -1692,6 +1698,8 @@ impl ModuleHandler for ProjectsHandler {
                 let module_started_at = self.module_started_at;
                 let catalog_poll_wake = self.catalog_poll_wake.clone();
                 let catalog_sql = self.catalog_sql.clone();
+                let root_maintenance_sql = self.root_maintenance_sql.clone();
+                let commits = self.commits.clone();
                 let catch_up_wake = self.catch_up_wake.clone();
                 let project_folders = self.project_folders.clone();
                 tokio::spawn(async move {
@@ -1709,6 +1717,7 @@ impl ModuleHandler for ProjectsHandler {
                     // ready and reported the store as failing, which the daemon
                     // counts against the module.
                     health.store_opening.store(false, Ordering::Release);
+                    root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
                     move_wake.notify_one();
@@ -1716,16 +1725,24 @@ impl ModuleHandler for ProjectsHandler {
                     catalog_poll_wake.notify_one();
                 });
             }
-            outcome => install_store_with_time(
-                &self.store,
-                &self.health,
-                &self.catalog_sql,
-                outcome.map_err(|error| {
-                    store_open::OpenFailure::from_open("opening projects storage", error)
-                }),
-                self.module_started_at,
-                Instant::now,
-            ),
+            outcome => {
+                install_store_with_time(
+                    &self.store,
+                    &self.health,
+                    &self.catalog_sql,
+                    outcome.map_err(|error| {
+                        store_open::OpenFailure::from_open("opening projects storage", error)
+                    }),
+                    self.module_started_at,
+                    Instant::now,
+                );
+                root_maintenance::start(
+                    &self.store,
+                    self.health.clone(),
+                    self.commits.clone(),
+                    self.root_maintenance_sql.clone(),
+                );
+            }
         }
         self.start_catch_up();
         self.start_catalog_poll();
@@ -2095,6 +2112,14 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_auto_updates::SET {
+            return match Box::pin(self.catalog_auto_updates_set(request.params, key, received))
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_installed::METHOD {
             return match self.catalog_installed(request.params, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -2433,6 +2458,8 @@ impl ProjectsHandler {
             | catalog_install_target::review_v2::SOURCE
             | catalog_install_target::review_v2::COMPARE
             | catalog_install_target::review_v2::APPLY
+            | catalog_install_target::review_v2::APPLY_CHECKED
+            | catalog_auto_updates::SET
             | catalog_install_target::review_v2::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes, release preview and blob reads require the asynchronous served path",
@@ -2494,10 +2521,8 @@ impl ProjectsHandler {
                         s.with_principal(&principal).move_root_to_new_project(req)
                     }))?;
                 self.with_store(|store| {
-                    if store.root_records_enabled() {
-                        if let Err(error) = store.with_principal(&principal).bind_unbound_roots("entorhinal") {
-                            tracing::warn!(target:"binding", "binding after root move failed: {error}");
-                        }
+                    if let Err(error) = store.with_principal(&principal).bind_unbound_roots("entorhinal") {
+                        tracing::warn!(target:"binding", "binding after root move failed: {error}");
                     }
                     Ok(())
                 })?;
@@ -2767,9 +2792,7 @@ impl ProjectsHandler {
             let before = store.generation()?;
             let writer = store.with_principal(principal);
             writer.register_at(req, (self.clock)())?;
-            if store.root_records_enabled() {
-                writer.bind_unbound_roots("entorhinal")?;
-            }
+            writer.bind_unbound_roots("entorhinal")?;
             Ok((before, store.generation()?))
         })?;
         self.health.generation.fetch_max(after, Ordering::Relaxed);
@@ -3046,7 +3069,7 @@ struct ResolveParams {
     #[serde(rename = "canonicalRoot", alias = "canonical_root")]
     canonical_root: String,
     /// What a caller captured about the root an execution was admitted under.
-    /// Answered in `bindingStatus` when root records are enabled.
+    /// Answered in `bindingStatus` except for worktree fallback replies.
     #[serde(default, rename = "executionBinding")]
     execution_binding: Option<entorhinal_core::ExecutionBinding>,
 }
@@ -3154,8 +3177,13 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
     (catalog_installed::METHOD, &["app", "phone"]),
+    (catalog_auto_updates::SET, &["app", "phone"]),
     (catalog_poll::CHECK_UPDATES, &["app", "phone"]),
     (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
+    (
+        catalog_install_target::review_v2::APPLY_CHECKED,
+        &["app", "phone"],
+    ),
     (
         catalog_install_target::review_v2::COMPARE,
         &["app", "phone"],
@@ -3284,8 +3312,10 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::review_v2::GET, ManagementOperationKind::Query, "Read a stored install review v2 by id."),
                      management_operation(catalog_install_target::review_v2::SOURCE, ManagementOperationKind::Query, "Read a script a review names, in chunks, re-verified against the review."),
                      management_operation(catalog_install_target::review_v2::COMPARE, ManagementOperationKind::Query, "Compare the verified files of a package between a review's exact from and to archives."),
-                     management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Approve an install review v2 after the route's device check, then recheck and save the change for the fleet."),
-                     management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of one review_apply attempt by request key or review id."),
+                     management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Apply an install review v2 on a computer after the route's device check. Phones must use catalog.review_apply_checked."),
+                     management_operation(catalog_install_target::review_v2::APPLY_CHECKED, ManagementOperationKind::Mutate, "Apply an install, update, or approve_here review. Always prompts on the asking device for a new approval. Does not apply removal reviews."),
+                     management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of an install review apply attempt by request key or review id."),
+                     management_operation(catalog_auto_updates::SET, ManagementOperationKind::Mutate, "Change the fleet's automatic package updates setting after confirmation on the asking device."),
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
@@ -3901,12 +3931,7 @@ fn install_store_with_time(
         Ok(opened)
     });
     match outcome {
-        Ok(mut opened) => {
-            if !opened.is_foreign() {
-                enable_root_records(&mut opened);
-            } else if std::env::var(ROOT_RECORDS_ENV).as_deref() == Ok("1") {
-                opened.set_root_records(true);
-            }
+        Ok(opened) => {
             enable::refresh(health, &opened);
             if opened.hub_log_base().is_ok_and(|base| base.is_some()) {
                 health.hub_membership.store(1, Ordering::Release);
@@ -3925,9 +3950,9 @@ fn install_store_with_time(
                 health.ready_recorded.store(true, Ordering::Release);
             }
             health.store_refusal.publish(None);
-            health.store_ready.store(true, Ordering::Relaxed);
             health.store_failed.store(false, Ordering::Relaxed);
             *guard = Some(opened);
+            health.store_ready.store(true, Ordering::Release);
             if let Some(opened) = guard.as_ref() {
                 if !opened.is_foreign() {
                     catalog_builtin::start(
@@ -4035,35 +4060,6 @@ fn write_engram_catalog(path: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(temp);
     }
     result
-}
-
-/// Environment switch for root records (per-root identity, epoch and approval
-/// on resolve and enumerate replies). Off, every reply keeps the legacy shape.
-/// Turn it on only after the consumers that read the new fields are running:
-/// a consumer built before them would otherwise first see them in production.
-const ROOT_RECORDS_ENV: &str = "ENTORHINAL_ROOT_RECORDS";
-
-/// Turn root records on when configured, and bind every registered root that
-/// has no binding yet, so each root's reply carries its checkout identity from
-/// the first request. Binding never approves anything.
-fn enable_root_records(store: &mut RegistryStore) {
-    if std::env::var(ROOT_RECORDS_ENV).as_deref() != Ok("1") {
-        return;
-    }
-    store.set_root_records(true);
-    match store.bind_unbound_roots("entorhinal") {
-        Ok(report) => {
-            let bound = report
-                .iter()
-                .filter(|entry| entry.outcome == "bound")
-                .count();
-            for entry in report.iter().filter(|entry| entry.outcome != "bound") {
-                tracing::warn!(target: "binding", root = %entry.root, outcome = %entry.outcome, "root left unbound");
-            }
-            tracing::info!(target: "binding", bound, unbound = report.len() - bound, "root records enabled");
-        }
-        Err(error) => tracing::error!(target: "binding", "binding unbound roots failed: {error}"),
-    }
 }
 
 /// Retries the open with doubling delays while the only obstacle is a lease
@@ -4321,6 +4317,7 @@ mod tests {
     }
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
+        handler.root_maintenance_sql.wait().await;
         handler.project_folders.stop().await;
         handler.stop_liveness_bus().await;
         handler.stop_grant_revokes().await;
@@ -5154,8 +5151,7 @@ mod tests {
         let root = crate::tests::canonical_test_path(root)
             .to_string_lossy()
             .into_owned();
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         store
             .register(RegisterRequest {
                 project_id: Some("pj-p".into()),
@@ -5666,8 +5662,7 @@ mod tests {
             let handler = ProjectsHandler::new()
                 .unwrap()
                 .with_operator_confirmer(Arc::new(agent_ops::tests::Yes));
-            let mut store = RegistryStore::open(&descriptor).unwrap();
-            store.set_root_records(true);
+            let store = RegistryStore::open(&descriptor).unwrap();
             *handler.store.lock().unwrap() = Some(store);
             let key = (71, 1);
             handler.route_admissions().insert(
@@ -6028,8 +6023,7 @@ mod tests {
             })
             .unwrap();
         drop(store);
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         let reports = store.bind_unbound_roots("entorhinal").unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].outcome, "bound");
@@ -6411,6 +6405,8 @@ mod tests {
             "attach_root",
             "catalog.check_updates",
             "catalog.review_apply",
+            "catalog.review_apply_checked",
+            "catalog.auto_updates_set",
             "catalog.review_prepare",
             "catalog.preview_release",
             "catalog.publish_release",
@@ -6459,12 +6455,14 @@ mod tests {
                 "assign_workspace",
                 "attach_root",
                 catalog_poll::CHECK_UPDATES,
+                catalog_auto_updates::SET,
                 "catalog.installed",
                 "catalog.installed_watch",
                 "catalog.preview_release",
                 "catalog.publish_release",
                 "catalog.publishable_scopes",
                 "catalog.review_apply",
+                "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
                 "catalog.review_prepare",
@@ -6522,6 +6520,7 @@ mod tests {
                 "approve_workspace_root_confirmed",
                 "attach_root",
                 "catalog.check_updates",
+                catalog_auto_updates::SET,
                 "catalog.install_target_set",
                 "catalog.installed",
                 "catalog.installed_watch",
@@ -6529,6 +6528,7 @@ mod tests {
                 "catalog.publish_release",
                 "catalog.publishable_scopes",
                 "catalog.review_apply",
+                "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
                 "catalog.review_prepare",

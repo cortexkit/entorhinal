@@ -14,9 +14,28 @@ struct Confirmed {
     work: Work,
     key: String,
     principal: String,
+    change: Change,
     approved: Proposal,
     approval: Option<Box<InstallApprovalWrite>>,
     clock: fn() -> i64,
+}
+
+#[cfg(test)]
+pub(crate) fn batch_replan_for_test(
+    work: Work,
+    change: Change,
+    approved: Proposal,
+) -> TargetReplan {
+    Arc::new(Confirmed {
+        clock: work.clock,
+        key: change.request_key.clone(),
+        principal: "entorhinal".into(),
+        work,
+        change,
+        approved,
+        approval: None,
+    })
+    .replan()
 }
 
 impl Confirmed {
@@ -77,9 +96,17 @@ impl Confirmed {
         Arc::new(move |saved, id, deadline| {
             let this = this.clone();
             Box::pin(async move {
-                let mut args = saved["edit"].clone();
-                args["request_key"] = json!(this.key);
-                let change = Change::decode(args)?;
+                let change = if this.approved.review_fence.is_some()
+                    && !this.change.update_roots.is_empty()
+                {
+                    // Batch entries carry only the resolved selection. The caller
+                    // supplies the change from the fenced review, including on resume.
+                    this.change.clone()
+                } else {
+                    let mut args = saved["edit"].clone();
+                    args["request_key"] = json!(this.key);
+                    Change::decode(args)?
+                };
                 let planned = timeout_at(deadline, this.recompute(change.clone(), deadline))
                     .await
                     .map_err(|_| crate::catalog_sql::expired("replan computer install target"))?;
@@ -110,7 +137,7 @@ impl Confirmed {
 
     async fn recompute(&self, change: Change, deadline: Instant) -> Result<Proposal, HandlerError> {
         let approved = &self.approved;
-        if approved.review_fence.is_some() {
+        if approved.review_fence.is_some() || approved.automatic.is_some() {
             // Neither a fresh resolution nor legacy consumer facts can stand
             // in for the proposal bound to the review. The preview transaction
             // checks its exact base and trust against the current log head.
@@ -346,7 +373,20 @@ impl ProjectsHandler {
         install: HubInstall<'_>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        let sql = self.served_hub_sql();
+        self.install_work()
+            .hub_install_target(log, install, deadline)
+            .await
+    }
+}
+
+impl Work {
+    pub(super) async fn hub_install_target(
+        &self,
+        log: Arc<dyn SharedLog>,
+        install: HubInstall<'_>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let sql = &self.hub_sql;
         let attempt = sql.attempt(install.key, deadline).await?;
         let (approved, approval) = if let Some(saved) = install.saved {
             let approval = saved.install_approval().cloned().map(Box::new);
@@ -363,9 +403,10 @@ impl ProjectsHandler {
             })?
         };
         let confirmed = Arc::new(Confirmed {
-            work: self.install_work(),
+            work: self.clone(),
             key: install.key.to_owned(),
             principal: install.principal.to_owned(),
+            change: install.change,
             approved,
             approval,
             clock: self.clock,
@@ -382,7 +423,7 @@ impl ProjectsHandler {
                     plan.preview(
                         store,
                         &membership,
-                        install.change,
+                        plan.change.clone(),
                         &plan.approved,
                         &hub_write::new_op_id()?,
                     )

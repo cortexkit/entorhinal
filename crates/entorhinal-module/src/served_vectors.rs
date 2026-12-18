@@ -2,7 +2,7 @@ use crate::fake_registry::CatalogTestStore as _;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
 };
 
 use cortexkit_agent_identity as aid;
@@ -181,8 +181,7 @@ impl Fixture {
         let (dir, descriptor) = crate::tests::scratch_descriptor_in(root, label);
         let handler = ProjectsHandler::with_runtime(INCARNATION.into(), || 700)
             .with_operator_confirmer(confirmer);
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         install_store(
             &handler.store,
             &handler.health,
@@ -725,6 +724,13 @@ pub(crate) fn make_install_generation_legacy(store: &RegistryStore, id: &str) {
 }
 
 pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<String>) {
+    // Historical inventories describe the wire before the automatic update
+    // members. The dedicated current samples assert the additional bytes.
+    if directory != "catalog-auto-updates-v1" {
+        for record in &mut records {
+            catalog_installed::preserve_before_automatic_updates(record);
+        }
+    }
     if matches!(
         directory,
         "catalog-installed-v1"
@@ -733,7 +739,11 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             | "catalog-github-skills-v1"
     ) && !matches!(
         name,
-        "structure.json" | "update-available.json" | "update-check.json"
+        "structure.json"
+            | "update-available.json"
+            | "update-check.json"
+            | "github-row.json"
+            | "dependency-updates.json"
     ) {
         for record in &mut records {
             catalog_installed::preserve_before_structure(record);
@@ -2101,8 +2111,7 @@ impl SessionFixture {
         );
         let mut handler = ProjectsHandler::with_runtime(INCARNATION.into(), || 700);
         handler.provider_resolver = resolver;
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         install_store(
             &handler.store,
             &handler.health,
@@ -2393,16 +2402,24 @@ pub(super) fn seed_project_without_local_checkout(
         .unwrap();
 }
 
+fn seed_unbound_project(handler: &ProjectsHandler, params: Value) {
+    let req = serde_json::from_value(params).unwrap();
+    handler
+        .with_store(|store| {
+            store
+                .with_principal("reserved:prefrontal")
+                .register_at(req, (handler.clock)())?;
+            handler
+                .health
+                .generation
+                .store(store.generation()?, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap();
+}
+
 async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
     let fixture = SessionFixture::new("served-project-resolve-v1").await;
-    fixture
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(false);
 
     let root = fixture.dir.join("root-checkout");
     std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -2432,18 +2449,15 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
         ),
         ("pj-gone-root", "Gone Root", "ws-gone", gone_root.as_str()),
     ] {
-        fixture
-            .handler
-            .seed_project(
-                json!({
-                    "projectId":project_id,
-                    "name":name,
-                    "roots":[project_root],
-                    "workspaceId":workspace_id
-                }),
-                "reserved:prefrontal",
-            )
-            .unwrap();
+        seed_unbound_project(
+            &fixture.handler,
+            json!({
+                "projectId":project_id,
+                "name":name,
+                "roots":[project_root],
+                "workspaceId":workspace_id
+            }),
+        );
     }
 
     let worktree = fixture.dir.join("external-worktree");
@@ -2505,7 +2519,6 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
     {
         let mut store = fixture.handler.store.lock().unwrap();
         let store = store.as_mut().unwrap();
-        store.set_root_records(true);
         store.bind_root(&root, "project-resolve-v1").unwrap();
     }
 
@@ -2591,14 +2604,6 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
             Some("ws-dashboard"),
         );
     }
-    enumeration
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(true);
     let (record, _) = enumeration
         .record(SESSION_READER, READER_MODULE, "enumerate", json!({}))
         .await;
@@ -2607,16 +2612,6 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
     // Keep the additional lifecycle writes separate so the original records'
     // generations and published bytes remain unchanged.
     let identities = SessionFixture::new("served-project-root-identities-v1").await;
-    // The handler normally binds roots after registration. Disable that step
-    // until the unbound examples have been registered.
-    identities
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(false);
     let root = identities.dir.join("remotes-checkout");
     let unreadable = identities.dir.join("unreadable-config-checkout");
     for (path, project_id, name) in [
@@ -2629,13 +2624,10 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
         // /var, a link to /private/var, and registration refuses a path that
         // isn't canonical.
         let canonical = crate::tests::canonical_test_path(path);
-        identities
-            .handler
-            .seed_project(
-                json!({"projectId":project_id,"name":name,"roots":[canonical]}),
-                "reserved:prefrontal",
-            )
-            .unwrap();
+        seed_unbound_project(
+            &identities.handler,
+            json!({"projectId":project_id,"name":name,"roots":[canonical]}),
+        );
     }
     let root = crate::tests::canonical_test_path(root)
         .to_string_lossy()
@@ -2659,14 +2651,6 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
         format!("{fixed_token}\n"),
     )
     .unwrap();
-    identities
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(true);
 
     // Every path a reply can name maps to its fixed spelling explicitly. Only
     // replacing the scratch root would leave the platform's separator inside
@@ -2981,14 +2965,6 @@ async fn project_enumerate_file_ids_records_match_published_file() {
 /// the test checks separately that the served values match the shared crate.
 async fn project_enumerate_file_ids_records() -> Vec<String> {
     let fixture = SessionFixture::new("served-project-enumerate-file-ids-v1").await;
-    fixture
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(false);
     let workspace = fixture.dir.join("workspace");
     let git_root = workspace.join("git-checkout");
     let plain_root = workspace.join("plain-folder");
@@ -3005,13 +2981,10 @@ async fn project_enumerate_file_ids_records() -> Vec<String> {
         canonical(&git_root),
         canonical(&plain_root),
     );
-    fixture
-        .handler
-        .seed_project(
-            json!({"projectId":"pj-file-ids","name":"File Ids","roots":[git_root, plain_root]}),
-            "reserved:prefrontal",
-        )
-        .unwrap();
+    seed_unbound_project(
+        &fixture.handler,
+        json!({"projectId":"pj-file-ids","name":"File Ids","roots":[git_root, plain_root]}),
+    );
     let (_, reply) = fixture.record(SESSION_CORE, WRITER_MODULE, "assign_workspace",
         json!({"projectId":"pj-file-ids","workspaceId":"ws-file-ids","workspaceName":"File Ids"}),
     ).await;
@@ -3050,14 +3023,6 @@ async fn project_enumerate_file_ids_records() -> Vec<String> {
     store
         .approve_root(&plain_root, "project-enumerate-file-ids")
         .unwrap();
-    fixture
-        .handler
-        .store
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .set_root_records(true);
 
     let (mut record, reply) = fixture
         .record(SESSION_READER, READER_MODULE, "enumerate", json!({}))

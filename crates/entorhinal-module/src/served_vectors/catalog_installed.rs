@@ -9,6 +9,8 @@ use entorhinal_core::{
     catalog_use::{Membership, Request, User, UserKind, WriteContext},
 };
 
+#[path = "catalog_installed/github_row.rs"]
+mod github_row;
 #[path = "catalog_installed/memory_profiles.rs"]
 mod memory_profiles;
 #[path = "catalog_installed/readiness.rs"]
@@ -91,10 +93,7 @@ fn before_approval(record: &str) -> String {
 // Preserve the bytes of inventory samples published before selection structure
 // was exposed. Replace only the reply value, leaving the record wrapper intact.
 pub(super) fn preserve_before_structure(record: &mut String) {
-    if !record.contains(METHOD) {
-        return;
-    }
-    fn remove_fields(reply: &mut Value) {
+    project_inventory(record, |reply| {
         if let Some(rows) = reply
             .get_mut("result")
             .and_then(|result| result.get_mut("packages"))
@@ -106,6 +105,30 @@ pub(super) fn preserve_before_structure(record: &mut String) {
                 fields.remove("required_by");
             }
         }
+    });
+}
+
+pub(super) fn preserve_before_automatic_updates(record: &mut String) {
+    project_inventory(record, |reply| {
+        if let Some(result) = reply.get_mut("result").and_then(Value::as_object_mut) {
+            result.remove("auto_updates");
+            if let Some(rows) = result.get_mut("packages").and_then(Value::as_array_mut) {
+                for row in rows {
+                    row.as_object_mut().unwrap().remove("updated_automatically");
+                    if let Some(offer) = row.get_mut("update").and_then(Value::as_object_mut) {
+                        for member in ["automatic", "manual_reason", "automatic_after_ms"] {
+                            offer.remove(member);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn project_inventory(record: &mut String, remove_fields: impl Fn(&mut Value)) {
+    if !record.contains(METHOD) {
+        return;
     }
     let mut exchange: Value = serde_json::from_str(record).unwrap();
     let (key, before, after) = if exchange["op"] == METHOD {
@@ -120,7 +143,9 @@ pub(super) fn preserve_before_structure(record: &mut String) {
         if request.is_none_or(|request| request["method"] != METHOD) {
             return;
         }
-        let bytes = exchange["reply_bytes"].as_str().unwrap();
+        let Some(bytes) = exchange["reply_bytes"].as_str() else {
+            return;
+        };
         let mut reply: Value = serde_json::from_str(bytes).unwrap();
         remove_fields(&mut reply);
         (
@@ -146,7 +171,9 @@ fn write_sums() {
     let sums = [
         "README.md",
         "approval-here.json",
+        "dependency-updates.json",
         "empty.json",
+        "github-row.json",
         "memory-profiles.json",
         "mixed.json",
         "r4.json",
@@ -173,7 +200,10 @@ async fn catalog_installed_records_match_published_files() {
     let mut mixed = Fixture::new("catalog-installed-mixed").await;
     mixed.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
     let (record, reply) = mixed.record(METHOD, json!({})).await;
-    assert_eq!(reply, json!({"result":{"packages":[]}}));
+    assert_eq!(
+        reply,
+        json!({"result":{"packages":[],"auto_updates":{"on":false,"log_position":0}}})
+    );
     published_file(DIRECTORY, "empty.json", vec![record]);
 
     let source = mixed.snapshot();
@@ -260,7 +290,7 @@ async fn catalog_installed_records_match_published_files() {
     let (record, reply) = mixed.record(METHOD, json!({})).await;
     assert_eq!(
         without_readiness(reply.clone()),
-        json!({"result":{"packages":rows}})
+        json!({"result":{"packages":rows,"auto_updates":{"on":false,"log_position":0}}})
     );
     // Historical samples still pin the fields shipped before local readiness.
     published_file(
@@ -299,6 +329,7 @@ async fn catalog_installed_records_match_published_files() {
     readiness::record_watch().await;
     structure::record_structure().await;
     updates::record_update_available().await;
+    github_row::record_github_row().await;
     write_sums();
 }
 
@@ -327,7 +358,10 @@ async fn catalog_installed_admits_any_principal_without_waiting_for_writer() {
         )
         .await
         .unwrap();
-        assert_eq!(reply, json!({"packages":[]}));
+        assert_eq!(
+            reply,
+            json!({"packages":[],"auto_updates":{"on":false,"log_position":0}})
+        );
     }
     assert_eq!(
         fixture

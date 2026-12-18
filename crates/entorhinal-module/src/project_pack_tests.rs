@@ -8,7 +8,7 @@ use crate::fake_registry::{FakeRegistry, Reply};
 use crate::project_pack::{CLEAR, GET, SET};
 use entorhinal_catalog::{archive, sha256_hex};
 use entorhinal_core::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -378,19 +378,37 @@ pub(crate) fn hold_archive(registry: &FakeRegistry, pack: &Value) -> (Arc<Notify
 
 #[tokio::test]
 async fn project_pack_remote_record_triggers_archive_fetch() {
+    struct OfflineConsumers;
+
+    #[async_trait::async_trait]
+    impl crate::catalog_consumer::ConsumerDiscovery for OfflineConsumers {
+        async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+            Err(TransportError::Unavailable)
+        }
+
+        async fn open(&self, _: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+            Err(TransportError::Unavailable)
+        }
+    }
+
     let (registry, pack) = registry().await;
     let mut f = Fixture::new("project-pack-remote-fetch").await;
     head(&f).await;
     connect(&mut f.handler, &registry);
+    // Keep the record on the legacy route: cutover requires a consumer catalog.
+    f.handler.catalog_agent.consumers = Arc::new(OfflineConsumers);
     let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
+    // Keep the next hourly status poll outside the hang guard so it can't
+    // supply another wake if the remote commit fails to wake the pack scan.
+    let phase = u64::try_from((f.handler.clock)()).unwrap();
+    store.catalog_poll_offset(phase).unwrap();
     let (entered, release) = hold_archive(&registry, &pack);
+    let mut completions = f.handler.health.catalog.pack_completions();
     f.handler.start_catalog_poll();
     // The first scan must finish before applying the record, so a successful
     // fetch cannot come from startup discovery instead of the commit wake.
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        while f.handler.health.catalog.pack_scans.load(Ordering::Acquire) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        assert!(completions.recv().await.unwrap().is_empty());
         let entry = RemoteEntry {
             position: 1,
             entry_id: "other-computer-pack".into(),
@@ -411,25 +429,22 @@ async fn project_pack_remote_record_triggers_archive_fetch() {
             .await;
         entered.notified().await;
         release.notify_one();
-        let local = loop {
-            let session = f
-                .success(READER, "context.session", json!({"agent_id":HEAD}))
-                .await;
-            if session["project_pack"]["dependencies"] == json!([]) {
-                break session;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        (missing, local)
+        // Ignore queued scans that ran before the remote record was applied.
+        while completions.recv().await.unwrap().is_empty() {}
+        missing
     })
     .await;
     f.handler.stop_catalog_poll().await;
-    let (missing, local) =
+    let missing =
         result.expect("remote apply must wake the archive fetch before the next status poll");
+    let local = f
+        .success(READER, "context.session", json!({"agent_id":HEAD}))
+        .await;
     assert_eq!(missing["project_pack"]["state"], "set");
     assert_eq!(missing["project_pack"]["local"], false);
     let mut pack = pack;
     pack["publisher"] = json!({"scope":"@example"});
     assert_eq!(local["project_pack"]["pack"], pack);
     assert_eq!(local["project_pack"]["local"], true);
+    assert_eq!(local["project_pack"]["dependencies"], json!([]));
 }

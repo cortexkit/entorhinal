@@ -21,6 +21,39 @@ fn approve_here(name: &str, version: &str) -> Value {
     json!({"change":{"approve_here":{"name":name,"version":version}},"review":"v2"})
 }
 
+fn serve_hello_skill_version(registry: &FakeRegistry, version: &str) {
+    use base64::Engine as _;
+
+    let records = vectors("record");
+    let skill = &records["packages"]["skill"];
+    let template = base64::engine::general_purpose::STANDARD
+        .decode(skill["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let parsed = archive::read(&template).unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(skill["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["version"] = json!(version);
+    let manifest = manifest.to_string();
+    let mut members = vec![archive::Member::regular("ck.json", manifest.as_bytes())];
+    members.extend(
+        parsed
+            .iter()
+            .filter(|(path, _)| path.as_str() != "ck.json")
+            .map(|(path, bytes)| archive::Member::regular(path, bytes)),
+    );
+    let bytes = archive::write(&members).unwrap();
+    let release = serve_signed_archive(
+        registry,
+        NAME,
+        version,
+        manifest,
+        bytes,
+        Value::Null,
+        &records["keys"]["trusted"],
+    );
+    list_section_versions(registry, NAME, &[release]);
+}
+
 async fn select_on_phone(f: &Fixture, name: &str) -> RouteKey {
     let phone = bind(f, 80, crate::tests::phone_stamp(None)).await;
     change_on_phone(f, phone, add(name), name).await;
@@ -36,7 +69,7 @@ async fn change_on_phone(f: &Fixture, phone: RouteKey, change: Value, key: &str)
         phone,
         &mut records,
         "select-apply",
-        APPLY,
+        APPLY_CHECKED,
         apply(&review["result"], key),
     )
     .await;
@@ -86,6 +119,201 @@ async fn inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value 
 
 async fn review_inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
     local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
+}
+
+#[tokio::test]
+async fn catalog_review_v2_phone_checked_apply_vectors() {
+    let V2 { f, confirm, .. } = approval_fixture().await;
+    let phone = bind(&f, 80, crate::tests::phone_stamp(None)).await;
+    let mut records = Vec::new();
+    checked_phone_change(
+        &f,
+        phone,
+        &mut records,
+        "phone-install",
+        add(NAME),
+        "phone-install",
+    )
+    .await;
+    assert_phone_prompts(&confirm, phone, 1);
+
+    let request_key = "phone-update";
+    let selection_review = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-prepare-remove",
+        PREPARE,
+        json!({"change":{"remove":{"name":NAME}},"review":"v2"}),
+    )
+    .await;
+    assert_eq!(selection_review["result"]["complete"], true);
+    for (case, method, code) in [
+        (
+            "phone-apply-remove-refused",
+            APPLY,
+            "use_review_apply_checked",
+        ),
+        (
+            "phone-checked-refuses-remove",
+            APPLY_CHECKED,
+            "invalid_params",
+        ),
+    ] {
+        let refused = routed(
+            &f,
+            phone,
+            &mut records,
+            case,
+            method,
+            apply(&selection_review["result"], request_key),
+        )
+        .await;
+        assert_eq!(refused["code"], code, "{refused}");
+        if method == APPLY_CHECKED {
+            assert_eq!(refused["detail"]["field"], "review_id");
+        }
+    }
+    assert_phone_prompts(&confirm, phone, 1);
+
+    // Both removal refusals leave this key available for a different review.
+    serve_hello_skill_version(&f.registry, "2.0.0");
+    checked_phone_change(
+        &f,
+        phone,
+        &mut records,
+        "phone-update",
+        json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"}),
+        request_key,
+    )
+    .await;
+    assert_phone_prompts(&confirm, phone, 2);
+
+    let request_key = "phone-approve-here";
+    let (args, applied) = checked_phone_change(
+        &f,
+        phone,
+        &mut records,
+        "phone-approve-here",
+        approve_here(NAME, "2.0.0"),
+        request_key,
+    )
+    .await;
+    assert_phone_prompts(&confirm, phone, 3);
+
+    let status = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-approve-here-status",
+        STATUS,
+        json!({"request_key":request_key}),
+    )
+    .await;
+    assert_eq!(
+        status["result"],
+        json!({"state":"applied","generation":applied["result"]["generation"]}),
+    );
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut records,
+            "phone-approve-here-replay",
+            APPLY_CHECKED,
+            args.clone(),
+        )
+        .await,
+        applied,
+    );
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-legacy-replay-refused",
+        APPLY,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_checked", "{refused}");
+
+    // Review retention and attempt retention are independent.
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    let purged = db
+        .execute(
+            "DELETE FROM catalog_review_v2 WHERE review_id = ?1",
+            [args["review_id"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(purged, 1);
+    for (case, method) in [
+        ("phone-legacy-purged-review", APPLY),
+        ("phone-checked-purged-review", APPLY_CHECKED),
+    ] {
+        let refused = routed(&f, phone, &mut records, case, method, args.clone()).await;
+        assert_eq!(refused["code"], "review_unknown", "{refused}");
+    }
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut records,
+            "phone-purged-review-status",
+            STATUS,
+            json!({"request_key":request_key}),
+        )
+        .await,
+        status,
+    );
+    assert_phone_prompts(&confirm, phone, 3);
+    publish("phone-checked.json", records);
+}
+
+async fn checked_phone_change(
+    f: &Fixture,
+    phone: RouteKey,
+    records: &mut Vec<String>,
+    case: &str,
+    change: Value,
+    key: &str,
+) -> (Value, Value) {
+    let review = routed(f, phone, records, case, PREPARE, change).await;
+    assert_eq!(review["result"]["complete"], true, "{review}");
+    assert_eq!(review["result"]["subject"]["kind"], "skill", "{review}");
+    assert_eq!(row(&review["result"]["packages"], NAME)["kind"], "skill");
+    let args = apply(&review["result"], key);
+    let refused = routed(
+        f,
+        phone,
+        records,
+        &format!("{case}-legacy-apply-refused"),
+        APPLY,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_checked", "{refused}");
+    let applied = routed(
+        f,
+        phone,
+        records,
+        &format!("{case}-apply"),
+        APPLY_CHECKED,
+        args.clone(),
+    )
+    .await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    (args, applied)
+}
+
+fn assert_phone_prompts(confirm: &AppConfirmation, phone: RouteKey, count: usize) {
+    let calls = confirm.calls.lock().unwrap();
+    assert_eq!(calls.len(), count);
+    assert!(
+        calls
+            .iter()
+            .all(|(op, _, route)| op.is_none() && *route == phone),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]
@@ -374,12 +602,23 @@ async fn catalog_review_v2_approval_here_vectors() {
     .await;
     assert_eq!(refused["code"], "caller_forbidden");
     assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
+    let refused = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-legacy-apply-refused",
+        APPLY,
+        applies.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "use_review_apply_checked");
+    assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
     let reply = routed(
         &f,
         phone,
         &mut records,
         "phone-apply",
-        APPLY,
+        APPLY_CHECKED,
         applies.clone(),
     )
     .await;
@@ -396,10 +635,7 @@ async fn catalog_review_v2_approval_here_vectors() {
     let confirms = confirm.calls.lock().unwrap().clone();
     assert_eq!(confirms.len(), prompt_count + 1);
     let (operation, summary, route) = confirms.last().unwrap();
-    assert_eq!(
-        operation.as_deref(),
-        Some(crate::catalog_install_target::SET)
-    );
+    assert_eq!(operation, &None);
     assert_eq!(*route, phone);
     assert!(summary.contains(first["review_digest"].as_str().unwrap()));
 
@@ -429,16 +665,29 @@ async fn catalog_review_v2_approval_here_vectors() {
         desktop_review["result"]["subject"]["name"], NAME,
         "{desktop_review}"
     );
+    let desktop_applies = apply(&desktop_review["result"], "desktop-approval");
     let applied = routed(
         &f,
         desktop,
         &mut records,
         "remote-desktop-apply",
         APPLY,
-        apply(&desktop_review["result"], "desktop-approval"),
+        desktop_applies.clone(),
     )
     .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    assert_eq!(
+        routed(
+            &f,
+            phone,
+            &mut Vec::new(),
+            "desktop-approval-replayed-from-phone",
+            APPLY_CHECKED,
+            desktop_applies,
+        )
+        .await,
+        applied,
+    );
     let confirms = confirm.calls.lock().unwrap().clone();
     assert_eq!(confirms.len(), prompt_count + 2);
     let (operation, summary, route) = confirms.last().unwrap();
@@ -539,7 +788,17 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
     assert_eq!(prepared["result"]["subject"]["name"], NAME, "{prepared}");
     let args = apply(&prepared["result"], "target-approval-lost-reply");
     // Capture the server's reply in the trace, but do not use it to settle the apply.
-    drop(routed(&f, phone, records, "target-apply-reply-lost", APPLY, args).await);
+    drop(
+        routed(
+            &f,
+            phone,
+            records,
+            "target-apply-reply-lost",
+            APPLY_CHECKED,
+            args,
+        )
+        .await,
+    );
     let status = routed(
         &f,
         phone,
@@ -572,7 +831,7 @@ async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
     assert_eq!(offered["result"]["subject"]["name"], NAME, "{offered}");
     let store = f.store();
     let original = store.catalog_install_selection().unwrap();
-    serve_persona_version(&f.registry, NAME, "2.0.0", &[], None);
+    serve_hello_skill_version(&f.registry, "2.0.0");
     change_on_phone(
         &f,
         phone,
@@ -590,7 +849,7 @@ async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
         phone,
         records,
         "phone-apply-after-release-change",
-        APPLY,
+        APPLY_CHECKED,
         apply(&offered["result"], "stale-release"),
     )
     .await;

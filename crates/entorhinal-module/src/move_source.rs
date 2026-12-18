@@ -10,8 +10,8 @@ use crate::{
     hub_moves::{self, SeenMove, State as HubState},
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
-        backoff, digest_reason, participant_action, skipped_streams, PeerRefusal, RefusalLog,
-        SkippedStreams, Worker, POLL,
+        backoff, digest_reason, hold_module, participant_action, skipped_streams, HoldLog,
+        PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
     },
     participant_client::{
         AgentRef, ClientError, CutRequest, ParticipantClient, Refs, ReleaseRequest,
@@ -320,7 +320,13 @@ impl Failure {
             op: op.into(),
             module: Some(module.into()),
             diagnostic: false,
-            refusal: (!unknown).then(|| Box::new(PeerRefusal { message })),
+            refusal: (!unknown).then(|| {
+                Box::new(PeerRefusal {
+                    message,
+                    detail: None,
+                    op: None,
+                })
+            }),
             unknown,
             malformed_reply,
             contract_violation,
@@ -357,7 +363,11 @@ impl Failure {
         failure
     }
     fn refuse(&mut self, message: Option<String>) {
-        self.refusal = Some(Box::new(PeerRefusal { message }));
+        self.refusal = Some(Box::new(PeerRefusal {
+            message,
+            detail: None,
+            op: None,
+        }));
     }
     fn refused(&self) -> bool {
         self.refusal.is_some()
@@ -476,6 +486,7 @@ pub(crate) struct Source {
     last_poll: Option<tokio::time::Instant>,
     abort_held: bool,
     refusals: RefusalLog,
+    holds: HoldLog,
 }
 
 impl Source {
@@ -488,6 +499,7 @@ impl Source {
             last_poll: None,
             abort_held: false,
             refusals: RefusalLog::default(),
+            holds: HoldLog::default(),
         }
     }
 
@@ -626,6 +638,7 @@ impl Source {
                 self.save(&mut row, &plan, true)
                     .await
                     .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
+                self.holds.cleared(&row);
             }
         }
         if plan.source.contract_violation.is_some() {
@@ -640,6 +653,7 @@ impl Source {
                 self.save(&mut row, &plan, true)
                     .await
                     .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
+                self.holds.cleared(&row);
                 return Ok(None);
             }
             return Ok(Some(POLL));
@@ -666,11 +680,16 @@ impl Source {
                 .await
         };
         match result {
-            Ok(delay) => Ok(if row.step.is_terminal() {
-                None
-            } else {
-                Some(delay)
-            }),
+            Ok(delay) => {
+                if row.hold.is_none() {
+                    self.holds.cleared(&row);
+                }
+                Ok(if row.step.is_terminal() {
+                    None
+                } else {
+                    Some(delay)
+                })
+            }
             Err(error) => self.failed(&mut row, &mut plan, error, aborting).await,
         }
     }
@@ -687,20 +706,12 @@ impl Source {
             let detail = error.detail();
             plan.source.contract_violation = Some(detail.clone());
             row.hold = Some(error.hold_with_message(detail.clone()));
+            self.log_hold(row, &error);
             row.detail = Some(detail);
             self.save(row, plan, false)
                 .await
                 .map_err(|failure| HandlerError::new(&failure.code, failure.detail.to_string()))?;
             return Ok(Some(POLL));
-        }
-        if error.refused() {
-            self.refusals.note(
-                &self.cut,
-                error.module.as_deref().unwrap_or("engram"),
-                &error.op,
-                &error.code,
-                error.message(),
-            );
         }
         let busy_retry = !error.contract_violation
             && error.action() == Some(DriverAction::RetryLater)
@@ -723,6 +734,7 @@ impl Source {
             detail["move_error"] = json!(true);
             row.detail = Some(detail.clone());
             row.hold = Some(error.hold_with_message(detail));
+            self.log_hold(row, &error);
             plan.source.retry_at_ms = 0;
             self.save(row, plan, false)
                 .await
@@ -742,6 +754,7 @@ impl Source {
                 plan.source.contract_violation = Some(detail.clone());
                 row.detail = Some(detail.clone());
                 row.hold = Some(error.hold_with_message(detail));
+                self.log_hold(row, &error);
                 plan.source.retry_at_ms = 0;
                 self.save(row, plan, false)
                     .await
@@ -770,11 +783,21 @@ impl Source {
                 json!({"code":error.code,"module_id":error.module,"op":error.op,
                 "move_error":row.step == Step::Releasing && !error.retryable()}),
             ));
+            self.log_hold(row, &error);
             self.save(row, plan, false)
                 .await
                 .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
             Ok(Some(delay.min(POLL)))
         } else {
+            if error.refused() {
+                self.refusals.note(
+                    &self.cut,
+                    error.module.as_deref().unwrap_or("engram"),
+                    &error.op,
+                    &error.code,
+                    error.message(),
+                );
+            }
             let reason = if error.terminal_hub_seal {
                 plan.source.terminal_hub_seal = true;
                 MoveReason::from(error.code.clone())
@@ -815,6 +838,17 @@ impl Source {
         }
     }
 
+    fn log_hold(&mut self, row: &AgentMove, error: &Failure) {
+        self.holds.held(
+            row,
+            &error.op,
+            hold_module(&error.op, error.module.as_deref()),
+            &error.code,
+            error.message(),
+            &error.detail,
+        );
+    }
+
     async fn archive_failed(
         &mut self,
         row: &mut AgentMove,
@@ -835,8 +869,19 @@ impl Source {
             if error.op == "cut.status" {
                 row.hold = Some(json!({"code":error.code,"op":error.op}));
             }
-            self.retry(row, plan, aborting, Some(&error))
+            let delay = self.retry(row, plan, aborting, Some(&error));
+            self.log_hold(row, &error);
+            delay
         } else {
+            if error.refused() {
+                self.refusals.note(
+                    &self.cut,
+                    error.module.as_deref().unwrap_or("engram"),
+                    &error.op,
+                    &error.code,
+                    error.message(),
+                );
+            }
             if error.op == "cut.seal" && error.refused() && row.step == Step::Exported {
                 plan.source.seal_refused = Some(error.code.clone());
                 row.protection_ticket = None;
@@ -1114,6 +1159,8 @@ impl Source {
             }));
             plan.source
                 .participant_succeeded("agent_data.prepare", &participant.module_id);
+            self.holds
+                .succeeded(row, "agent_data.prepare", &participant.module_id);
             plan.source.pending = None;
             self.save(row, plan, false).await?;
             if row.abort_requested.is_some() {
@@ -1176,6 +1223,8 @@ impl Source {
                 Ok(export) => {
                     plan.source
                         .participant_succeeded("agent_data.export", &participant.module_id);
+                    self.holds
+                        .succeeded(row, "agent_data.export", &participant.module_id);
                     if !export.items.is_empty()
                         && !plan
                             .source
@@ -1358,6 +1407,8 @@ impl Source {
                     .door
                     .status(&self.door_cut())
                     .await
+                    // Archive holds report the door's own error code (a malformed
+                    // reply is `door_protocol`), which the archive samples pin.
                     .map_err(|e| Failure::new("cut.status", e.code()))?;
                 let Some(progress) = status.archive else {
                     return Err(Failure::new("cut.status", "door_protocol"));
@@ -1667,15 +1718,19 @@ impl Source {
             .map_err(|e| Failure::participant("agent_data.status", &pending.module_id, e))?;
         plan.source
             .participant_succeeded("agent_data.status", &pending.module_id);
+        self.holds
+            .succeeded(row, "agent_data.status", &pending.module_id);
         let result = if pending.op == "agent_data.prepare" {
             client.prepare(&request).await.map(|_| ())
         } else {
             client.export(&request).await.map(|_| ())
         };
         match result {
-            Ok(()) => plan
-                .source
-                .participant_succeeded(&pending.op, &pending.module_id),
+            Ok(()) => {
+                plan.source
+                    .participant_succeeded(&pending.op, &pending.module_id);
+                self.holds.succeeded(row, &pending.op, &pending.module_id);
+            }
             Err(error) => {
                 let failure = Failure::participant(&pending.op, &pending.module_id, error);
                 if failure.pending_outcome(row.kind)
@@ -1927,6 +1982,8 @@ impl Source {
                 .map_err(|e| Failure::participant("agent_data.abort", &participant.module_id, e))?;
             plan.source
                 .participant_succeeded("agent_data.abort", &participant.module_id);
+            self.holds
+                .succeeded(row, "agent_data.abort", &participant.module_id);
             plan.source.aborted.push(participant.module_id.clone());
             self.save(row, plan, false).await?;
         }
@@ -2080,6 +2137,8 @@ impl Source {
                 })?;
             plan.source
                 .participant_succeeded("agent_data.release", &participant.module_id);
+            self.holds
+                .succeeded(row, "agent_data.release", &participant.module_id);
             plan.source
                 .enforced
                 .entry(participant.module_id)
@@ -2410,6 +2469,185 @@ mod tests {
                 .filter(|(op, _)| op == "agent_data.prepare")
                 .count()
         })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_failed_upload_aborts_with_both_door_reply_shapes() {
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/engram-archive-v1.3/abort-hub-failed.json"
+        ))
+        .unwrap();
+        assert_eq!(recorded["method"], "cut.abort");
+        for (body, finishes) in [
+            (recorded["reply"]["result"].clone(), true),
+            (json!({"outcome":"failed","reservationDropped":true}), true),
+            (json!({"outcome":"aborted","reservationDropped":true}), true),
+            (
+                json!({"outcome":"published","reservationDropped":true}),
+                true,
+            ),
+            (json!({"handoff":"aborted","state":"published"}), true),
+            // A newer door may add members; both shapes tolerate them.
+            (
+                json!({"outcome":"aborted","reservationDropped":true,"extra":1}),
+                true,
+            ),
+            (
+                json!({"handoff":"aborted","state":"published","extra":1}),
+                true,
+            ),
+            (json!({"outcome":"aborted"}), false),
+        ] {
+            let f = Fixture::new();
+            let mut row = f.row();
+            row.step = Step::Exported;
+            row.seal_sent = true;
+            f.slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .update_agent_move(&row)
+                .unwrap();
+            f.door.script("cut.status", DoorEffect::Reply(json!({
+                "state":"pending", "upload":{"state":"failed","code":"hub_unavailable","detail":{"stage":"upload"}}
+            })));
+            f.door.script("cut.abort", DoorEffect::Reply(body.clone()));
+            let mut source = f.source();
+            source.last_poll = Some(tokio::time::Instant::now());
+            let ((), lines) = RefusalLog::capture(async {
+                assert!(source.tick().await.unwrap().is_some());
+                let failed = f.row();
+                assert_eq!(failed.plan["_source"]["terminal_hub_seal"], true);
+                assert_eq!(
+                    failed.abort_requested.as_ref().unwrap()["reason"],
+                    "hub_unavailable"
+                );
+                let _ = source.tick().await.unwrap();
+            })
+            .await;
+            let row = f.row();
+            eprintln!(
+                "abort reply {body}: step={:?}; hold={:?}; logs={lines:?}",
+                row.step, row.hold
+            );
+            if finishes {
+                assert_eq!(row.step, Step::Aborted, "{body}; logs={lines:?}");
+                assert!(row.hold.is_none(), "{body}; logs={lines:?}");
+            } else {
+                assert_eq!(row.hold.as_ref().unwrap()["op"], "cut.abort", "{body}");
+                assert!(lines
+                    .iter()
+                    .any(|line| line.contains("WARN") && line.contains("cut.abort")));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_abort_hold_logs_once_then_clears() {
+        ARCHIVE_TIME.set(1_000);
+        let mut f = Fixture::new();
+        f.worker.clock = || ARCHIVE_TIME.get();
+        let mut row = f.row();
+        row.seal_sent = true;
+        row.abort_requested = Some(json!({"reason":"operator"}));
+        row.plan["_source"] = json!({"terminal_hub_seal":true});
+        f.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .update_agent_move(&row)
+            .unwrap();
+        for _ in 0..3 {
+            f.door.script(
+                "cut.abort",
+                DoorEffect::FailBefore(TransportError::Refusal {
+                    code: "unavailable".into(),
+                    message: Some("door temporarily offline".into()),
+                    detail: Some(json!({"reason":"disk busy"})),
+                }),
+            );
+        }
+        f.door.script(
+            "cut.abort",
+            DoorEffect::Reply(json!({"handoff":"aborted","state":"aborted"})),
+        );
+        let mut source = f.source();
+        source.last_poll = Some(tokio::time::Instant::now());
+        let ((), lines) = RefusalLog::capture(async {
+            for attempt in 1..=3 {
+                assert!(source.tick().await.unwrap().is_some());
+                let row = f.row();
+                assert_eq!(row.hold.as_ref().unwrap()["op"], "cut.abort");
+                assert_eq!(row.attempts, attempt);
+                ARCHIVE_TIME.set(row.plan["_source"]["retry_at_ms"].as_i64().unwrap());
+            }
+            assert_eq!(source.tick().await.unwrap(), None);
+            assert_eq!(f.row().step, Step::Aborted);
+        })
+        .await;
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("WARN"), "{lines:?}");
+        for field in [
+            "cut.abort",
+            "unavailable",
+            "door temporarily offline",
+            "disk busy",
+            "agent_0123456789abcdef",
+            "source",
+            "engram",
+        ] {
+            assert!(lines[0].contains(field), "missing {field}: {lines:?}");
+        }
+        assert!(
+            lines[1].contains("INFO") && lines[1].contains("cleared after 3 attempts"),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn source_hold_log_tracks_identity_and_bounds_json() {
+        let f = Fixture::new();
+        let row = f.row();
+        let ((), lines) = RefusalLog::capture(async {
+            let mut log = HoldLog::default();
+            let detail = json!({"text":"é".repeat(400)});
+            log.held(
+                &row,
+                "cut.abort",
+                "engram",
+                "unavailable",
+                Some("offline"),
+                &detail,
+            );
+            log.held(
+                &row,
+                "cut.abort",
+                "engram",
+                "unavailable",
+                Some("offline"),
+                &detail,
+            );
+            log.held(&row, "cut.abort", "engram", "busy", None, &Value::Null);
+            log.held(&row, "cut.abort", "data", "busy", None, &Value::Null);
+            log.held(&row, "agent_data.abort", "data", "busy", None, &Value::Null);
+            log.succeeded(&row, "agent_data.abort", "other");
+            log.succeeded(&row, "agent_data.abort", "data");
+            log.held(&row, "agent_data.abort", "data", "busy", None, &Value::Null);
+        })
+        .await;
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[4].contains("cleared after 1 attempts"));
+        let detail = lines[0]
+            .split(";detail=")
+            .nth(1)
+            .unwrap()
+            .split(";attempts=")
+            .next()
+            .unwrap();
+        assert!(detail.len() <= 512);
+        assert!(detail.starts_with("{\"text\":\""));
     }
 
     #[tokio::test(start_paused = true)]

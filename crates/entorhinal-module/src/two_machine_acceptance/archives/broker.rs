@@ -23,6 +23,7 @@ pub(super) struct Broker {
     pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
     pub(super) log_send: Gates,
+    pub(super) before_log_send: Gates,
     pub(super) drop_log_sends: Mutex<bool>,
     pub(super) fail_node_sends: Mutex<bool>,
 }
@@ -240,6 +241,12 @@ impl Transport for LinkTransport {
             }
         }
         self.kv_entry(key, deadline).await
+    }
+
+    async fn before_send(&self, write: &HubAttemptWrite) {
+        if write.key == LOG_KEY {
+            self.0.before_log_send.pause(self.2).await;
+        }
     }
 
     async fn send(

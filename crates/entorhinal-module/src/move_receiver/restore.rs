@@ -53,7 +53,7 @@ fn restore_failure(error: HandlerError) -> Failure {
     Failure::hold(&error.code, error.detail.unwrap_or(Value::Null))
 }
 
-fn door_failure(error: DoorError) -> Failure {
+fn door_failure(op: &'static str, error: DoorError) -> Failure {
     let mut failure = Failure::hold(error.code(), Value::Null);
     if error.retryable() || error.code() == "cut_not_ready" {
         failure.action = Some(DriverAction::RetryWithinStep);
@@ -62,8 +62,12 @@ fn door_failure(error: DoorError) -> Failure {
         detail, message, ..
     } = error
     {
-        failure.detail = detail.unwrap_or(Value::Null);
-        failure.refusal = Some(Box::new(PeerRefusal { message }));
+        failure.detail = detail.clone().unwrap_or(Value::Null);
+        failure.refusal = Some(Box::new(PeerRefusal {
+            message,
+            detail,
+            op: Some(op),
+        }));
     }
     failure
 }
@@ -210,7 +214,10 @@ impl Receiver {
             self.advance_restore(&mut row, &mut progress).await
         };
         match result {
-            Ok(delay) => Ok((!row.step.is_terminal()).then_some(delay)),
+            Ok(delay) => {
+                self.holds.cleared(&row);
+                Ok((!row.step.is_terminal()).then_some(delay))
+            }
             // Reload the row after a failed terminal checkpoint: the store
             // write may have failed, or only the following gauge update did.
             Err(error) if row.step.is_terminal() => {
@@ -225,6 +232,20 @@ impl Receiver {
                     || (row.claim_take_body.is_some() && failure.code != "restore_lost");
                 let delay = if retry {
                     row.attempts = row.attempts.saturating_add(1);
+                    if let Some(refusal) = &failure.refusal {
+                        let op = match refusal.op {
+                            Some(op) => op,
+                            None => failure.detail["op"].as_str().unwrap_or("unknown"),
+                        };
+                        self.holds.held(
+                            &row,
+                            op,
+                            hold_module(op, failure.detail["module_id"].as_str()),
+                            &failure.code,
+                            refusal.message.as_deref(),
+                            refusal.detail.as_ref().unwrap_or(&Value::Null),
+                        );
+                    }
                     let delay = backoff(row.attempts);
                     progress.retry_at_ms = now.saturating_add(delay.as_millis() as i64);
                     progress.retry_is_cleanup = aborting;
@@ -281,7 +302,11 @@ impl Receiver {
             Step::Claimed => {
                 // Accept lifts engram's write latch and closes abort. Do not
                 // send it until the claim write has made this computer the holder.
-                self.worker.door.accept(&cut).await.map_err(door_failure)?;
+                self.worker
+                    .door
+                    .accept(&cut)
+                    .await
+                    .map_err(|error| door_failure("cut.accept", error))?;
                 Self::step(row, progress, Step::Activating);
                 self.save(row, progress).await?;
             }
@@ -292,7 +317,12 @@ impl Receiver {
                 self.install_bindings(row, &plan, progress).await?;
             }
             Step::Activated => {
-                let reply = self.worker.door.release(&cut).await.map_err(door_failure)?;
+                let reply = self
+                    .worker
+                    .door
+                    .release(&cut)
+                    .await
+                    .map_err(|error| door_failure("cut.release", error))?;
                 if reply.outcome != ReleaseOutcome::Published {
                     return Err(Failure::hold("door_protocol", Value::Null));
                 }
@@ -316,7 +346,7 @@ impl Receiver {
                 .door
                 .status_hub(cut)
                 .await
-                .map_err(door_failure)?;
+                .map_err(|error| door_failure("cut.status", error))?;
             let takeover = status
                 .takeover
                 .ok_or_else(|| Failure::hold("door_protocol", Value::Null))?;
@@ -349,7 +379,7 @@ impl Receiver {
                     if error.code() == "id_reused" {
                         progress.takeover_sent = false;
                     }
-                    door_failure(error)
+                    door_failure("cut.takeover", error)
                 })?;
             // A contradictory display label can only stop a restore. The
             // sealed plan, not the label, is what authorizes proceeding.
@@ -549,7 +579,7 @@ impl Receiver {
                 Ok(reply) if reply.outcome == ReleaseOutcome::Aborted => {}
                 Ok(_) => return Err(Failure::hold("door_protocol", Value::Null)),
                 Err(DoorError::Refused { code, .. }) if code == "not_found" => {}
-                Err(error) => return Err(door_failure(error)),
+                Err(error) => return Err(door_failure("cut.abort", error)),
             }
         }
         let request = row.abort_requested.as_ref().unwrap_or(&Value::Null);

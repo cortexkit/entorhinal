@@ -9,7 +9,8 @@ mod machine;
 mod samples;
 mod vectors;
 pub(crate) use samples::{
-    fleet_project_computers, rootless_fleet_outcomes, unplace_project_fleet_outcome,
+    fleet_project_computers, fleet_switch_samples, rootless_fleet_outcomes,
+    unplace_project_fleet_outcome,
 };
 
 const AGENT: &str = "agent_0000000000000042";

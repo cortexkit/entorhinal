@@ -60,8 +60,7 @@ impl Fixture {
                 path: dir.join("store.db").to_str().unwrap().into(),
             },
         };
-        let mut store = RegistryStore::open(&descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(&descriptor).unwrap();
         let root =
             RegistryStore::canonical_mutation_root(dir.join("checkout").to_str().unwrap()).unwrap();
         Self {

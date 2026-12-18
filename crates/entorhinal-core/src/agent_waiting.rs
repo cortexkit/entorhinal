@@ -47,7 +47,7 @@ END;
 /// The refs each waiting module's import and activate name, and whether a late
 /// import holds the Fonso's move slot. `importing` survives a restart, so a
 /// move or archive admitted after a crash still waits for the import to settle.
-pub(crate) const V67_AGENT_WAITING_IMPORT: &str = "
+pub(crate) const V68_AGENT_WAITING_IMPORT: &str = "
 ALTER TABLE agent_waiting ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE agent_waiting ADD COLUMN importing INTEGER NOT NULL DEFAULT 0
     CHECK(importing IN (0,1));

@@ -300,7 +300,7 @@ pub struct InstallUpdate {
 }
 
 pub struct InstallEditCheck<'a> {
-    pub edit: InstallEdit,
+    pub edit: Option<InstallEdit>,
     pub membership: crate::catalog_use::Membership<'a>,
     pub used_by_digest: Option<&'a str>,
 }
@@ -316,6 +316,10 @@ pub(crate) struct InstallPinSet {
     pub(crate) base_pin_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_install: Option<crate::catalog_default_install::History>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) automatic_audit: Vec<crate::catalog_auto_updates::Audit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) automatic_tried: Vec<crate::catalog_auto_updates::Tried>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,6 +610,13 @@ impl InstallPinSet {
         if let Some(history) = &self.default_install {
             history.restore(tx, &self.selection)?;
         }
+        crate::catalog_auto_updates::clear_changed_provenance(tx, &self.selection)?;
+        for audit in &self.automatic_audit {
+            audit.restore(tx, &self.selection)?;
+        }
+        for tried in &self.automatic_tried {
+            tried.restore(tx)?;
+        }
         tx.execute("DELETE FROM catalog_install_pin", [])?;
         for p in &self.selection.pins {
             let d = p.source.catalog();
@@ -881,7 +892,25 @@ impl JournalWriter<'_> {
         now: i64,
         review: Option<crate::catalog_review_v2::LocalReviewFence<'_>>,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.set_install_pins(req, check, approval, now, review, None)
+        self.set_install_pins(req, check, approval, now, review, InstallExtra::None)
+    }
+
+    pub fn catalog_set_install_pins_automatic(
+        &self,
+        req: InstallPinRequest,
+        check: InstallEditCheck<'_>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+        automatic: &crate::catalog_auto_updates::AutomaticInstall,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.set_install_pins(
+            req,
+            Some(check),
+            approval,
+            now,
+            None,
+            InstallExtra::Automatic(automatic),
+        )
     }
 
     pub fn catalog_add_default_install_pin(
@@ -890,7 +919,7 @@ impl JournalWriter<'_> {
         entry: entorhinal_catalog::defaults::InstallEntry,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.set_install_pins(req, None, None, now, None, Some(entry))
+        self.set_install_pins(req, None, None, now, None, InstallExtra::Default(entry))
     }
 
     fn set_install_pins(
@@ -900,8 +929,13 @@ impl JournalWriter<'_> {
         approval: Option<&InstallApprovalWrite>,
         now: i64,
         review: Option<crate::catalog_review_v2::LocalReviewFence<'_>>,
-        default: Option<entorhinal_catalog::defaults::InstallEntry>,
+        extra: InstallExtra<'_>,
     ) -> Result<Vec<u8>, RegistryError> {
+        let (default, automatic) = match extra {
+            InstallExtra::None => (None, None),
+            InstallExtra::Default(entry) => (Some(entry), None),
+            InstallExtra::Automatic(proof) => (None, Some(proof)),
+        };
         self.mutation_checked(
             SET_OP,
             Some(&req.request_key),
@@ -972,6 +1006,9 @@ impl JournalWriter<'_> {
                 if old.pins == req.selection.pins && old.closure == req.selection.closure
                     && req.selection.connect_refs.iter().all(|(name, reference)| old.connect_refs.get(name) == Some(reference))
                 {
+                    if automatic.is_some() {
+                        return Err(stale_confirmation());
+                    }
                     if approval.is_some() || review.is_some() {
                         let generation: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM registry_journal", [], |row| row.get(0))?;
                         let reply = json!({"result":{"pin_digest":pin_digest,"generation":generation,"noop":true}});
@@ -991,6 +1028,13 @@ impl JournalWriter<'_> {
                 }
                 let mut selection = req.selection;
                 let op_id = stamp_install(&mut selection, &old)?;
+                let automatic_audit = automatic.map(|proof| proof.audit(tx, &old, &selection, now))
+                    .transpose()?.unwrap_or_default();
+                let automatic_tried = if automatic.is_none() {
+                    crate::catalog_auto_updates::disengaged(tx, &old, &selection, now)?
+                } else {
+                    Vec::new()
+                };
                 let default_install = crate::catalog_default_install::History::new(
                     tx, &old, &selection, default,
                 )?;
@@ -998,8 +1042,10 @@ impl JournalWriter<'_> {
                     op: SET_OP.into(),
                     selection,
                     base_pin_digest: check.as_ref().map(|_| req.base_pin_digest),
-                    edit: check.map(|check| check.edit),
+                    edit: check.and_then(|check| check.edit),
                     default_install,
+                    automatic_audit,
+                    automatic_tried,
                 };
                 let payload =
                     json!({"entry":entry,"request_digest":req.request_digest,"op_id":op_id});
@@ -1028,6 +1074,12 @@ impl JournalWriter<'_> {
             },
         )
     }
+}
+
+enum InstallExtra<'a> {
+    None,
+    Automatic(&'a crate::catalog_auto_updates::AutomaticInstall),
+    Default(entorhinal_catalog::defaults::InstallEntry),
 }
 
 pub(crate) fn stamp_install(
@@ -1061,6 +1113,16 @@ pub(crate) fn stale_confirmation() -> RegistryError {
         message: "computer install proposal changed before confirmation".into(),
         detail: None,
     }
+}
+
+pub(crate) fn require_unblocked_pins(
+    conn: &Connection,
+    pins: &[CatalogPin],
+) -> Result<(), RegistryError> {
+    if blocked_status(conn, pins)?.is_some() {
+        return Err(stale_confirmation());
+    }
+    Ok(())
 }
 
 fn saved_request_digest(conn: &Connection, key: &str) -> rusqlite::Result<String> {

@@ -8,6 +8,8 @@ pub(crate) const CHECK_UPDATES: &str = "catalog.check_updates";
 pub(crate) struct UpdateChecks {
     active: tokio::sync::Mutex<Option<Active>>,
     pub(super) wake: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) automatic_done: tokio::sync::Notify,
 }
 
 struct Active {
@@ -31,11 +33,11 @@ fn floor_remaining(now: i64, checked_at_ms: i64) -> Option<Duration> {
 async fn progress(
     store: RegistryStore,
     sql: &Arc<SqlOperations>,
-    detect_new_roots: bool,
+    detect_new_packages: bool,
 ) -> Result<(Option<i64>, bool), CatalogError> {
     crate::catalog_sql::run(sql.tracked(move || {
         store
-            .catalog_update_check_progress(detect_new_roots)
+            .catalog_update_check_progress(detect_new_packages)
             .map_err(|error| CatalogError::new("storage_error", error.to_string()))
     }))
     .await
@@ -113,14 +115,19 @@ impl Worker {
         // Keep completion and admission in order: once the store notifies a
         // watch, a caller can read the finished check instead of joining it.
         let mut active = self.checks.active.lock().await;
-        let result = match result {
-            Ok((poll, last_error)) => self
-                .save_updates(poll)
-                .await
-                .and(last_error.map_or(Ok(()), Err)),
-            Err(error) => Err(error),
+        let (saved, result) = match result {
+            Ok((poll, last_error)) => {
+                let saved = self.save_updates(poll).await;
+                (saved.is_ok(), saved.and(last_error.map_or(Ok(()), Err)))
+            }
+            Err(error) => (false, Err(error)),
         };
         *active = None;
+        drop(active);
+        if saved {
+            // A slow consumer review must not delay the next registry poll.
+            self.automatic_wake.notify_one();
+        }
         result.map(|()| None)
     }
 }

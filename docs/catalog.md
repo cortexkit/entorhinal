@@ -42,6 +42,27 @@ Cerebellum checks that the guide also names the namespace and each operation.
 Older versions without a namespace remain readable and installable; to publish
 them again from this client, add a namespace and use a new version.
 
+New plugin releases use [Agent Plugins 1.1.0](https://agent-plugins.org/specification).
+List and hash `plugin.json` and all bundled files in `ck.json` as usual.
+`plugin.json` names the package slug without `plugin-`; if it declares display
+text, version or license, those values must match `ck.json`. A plugin can bundle
+`skills/<folder>/SKILL.md` files and `assets/icon.png`. Each skill has UTF-8 YAML
+front matter (at most 8,192 bytes between delimiters) with a string `name` equal
+to the folder. Aliases, anchors, duplicate keys and custom YAML tags are refused.
+Hooks are not supported.
+
+A plugin can also ship `mcp.json` with one `streamable-http` HTTPS server. The
+server must not have fixed `headers` or a URL with user information or a fragment.
+`extensions["io.cortexkit"]` carries the sign-in method and any tool exceptions.
+Any publisher may publish a plugin that connects to a service. With `mcp.json`,
+`ck.json` requires a `title` of at most 40 bytes and `body.capability: {tag, guide}`.
+The tag is derived from the package name; `guide` names one bundled `SKILL.md`
+of at most 16,384 bytes. Without `mcp.json`, omit `body.capability`. The required
+`body.skills` and `body.flows` lists name catalog or GitHub skills and catalog
+flow dependencies, respectively, not bundled files. Publishing and release
+preview refuse the old `body.connector` member. Previously signed releases
+remain readable for updates.
+
 Flow bodies are `{manifest, script | module}`, with exactly one executable file.
 Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.
@@ -617,7 +638,9 @@ installed/approved/ready/active/degraded states.
 `ck packages remove --computer @scope/plugin-name` change the computer install
 target. To change the version of an already-installed package, use
 `ck packages update --computer @scope/plugin-name@1.2.3 [--json]` with an exact
-version. The same commands work for roles and abilities. Install uses
+version. To update selected roots together, pass more than one `name@version`
+after `--computer`, up to 16 distinct names. The same commands work for roles
+and abilities. Install uses
 `catalog.install_target_set`, which requires an operator-opened `Direct` route.
 Update uses [install review v2](#install-review-v2) to prepare and apply the change.
 Entorhinal verifies the proposal before asking
@@ -630,9 +653,39 @@ trusted-desktop bypass.
 The terminal shows any install or update review on stderr (as JSON with `--json`)
 before the computer's confirmation prompt. An update review lists what changes or
 stays installed, including dependencies, and how many uses the update affects.
-A review with choices must be approved in the Alfonso app. If the review changes,
-the command shows the replacement and exits without approving it; rerun the
-command to continue. The apply result goes to stdout.
+A single-package review with choices must be approved in the Alfonso app. The
+terminal cannot approve a batch with choices, and batches are not available in
+the app. If the review changes, the command shows the replacement and exits
+without approving it; rerun the command to continue. The apply result goes to stdout.
+
+A single update requests one exact version of an installed package, whether it is a
+selected root or a dependency. A name outside the install set refuses
+`not_a_root`. Updating a dependency does not make it a selected root. The
+requested version must satisfy every installed package that depends on it;
+otherwise `pin_conflict` names the excluding range and dependent (`requested_by`).
+For example, a persona with a `^1.0.0` requirement can keep its own version
+while its flow moves from `1.0.0` to `1.0.1`, but will not accept `2.0.0`.
+
+The other selected roots keep their exact versions, and dependencies keep
+their held versions while those still fit. When the new release needs a
+different version of a dependency that is not a selected root, that dependency
+moves to the highest available version that every package depending on it in
+the new closure accepts, under the same trust and status rules as any install.
+Other dependencies do not move. If no version fits every dependent, the update
+refuses `pin_conflict` with the dependency, its held version, and the range and
+dependent that the held version does not satisfy. A single update never changes
+another selected root. If interlocked roots cannot move one at a time, their
+single updates refuse with `pin_conflict` or `no_matching_version` and identify
+the incompatible ranges. Every dependency that moves appears in the review's
+`packages` as `updated` with its `from_version`, in `update.rows`, and in the
+consumer checks, with `replaces` for consumers that ask for it. See the
+[flow patch review](../test-vectors/catalog-review-v2/dependency-flow-update.json).
+
+A batch resolves every named selected root at its requested exact version in
+one resolution. Other roots stay exact and the shared-dependency rule still
+applies. A remaining pin conflict refuses with the same `pin_conflict` detail.
+The batch has one review, one computer confirmation and one install-generation
+change. See the [served batch update](../test-vectors/catalog-review-v2/multi-update-direct.json).
 
 Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
@@ -894,7 +947,12 @@ computer answers `review_unknown`. See the
 `catalog.review_prepare {change, review: "v2", replaces?}` takes one change:
 `{add: {name, version?}}`, `{update: {name, version}}` (or a GitHub skill's
 `{name, commit, content_sha256}`), `{remove: {name}}`, or
-`{approve_here: {name, version}}`. It resolves,
+`{approve_here: {name, version}}`. The unscoped local `Direct` route can also
+send `{update: [{name, version}, ...]}` for 1–16 distinct installed selected
+catalog roots. Paired desktops and phones cannot prepare, read or apply those
+reviews. The array form returns the first requested root as `subject` and
+`update.package`; `packages`, `sections`, `update.rows` and use counts cover the
+whole change. It resolves,
 verifies and checks the change with the same machinery as
 `catalog.install_target_set`, for every package kind, and never prompts or
 writes the selection, a pin, a grant, a generation, or trust and status state.
@@ -911,11 +969,14 @@ update?}`:
   or removes: the edited root, its dependencies and the packages leaving the
   selection, sorted by name. Each row is `{name, version, kind, status:
   added|updated|present|removed, from_version?, parents, publisher: {scope,
-  fingerprint, first_party?}, summary}`. `first_party` is `true` only for a
+  fingerprint, first_party?}, summary, bundled_skills?}`. `first_party` is `true` only for a
   key certified by the pinned CortexKit root; absent means it is not. GitHub
   skill rows carry `source: "github"` and `content_sha256` instead of a
    publisher. A removed catalog package uses its held verified manifest;
-   preparation refuses if that manifest is missing.
+   preparation refuses if that manifest is missing. A plugin row, including a
+   dependency, lists up to 64 bundled skills as `bundled_skills: [{name, path}]`,
+   sorted by archive path. The member is omitted if there are no bundled skills
+   or the row is for removal. `review_digest` covers it as part of the row.
 - `sections` has one entry per consumer module, in module-id order. A
   consumer that serves v2 gives `{module_id, label, facts}`, where each fact
   carries `{package, version}`; the flow consumer's facts are
@@ -965,16 +1026,31 @@ that update row's exact `from` and `to` archives. Source and compare refuse
 replaced or expired reviews before opening blobs. Compare reports the reviewed
 package's stored use total even when the displayed list was clipped.
 
-`catalog.review_apply {request_key, review_id, review_digest, selections?}`
-is the approval. It refuses a review with `requested_by`
+On a paired phone, apply only with
+`catalog.review_apply_checked {request_key, review_id, review_digest, selections?}`.
+It accepts installs, updates, and `approve_here` on the same routes as prepare.
+A new approval always prompts on the asking device; it does not rely on the
+daemon's operation policy, which can skip prompts at some safety levels. Paired
+Desktop's prompt still names the target and asking devices. Do not fall back
+to `catalog.review_apply` if an older computer lacks the checked operation.
+
+On a computer, `catalog.review_apply {request_key, review_id, review_digest,
+selections?}` keeps its existing device checks, including the trusted local
+Desktop's one-press path for eligible CortexKit installs. Removal stays on the
+computer and uses `catalog.review_apply`. For every stored review a phone sends
+to `catalog.review_apply`, the server refuses `use_review_apply_checked`.
+`catalog.review_apply_checked` refuses removal reviews on every route with
+`invalid_params` and `detail.field: "review_id"`. Neither wrong-operation
+refusal binds the request key.
+
+Both apply operations refuse a review with `requested_by`
 (`review_bound_to_proposal`), a replaced or expired one, a digest that is not
 the review's (`review_changed`), and selections that do not match its picks
 (`pick_invalid`). It prepares the review again; if the digest differs, it
 stores the new review as the replacement and refuses `review_changed` with
-it in `detail`, without a prompt. Otherwise it asks for the route's device
-check exactly as `catalog.install_target_set` does (the computer, the asking
-paired desktop or the paired phone), checks everything again, and saves the
-change to the fleet's install selection, as `catalog.install_target_set` does.
+it in `detail`, without a prompt. After the device check, apply checks
+everything again. Installs, updates and removals save the change to the
+fleet's install selection, as `catalog.install_target_set` does.
 A route that closes during the post-confirmation checks cancels the apply.
 A local transaction checks the
 review's currentness before committing. For a hub write, current at commit
@@ -990,10 +1066,14 @@ bound to `(review_id, review_digest, selections)`; another binding refuses
 before the write is final for that key; an uncertain write leaves the attempt
 `pending`, and the same key resumes it. A committed result is recoverable from
 its receipt without a new prompt.
+If a consumer is unavailable before the write, apply returns
+`consumer_unavailable` with `detail.retryable: true`. That key is finished:
+prepare a new review and apply it with a new request key.
 
 `catalog.review_status {request_key}` or `{review_id}` returns `{state:
 pending|applied|refused|unknown, generation?, code?}` for that attempt only;
-attempts are kept for 30 days. `catalog.installed` and
+the pre-write refusal above reads `{state: "refused", code: "consumer_unavailable"}`.
+Attempts are kept for 30 days after their last update. `catalog.installed` and
 `catalog.installed_watch` are also open to a paired desktop, so an app can
 follow readiness on each computer.
 
@@ -1008,16 +1088,19 @@ consumer sections as for other present packages, with no `update`, `picks`,
 or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
 
-Prepare and apply use the same local operator, paired Alfonso Desktop, and
-paired phone routes as add, update, and remove. The app shows the target
-computer; the person confirms on the device they are using. The client does
-not send a `confirm` field. Even trusted local Alfonso Desktop needs presence
-to approve here. The digest binds the target computer and the exact package
-identities (name, version, manifest and archive digests) to approve. Apply
+Apply with `catalog.review_apply_checked`; local operator and paired Desktop
+routes can also use `catalog.review_apply`. The app shows the target computer.
+A new approval always prompts on the asking device, even on trusted local
+Alfonso Desktop. The client sends neither `confirm` nor `selections` for this
+kind of review. The digest binds the target computer and the exact
+package identities (name, version, manifest and archive digests) to approve. Apply
 refuses `review_changed` if the selection changes. If the selection changed
 or the release no longer needs approval, the refusal does not include a
 replacement review. After a lost reply, check `catalog.review_status` on the
-target using the same `request_key`.
+target using the same `request_key`. Replay returns the existing outcome
+without another prompt on a route and operation that allow the review's kind.
+If the review has been purged, the checked operation and both phone apply paths
+refuse `review_unknown`; status can still report a retained attempt.
 
 Success has the ordinary `{state: "applied", generation, pin_digest}` shape.
 Apply records approval only for the marked packages, in one local transaction
@@ -1047,7 +1130,10 @@ In a v2 plugin reply, `connector: null` means the package adds no service
 connection. Each fact's `needs` belongs to that fact's package and version.
 The v2 reader ignores top-level `needs` in these replies; that list is for
 compatibility with old readers. Old-shape plugin replies still use top-level
-`needs`.
+`needs`. If a plugin entry carried `replaces`, its fact must carry `update`
+with `from_version` equal to `replaces.version`. An absent or null `update`, or
+a nonmatching `from_version`, returns `consumer_contract_violation` and no
+review is stored. For entries without `replaces`, `update: null` is still valid.
 
 A hire's review comes from `catalog.hire_prepare {…, review: "v2"}` and is
 approved through `agent.create`, not `catalog.review_apply`. A hire proposed
@@ -1263,13 +1349,31 @@ original route refusal code and detail.
   Present entries don't add packages to the edit or contribute consent text,
   card facts, picks or connection needs. The consumer verifies them against
   the installed versions and refuses a mismatch.
+  Consumers declaring `ck-catalog-consumer-check-replaces/v1` in their
+  manifest's `capabilities.provides` receive `replaces` on added entries that
+  update an installed package, in both the ordinary check and `compact/v2`.
+  This member is absent on first installs, on `status: "present"` entries, and
+  in every request to consumers without the capability. `replaces` has the
+  same shape as a package entry, using the exact prior pin from the fleet
+  install lock (the review's `from`), not a consumer's guess at the previous
+  release. For signed packages it includes `kind`, the raw `ck.json` digest as
+  `manifest_sha256`, and `archive_sha256`, which the consumer can use with
+  `catalog.read_member`. GitHub skill pins keep their GitHub source shape.
+  See the [request and refusal samples](../test-vectors/catalog-consumer-replaces-v1/).
   Flow reviews keep their existing behavior: v2 includes present flows in the
   review closure, and compact persona reviews can include inherited present
   flows. Automations can return their structured `flows` entries even when
   there are no added flows; a present-only flow check may omit `card_section`
   or return an empty string.
    The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider, resource?}], flows?: [{name, version, flow}]}` or
-   `{ok:false, refusals:[{package, version, code, message}]}`. Except for the
+   `{ok:false, refusals:[…]}`. For a replacement, an opted-in consumer can
+   return a `{package, reason}` refusal item. `reason` starts with the code and
+   can include human-readable detail after a colon. `replaces_mismatch` means its
+   installed record does not match the offered pin and refuses the review with
+   `consumer_refused`. `replaced_package_unavailable` means the consumer could
+   not read the prior `ck.json`; it yields retryable `consumer_unavailable`.
+   A failed prepare stores no review; a failed pre-write apply closes that key
+   so the app can retry with a new one. Except for the
    present-only case above, a non-string or blank
     section or malformed `needs` is `consumer_contract_violation`, naming the module.
     Each provider is a non-empty string of at most 128 UTF-8 bytes.
@@ -1504,30 +1608,109 @@ root-certified and whose exact name, version, manifest and archive have not
 been approved on this computer. It is absent otherwise and does not change
 `here`. An approval of an older version does not cover a selected update.
 
-An explicitly selected catalog root can also have `update: {version,
-approval_here?}`. The hourly poll checks the root's registry. The read
-uses the verified local candidates and the current lock, keeping other roots
-and their dependencies pinned as in an update review. It reports the newest
-compatible release that is not withdrawn or revoked. A prerelease is eligible
-only when the selected version is itself a prerelease with the same major,
-minor and patch. The nested `approval_here: "needed"` means the offered release
+An installed catalog package, including a dependency, can have
+`update: {version, approval_here?}`. The hourly poll checks its registry. The
+read uses the verified local candidates and the current lock. It reports the
+newest compatible release that is not withdrawn or revoked. An offer for a
+dependency satisfies every current dependent's range and keeps every selected
+root exact; other dependencies move only as they would in an update review.
+A prerelease is eligible only when the installed version is itself a prerelease
+with the same major, minor and patch. The nested `approval_here: "needed"` means the offered release
 is not certified by the CortexKit root and its exact version and digests have
 not been approved on this computer. The old release's approval does not count.
-The offer itself does not install anything or replace the update review.
+The offer itself does not replace the update review. See the
+[compatible patch and excluded major](../test-vectors/catalog-installed-v1/dependency-updates.json) samples.
+
+### Automatic package updates
+
+`catalog.installed` reports the shared `auto_updates` switch. Before it is set,
+a caught-up computer reports `{on: false, log_position: 0}`. After it is set,
+the result includes `changed_at_ms` (Unix milliseconds) and `changed_on` (the
+32-hex machine ID of the writer). A computer that can't read a current switch
+omits `auto_updates`; it never installs automatically. A shared registry also
+reports `fleet`, the first entry ID of its identity log, even when the switch
+hasn't been set. It's stable across hub moves but changes when this computer
+joins a different fleet. Compare positions only within the same fleet. A
+standalone store omits `fleet`. The first write uses `expect_log_position: 0`.
+
+`catalog.auto_updates_set {on, expect_log_position, expect_fleet?, request_key}` always
+prompts on the asking device, for On and Off, at every safety level. It uses
+the same routes as `catalog.review_apply`, but it doesn't name an install
+operation the daemon can approve without a prompt. The reply is the new switch value.
+Send `expect_fleet` with the fleet from the read, or omit it on a standalone
+store. If the fleet or position doesn't match, `setting_changed` carries the
+current value in `detail`. Both are checked again after the prompt, inside the
+write. A retry of a saved request replays its reply without prompting;
+changing `on`, `expect_log_position`, or `expect_fleet` under the same key
+refuses `request_key_conflict`. A computer that isn't caught up refuses
+`hub_not_ready` before prompting. Local and remote switch changes wake
+`catalog.installed_watch`. Turning On also requires every fleet member to
+advertise automatic-updates support; otherwise it refuses `peer_build_too_old`.
+
+The hourly and manual update checks classify offers against the same v2
+review the apps show. An offer has `automatic: true` or `manual_reason`:
+`major`, `too_new` (with `automatic_after_ms`), `publisher`, `asks`, `picks`,
+`needs`, `removes`, `tried`, or `review_incomplete`. If neither field is present,
+the offer hasn't been classified against the current lock. An unknown reason
+means the update needs a person. Reads never contact consumers.
+
+Automatic updates stay on the same major version, wait 24 hours after
+publication, and require a complete review with no picks or removals. A
+connection need waits for a person unless it belongs unambiguously to a plugin
+update that keeps its installed sign-in: the fact includes an `update` object,
+has no `sign_in` row in `update.rows`, and `update.added_scopes` is absent or
+an empty list. Removing scopes alone does not block the update. Flow needs and
+needs that cannot be tied to a qualifying plugin fact still require a person.
+Each added or changed release must be root-certified by CortexKit
+or already approved here; a new dependency from an outside publisher waits
+for a person. Each consumer checking an outside release must also report
+`asks: false` on that release's `catalog_consumer.check` fact. Absent or `true`
+means it asks. The flag is not included in reviews or their digests.
+CortexKit's own releases do not need this flag.
+
+A text-only `card_section` reply carries the same decision in optional
+top-level `package_asks: [{package, version, asks}]`. Each entry names an
+added or updated non-present package from that consumer's check, with the new
+version. Only `asks: false` says there are no new asks; `asks: true` or an
+omitted package entry means it asks. `package_asks` must be an array of objects
+whose `package` and `version` are strings and whose `asks` is boolean. An
+unrequested or present package, a duplicate `(package, version)`, or a
+malformed entry refuses the check with `consumer_contract_violation` and
+`detail.field: "package_asks"`. The member is valid only on the text-content
+path, not with `facts` or `flows`. Like per-row `asks`, it is removed before
+anything enters the stored review or its digest, so otherwise identical
+replies have byte-identical review bodies, sections and digests.
+
+When On, the computer can apply an eligible update without prompting. Off
+wins if it lands before the install. A locally known revocation prevents a
+shared install up to the point when the request is sent. A revocation learned
+while the append is in flight can still leave the release selected, but the
+activation checks prevent a blocked release from running. Each release in
+its current automatic install carries `updated_automatically {version, at_ms,
+computer}` from the shared audit, even on a computer that still needs local
+approval. The audit records
+the previous version (if installed), new version, review digest, computer, and
+time in the same journal write as the install. A final activation
+refusal or a person's removal or rollback marks the affected release tried,
+as well as the original offer if an automatic install brought that release in.
+A later check won't automatically retry a tried version. A rollback made
+while some computer still ran an older build isn't remembered. If the switch
+is turned on later, automatic updates may offer that version again.
+See the [served samples](../test-vectors/catalog-auto-updates-v1/).
 
 The top-level `updates: {checked_at_ms, complete, failed?}` describes the latest
 finished check on this computer and is absent before the first check finishes.
-`complete: true` means every installed catalog root's listing and its needed
+`complete: true` means every installed catalog package's listing and its needed
 dependency listings were read and verified within the search bounds. Otherwise,
 `failed` lists `{registry, reason}` entries: `unreachable` for a network or HTTP
 status failure, `invalid` for an unverifiable or malformed reply, or `bounded`
 when the 64-package or four-version limit cuts the search short. `registry` is
 always a URL. An unmapped scope without a default registry instead reports
-`{scope, reason: "not_mapped"}`. Roots affected by a failure have no offer;
-verified offers for other roots remain. Apps may
+`{scope, reason: "not_mapped"}`. Packages affected by a failure have no offer;
+verified offers for other packages remain. Apps may
 show "Up to date" only when `complete` is true and the row has no `update`.
-A catalog root added after the last check makes `complete` false without a new
-failure entry. The poll worker checks newly added roots after the same ten-minute
+A catalog package added after the last check makes `complete` false without a new
+failure entry. The poll worker checks newly added packages after the same ten-minute
 floor. The inventory read never contacts the registry.
 
 `catalog.check_updates {}` starts the same update discovery as the hourly poll,
@@ -1541,7 +1724,7 @@ routes without a Fonso or flow claim can ask for a check without confirmation.
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
 notice, including when a release stops needing approval here, the selection
-graph becomes known, or an update check finishes.
+graph becomes known, an update check finishes, or the automatic switch changes.
 The stream carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.

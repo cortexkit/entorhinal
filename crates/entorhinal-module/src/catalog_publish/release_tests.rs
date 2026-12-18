@@ -564,6 +564,55 @@ async fn catalog_publish_release_checks_ability_guide_and_namespace_before_vault
 }
 
 #[tokio::test]
+async fn agent_plugins_publish_preview_and_release_refuse_before_signing() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = path.join("notes");
+    std::fs::create_dir(&package).unwrap();
+    let stage = |plugin: &Value, connector: bool| {
+        let bytes = serde_json::to_vec(plugin).unwrap();
+        let mut manifest = json!({
+            "schema":"ck-package/v1","name":"@example/plugin-notes","version":"1.0.0","kind":"plugin",
+            "summary":"Take notes.","license":"MIT","source":"https://example.invalid/notes",
+            "requires":{"capabilities":[],"packages":{}},"body":{"skills":[],"flows":[]},
+            "files":[{"path":"plugin.json","sha256":catalog::sha256_hex(&bytes),"bytes":bytes.len()}],
+        });
+        if connector {
+            manifest["body"]["connector"] = json!({});
+        }
+        std::fs::write(package.join("plugin.json"), bytes).unwrap();
+        std::fs::write(package.join("ck.json"), manifest.to_string()).unwrap();
+    };
+    let valid = json!({"$schema":"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json","name":"notes"});
+    stage(&valid, false);
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let mut invalid = valid.clone();
+    invalid["name"] = json!("meeting-notes");
+    for (plugin, connector, detail) in [
+        (
+            &invalid,
+            false,
+            json!({"document":"plugin.json","field":"/name","reason":"catalog_mismatch"}),
+        ),
+        (&valid, true, json!({"field":"body.connector"})),
+    ] {
+        stage(plugin, connector);
+        for (method, params) in [
+            (PREVIEW_RELEASE, preview_params(&path)),
+            (PUBLISH_RELEASE, publish_params(&path, &preview)),
+        ] {
+            let error = served(&f, method, params).await.unwrap_err();
+            assert_eq!(error.code, "manifest_invalid");
+            assert_eq!(error.detail, Some(detail.clone()));
+        }
+    }
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn catalog_publish_release_missing_registered_key_refuses_before_prompt_or_upload() {
     let mut f = Fixture::new(
         FakeVault {
@@ -761,7 +810,7 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
             "name": "@example/skill-hello", "version": "1.0.0", "status": "refused",
             "code": "kind_retired", "field": "kind",
             "detail": {"field": "kind", "kind": "skill"},
-            "message": "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.; repeat the identical publish to retry",
+            "message": "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.",
         })
     );
     assert_eq!(registry.uploads.lock().unwrap().len(), 1);

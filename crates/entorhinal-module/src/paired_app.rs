@@ -52,17 +52,23 @@ pub(super) fn shortest_unique_prefix(machine_id: &str, others: &[String]) -> Str
 
 /// Inner computer label for `‹...›`: plain display name when no other known
 /// fleet member shares it, otherwise `name · shortest-unique-prefix`.
+fn trim_name(name: &str) -> &str {
+    name.trim_matches(|ch: char| {
+        ch.is_whitespace() && !entorhinal_core::prompt_text::is_invisible(ch)
+    })
+}
+
 pub(super) fn computer_label(
     display_name: &str,
     machine_id: &str,
     members: &[(String, Option<String>)],
 ) -> String {
-    let name = display_name.trim();
+    let name = trim_name(display_name);
     let namesakes = members.iter().any(|(box_id, other_name)| {
         !box_id.eq_ignore_ascii_case(machine_id)
             && other_name
                 .as_deref()
-                .is_some_and(|other| other.trim() == name)
+                .is_some_and(|other| trim_name(other) == name)
     });
     if !namesakes {
         return name.to_owned();
@@ -84,7 +90,7 @@ pub(super) fn paired_suffix_for_members(
     machine_id: Option<&str>,
     members: &[(String, Option<String>)],
 ) -> String {
-    let name = display_name.map(str::trim).filter(|name| !name.is_empty());
+    let name = display_name.map(trim_name).filter(|name| !name.is_empty());
     let machine_id = machine_id.filter(|id| !id.is_empty());
     let label = match (name, machine_id) {
         (Some(name), Some(id)) => computer_label(name, id, members),
@@ -96,7 +102,20 @@ pub(super) fn paired_suffix_for_members(
         // Older daemons can omit the machine id from HELLO_ACK.
         (None, None) => "this computer".to_owned(),
     };
-    format!("; on ‹{label}›, asked from ‹{device}›")
+    use entorhinal_core::prompt_text::escape_verbatim_label;
+    format!(
+        "; on ‹{}›, asked from ‹{}›",
+        escape_verbatim_label(&label),
+        escape_verbatim_label(device)
+    )
+}
+
+#[test]
+fn prompt_text_paired_suffix_escapes_both_device_labels() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        r"; on ‹Sample Name›, asked from ‹Sample Name\u{203a}\›",
+        |name| paired_suffix_for_members(&format!("{name}›\\"), Some(name), None, &[]),
+    );
 }
 
 impl crate::ProjectsHandler {

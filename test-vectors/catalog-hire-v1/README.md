@@ -17,6 +17,14 @@ and then approval) and a separate hire without picks on a fresh scratch store.
 a Fonso. The fixture normalizes the generated review ids and the existing
 project head's id in the placement conflict reply.
 
+`create-role-shape-refusals.json` records plain `agent.create` refusals from
+the reserved `prefrontal` module principal, without an install review. Its
+three cases show a role/id combination mismatch, a malformed project id, and a
+malformed workspace id.
+Each detail reports the role, whether each id was supplied, and the reason.
+The `invalid_role_shape` case in `refusals.json` also carries this detail;
+readers pinned to its earlier digest must update their pin.
+
 `retry-refusals.json` records an identical create retry after the target write
 committed but the Fonso write failed. The retry refuses if the persona was
 removed or changed versions. `new-root-reviews.json` records target reviews for
@@ -33,6 +41,7 @@ To regenerate the samples from the worktree root:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_hire catalog_install_tool catalog_install_target_reviews_admit
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- create_role_detail_served_vectors
 (cd test-vectors/catalog-hire-v1 && shasum -a 256 *.json > SHA256SUMS)
 ```
 

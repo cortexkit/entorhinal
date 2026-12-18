@@ -1,7 +1,9 @@
 //! Computer-wide catalog selection, preparation and consumer activation.
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
 use crate::catalog_app_install::{operator_request, review_changed, Approve};
-use crate::catalog_consumer::{self, ConsumerDiscovery, InstalledCatalog, ReviewChecks};
+use crate::catalog_consumer::{
+    self, Consumer, ConsumerDiscovery, InstalledCatalog, Replacements, ReviewChecks,
+};
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
@@ -49,6 +51,7 @@ tokio::task_local! {
     pub(super) static INSTALL_WORKER_EVENTS: tokio::sync::mpsc::UnboundedSender<InstallWorkerEvent>;
 }
 
+mod automatic;
 pub(super) mod defaults;
 pub(super) mod github;
 mod persona_review;
@@ -57,6 +60,8 @@ pub(super) mod remove;
 mod replan;
 pub(super) mod review_v2;
 mod update;
+#[cfg(test)]
+pub(crate) use replan::batch_replan_for_test;
 pub(super) use replan::HubInstall;
 
 pub(super) enum ReviewUse {
@@ -90,6 +95,20 @@ pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bo
 }
 pub(super) use update::{admit as admit_preview, PREVIEW as UPDATE_PREVIEW};
 
+pub(crate) const MAX_UPDATE_ROOTS: usize = 16;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExactUpdate {
+    name: String,
+    version: String,
+}
+
+enum ResolutionEdit<'a> {
+    Single(&'a InstallEdit),
+    Roots(&'a [ExactUpdate]),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
@@ -100,6 +119,8 @@ pub(super) struct Change {
     remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<InstallUpdate>,
+    #[serde(skip)]
+    update_roots: Vec<ExactUpdate>,
     #[serde(default, skip_serializing)]
     pub approve: Option<Approve>,
 }
@@ -112,11 +133,42 @@ impl Change {
     ) -> Result<Self, HandlerError> {
         Self::decode(json!({"request_key":request_key,"add":[{"name":name,"version":version}]}))
     }
+
+    fn update_roots(request_key: &str, updates: &[ExactUpdate]) -> Result<Self, HandlerError> {
+        let mut names = BTreeSet::new();
+        if !(1..=MAX_UPDATE_ROOTS).contains(&updates.len())
+            || updates.iter().any(|update| {
+                !names::map_name(&update.name).is_ok_and(|name| name.canonical == update.name)
+                    || update.version.parse::<semver::Version>().is_err()
+                    || !names.insert(&update.name)
+            })
+        {
+            return Err(HandlerError {
+                code: "invalid_params".into(),
+                message: format!("update requires 1 to {MAX_UPDATE_ROOTS} distinct canonical names with exact versions"),
+                detail: Some(json!({"field":"change.update"})),
+            });
+        }
+        Ok(Self {
+            request_key: request_key.into(),
+            add: vec![],
+            remove: vec![],
+            update: None,
+            update_roots: updates.to_vec(),
+            approve: None,
+        })
+    }
+
     fn review_subject(&self) -> Option<&str> {
+        self.update_subject()
+            .or_else(|| self.add.first().map(|add| add.name.as_str()))
+    }
+
+    fn update_subject(&self) -> Option<&str> {
         self.update
             .as_ref()
             .map(|update| update.name.as_str())
-            .or_else(|| self.add.first().map(|add| add.name.as_str()))
+            .or_else(|| self.update_roots.first().map(|update| update.name.as_str()))
     }
 
     fn summary(
@@ -126,27 +178,47 @@ impl Change {
         third_party: usize,
         digest: &str,
     ) -> String {
+        use entorhinal_core::prompt_text::escape_prefix;
+        if !self.update_roots.is_empty() {
+            use entorhinal_core::prompt_text::escape_untrusted;
+            let packages = self
+                .update_roots
+                .iter()
+                .map(|update| {
+                    format!(
+                        "{}@{}",
+                        escape_untrusted(&update.name),
+                        escape_untrusted(&update.version)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let summary = format!("Update computer packages: {packages}");
+            return if summary.chars().count() <= 200 {
+                summary
+            } else {
+                format!("Update {} computer packages", self.update_roots.len())
+            };
+        }
         let subject = if let Some(update) = &self.update {
-            let name: String = update.name.chars().take(40).collect();
+            let name = escape_prefix(&update.name, 40);
             if self.add.is_empty() && self.remove.is_empty() {
-                let from: String = before
+                let from = &before
                     .closure
                     .iter()
                     .find(|pin| pin.name == update.name)
-                    .expect("update root was checked")
-                    .version
-                    .chars()
-                    .take(12)
-                    .collect();
-                let to: String = update
+                    .expect("update subject was checked")
+                    .version;
+                let to = update
                     .version
                     .as_ref()
                     .or(update.commit.as_ref())
-                    .expect("decoded update")
-                    .chars()
-                    .take(12)
-                    .collect();
-                format!("update {name} {from} -> {to}")
+                    .expect("decoded update");
+                format!(
+                    "update {name} {} -> {}",
+                    escape_prefix(from, 12),
+                    escape_prefix(to, 12)
+                )
             } else {
                 format!(
                     "{} add, {} remove, update {name}",
@@ -155,15 +227,13 @@ impl Change {
                 )
             }
         } else {
-            let name: String = self
+            let name = self
                 .add
                 .first()
                 .map(|a| a.name.as_str())
                 .or_else(|| self.remove.first().map(String::as_str))
-                .expect("decoded change")
-                .chars()
-                .take(45)
-                .collect();
+                .expect("decoded change");
+            let name = escape_prefix(name, 45);
             format!(
                 "{} add, {} remove ({name})",
                 self.add.len(),
@@ -182,6 +252,12 @@ impl Change {
     }
 
     pub(super) fn digest(&self) -> Result<String, HandlerError> {
+        if !self.update_roots.is_empty() {
+            return crate::hub_write::params_digest(
+                SET,
+                &json!({"request_key":self.request_key,"update":self.update_roots}),
+            );
+        }
         crate::hub_write::params_digest(SET, &json!(self))
     }
 
@@ -291,6 +367,39 @@ impl Change {
     }
 }
 
+#[test]
+fn prompt_text_catalog_install_review_escapes_package_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Computer packages: 0 add, 1 remove (Sample Name); 0 locked, 0 third-party; SHA-256 digest",
+        |name| {
+            Change {
+                request_key: "review".into(),
+                add: vec![],
+                remove: vec![name.into()],
+                update: None,
+                update_roots: vec![],
+                approve: None,
+            }
+            .summary(&InstallSelection::default(), 0, 0, "digest")
+        },
+    );
+}
+
+#[test]
+fn catalog_review_v2_batch_update_long_prompt_uses_count() {
+    let updates: Vec<_> = (0..5)
+        .map(|i| ExactUpdate {
+            name: format!("@example/package-with-a-long-catalog-name-{i}"),
+            version: "1.0.1".into(),
+        })
+        .collect();
+    let change = Change::update_roots("review", &updates).unwrap();
+    assert_eq!(
+        change.summary(&InstallSelection::default(), 5, 0, "digest"),
+        "Update 5 computer packages"
+    );
+}
+
 #[derive(Clone)]
 pub(super) struct Work {
     slot: Weak<Mutex<Option<RegistryStore>>>,
@@ -306,6 +415,12 @@ pub(super) struct Work {
     residence: Option<Arc<crate::hub_residence::Residence>>,
     hub_switch: Option<crate::hub_switch::Switch>,
     machine_id: Option<String>,
+    shared_residence: Arc<Mutex<Option<crate::hub_residence::Running>>>,
+    shared_log: Arc<Mutex<Option<Arc<dyn crate::hub_identity_log::SharedLog>>>>,
+    hub_sql: crate::hub_write::HubSql,
+    writer: Arc<tokio::sync::Mutex<()>>,
+    health: Arc<crate::HealthGauges>,
+    clock: fn() -> i64,
 }
 
 #[derive(Clone)]
@@ -489,6 +604,45 @@ impl Work {
             }
         }
         Ok(candidates)
+    }
+
+    async fn check_replacements(
+        &self,
+        consumers: &[Consumer],
+        replaced: &[(Kind, &CatalogPin)],
+        replacements: &mut Replacements,
+    ) -> Result<(), HandlerError> {
+        for &(kind, pin) in replaced {
+            if replacements.contains_key(&pin.name)
+                || !consumers
+                    .iter()
+                    .any(|consumer| consumer.checks_replacements_for(kind))
+            {
+                continue;
+            }
+            let candidate = if pin.source.github().is_some() {
+                None
+            } else {
+                let scope = pin.name.split_once('/').expect("verified pin name").0;
+                let candidate = self
+                    .trust(scope.into())
+                    .await?
+                    .verify_install_version(&pin.name, &pin.version, true, None)
+                    .await?;
+                if package_pin(&candidate.0, pin.root)? != *pin {
+                    return Err(HandlerError::new(
+                        "install_lock_mismatch",
+                        format!(
+                            "{}@{} no longer matches the held lock",
+                            pin.name, pin.version
+                        ),
+                    ));
+                }
+                Some(candidate)
+            };
+            replacements.insert(pin.name.clone(), prepared_package(pin, candidate.as_ref()));
+        }
+        Ok(())
     }
 }
 
@@ -761,34 +915,44 @@ fn prepared_packages(
         .closure
         .iter()
         .map(|pin| {
-            if pin.source.github().is_some() {
-                return PreparedPackage {
-                    pin: pin.clone(),
-                    trust: "first_contact".into(),
-                    capabilities: vec![],
-                    has_scripts: false,
-                    root_certified: false,
-                };
-            }
-            let (package, certified) = &candidates[&(pin.name.clone(), pin.version.clone())];
-            let manifest = &package.manifest;
-            let scripts = &manifest.body["scripts"];
-            PreparedPackage {
-                pin: pin.clone(),
-                trust: if *certified {
-                    "trusted"
-                } else {
-                    "first_contact"
-                }
-                .into(),
-                capabilities: manifest.requires.capabilities.clone(),
-                has_scripts: scripts.as_array().is_some_and(|s| !s.is_empty())
-                    || scripts.as_object().is_some_and(|s| !s.is_empty())
-                    || (pin.kind == Kind::Flow && !manifest.body["script"].is_null()),
-                root_certified: *certified,
-            }
+            prepared_package(
+                pin,
+                candidates.get(&(pin.name.clone(), pin.version.clone())),
+            )
         })
         .collect()
+}
+
+fn prepared_package(
+    pin: &CatalogPin,
+    candidate: Option<&(VerifiedPackage, bool)>,
+) -> PreparedPackage {
+    if pin.source.github().is_some() {
+        return PreparedPackage {
+            pin: pin.clone(),
+            trust: "first_contact".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        };
+    }
+    let (package, certified) = candidate.expect("verified catalog package");
+    let manifest = &package.manifest;
+    let scripts = &manifest.body["scripts"];
+    PreparedPackage {
+        pin: pin.clone(),
+        trust: if *certified {
+            "trusted"
+        } else {
+            "first_contact"
+        }
+        .into(),
+        capabilities: manifest.requires.capabilities.clone(),
+        has_scripts: scripts.as_array().is_some_and(|s| !s.is_empty())
+            || scripts.as_object().is_some_and(|s| !s.is_empty())
+            || (pin.kind == Kind::Flow && !manifest.body["script"].is_null()),
+        root_certified: *certified,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,6 +973,8 @@ pub(super) struct Proposal {
     pub(super) approved_connect_refs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_fence: Option<entorhinal_core::catalog_review_v2::ReviewFence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<entorhinal_core::catalog_auto_updates::AutomaticInstall>,
 }
 
 impl Proposal {
@@ -882,24 +1048,31 @@ impl Proposal {
         selection
             .connect_refs
             .extend(self.approved_connect_refs.clone());
-        writer.catalog_set_install_pins_fenced(
-            entorhinal_core::catalog_install_target::InstallPinRequest {
-                request_digest: digest,
-                request_key: change.request_key,
-                selection,
-                base_pin_digest: self.base_pin_digest.clone(),
-                base_incarnation_digest: self.base_incarnation_digest.clone(),
-                confirmation_stamp: self.confirmation_stamp.clone(),
-            },
-            Some(entorhinal_core::catalog_install_target::InstallEditCheck {
-                edit,
-                membership,
-                used_by_digest: self.used_by_digest(),
-            }),
-            approval,
-            now,
-            self.review_fence.as_ref().zip(clock),
-        )
+        let req = entorhinal_core::catalog_install_target::InstallPinRequest {
+            request_digest: digest,
+            request_key: change.request_key,
+            selection,
+            base_pin_digest: self.base_pin_digest.clone(),
+            base_incarnation_digest: self.base_incarnation_digest.clone(),
+            confirmation_stamp: self.confirmation_stamp.clone(),
+        };
+        let check = entorhinal_core::catalog_install_target::InstallEditCheck {
+            // Other computers replay the resolved selection, not the local review's array.
+            edit: change.update_roots.is_empty().then_some(edit),
+            membership,
+            used_by_digest: self.used_by_digest(),
+        };
+        if let Some(automatic) = &self.automatic {
+            writer.catalog_set_install_pins_automatic(req, check, approval, now, automatic)
+        } else {
+            writer.catalog_set_install_pins_fenced(
+                req,
+                Some(check),
+                approval,
+                now,
+                self.review_fence.as_ref().zip(clock),
+            )
+        }
     }
     pub(super) fn serializes_review(&self) -> bool {
         self.review_detail.as_ref().is_some_and(|detail| {
@@ -1087,10 +1260,16 @@ impl Work {
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
         let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
+        let edit = change.edit();
+        let resolution_edit = if change.update_roots.is_empty() {
+            ResolutionEdit::Single(&edit)
+        } else {
+            ResolutionEdit::Roots(&change.update_roots)
+        };
         let plan = self
             .resolve_edit_holding(
                 &old,
-                &change.edit(),
+                resolution_edit,
                 None,
                 now,
                 deadline,
@@ -1120,7 +1299,7 @@ impl Work {
         }
         self.refuse_leaving_uses(&old, &selection, deadline).await?;
         let (update_review, comparison) = self
-            .review_update(&old, &selection, change.update.as_ref(), deadline)
+            .review_update(&old, &selection, change.update_subject(), deadline)
             .await?;
         let digest = selection
             .digest()
@@ -1166,7 +1345,7 @@ impl Work {
         let added: Vec<_> = applicable
             .iter()
             .filter(|pkg| {
-                (!change.add.is_empty() || change.update.is_some())
+                (!change.add.is_empty() || change.update_subject().is_some())
                     && !old.closure.iter().any(|pin| {
                         pin.name == pkg.pin.name
                             && pin.same_content(&pkg.pin)
@@ -1176,37 +1355,40 @@ impl Work {
             .cloned()
             .collect();
         let share_checks = added.len() == applicable.len() && present_flows.is_empty();
+        let mut replacements = Replacements::new();
+        let replaced: Vec<_> = added
+            .iter()
+            .filter_map(|package| {
+                let pin = &package.pin;
+                old.closure
+                    .iter()
+                    .find(|before| {
+                        before.name == pin.name
+                            && (before.version != pin.version || !before.same_content(pin))
+                    })
+                    .map(|before| (pin.kind, before))
+            })
+            .collect();
         let whole_check = if v2 || applicable.is_empty() {
             ReviewChecks::default()
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
+            self.check_replacements(&consumers, &replaced, &mut replacements)
+                .await?;
             let plan = format!("install-preview:{digest}");
-            if share_checks && persona.is_some() {
-                catalog_consumer::check_review(
-                    &consumers,
-                    &plan,
-                    &applicable,
-                    &catalog_consumer::ReviewContext {
-                        installed: &[],
-                        requires: &requires,
-                        persona_flows: Some(&[]),
-                    },
-                    connect_ref,
-                )
-                .await?
-            } else {
-                ReviewChecks {
-                    checks: catalog_consumer::check_with_ref(
-                        &consumers,
-                        &plan,
-                        None,
-                        &applicable,
-                        if share_checks { connect_ref } else { None },
-                    )
-                    .await?,
-                    ..ReviewChecks::default()
-                }
-            }
+            catalog_consumer::check_review(
+                &consumers,
+                &plan,
+                &applicable,
+                &catalog_consumer::ReviewContext {
+                    installed: &[],
+                    replacements: &replacements,
+                    requires: &requires,
+                    persona_flows: (share_checks && persona.is_some()).then_some(&[]),
+                },
+                if share_checks { connect_ref } else { None },
+            )
+            .await?
         };
         let trust = self
             .db({
@@ -1236,6 +1418,8 @@ impl Work {
                 let requested: Vec<_> = added.iter().chain(&present_flows).cloned().collect();
                 let consumers =
                     catalog_consumer::discover(self.daemon.as_ref(), &requested).await?;
+                self.check_replacements(&consumers, &replaced, &mut replacements)
+                    .await?;
                 let added_names: BTreeSet<_> =
                     added.iter().map(|pkg| pkg.pin.name.as_str()).collect();
                 let installed: Vec<_> = applicable
@@ -1248,6 +1432,7 @@ impl Work {
                     &added,
                     &catalog_consumer::ReviewContext {
                         installed: &installed,
+                        replacements: &replacements,
                         requires: &requires,
                         persona_flows: persona.is_some().then_some(&present_flows),
                     },
@@ -1284,6 +1469,7 @@ impl Work {
         let proposal = Proposal {
             base_pin_digest,
             review_fence: None,
+            automatic: None,
             base_incarnation_digest: old.incarnation_digest(),
             selection,
             confirmation_stamp: trust,
@@ -1319,19 +1505,31 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<SelectionPlan, HandlerError> {
-        self.resolve_edit_holding(old, change, None, now, deadline, false)
-            .await
+        self.resolve_edit_holding(
+            old,
+            ResolutionEdit::Single(change),
+            None,
+            now,
+            deadline,
+            false,
+        )
+        .await
     }
 
     async fn resolve_edit_holding(
         &self,
         old: &InstallSelection,
-        change: &InstallEdit,
+        edit: ResolutionEdit<'_>,
         before_remove: Option<&InstallSelection>,
         now: i64,
         deadline: Instant,
         review_recheck: bool,
     ) -> Result<SelectionPlan, HandlerError> {
+        let empty = InstallEdit::default();
+        let (change, batch) = match edit {
+            ResolutionEdit::Single(change) => (change, &[][..]),
+            ResolutionEdit::Roots(updates) => (&empty, updates),
+        };
         let held_pins = before_remove
             .into_iter()
             .flat_map(|before| &before.closure)
@@ -1363,19 +1561,49 @@ impl Work {
             .update
             .as_ref()
             .filter(|update| !update.name.starts_with(GITHUB));
+        let mut dependency_update = None;
         if let Some(update) = catalog_update {
-            update::root(old, &update.name)?;
+            let subject = update::installed(old, &update.name)?;
+            let version = update.version.as_deref().expect("decoded catalog update");
+            if !subject.root {
+                dependency_update = Some((update.name.as_str(), version));
+            }
+            let dependency_version = dependency_update
+                .map(|(_, version)| version.parse().expect("decoded catalog update"));
             let kept = self
-                .held_by_other_roots(old, &roots, &update.name, deadline)
+                .held_by_other_roots(
+                    old,
+                    &roots,
+                    &BTreeSet::from([update.name.as_str()]),
+                    dependency_version
+                        .as_ref()
+                        .map(|version| (update.name.as_str(), version)),
+                    deadline,
+                )
                 .await?;
             held.retain(|name, _| kept.contains(name));
-            roots.insert(
-                update.name.clone(),
-                format!(
-                    "={}",
-                    update.version.as_deref().expect("decoded catalog update")
-                ),
-            );
+            if subject.root {
+                roots.insert(update.name.clone(), format!("={version}"));
+            }
+        }
+        if !batch.is_empty() {
+            for update in batch {
+                if !roots.contains_key(&update.name) {
+                    return Err(HandlerError {
+                        code: "not_a_root".into(),
+                        message: "only an installed selected root can be updated in a batch".into(),
+                        detail: Some(json!({"package":update.name})),
+                    });
+                }
+            }
+            let updated = batch.iter().map(|update| update.name.as_str()).collect();
+            let kept = self
+                .held_by_other_roots(old, &roots, &updated, None, deadline)
+                .await?;
+            held.retain(|name, _| kept.contains(name));
+            for update in batch {
+                roots.insert(update.name.clone(), format!("={}", update.version));
+            }
         }
         let mut versions = held.clone();
         if let Some(update) = catalog_update {
@@ -1384,6 +1612,11 @@ impl Work {
                 update.version.clone().expect("decoded catalog update"),
             );
         }
+        versions.extend(
+            batch
+                .iter()
+                .map(|update| (update.name.clone(), update.version.clone())),
+        );
         for add in change
             .add
             .iter()
@@ -1406,42 +1639,109 @@ impl Work {
                 roots.insert(add.name.clone(), "*".into());
             }
         }
-        let candidates = self
-            .candidates(
-                roots.keys().cloned().collect(),
-                &versions,
-                &held,
-                false,
-                review_recheck,
-            )
-            .await?;
-        for pin in held_pins {
-            if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
-                if package_pin(candidate, pin.root)? != *pin {
-                    return Err(HandlerError::new(
-                        "install_lock_mismatch",
-                        format!(
-                            "{}@{} no longer matches the held lock",
-                            pin.name, pin.version
-                        ),
-                    ));
-                }
-            }
-        }
         let caps = if roots.is_empty() {
             vec![]
         } else {
             self.caps().await?
         };
-        let mut closure = resolve(
-            &roots,
-            &candidates,
-            &caps,
-            &self.statuses(&candidates).await?,
-            None,
-            &held,
-            self.platform,
-        )?;
+        // An update keeps the other selected roots exact, and dependencies stay
+        // at their held versions while they still fit. When the new release
+        // needs a different version of a dependency that is not a selected
+        // root, that one dependency is released: it resolves to the highest
+        // version that every package depending on it accepts. Each pass releases
+        // a different held package, so the loop ends within the closure size.
+        let mut released: BTreeMap<String, HandlerError> = BTreeMap::new();
+        let (candidates, mut closure) = loop {
+            let mut fixed: BTreeMap<_, _> = held
+                .iter()
+                .filter(|(name, _)| !released.contains_key(*name))
+                .map(|(name, version)| (name.clone(), version.clone()))
+                .collect();
+            let mut exact = versions.clone();
+            exact.retain(|name, _| !released.contains_key(name));
+            let candidates = self
+                .candidates(
+                    roots.keys().cloned().collect(),
+                    &exact,
+                    &fixed,
+                    false,
+                    review_recheck,
+                )
+                .await?;
+            for pin in held_pins.clone() {
+                if let Some((candidate, _)) =
+                    candidates.get(&(pin.name.clone(), pin.version.clone()))
+                {
+                    if package_pin(candidate, pin.root)? != *pin {
+                        return Err(HandlerError::new(
+                            "install_lock_mismatch",
+                            format!(
+                                "{}@{} no longer matches the held lock",
+                                pin.name, pin.version
+                            ),
+                        ));
+                    }
+                }
+            }
+            // The requested release is exact without becoming a root. Report a
+            // range conflict against it as a pin conflict, but never release it.
+            if let Some((name, version)) = dependency_update {
+                fixed.insert(name.into(), version.into());
+            }
+            // Exact selected roots are also fixed for range-conflict reporting.
+            fixed.extend(
+                batch
+                    .iter()
+                    .map(|update| (update.name.clone(), update.version.clone())),
+            );
+            let error = match resolve(
+                &roots,
+                &candidates,
+                &caps,
+                &self.statuses(&candidates).await?,
+                None,
+                &fixed,
+                self.platform,
+            ) {
+                Ok(closure) => break (candidates, closure),
+                Err(error) => error,
+            };
+            let package = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail["package"].as_str())
+                .map(str::to_owned);
+            match package {
+                Some(package)
+                    if (catalog_update.is_some() || !batch.is_empty())
+                        && error.code == "pin_conflict"
+                        && fixed.contains_key(&package)
+                        && !dependency_update.is_some_and(|(name, _)| name == package)
+                        && !roots.contains_key(&package) =>
+                {
+                    released.insert(package, error);
+                }
+                // A released dependency that no version fits reports the
+                // conflict with its held version that released it.
+                Some(package)
+                    if error.code != "pin_conflict" && released.contains_key(&package) =>
+                {
+                    return Err(released.remove(&package).expect("released package"));
+                }
+                _ => return Err(error),
+            }
+        };
+        if let Some((name, version)) = dependency_update {
+            if !closure
+                .iter()
+                .any(|pin| pin.name == name && pin.version == version)
+            {
+                return Err(HandlerError::new(
+                    "install_lock_mismatch",
+                    "the requested dependency would not be part of the resolved install set",
+                ));
+            }
+        }
         let github_edges = github.extend_closure(&mut closure, &candidates)?;
         let requires = requirements(&closure, &candidates, github_edges);
         if let Some(update) = change
@@ -1550,6 +1850,15 @@ impl Work {
         .await
         .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
         if let Err(error) = &result {
+            if let Err(marker_error) = self
+                .record_automatic_activation_failure(
+                    (digest.clone(), incarnation_digest.clone()),
+                    error,
+                )
+                .await
+            {
+                tracing::warn!(code = %marker_error.code, "automatic activation failure could not be shared");
+            }
             if error.code == "source_hash_mismatch" {
                 let detail = error
                     .detail
@@ -2148,6 +2457,12 @@ impl ProjectsHandler {
             residence: self.residence(),
             hub_switch: self.hub_switch.clone(),
             machine_id: self.health.origin.daemon_id().map(str::to_owned),
+            shared_residence: self.hub_residence.clone(),
+            shared_log: self.hub_shared_log.clone(),
+            hub_sql: self.served_hub_sql(),
+            writer: self.writer.clone(),
+            health: self.health.clone(),
+            clock: self.clock,
         }
     }
 
@@ -2326,8 +2641,9 @@ impl ProjectsHandler {
             None
         };
         let now = (self.clock)();
-        let acknowledging = ack.is_some();
-        let result = timeout_at(deadline, self.install_work().db(move |store| {
+        let attempted = ack.clone();
+        let work = self.install_work();
+        let result = timeout_at(deadline, work.db(move |store| {
             if let Some(ack) = &ack {
                 store.catalog_ack_install_generation(ack, &module_id, now)?;
                 let generations = store.catalog_install_generations()?;
@@ -2349,8 +2665,40 @@ impl ProjectsHandler {
             if let Some(code) = snapshot.error { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;
-        if acknowledging && result.is_ok() {
-            self.commits.notify_waiters();
+        if let Some(attempted) = attempted {
+            match &result {
+                Ok(_) => self.commits.notify_waiters(),
+                Err(error) if error.code == "activation_blocked" => {
+                    // The release may have been blocked after preparation, just
+                    // before the consumer tried to acknowledge activation.
+                    let failed = work
+                        .db_until(
+                            deadline,
+                            crate::catalog_agent::ACK_ACTIVATION,
+                            move |store| {
+                                Ok(store
+                                    .catalog_install_generations()?
+                                    .into_iter()
+                                    .find(|(generation, _)| generation.generation_id == attempted)
+                                    .and_then(|(generation, facts)| {
+                                        facts
+                                            .incarnation_digest
+                                            .map(|incarnation| (generation.pin_digest, incarnation))
+                                    }))
+                            },
+                        )
+                        .await;
+                    if let Ok(Some(failed)) = failed {
+                        if let Err(marker_error) = work
+                            .record_automatic_activation_failure(failed, error)
+                            .await
+                        {
+                            tracing::warn!(code = %marker_error.code, "automatic activation failure could not be shared");
+                        }
+                    }
+                }
+                Err(_) => (),
+            }
         }
         result
     }

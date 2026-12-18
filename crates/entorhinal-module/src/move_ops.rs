@@ -237,6 +237,7 @@ impl ProjectsHandler {
                 .await;
         }
         let guard = if direct || paired_app {
+            use entorhinal_core::prompt_text::quote_verbatim as quote;
             let verb = if row.abort_stuck() {
                 "retry stuck abort of"
             } else {
@@ -245,8 +246,9 @@ impl ProjectsHandler {
             Some(
                 self.confirm_move_control(
                     &format!(
-                        "{verb} move \"{}\" for Fonso \"{}\"",
-                        row.cut_id, row.agent_id
+                        "{verb} move {} for Fonso {}",
+                        quote(&row.cut_id),
+                        quote(&row.agent_id)
                     ),
                     key,
                     received,

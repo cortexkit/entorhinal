@@ -741,6 +741,9 @@ impl Residence {
     ) -> Result<(), HandlerError> {
         let mut shared_ops: Vec<String> = vec![
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
+            entorhinal_core::catalog_auto_updates::AUDIT_OP.into(),
+            entorhinal_core::catalog_auto_updates::TRIED_OP.into(),
+            entorhinal_core::catalog_auto_updates::SET_OP.into(),
             entorhinal_core::catalog_install_target::CUTOVER.into(),
             entorhinal_core::catalog_install_target::CONNECT_REF_OP.into(),
             entorhinal_core::catalog_default_install::SHARED_OP.into(),

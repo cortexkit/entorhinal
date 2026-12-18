@@ -139,6 +139,7 @@ fn root_summary(verb: &str, url: &str, roots: &[RegistryRoot]) -> Result<String,
     let canonical = jcs::to_string(&json!(roots))
         .map_err(|error| HandlerError::new("invalid_params", error.to_string()))?;
     let fingerprint = sha256_hex(canonical.as_bytes());
+    let url = entorhinal_core::prompt_text::escape_untrusted(url);
     let summary = format!("{verb} {url} roots SHA256 {fingerprint}");
     let remove = format!("Remove {url} and mappings; roots SHA256 {fingerprint}");
     if summary.chars().count() > 200 || remove.chars().count() > 200 {
@@ -148,6 +149,15 @@ fn root_summary(verb: &str, url: &str, roots: &[RegistryRoot]) -> Result<String,
         ));
     }
     Ok(summary)
+}
+
+#[test]
+fn prompt_text_catalog_registry_root_confirmation_escapes_url() {
+    let digest = sha256_hex(b"[]");
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        &format!("Add registry https://example.test/Sample Name roots SHA256 {digest}"),
+        |name| root_summary("Add registry", &format!("https://example.test/{name}"), &[]).unwrap(),
+    );
 }
 pub(crate) fn whole_second(text: &str) -> Result<(), HandlerError> {
     let parsed = DateTime::parse_from_rfc3339(text).map_err(|_| {

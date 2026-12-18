@@ -21,9 +21,13 @@
 //! reproduces the bindings without reading the disk.
 
 use std::{
+    any::Any,
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -158,9 +162,8 @@ pub struct GitRemote {
     pub owned: bool,
 }
 
-/// The fields a resolve reply carries when root records are enabled. All are
-/// serialized, as null where they do not apply, so a reader can tell "not
-/// applicable" from "an older producer".
+/// Fields carried by resolve replies except for worktree fallback. All are
+/// serialized, as null where they do not apply.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RootFields {
@@ -258,100 +261,261 @@ impl IdentityFailure {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum RootLocation {
     Git(PathBuf),
     Folder(FolderIdentity),
 }
 
 /// How long one root's folder checks may take before the caller moves on.
-const ROOT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+const ROOT_READ_LIMIT: Duration = Duration::from_secs(2);
 
-/// Roots with a folder check that outlived `ROOT_READ_LIMIT` and is still
-/// running, with how many such checks are outstanding. Only these roots are
-/// refused early; ordinary concurrent checks of one root each run normally.
-static ROOT_READS_STUCK: std::sync::Mutex<std::collections::BTreeMap<String, usize>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+// Keep abandoned entries until their worker exits, so another caller never
+// starts a second filesystem worker for the same path.
+static ROOT_READS: Mutex<BTreeMap<String, Arc<RootRead>>> = Mutex::new(BTreeMap::new());
 
+/// Each operation has one result type and performs the same read at a given path.
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootReadKind {
+    Location,
+    DiskIdentity,
+    Checkout,
+    ApprovalCheckout,
+    FolderIdentity,
+    FileId,
+    BindingIdentity,
+    GithubRemotes,
+}
+
+type RootReadValue = Box<dyn Any + Send>;
+
 enum RootReadPhase {
     Running,
     Abandoned,
-    Finished,
+    Finished {
+        at: Instant,
+        value: Option<RootReadValue>,
+    },
 }
 
-fn stuck_roots() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, usize>> {
-    ROOT_READS_STUCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn active_root_reads() -> MutexGuard<'static, BTreeMap<String, Arc<RootRead>>> {
+    ROOT_READS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Reads a root's location without letting a stalled filesystem call stall the
-/// caller. macOS holds the first read of a privacy-protected folder (Downloads,
-/// Desktop, Documents) until the person answers a prompt, and start-up and
-/// request paths run this inside the store's write transaction. So the checks
-/// run on their own thread with a deadline. Once a check has outlived the
-/// deadline, later checks of that root are refused at once until it finishes,
-/// so a waiting prompt doesn't collect a blocked thread per request.
-pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
-    let waiting = || {
-        IdentityFailure::new(
-            IdentityReason::FolderUnreadable,
-            "the project folder cannot be read yet; the computer may be asking for permission",
-        )
-    };
-    if stuck_roots().contains_key(root) {
-        return Err(waiting());
+struct RootRead {
+    kind: Option<RootReadKind>,
+    deadline: Instant,
+    phase: Mutex<RootReadPhase>,
+    changed: Condvar,
+}
+
+impl RootRead {
+    fn phase(&self) -> MutexGuard<'_, RootReadPhase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    // Lock order everywhere: the stuck map first, then this read's phase.
-    let phase = std::sync::Arc::new(std::sync::Mutex::new(RootReadPhase::Running));
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("root-location".into())
-        .spawn({
-            let key = root.to_owned();
-            let phase = phase.clone();
-            move || {
-                let location = root_location_now(&key);
-                let mut stuck = stuck_roots();
-                let mut phase = phase
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *phase == RootReadPhase::Abandoned {
-                    if let Some(count) = stuck.get_mut(&key) {
-                        *count -= 1;
-                        if *count == 0 {
-                            stuck.remove(&key);
-                        }
+
+    fn wait(&self, deadline: Instant) -> Result<MutexGuard<'_, RootReadPhase>, IdentityFailure> {
+        let mut phase = self.phase();
+        loop {
+            match *phase {
+                RootReadPhase::Finished { at, .. } if at < deadline => return Ok(phase),
+                RootReadPhase::Finished { .. } | RootReadPhase::Abandoned => {
+                    return Err(root_read_unavailable());
+                }
+                RootReadPhase::Running => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // A caller may have less time left than this worker if it
+                // previously waited for another operation on the same path.
+                if deadline == self.deadline {
+                    *phase = RootReadPhase::Abandoned;
+                    self.changed.notify_all();
+                }
+                return Err(root_read_unavailable());
+            }
+            phase = self
+                .changed
+                .wait_timeout(phase, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+struct RootReadWorker {
+    root: String,
+    read: Arc<RootRead>,
+    value: Option<RootReadValue>,
+}
+
+impl Drop for RootReadWorker {
+    fn drop(&mut self) {
+        // Clear the path and publish completion together, including on unwind.
+        // When taking both locks, take the map before the phase.
+        let mut active = active_root_reads();
+        let mut phase = self.read.phase();
+        let at = Instant::now();
+        if matches!(*phase, RootReadPhase::Running) {
+            *phase = RootReadPhase::Finished {
+                at,
+                value: if at < self.read.deadline {
+                    self.value.take()
+                } else {
+                    None
+                },
+            };
+        }
+        active.remove(&self.root);
+        self.read.changed.notify_all();
+    }
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+type RootReadHooks = std::collections::BTreeMap<String, Box<dyn FnOnce() + Send>>;
+#[cfg(any(test, feature = "test-fixtures"))]
+static ROOT_READ_HOOKS: std::sync::Mutex<RootReadHooks> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl RegistryStore {
+    /// Run a test hook on the next filesystem worker for this exact path.
+    pub fn before_root_read(root: String, hook: impl FnOnce() + Send + 'static) {
+        assert!(ROOT_READ_HOOKS
+            .lock()
+            .unwrap()
+            .insert(root, Box::new(hook))
+            .is_none());
+    }
+}
+
+/// Bound an operation that needs its own result, without running it alongside
+/// another filesystem probe of this path. Probes must not call `read_root`.
+pub(crate) fn read_root<T: Send + 'static>(
+    root: &str,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
+    run_root_read(root, None, read, |value| {
+        value.take().map(|value| {
+            *value
+                .downcast::<T>()
+                .expect("an unshared root read has one caller")
+        })
+    })
+}
+
+/// Share a filesystem result with callers of the same operation on this path.
+pub(crate) fn read_shared_root<T: Clone + Send + 'static>(
+    root: &str,
+    kind: RootReadKind,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
+    run_root_read(root, Some(kind), read, |value| {
+        value.as_ref().map(|value| {
+            value
+                .downcast_ref::<T>()
+                .expect("a root read kind has one result type")
+                .clone()
+        })
+    })
+}
+
+fn root_read_unavailable() -> IdentityFailure {
+    IdentityFailure::new(
+        IdentityReason::FolderUnreadable,
+        "the project folder cannot be read yet; the computer may be asking for permission",
+    )
+}
+
+fn root_read_limit(_root: &str) -> Duration {
+    // Test builds keep the real deadline only for a probe a test deliberately
+    // stalls. An ordinary read on a loaded test runner (Windows CI spawning git)
+    // can take longer than 2 s, and must not turn into `folder_unreadable`.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    if !ROOT_READ_HOOKS.lock().unwrap().contains_key(_root) {
+        return Duration::from_secs(120);
+    }
+    ROOT_READ_LIMIT
+}
+
+fn run_root_read<T: Send + 'static>(
+    root: &str,
+    kind: Option<RootReadKind>,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+    result: impl FnOnce(&mut Option<RootReadValue>) -> Option<T>,
+) -> Result<T, IdentityFailure> {
+    // macOS may block a filesystem call indefinitely while asking permission.
+    // All callers on a path use the active worker's deadline. A different
+    // operation can start after it finishes, but only with the time left.
+    let mut deadline: Option<Instant> = None;
+    let (reading, deadline) = loop {
+        let mut active = active_root_reads();
+        let now = Instant::now();
+        if deadline.is_some_and(|deadline| deadline <= now) {
+            return Err(root_read_unavailable());
+        }
+        if let Some(reading) = active.get(root).cloned() {
+            drop(active);
+            let until = deadline.map_or(reading.deadline, |until| until.min(reading.deadline));
+            #[cfg(test)]
+            root_read_limit_tests::notify_join(root, until);
+            if kind.is_some() && kind == reading.kind {
+                break (reading, until);
+            }
+            drop(reading.wait(until)?);
+            deadline = Some(until);
+            continue;
+        }
+
+        let deadline = deadline.unwrap_or_else(|| now + root_read_limit(root));
+        let reading = Arc::new(RootRead {
+            kind,
+            deadline,
+            phase: Mutex::new(RootReadPhase::Running),
+            changed: Condvar::new(),
+        });
+        active.insert(root.to_owned(), Arc::clone(&reading));
+        drop(active);
+
+        let mut worker = RootReadWorker {
+            root: root.to_owned(),
+            read: Arc::clone(&reading),
+            value: None,
+        };
+        std::thread::Builder::new()
+            .name("root-read".into())
+            .spawn(move || {
+                #[cfg(any(test, feature = "test-fixtures"))]
+                {
+                    let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&worker.root);
+                    if let Some(hook) = hook {
+                        hook();
                     }
                 }
-                *phase = RootReadPhase::Finished;
-                drop(phase);
-                drop(stuck);
-                let _ = sender.send(location);
-            }
-        });
-    if spawned.is_err() {
-        return Err(waiting());
+                worker.value = Some(Box::new(read(&worker.root)));
+                drop(worker);
+            })
+            .map_err(|_| root_read_unavailable())?;
+        break (reading, deadline);
+    };
+    let mut phase = reading.wait(deadline)?;
+    match &mut *phase {
+        RootReadPhase::Finished { value, .. } => result(value).ok_or_else(root_read_unavailable),
+        _ => unreachable!("waiting succeeded only if the read finished"),
     }
-    if let Ok(location) = receiver.recv_timeout(ROOT_READ_LIMIT) {
-        return location;
-    }
-    let mut stuck = stuck_roots();
-    let mut phase = phase
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *phase == RootReadPhase::Finished {
-        // The check finished between the timeout and taking the locks.
-        drop(phase);
-        drop(stuck);
-        return receiver.recv().unwrap_or_else(|_| Err(waiting()));
-    }
-    *phase = RootReadPhase::Abandoned;
-    *stuck.entry(root.to_owned()).or_insert(0) += 1;
-    Err(waiting())
 }
 
-fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
+pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+    read_shared_root(root, RootReadKind::Location, root_location_now)?
+}
+
+pub(crate) fn root_file_id(root: &str) -> Result<Option<String>, IdentityFailure> {
+    read_shared_root(root, RootReadKind::FileId, |root| {
+        super::file_id(Path::new(root))
+    })
+}
+
+pub(crate) fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
     let path = Path::new(root);
     let metadata = path.metadata().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
@@ -401,7 +565,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
             ));
         }
     }
-    match RegistryStore::canonical_mutation_root(root) {
+    match RegistryStore::canonical_mutation_root_now(root) {
         Ok(canonical) if canonical == root => {}
         Ok(_) => {
             return Err(IdentityFailure::new(
@@ -416,7 +580,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
             ))
         }
     }
-    FolderIdentity::read(root)
+    FolderIdentity::read_now(root)
         .map(RootLocation::Folder)
         .ok_or_else(|| {
             IdentityFailure::new(
@@ -433,7 +597,7 @@ fn root_location_now(root: &str) -> Result<RootLocation, IdentityFailure> {
 /// `commondir`, follow it for worktrees; otherwise the admin directory itself
 /// is the common directory, as for submodules and separate-git-dir checkouts.
 /// Missing `.git` or admin directories cannot establish repository identity.
-pub(crate) fn git_common_dir(root: &Path) -> Result<PathBuf, String> {
+fn git_common_dir(root: &Path) -> Result<PathBuf, String> {
     let dot_git = root.join(".git");
     let metadata =
         fs::metadata(&dot_git).map_err(|error| format!("{}: {error}", dot_git.display()))?;
@@ -500,7 +664,12 @@ pub(crate) fn read_token(common: &Path) -> DiskIdentity {
 }
 
 fn disk_identity(root: &str) -> DiskIdentity {
-    match root_location(root) {
+    read_shared_root(root, RootReadKind::DiskIdentity, disk_identity_now)
+        .unwrap_or_else(DiskIdentity::Unverifiable)
+}
+
+fn disk_identity_now(root: &str) -> DiskIdentity {
+    match root_location_now(root) {
         Ok(RootLocation::Git(common)) => read_token(&common),
         Ok(RootLocation::Folder(folder)) => DiskIdentity::Folder(folder),
         Err(reason) => DiskIdentity::Unverifiable(reason),
@@ -519,12 +688,14 @@ pub(crate) struct Checkouts {
     exact_folder_ids: bool,
 }
 
+#[derive(Clone)]
 struct Checkout {
     identity: DiskIdentity,
     common: Option<CommonDirectory>,
     remotes: Result<Vec<GitRemote>, String>,
 }
 
+#[derive(Clone)]
 struct CommonDirectory {
     path: PathBuf,
     file_id: Option<String>,
@@ -555,22 +726,32 @@ impl Checkouts {
 
     /// Read one checkout's token and GitHub remotes from disk.
     pub(crate) fn probe(&mut self, root: &str) {
-        let path = Path::new(root);
         self.read.entry(root.to_string()).or_insert_with(|| {
-            let (identity, common) = match root_location(root) {
-                Ok(RootLocation::Git(path)) => {
-                    let identity = read_token(&path);
-                    let file_id = super::file_id(&path);
-                    (identity, Some(CommonDirectory { path, file_id }))
+            read_shared_root(root, RootReadKind::Checkout, |root| {
+                let (identity, common) = match root_location_now(root) {
+                    Ok(RootLocation::Git(path)) => {
+                        let identity = read_token(&path);
+                        let file_id = super::file_id(&path);
+                        (identity, Some(CommonDirectory { path, file_id }))
+                    }
+                    Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
+                    Err(reason) => (DiskIdentity::Unverifiable(reason), None),
+                };
+                let remotes = match &common {
+                    Some(common) => remotes_from_common(&common.path),
+                    None => github_remotes_now(Path::new(root)),
+                };
+                Checkout {
+                    identity,
+                    common,
+                    remotes,
                 }
-                Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
-                Err(reason) => (DiskIdentity::Unverifiable(reason), None),
-            };
-            Checkout {
-                identity,
-                common,
-                remotes: github_remotes(path),
-            }
+            })
+            .unwrap_or_else(|failure| Checkout {
+                remotes: Err(failure.message.clone()),
+                identity: DiskIdentity::Unverifiable(failure),
+                common: None,
+            })
         });
     }
 
@@ -691,9 +872,25 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
 /// whose `url` names github.com. Other hosts are left out; the reply's remote
 /// shape is GitHub's owner/repo.
 pub(crate) fn github_remotes(root: &Path) -> Result<Vec<GitRemote>, String> {
+    if let Some(root) = root.to_str() {
+        return read_shared_root(root, RootReadKind::GithubRemotes, |root| {
+            github_remotes_now(Path::new(root))
+        })
+        .map_err(|failure| failure.message)?;
+    }
+    let path = root.to_path_buf();
+    read_root(&root.to_string_lossy(), move |_| github_remotes_now(&path))
+        .map_err(|failure| failure.message)?
+}
+
+fn github_remotes_now(root: &Path) -> Result<Vec<GitRemote>, String> {
     let Ok(common) = git_common_dir(root) else {
         return Ok(Vec::new());
     };
+    remotes_from_common(&common)
+}
+
+fn remotes_from_common(common: &Path) -> Result<Vec<GitRemote>, String> {
     let config = fs::read_to_string(common.join("config")).map_err(|error| error.to_string())?;
     let mut remotes = Vec::new();
     let mut current: Option<String> = None;
@@ -1217,47 +1414,59 @@ impl IdentityUpdate {
     }
 }
 
-pub(crate) fn maintain_identities(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        maintain_identities_with(tx, now, |root| match root_location(root) {
-            Ok(RootLocation::Folder(folder)) => Some(folder),
-            _ => None,
-        })?;
-    }
-    Ok(())
+pub(crate) struct IdentityCandidate {
+    root: String,
+    epoch: String,
+    stored: FolderIdentity,
 }
 
-fn maintain_identities_with(
-    tx: &Transaction<'_>,
-    now: i64,
-    observe: impl Fn(&str) -> Option<FolderIdentity>,
-) -> rusqlite::Result<()> {
-    let mut statement = tx.prepare(
+pub(crate) fn identity_candidates(conn: &Connection) -> rusqlite::Result<Vec<IdentityCandidate>> {
+    let mut statement = conn.prepare(
         "SELECT canonical_root, registration_epoch, file_id, volume_uuid FROM root_binding
          WHERE file_id IS NOT NULL ORDER BY canonical_root",
     )?;
-    let bindings = statement
+    let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                FolderIdentity {
+            Ok(IdentityCandidate {
+                root: row.get(0)?,
+                epoch: row.get(1)?,
+                stored: FolderIdentity {
                     file_id: row.get(2)?,
                     volume_uuid: row.get(3)?,
                 },
-            ))
+            })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (root, epoch, stored) in bindings {
-        let Some(current) = observe(&root) else {
-            continue;
+        .collect();
+    rows
+}
+
+impl IdentityCandidate {
+    pub(crate) fn observe(&self) -> Option<FolderIdentity> {
+        match root_location(&self.root) {
+            Ok(RootLocation::Folder(folder)) if folder.refreshed_volume(&self.stored).is_some() => {
+                Some(folder)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        current: FolderIdentity,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let Some(volume_uuid) = current.refreshed_volume(&self.stored).map(str::to_owned) else {
+            return Ok(());
         };
-        let Some(volume_uuid) = current.refreshed_volume(&stored).map(str::to_owned) else {
-            continue;
-        };
+        if !active_binding(tx, &self.root)?.is_some_and(|binding| {
+            binding.epoch == self.epoch && binding.folder.as_ref() == Some(&self.stored)
+        }) {
+            return Ok(());
+        }
         let update = IdentityUpdate {
-            root,
-            epoch,
+            root: self.root.clone(),
+            epoch: self.epoch.clone(),
             file_id: current.file_id,
             volume_uuid,
         };
@@ -1270,9 +1479,8 @@ fn maintain_identities_with(
             now,
             "entorhinal",
         )?;
-        update.apply(tx)?;
+        update.apply(tx)
     }
-    Ok(())
 }
 
 /// Replay one binding journal entry. Returns false for ops this module does not
@@ -1325,19 +1533,29 @@ pub struct BindReport {
 }
 
 fn prepare_binding(root: &str, ids: &IdSource) -> Result<PreparedBinding, RegistryError> {
-    let location = root_location(root).map_err(|failure| failure.refusal(root))?;
-    let (incarnation, folder) = match location {
-        RootLocation::Git(common) => {
-            let token = match read_token(&common) {
-                DiskIdentity::Token(token) => token,
-                DiskIdentity::NoToken => create_token(&common, &ids.hex(32)?)
-                    .map_err(|reason| IdentityFailure::git(reason).refusal(root))?,
-                DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
-                DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
-            };
+    let (disk, common) =
+        read_shared_root(
+            root,
+            RootReadKind::BindingIdentity,
+            |root| match root_location_now(root) {
+                Ok(RootLocation::Git(common)) => (read_token(&common), Some(common)),
+                Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
+                Err(failure) => (DiskIdentity::Unverifiable(failure), None),
+            },
+        )
+        .map_err(|failure| failure.refusal(root))?;
+    let (incarnation, folder) = match disk {
+        DiskIdentity::Token(token) => (token, None),
+        DiskIdentity::NoToken => {
+            let common = common.expect("the absence of a token was checked in a Git directory");
+            let token = ids.hex(32)?;
+            let token = read_root(root, move |_| create_token(&common, &token))
+                .map_err(|failure| failure.refusal(root))?
+                .map_err(|reason| IdentityFailure::git(reason).refusal(root))?;
             (token, None)
         }
-        RootLocation::Folder(folder) => (ids.hex(32)?, Some(folder)),
+        DiskIdentity::Folder(folder) => (ids.hex(32)?, Some(folder)),
+        DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
     };
     Ok(PreparedBinding {
         root: root.into(),
@@ -1351,15 +1569,6 @@ impl RegistryStore {
     pub fn prepare_hub_binding(&self, root: &str) -> Result<PreparedBinding, RegistryError> {
         prepare_binding(root, &self.ids)
     }
-    /// Turn root records on or off for this store's replies.
-    pub fn set_root_records(&mut self, enabled: bool) {
-        self.root_records = enabled;
-    }
-
-    pub fn root_records_enabled(&self) -> bool {
-        self.root_records
-    }
-
     #[cfg(test)]
     pub(crate) fn use_sequential_ids(&mut self) {
         self.ids = std::sync::Arc::new(IdSource::Sequence(AtomicU64::new(0)));
@@ -1377,6 +1586,102 @@ impl RegistryStore {
 
     pub fn bind_unbound_roots(&self, actor: &str) -> Result<Vec<BindReport>, RegistryError> {
         self.with_principal("entorhinal").bind_unbound_roots(actor)
+    }
+
+    /// Bind roots left unbound when startup published the store. A concurrent
+    /// request that changed the registration or supplied a binding wins.
+    pub fn bind_startup_roots(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<BindReport>, RegistryError> {
+        if self.is_foreign() {
+            return Ok(Vec::new());
+        }
+        let roots = self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT pr.canonical_root, pr.project_id, pr.added_at FROM project_root pr
+                 LEFT JOIN root_binding rb ON rb.canonical_root = pr.canonical_root
+                 WHERE rb.canonical_root IS NULL ORDER BY pr.canonical_root",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>();
+            rows
+        })?;
+        let mut report = Vec::new();
+        for (root, project, added) in roots {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let outcome = match self.bind_startup_root(&root, &project, added, deadline) {
+                Ok(true) => "bound".to_owned(),
+                Ok(false) => continue,
+                Err(RegistryError::Domain { code, .. }) => code,
+                Err(error) => return Err(error),
+            };
+            report.push(BindReport { root, outcome });
+        }
+        Ok(report)
+    }
+
+    fn bind_startup_root(
+        &self,
+        root: &str,
+        project: &str,
+        added: Option<i64>,
+        deadline: std::time::Instant,
+    ) -> Result<bool, RegistryError> {
+        let binding = self.prepare_hub_binding(root)?;
+        if !binding.still_present() {
+            return Err(IdentityFailure::new(
+                IdentityReason::FolderPathChanged,
+                "the project folder changed while linking it; retry",
+            )
+            .refusal(root));
+        }
+        let mut bound = false;
+        self.with_principal("entorhinal")
+            .mutation("bind_root", None, |tx| {
+                let current = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM project_root pr WHERE canonical_root=?1
+                 AND project_id=?2 AND added_at IS ?3 AND NOT EXISTS
+                 (SELECT 1 FROM root_binding WHERE canonical_root=pr.canonical_root))",
+                    params![root, project, added],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if self.is_foreign() || !current || std::time::Instant::now() >= deadline {
+                    return Ok(Action {
+                        changed: false,
+                        seq: None,
+                        value: Value::Null,
+                        payload: Value::Null,
+                    });
+                }
+                let (seq, payload) = binding
+                    .write_binding(
+                        tx,
+                        project,
+                        "entorhinal",
+                        "entorhinal",
+                        super::now_unix_millis(),
+                        false,
+                    )?
+                    .expect("the current registration has no binding");
+                bound = true;
+                Ok(Action {
+                    changed: true,
+                    seq: Some(seq),
+                    value: json!(null),
+                    payload,
+                })
+            })?;
+        Ok(bound)
     }
 
     pub fn approve_root(
@@ -1699,7 +2004,7 @@ impl RegistryStore {
         raw_path: &str,
         binding: Option<&ExecutionBinding>,
     ) -> Result<ResolveReply, RegistryError> {
-        let (path, mut checkouts) = super::ResolvePath::read(raw_path, binding, false)?;
+        let (path, mut checkouts) = super::ResolvePath::read(raw_path, binding)?;
         self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             self.resolve_walk_in(conn, &path, binding, checkouts)
         })
@@ -2475,8 +2780,7 @@ impl super::JournalWriter<'_> {
 }
 
 impl RegistryStore {
-    /// Resolve with root records even when `ENTORHINAL_ROOT_RECORDS` is off.
-    /// `ck projects trust` uses it to show approval; it changes nothing.
+    /// Resolve without changing approval, for `ck projects trust`.
     pub fn trust(&self, raw_path: &str) -> Result<ResolveReply, RegistryError> {
         self.resolve_walk(raw_path, None)
     }
@@ -2541,8 +2845,20 @@ mod tests {
     fn store(label: &str) -> Fixture {
         let mut fixture = Fixture::new(label);
         fixture.store.use_sequential_ids();
-        fixture.store.set_root_records(true);
         fixture
+    }
+
+    #[test]
+    fn fresh_store_resolve_includes_root_records() {
+        let fixture = Fixture::new("fresh-resolve-root-records");
+        let root = repo(&fixture, "checkout", None);
+        register(&fixture, "pj-fresh", root.clone());
+
+        let reply = fixture.store.resolve(&root).unwrap();
+        let fields = reply.root_fields.expect("resolve must include root fields");
+        assert_eq!(fields.root_records.len(), 1);
+        assert_eq!(fields.root_records[0].root, root);
+        assert_eq!(fields.root_records[0].identity, "unbound");
     }
 
     pub(super) fn child_path(base: &str, components: &[&str]) -> String {
@@ -2637,14 +2953,12 @@ mod tests {
             })
             .unwrap();
         let refresh = |observe: &FolderIdentity| {
+            let rows = f.store.read(identity_candidates).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].root, root);
             f.store
                 .db
-                .with_conn_fenced(|tx| {
-                    maintain_identities_with(tx, 3, |path| {
-                        assert_eq!(path, root);
-                        Some(observe.clone())
-                    })
-                })
+                .with_conn_fenced(|tx| rows[0].apply(tx, observe.clone(), 3))
                 .unwrap()
         };
         refresh(&FolderIdentity {
@@ -2652,8 +2966,13 @@ mod tests {
             ..current.clone()
         });
         assert_eq!(f.store.generation().unwrap(), approval);
+        let stale = f.store.read(identity_candidates).unwrap();
         refresh(&current);
         refresh(&current);
+        f.store
+            .db
+            .with_conn_fenced(|tx| stale[0].apply(tx, current.clone(), 4))
+            .unwrap();
         assert_eq!(f.store.generation().unwrap(), approval + 1);
         assert!(f
             .store
@@ -2679,10 +2998,7 @@ mod tests {
     }
 
     fn fields(reply: &ResolveReply) -> &RootFields {
-        reply
-            .root_fields
-            .as_ref()
-            .expect("root fields present when enabled")
+        reply.root_fields.as_ref().expect("root fields present")
     }
 
     fn first_record(fixture: &Fixture, path: &str) -> RootRecord {
@@ -2694,14 +3010,8 @@ mod tests {
         value["registrationEpoch"].as_str().unwrap().to_string()
     }
 
-    fn resolve_modes(fixture: &mut Fixture, path: &str, check: impl Fn(ResolveReply, bool)) {
-        for root_records in [false, true] {
-            fixture.store.set_root_records(root_records);
-            check(
-                fixture.store.resolve_with_binding(path, None).unwrap(),
-                root_records,
-            );
-        }
+    fn check_resolve(fixture: &Fixture, path: &str, check: impl Fn(ResolveReply)) {
+        check(fixture.store.resolve_with_binding(path, None).unwrap());
     }
 
     fn assert_implicit(reply: ResolveReply, path: &str) {
@@ -2717,7 +3027,7 @@ mod tests {
 
     #[test]
     fn registry_review_copied_checkout_is_not_a_linked_worktree() {
-        let mut f = store("copied-checkout");
+        let f = store("copied-checkout");
         let source = repo(&f, "source", None);
         register(&f, "pj-source", source.clone());
         bind(&f, &source);
@@ -2728,12 +3038,12 @@ mod tests {
         )
         .unwrap();
 
-        resolve_modes(&mut f, &copy, |reply, _| assert_implicit(reply, &copy));
+        check_resolve(&f, &copy, |reply| assert_implicit(reply, &copy));
     }
 
     #[test]
     fn external_worktree_resolves_current_project_without_root_approval() {
-        let mut f = store("external-worktree");
+        let f = store("external-worktree");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         let epoch = bind(&f, &root);
@@ -2764,7 +3074,7 @@ mod tests {
             registration_epoch: epoch,
         };
         for path in [&worker, &deep, &missing] {
-            resolve_modes(&mut f, path, |reply, _| {
+            check_resolve(&f, path, |reply| {
                 assert_eq!(reply.project_id, "pj-main");
                 assert_eq!(reply.project_name.as_deref(), Some("pj-main"));
                 assert_eq!(reply.via, "worktree");
@@ -2794,15 +3104,14 @@ mod tests {
 
     #[test]
     fn resolve_reads_the_disk_before_its_snapshot_never_inside_it() {
-        let mut f = store("disk-before-snapshot");
+        let f = store("disk-before-snapshot");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
         let missing = child_path(&root, &["created-during-snapshot"]);
         let token_file = Path::new(&root).join(".git").join(INCARNATION_FILE);
         let token = fs::read(&token_file).unwrap();
-        for root_records in [false, true] {
-            f.store.set_root_records(root_records);
+        {
             // While the snapshot is held, create the queried folder and take
             // the checkout's token away. Neither may change the reply: both
             // were read before the snapshot began.
@@ -2817,13 +3126,11 @@ mod tests {
             let reply = f.store.resolve(&missing).unwrap();
             f.store.set_read_hook(None);
             assert!(reply.gone, "existence was read before the snapshot");
-            if root_records {
-                assert_eq!(
-                    (reply.project_id.as_str(), reply.via.as_str()),
-                    ("pj-main", "walk")
-                );
-                assert_eq!(fields(&reply).root_records[0].identity, "bound");
-            }
+            assert_eq!(
+                (reply.project_id.as_str(), reply.via.as_str()),
+                ("pj-main", "walk")
+            );
+            assert_eq!(fields(&reply).root_records[0].identity, "bound");
             fs::remove_dir(&missing).unwrap();
             fs::write(&token_file, &token).unwrap();
         }
@@ -2831,18 +3138,18 @@ mod tests {
 
     #[test]
     fn external_worktree_with_unbound_main_stays_implicit() {
-        let mut f = store("external-unbound");
+        let f = store("external-unbound");
         let root = f.dir("main");
         register(&f, "pj-main", root.clone());
         repo(&f, "main", None);
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_unmatched_token_stays_implicit() {
-        let mut f = store("external-unmatched");
+        let f = store("external-unmatched");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
@@ -2856,20 +3163,18 @@ mod tests {
         assert_ne!(token_of(&root), "f".repeat(64));
         let worker = f.dir("worker");
         worktree(&other, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_retired_token_stays_implicit_after_rebind() {
-        let mut f = store("external-retired");
+        let f = store("external-retired");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         let old_epoch = bind(&f, &root);
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
-        resolve_modes(&mut f, &worker, |reply, _| {
-            assert_eq!(reply.via, "worktree")
-        });
+        check_resolve(&f, &worker, |reply| assert_eq!(reply.via, "worktree"));
         // Preserve the old repository and its token, as when a checkout is replaced.
         let old_git = Path::new(&root).with_file_name("old-git");
         fs::rename(Path::new(&root).join(".git"), &old_git).unwrap();
@@ -2881,12 +3186,12 @@ mod tests {
         repo(&f, "main", None);
         let new_epoch = bind(&f, &root);
         assert_ne!(new_epoch, old_epoch);
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_with_unverifiable_metadata_stays_implicit() {
-        let mut f = store("external-unverifiable");
+        let f = store("external-unverifiable");
         let root = repo(&f, "main", None);
         register(&f, "pj-main", root.clone());
         bind(&f, &root);
@@ -2896,22 +3201,22 @@ mod tests {
         fs::remove_file(&commondir).unwrap();
         // A directory cannot be read as a commondir file, even by a privileged test runner.
         fs::create_dir(&commondir).unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
         fs::remove_dir(&commondir).unwrap();
         fs::write(&commondir, "../missing-common\n").unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
         fs::write(&commondir, "../..\n").unwrap();
         fs::write(
             Path::new(&root).join(".git").join(INCARNATION_FILE),
             "invalid-token\n",
         )
         .unwrap();
-        resolve_modes(&mut f, &worker, |reply, _| assert_implicit(reply, &worker));
+        check_resolve(&f, &worker, |reply| assert_implicit(reply, &worker));
     }
 
     #[test]
     fn external_worktree_fallback_preserves_registered_and_unrelated_paths() {
-        let mut f = store("external-unchanged");
+        let f = store("external-unchanged");
         let root = repo(&f, "main", None);
         f.store
             .register(RegisterRequest {
@@ -2926,18 +3231,9 @@ mod tests {
         let deep = child_dir(&root, &["src", "nested"]);
         let admin = RegistryStore::canonical_mutation_root(&child_path(&root, &[".git"])).unwrap();
         for path in [&root, &deep, &admin] {
-            resolve_modes(&mut f, path, |reply, root_records| {
+            check_resolve(&f, path, |reply| {
                 assert_eq!(reply.project_id, "pj-main");
-                assert_eq!(
-                    reply.via,
-                    if path == &root {
-                        "root"
-                    } else if root_records {
-                        "walk"
-                    } else {
-                        "containment"
-                    }
-                );
+                assert_eq!(reply.via, if path == &root { "root" } else { "walk" });
                 assert!(reply.worktree_of.is_none());
                 assert!(serde_json::to_value(reply)
                     .unwrap()
@@ -2946,19 +3242,17 @@ mod tests {
             });
         }
         let unrelated = f.dir("unrelated");
-        resolve_modes(&mut f, &unrelated, |reply, _| {
-            assert_implicit(reply, &unrelated)
-        });
+        check_resolve(&f, &unrelated, |reply| assert_implicit(reply, &unrelated));
         let worker = f.dir("worker");
         worktree(&root, &worker, "task");
         let nested = repo(&f, "worker/nested", None);
         let query = child_dir(&nested, &["src"]);
-        resolve_modes(&mut f, &query, |reply, _| assert_implicit(reply, &query));
+        check_resolve(&f, &query, |reply| assert_implicit(reply, &query));
     }
 
     #[test]
     fn external_worktree_fallback_accepts_shared_separate_git_directory() {
-        let mut f = store("external-separate");
+        let f = store("external-separate");
         let root = repo(&f, "main", None);
         let common = Path::new(&root).with_file_name("common");
         fs::rename(Path::new(&root).join(".git"), &common).unwrap();
@@ -2975,7 +3269,7 @@ mod tests {
             format!("gitdir: {}\n", common.display()),
         )
         .unwrap();
-        resolve_modes(&mut f, &checkout, |reply, _| {
+        check_resolve(&f, &checkout, |reply| {
             assert_eq!(reply.project_id, "pj-main");
             assert_eq!(reply.via, "worktree");
             assert_eq!(reply.worktree_of.as_deref(), Some(root.as_str()));
@@ -3528,19 +3822,6 @@ mod tests {
         };
         let mut mismatches = Vec::new();
 
-        // Legacy: root records off, the shape every deployed consumer reads.
-        check(
-            "legacy-resolve-root.json",
-            &normalizer.apply(&f.store.resolve(&home).unwrap()),
-            &mut mismatches,
-        );
-        check(
-            "legacy-enumerate.json",
-            &normalizer.apply(&f.store.enumerate(None).unwrap()),
-            &mut mismatches,
-        );
-
-        f.store.set_root_records(true);
         f.store.bind_unbound_roots("test").unwrap();
         f.store.approve_root(&home, "test").unwrap();
         let home_epoch = f
@@ -3677,7 +3958,6 @@ mod root_membership_tests {
     fn store(label: &str) -> Fixture {
         let mut f = Fixture::new(label);
         f.store.use_sequential_ids();
-        f.store.set_root_records(true);
         f
     }
 
@@ -4152,55 +4432,259 @@ mod root_membership_tests {
 #[cfg(test)]
 mod root_read_limit_tests {
     use super::*;
+    use std::sync::mpsc;
 
-    fn missing_root(name: &str) -> String {
-        std::env::temp_dir()
-            .join(format!("entorhinal-{name}-{}", std::process::id()))
-            .to_str()
+    static JOIN_WATCHERS: Mutex<BTreeMap<String, mpsc::Sender<Instant>>> =
+        Mutex::new(BTreeMap::new());
+
+    fn watch_join(root: &str) -> mpsc::Receiver<Instant> {
+        let (joined, watcher) = mpsc::channel();
+        assert!(JOIN_WATCHERS
+            .lock()
             .unwrap()
-            .to_owned()
+            .insert(root.to_owned(), joined)
+            .is_none());
+        watcher
     }
 
-    #[test]
-    fn a_root_whose_read_is_still_waiting_answers_unreadable_without_reading() {
-        // A path that doesn't exist: a real read reports it missing, so an
-        // unreadable answer proves the folder was not read.
-        let root = missing_root("root-wait");
-        stuck_roots().insert(root.clone(), 1);
-        let failure = match root_location(&root) {
-            Err(failure) => failure,
-            Ok(_) => panic!("a waiting root must not be read again"),
-        };
-        stuck_roots().remove(&root);
-        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
-
-        // Once the earlier read is gone, the folder is read normally, and the
-        // finished read leaves nothing marked stuck.
-        let failure = match root_location(&root) {
-            Err(failure) => failure,
-            Ok(_) => panic!("the folder does not exist"),
-        };
-        assert_eq!(failure.reason, IdentityReason::FolderMissing);
-        assert!(!stuck_roots().contains_key(&root));
-    }
-
-    #[test]
-    fn concurrent_reads_of_one_root_each_get_the_real_answer() {
-        // Many requests touch the same folder at once; none of them may be
-        // told it is unreadable just because another read is running.
-        let root = missing_root("root-concurrent");
-        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
-        let readers = (0..16)
-            .map(|_| {
-                let (root, start) = (root.clone(), start.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    root_location(&root).err().map(|failure| failure.reason)
-                })
-            })
-            .collect::<Vec<_>>();
-        for reader in readers {
-            assert_eq!(reader.join().unwrap(), Some(IdentityReason::FolderMissing));
+    pub(super) fn notify_join(root: &str, deadline: Instant) {
+        if let Some(watcher) = JOIN_WATCHERS.lock().unwrap().remove(root) {
+            let _ = watcher.send(deadline);
         }
+    }
+
+    fn hold_read(root: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>, Arc<AtomicU64>) {
+        let (entered, pending) = mpsc::channel();
+        let (release, stalled) = mpsc::channel();
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&calls);
+        RegistryStore::before_root_read(root.to_owned(), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        (pending, release, calls)
+    }
+
+    // The first worker consumed its hook. Rearm it to count any extra worker.
+    fn count_extra_read(root: &str, calls: &Arc<AtomicU64>) {
+        let calls = Arc::clone(calls);
+        RegistryStore::before_root_read(root.to_owned(), move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+
+    fn location_reader(root: &str) -> std::thread::JoinHandle<Option<IdentityReason>> {
+        let root = root.to_owned();
+        std::thread::spawn(move || root_location(&root).err().map(|failure| failure.reason))
+    }
+
+    fn is_stuck(root: &str) -> bool {
+        active_root_reads()
+            .get(root)
+            .is_some_and(|read| matches!(*read.phase(), RootReadPhase::Abandoned))
+    }
+
+    #[test]
+    fn concurrent_reads_of_one_root_share_one_filesystem_answer() {
+        let fixture = crate::mutations::tests::Fixture::new("root-concurrent");
+        let root = super::tests::child_path(&fixture.dir("checkouts"), &["missing"]);
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let second = location_reader(&root);
+        joined.recv().unwrap();
+
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(IdentityReason::FolderMissing));
+        assert_eq!(second.join().unwrap(), Some(IdentityReason::FolderMissing));
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+    }
+
+    #[test]
+    fn concurrent_reads_of_one_root_share_the_first_deadline() {
+        let fixture = crate::mutations::tests::Fixture::new("root-shared-deadline");
+        let root = fixture.dir("checkout");
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let second = location_reader(&root);
+        assert_eq!(joined.recv().unwrap(), deadline);
+
+        // Neither caller can get a filesystem result while the hook is held.
+        assert_eq!(
+            first.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert_eq!(
+            second.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert!(is_stuck(&root));
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn different_roots_read_independently() {
+        let fixture = crate::mutations::tests::Fixture::new("root-independent");
+        let held = fixture.dir("held");
+        let other = super::tests::child_path(&fixture.dir("other"), &["missing"]);
+        let (entered, release, _) = hold_read(&held);
+        let first = location_reader(&held);
+        entered.recv().unwrap();
+        assert_eq!(
+            location_reader(&other).join().unwrap(),
+            Some(IdentityReason::FolderMissing)
+        );
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), None);
+    }
+
+    #[test]
+    fn a_different_operation_waits_and_uses_the_time_left_on_the_root() {
+        let fixture = crate::mutations::tests::Fixture::new("root-different-operation");
+        let root = fixture.dir("checkout");
+        let (entered, release, _) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+
+        let (next_entered, next_release, _) = hold_read(&root);
+        let joined = watch_join(&root);
+        let path = root.clone();
+        let second = std::thread::spawn(move || read_root(&path, |_| 42));
+        assert_eq!(joined.recv().unwrap(), deadline);
+        assert!(matches!(
+            next_entered.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), None);
+        next_entered.recv().unwrap();
+        assert_eq!(active_root_reads()[&root].deadline, deadline);
+        next_release.send(()).unwrap();
+        assert_eq!(second.join().unwrap().unwrap(), 42);
+    }
+
+    #[test]
+    fn a_different_operation_never_runs_after_its_wait_expires() {
+        let fixture = crate::mutations::tests::Fixture::new("root-different-deadline");
+        let root = fixture.dir("checkout");
+        let (entered, release, calls) = hold_read(&root);
+        let first = location_reader(&root);
+        entered.recv().unwrap();
+        let deadline = active_root_reads()[&root].deadline;
+        count_extra_read(&root, &calls);
+        let joined = watch_join(&root);
+        let path = root.clone();
+        let second = std::thread::spawn(move || read_root(&path, |_| 42));
+        assert_eq!(joined.recv().unwrap(), deadline);
+
+        assert_eq!(
+            first.join().unwrap(),
+            Some(IdentityReason::FolderUnreadable)
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap_err().reason,
+            IdentityReason::FolderUnreadable
+        );
+        ROOT_READ_HOOKS.lock().unwrap().remove(&root);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "filesystem workers run");
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn checkout_probe_reports_unreadable_before_a_stalled_filesystem_read_returns() {
+        let fixture = crate::mutations::tests::Fixture::new("checkout-read-deadline");
+        let root = fixture.dir("checkout");
+        fs::create_dir(Path::new(&root).join(".git")).unwrap();
+        let (entered, pending) = std::sync::mpsc::channel();
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        RegistryStore::before_root_read(root.clone(), move || {
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        let checkouts = Checkouts::of(&root);
+        pending.recv().unwrap();
+        let DiskIdentity::Unverifiable(failure) = checkouts.identity(&root) else {
+            panic!("a timed-out checkout must be unverifiable");
+        };
+        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        assert!(is_stuck(&root));
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_timed_out_root_fails_fast_until_the_probe_finishes() {
+        struct Finished(mpsc::Sender<()>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let fixture = crate::mutations::tests::Fixture::new("root-stuck-bind-retry");
+        let root = fixture.dir("checkout");
+        fixture
+            .store
+            .register(crate::RegisterRequest {
+                project_id: Some("pj-stuck".into()),
+                name: "Stuck".into(),
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let maintenance = || {
+            fixture
+                .store
+                .bind_startup_roots(Instant::now() + Duration::from_secs(30))
+                .unwrap()
+                .into_iter()
+                .map(|report| (report.root, report.outcome))
+                .collect::<Vec<_>>()
+        };
+        let (entered, pending) = mpsc::channel();
+        let (release, stalled) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
+        RegistryStore::before_root_read(root.clone(), move || {
+            entered.send(()).unwrap();
+            let _ = stalled.recv();
+        });
+        let result = read_root(&root, move |_| Finished(done));
+        pending.recv().unwrap();
+        assert_eq!(
+            result.err().unwrap().reason,
+            IdentityReason::FolderUnreadable
+        );
+        assert!(is_stuck(&root));
+
+        // Neither another probe nor maintenance can read the folder while the
+        // worker that timed out is still blocked.
+        let failure = match root_location(&root) {
+            Err(failure) => failure,
+            Ok(_) => panic!("a stuck root must not be read again"),
+        };
+        assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        assert_eq!(
+            maintenance(),
+            vec![(root.clone(), "root_identity_unverifiable".to_owned())]
+        );
+        assert!(is_stuck(&root));
+
+        release.send(()).unwrap();
+        // The abandoned result is dropped after its worker clears the entry.
+        finished.recv().unwrap();
+        assert!(!active_root_reads().contains_key(&root));
+        assert_eq!(maintenance(), vec![(root, "bound".to_owned())]);
+        assert!(maintenance().is_empty(), "the root is already bound");
     }
 }

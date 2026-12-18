@@ -245,6 +245,9 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             // Preserve the capability lists as published when these samples
             // were captured, rather than adding later capabilities.
             ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
+                && op != entorhinal_core::catalog_auto_updates::AUDIT_OP
+                && op != entorhinal_core::catalog_auto_updates::SET_OP
+                && op != entorhinal_core::catalog_auto_updates::TRIED_OP
                 && op != entorhinal_core::catalog_pin_source::SHARED_OP
                 && op != entorhinal_core::catalog_install_target::CONNECT_REF_OP
                 && op != entorhinal_core::catalog_default_install::SHARED_OP

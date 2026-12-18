@@ -293,10 +293,10 @@ fn apply_moves(
 
 /// The operator prompt for a carry: `move <project> to
 /// <workspace>: <names>`, names in agent id order, one clause per project in
-/// project id order, joined by `; `. Data is Debug-escaped like every other
-/// operator summary. Names that don't fit the prompt limit are counted in a
-/// trailing `and N more`.
+/// project id order, joined by `; `. Names that don't fit the prompt limit
+/// are counted in a trailing `and N more`.
 fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
+    use crate::prompt_text::quote_debug as quote;
     let total: usize = carries.iter().map(|carry| carry.moves.len()).sum();
     for shown in (0..=total).rev() {
         let mut left = shown;
@@ -305,11 +305,15 @@ fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
             .map(|carry| {
                 let count = left.min(carry.moves.len());
                 left -= count;
-                let mut clause = format!("move {:?} to {:?}", carry.project_id, carry.workspace_id);
+                let mut clause = format!(
+                    "move {} to {}",
+                    quote(&carry.project_id),
+                    quote(&carry.workspace_id)
+                );
                 if count > 0 {
                     let names = carry.moves[..count]
                         .iter()
-                        .map(|planned| format!("{:?}", planned.row.name))
+                        .map(|planned| quote(&planned.row.name))
                         .collect::<Vec<_>>()
                         .join(", ");
                     clause.push_str(&format!(": {names}"));
@@ -397,7 +401,8 @@ impl JournalWriter<'_> {
         let Some(workspace_id) = workspace_id else {
             return self.admit_carry(conn, &[]);
         };
-        let summary = format!("take {project_id:?} out of {workspace_id:?}");
+        use crate::prompt_text::quote_debug as quote;
+        let summary = format!("take {} out of {}", quote(project_id), quote(workspace_id));
         let fingerprint = blake3::hash(json!([project_id, workspace_id]).to_string().as_bytes())
             .to_hex()
             .to_string();
@@ -1286,6 +1291,96 @@ mod tests {
         }
         assert!(agent_mismatches(&f).is_empty());
         clean_rebuild(&f);
+    }
+
+    #[test]
+    fn placement_precheck_copies_no_session_rows() {
+        // Enough sessions that copying them is the bulk of a full store copy.
+        const SESSIONS: i64 = 20_000;
+        let f = fixture(true);
+        placed(&f, "pj-P", "W1");
+        create(&f, "Ada", "head", Some("pj-P"), None);
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms)
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                     SELECT 'session','r'||i,'agent','host','s'||i,'','host',i FROM n",
+                    [SESSIONS],
+                )
+            })
+            .unwrap();
+        let copied = || {
+            crate::read_connection::COPIED_ROWS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+        };
+        copied();
+
+        let started = std::time::Instant::now();
+        let plan = match f
+            .store
+            .precheck_agent_confirmation(
+                "assign_workspace",
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"}),
+                100,
+            )
+            .unwrap()
+        {
+            AgentPrecheck::Placement(plan) => plan,
+            _ => panic!("a carrying move asks the operator"),
+        };
+        eprintln!(
+            "assign_workspace precheck with {SESSIONS} sessions took {:?}",
+            started.elapsed()
+        );
+        let tables = copied();
+        assert!(
+            tables
+                .iter()
+                .any(|(table, rows)| table == "agent" && *rows == 1),
+            "{tables:?}"
+        );
+        assert!(
+            !tables.iter().any(|(table, _)| table.starts_with("session")),
+            "{tables:?}"
+        );
+        f.store
+            .with_principal("direct")
+            .with_confirmation(PlacementConfirmation::Approved(
+                OperatorApproval::for_placement(plan),
+            ))
+            .assign_workspace(assign("pj-P", "W2", "move"))
+            .unwrap();
+        assert!(agent_mismatches(&f).is_empty());
+    }
+
+    #[test]
+    fn prompt_text_agent_carry_escapes_stored_name() {
+        let f = fixture(true);
+        placed(&f, "pj-P", "W1");
+        let id = create(&f, "Head", "head", Some("pj-P"), None);
+        crate::prompt_text::fixtures::assert_prompt(
+            r#"move "pj-P" to "W2": "Sample Name""#,
+            |name| {
+                f.store
+                    .apply_entry("fixture", "{}", "test", None, |tx| {
+                        tx.execute("UPDATE agent SET name=?1 WHERE agent_id=?2", [name, &id])
+                    })
+                    .unwrap();
+                let AgentPrecheck::Placement(plan) = f
+                    .store
+                    .precheck_agent_confirmation(
+                        "assign_workspace",
+                        json!({"projectId":"pj-P","workspaceId":"W2"}),
+                        100,
+                    )
+                    .unwrap()
+                else {
+                    panic!("a carrying move asks the operator")
+                };
+                plan.summary
+            },
+        );
     }
 
     #[test]

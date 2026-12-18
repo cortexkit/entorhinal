@@ -466,6 +466,23 @@ impl Residence {
     }
 }
 
+fn role_take_summary(role: &str, epoch: i64, reason: &str) -> String {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    format!(
+        "Take role '{}' at epoch {epoch}: {}",
+        escape(role),
+        escape(reason)
+    )
+}
+
+#[test]
+fn prompt_text_role_take_escapes_reason() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Take role 'keeper' at epoch 1: Sample Name",
+        |name| role_take_summary("keeper", 1, name),
+    );
+}
+
 impl ProjectsHandler {
     pub(crate) async fn take_hub_role(
         &self,
@@ -491,10 +508,7 @@ impl ProjectsHandler {
         if !self.route_admissions().contains_key(&route) {
             return Err(OperatorConfirmError::Declined.into());
         }
-        let summary = format!(
-            "Take role '{}' at epoch {}: {}",
-            input.role, input.expected_epoch, input.reason
-        );
+        let summary = role_take_summary(&input.role, input.expected_epoch, &input.reason);
         let bound = received + crate::shared_write::OPERATOR_BOUND;
         tokio::select! {
             biased;

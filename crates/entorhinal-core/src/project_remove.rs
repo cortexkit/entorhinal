@@ -195,21 +195,18 @@ impl Plan {
                 )
             }
         };
-        // Keep the consequence and count intact if a name exceeds the prompt budget.
-        let safe_name = |text: &str| {
-            text.chars()
-                .map(|ch| if ch.is_control() { ' ' } else { ch })
-                .collect::<String>()
-        };
-        let name = safe_name(&self.name);
-        let into = self.preview["into"]["name"].as_str().map(safe_name);
-        crate::folder_approval::registration_summary(prefix, &name, into.as_deref(), &after)
-            .ok_or_else(|| {
-                domain(
-                    "operator_summary_too_long",
-                    "the removal does not fit in one presence prompt",
-                )
-            })
+        crate::folder_approval::registration_summary(
+            prefix,
+            &self.name,
+            self.preview["into"]["name"].as_str(),
+            &after,
+        )
+        .ok_or_else(|| {
+            domain(
+                "operator_summary_too_long",
+                "the removal does not fit in one presence prompt",
+            )
+        })
     }
 
     fn check(&self, digest: &str) -> Result<(), RegistryError> {
@@ -322,15 +319,7 @@ fn describe_owners(
         if !used.insert(label) {
             return Err(summary_unavailable());
         }
-        // A stored name must not add another prompt delimiter or a line break.
-        let label = label.chars().fold(String::new(), |mut text, ch| {
-            if ch.is_control() || matches!(ch, '‹' | '›' | '\\') {
-                text.extend(ch.escape_default());
-            } else {
-                text.push(ch);
-            }
-            text
-        });
+        let label = crate::prompt_text::escape_label(label);
         labels.insert(id, format!("‹{label}›"));
     }
     let clauses = clauses
@@ -352,12 +341,75 @@ fn describe_owners(
     } else {
         format!(": {}", clauses.join(", "))
     };
+    let name = crate::prompt_text::quote_debug(name);
     let summary =
-        format!("Remove project {name:?} and delete {total} selected groups{detail}{suffix}");
+        format!("Remove project {name} and delete {total} selected groups{detail}{suffix}");
     if summary.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {
         return Err(summary_unavailable());
     }
     Ok((json!(affected), summary))
+}
+
+#[test]
+fn prompt_text_removal_escapes_registration_and_owner_labels() {
+    use crate::prompt_text::fixtures::assert_prompt;
+    assert_prompt(
+        r#"Merge project "Sample Name" into "Sample Name"? The source registration is removed. Folders and files stay."#,
+        |name| {
+            Plan {
+                target: Target::Merge {
+                    project_id: "P".into(),
+                    into_project_id: "Q".into(),
+                },
+                name: name.into(),
+                workspace_id: None,
+                projects_total: 0,
+                preview: json!({"into":{"name":name}}),
+            }
+            .summary("")
+            .unwrap()
+        },
+    );
+    assert_prompt(
+        r#"Remove project "Sample Name" and delete 0 selected groups: 0 on ‹Sample Name›"#,
+        |name| {
+            let label = name.to_owned();
+            let computers = Computers {
+                local: Some("computer".into()),
+                members: Arc::new(|_| unreachable!()),
+                owner_context: Some(Arc::new(move |_, _| {
+                    Ok(OwnerContext {
+                        fleet: BTreeMap::from([(
+                            "computer".into(),
+                            OwnerComputer {
+                                name: Some(label.clone()),
+                                label: Some(label.clone()),
+                            },
+                        )]),
+                        suffix: String::new(),
+                    })
+                })),
+            };
+            let owner = Owner {
+                computer: "computer".into(),
+                module: "module".into(),
+                scope: Scope::ThisComputer,
+                review_digest: String::new(),
+                selected: vec![],
+                shared_with: None,
+            };
+            describe_owners(
+                &Connection::open_in_memory().unwrap(),
+                &computers,
+                &[owner],
+                false,
+                &BTreeSet::new(),
+                name,
+            )
+            .unwrap()
+            .1
+        },
+    );
 }
 
 enum Condition {

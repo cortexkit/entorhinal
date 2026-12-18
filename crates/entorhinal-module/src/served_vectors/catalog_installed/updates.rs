@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
+    catalog_agent::tests::app_install::review_v2_tests::{flow_release, persona_release},
     catalog_agent::tests::install_target::replace_pins,
+    catalog_agent::tests::TestCapabilities,
     catalog_consumer::ConsumerDiscovery,
     catalog_network::{Limits, RegistryClient},
     catalog_trust::{
@@ -33,6 +35,8 @@ const KEEPER: &str = "@example/keeps-dependency";
 const DEPENDENCY: &str = "@example/shared-dependency";
 const NEW_DEPENDENCY: &str = "@example/new-dependency";
 const TRANSITIVE: &str = "@example/brings-dependency";
+const PERSONA: &str = "@example/persona-board";
+const BOARD_FLOW: &str = "@example/flow-board";
 
 struct Consumers;
 
@@ -127,6 +131,7 @@ impl Setup {
             Ok(CatalogTrust::with_client(store, scope, client)?.with_test_root(root.clone()))
         });
         fixture.handler.catalog_agent.consumers = Arc::new(Consumers);
+        fixture.handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
         Self { fixture, registry }
     }
 
@@ -194,6 +199,21 @@ fn release(
     dep: Option<(&str, &str)>,
     withdrawn: bool,
 ) -> Value {
+    let requires: Vec<_> = dep.into_iter().collect();
+    let skills: Vec<_> = requires.iter().map(|(dep, _)| *dep).collect();
+    release_requiring(registry, name, version, &requires, &skills, withdrawn)
+}
+
+/// A release that requires `requires` and names `skills` (a subset of them)
+/// in its body. A release without requirements is a skill, otherwise a plugin.
+fn release_requiring(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    requires: &[(&str, &str)],
+    skills: &[&str],
+    withdrawn: bool,
+) -> Value {
     let records = vectors("record");
     let statements = vectors("statements");
     let publisher = if name.starts_with("@cortexkit/") {
@@ -213,10 +233,14 @@ fn release(
         .as_array_mut()
         .unwrap()
         .retain(|file| file["path"] == "SKILL.md");
-    if let Some((dep, range)) = dep {
+    if !requires.is_empty() {
         manifest["kind"] = json!("plugin");
-        manifest["body"] = json!({"skills":[dep],"flows":[]});
-        manifest["requires"]["packages"] = json!({(dep):range});
+        manifest["body"] = json!({"skills":skills,"flows":[]});
+        manifest["requires"]["packages"] = requires
+            .iter()
+            .map(|(dep, range)| ((*dep).to_owned(), json!(range)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
     }
     let manifest = manifest.to_string();
     let skill = template["members"][1]["content"].as_str().unwrap();
@@ -265,9 +289,8 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn catalog_installed_update_check_manual_vectors() {
-    let _hold_clock = crate::fake_registry::hold_paused_clock();
     let f = Setup::new().await;
     let r = &f.registry;
     let old = release(r, CORTEXKIT, "1.0.0", None, false);
@@ -355,8 +378,13 @@ async fn catalog_installed_update_check_manual_vectors() {
             reply,
             json!({"result":{"state":"running","started_at_ms":700}})
         );
+        let classified = &f.fixture.handler.catalog_update_checks.automatic_done;
+        let first = classified.notified();
+        tokio::pin!(first);
+        first.as_mut().enable();
         release_response.notify_one();
         let done = received.recv().await.unwrap();
+        first.await;
         let result = check_inventory(&f, &mut records, "complete-with-offer").await;
         assert_eq!(
             result["updates"],
@@ -387,45 +415,61 @@ async fn catalog_installed_update_check_manual_vectors() {
             1
         );
 
-        listing(r, CORTEXKIT, &[old]);
-        replace_pins(
-            &f.store(),
-            vec![root.clone(), extra.clone()],
-            "add-root-after-check",
-        );
-        received.recv().await.unwrap();
-        let result = check_inventory(&f, &mut records, "root-added-after-check").await;
-        assert_eq!(
-            result["updates"],
-            json!({"checked_at_ms":700,"complete":false})
-        );
-        assert!(row(&result["packages"], KEEPER).get("update").is_none());
-
-        assert_eq!(
-            f.fixture
-                .success(DIRECT, crate::catalog_poll::CHECK_UPDATES, json!({}))
-                .await["state"],
-            "recent"
-        );
-        advance_check_floor();
-        tokio::time::advance(std::time::Duration::from_secs(600)).await;
-        received.recv().await.unwrap();
-        let result = check_inventory(&f, &mut records, "complete-no-offer").await;
-        assert_eq!(
-            result["updates"],
-            json!({"checked_at_ms":600_700,"complete":true})
-        );
-        assert!(result["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row.get("update").is_none()));
         sink.cancel.notify_one();
         [initial, done]
     };
-    let (outcome, frames) = tokio::join!(stream, client);
+    let (outcome, frames) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(stream, client)
+    })
+    .await
+    .expect("the manual check must finish and wake the installed watch");
     assert!(matches!(outcome, HandlerOutcome::Streamed));
     f.fixture.handler.stop_catalog_poll().await;
+
+    listing(r, CORTEXKIT, &[old]);
+    replace_pins(
+        &f.store(),
+        vec![root.clone(), extra],
+        "add-root-after-check",
+    );
+    let result = check_inventory(&f, &mut records, "root-added-after-check").await;
+    assert_eq!(
+        result["updates"],
+        json!({"checked_at_ms":700,"complete":false})
+    );
+    assert!(row(&result["packages"], KEEPER).get("update").is_none());
+    assert_eq!(
+        f.fixture
+            .success(DIRECT, crate::catalog_poll::CHECK_UPDATES, json!({}))
+            .await["state"],
+        "recent"
+    );
+    // Test the unchecked-package check at the ten-minute cooldown boundary
+    // without racing a timer against earlier watch notices and the blocking pool.
+    assert!(f
+        .fixture
+        .handler
+        .catalog_poll_unchecked_once()
+        .await
+        .unwrap()
+        .is_some());
+    advance_check_floor();
+    f.fixture
+        .handler
+        .catalog_poll_unchecked_once()
+        .await
+        .unwrap();
+    let result = check_inventory(&f, &mut records, "complete-no-offer").await;
+    assert_eq!(
+        result["updates"],
+        json!({"checked_at_ms":600_700,"complete":true})
+    );
+    assert!(result["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("update").is_none()));
+
     let notices = frames
         .iter()
         .map(|bytes| std::str::from_utf8(bytes).unwrap())
@@ -683,12 +727,16 @@ pub(super) async fn record_update_available() {
         frames.push(received.recv().await.unwrap());
         let rows = f.record("verified-updates", &mut records).await;
         assert_eq!(row(&rows, CORTEXKIT)["selected"], true);
-        assert_eq!(row(&rows, CORTEXKIT)["update"], json!({"version":"2.0.0"}));
-        assert_eq!(
-            row(&rows, THIRD_PARTY)["update"],
-            json!({"version":"2.0.0","approval_here":"needed"})
-        );
-        assert_eq!(row(&rows, APPROVED)["update"], json!({"version":"2.0.0"}));
+        assert_eq!(row(&rows, CORTEXKIT)["update"]["version"], "2.0.0");
+        assert!(row(&rows, CORTEXKIT)["update"]
+            .get("approval_here")
+            .is_none());
+        assert_eq!(row(&rows, THIRD_PARTY)["update"]["version"], "2.0.0");
+        assert_eq!(row(&rows, THIRD_PARTY)["update"]["approval_here"], "needed");
+        assert_eq!(row(&rows, APPROVED)["update"]["version"], "2.0.0");
+        assert!(row(&rows, APPROVED)["update"]
+            .get("approval_here")
+            .is_none());
         assert_eq!(row(&rows, FALLBACK)["update"]["version"], "2.0.0");
         assert_eq!(row(&rows, TRANSITIVE)["update"]["version"], "2.0.0");
         assert!(row(&rows, CONFLICT).get("update").is_none());
@@ -743,6 +791,103 @@ pub(super) async fn record_update_available() {
         "  {{\"op\":{watch:?},\"request\":{{}},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":{READER_MODULE:?}}},\"frames\":[{notices}]}}"
     ));
     published_file(DIRECTORY, "update-available.json", records);
+}
+
+#[tokio::test]
+async fn catalog_installed_dependency_update_offers_patch_but_not_major() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = flow_release(r, BOARD_FLOW, "1.0.0", "flow.js", b"return 1;", None);
+    let patch = flow_release(r, BOARD_FLOW, "1.0.1", "flow.js", b"return 2;", None);
+    let major = flow_release(r, BOARD_FLOW, "2.0.0", "flow.js", b"return 3;", None);
+    listing(r, BOARD_FLOW, &[old.clone(), patch, major.clone()]);
+    listing(
+        r,
+        PERSONA,
+        &[persona_release(
+            r,
+            PERSONA,
+            "1.0.0",
+            &[(BOARD_FLOW, "^1.0.0")],
+            None,
+        )],
+    );
+    replace_pins(
+        &f.store(),
+        vec![
+            f.verify(PERSONA, "1.0.0", true).await,
+            f.verify(BOARD_FLOW, "1.0.0", false).await,
+        ],
+        "persona-with-flow",
+    );
+
+    let mut records = Vec::new();
+    f.poll().await;
+    let inventory = check_inventory(&f, &mut records, "flow-patch-fits").await;
+    assert_eq!(inventory["updates"]["complete"], true);
+    let rows = &inventory["packages"];
+    assert_eq!(row(rows, PERSONA)["selected"], true);
+    assert!(row(rows, PERSONA).get("update").is_none());
+    assert!(row(rows, BOARD_FLOW).get("selected").is_none());
+    assert_eq!(row(rows, BOARD_FLOW)["update"]["version"], "1.0.1");
+    assert_eq!(row(rows, BOARD_FLOW)["update"]["approval_here"], "needed");
+
+    listing(r, BOARD_FLOW, &[old, major]);
+    f.poll().await;
+    let inventory = check_inventory(&f, &mut records, "flow-major-excluded").await;
+    assert_eq!(inventory["updates"]["complete"], true);
+    assert!(row(&inventory["packages"], BOARD_FLOW)
+        .get("update")
+        .is_none());
+    published_file(DIRECTORY, "dependency-updates.json", records);
+    write_sums();
+}
+
+#[tokio::test]
+async fn catalog_installed_dependency_update_checks_both_persona_ranges() {
+    const OTHER: &str = "@example/persona-other";
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = flow_release(r, BOARD_FLOW, "1.0.0", "flow.js", b"return 1;", None);
+    let patch = flow_release(r, BOARD_FLOW, "1.0.1", "flow.js", b"return 2;", None);
+    listing(r, BOARD_FLOW, &[old, patch]);
+    listing(
+        r,
+        PERSONA,
+        &[persona_release(
+            r,
+            PERSONA,
+            "1.0.0",
+            &[(BOARD_FLOW, "^1.0.0")],
+            None,
+        )],
+    );
+    listing(
+        r,
+        OTHER,
+        &[
+            persona_release(r, OTHER, "1.0.0", &[(BOARD_FLOW, "=1.0.0")], None),
+            persona_release(r, OTHER, "2.0.0", &[(BOARD_FLOW, "^1.0.0")], None),
+        ],
+    );
+    let pins = vec![
+        f.verify(PERSONA, "1.0.0", true).await,
+        f.verify(BOARD_FLOW, "1.0.0", false).await,
+    ];
+    for (version, offered) in [("2.0.0", true), ("1.0.0", false)] {
+        let mut closure = pins.clone();
+        closure.push(f.verify(OTHER, version, true).await);
+        replace_pins(&f.store(), closure, version);
+        f.poll().await;
+        let (_, inventory) = f.fixture.record(METHOD, json!({})).await;
+        assert_eq!(inventory["result"]["updates"]["complete"], true);
+        let rows = &inventory["result"]["packages"];
+        assert_eq!(
+            row(rows, BOARD_FLOW).get("update").is_some(),
+            offered,
+            "{rows}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -801,6 +946,64 @@ async fn catalog_installed_update_rechecks_the_current_lock_without_fetching() {
         .record("after-removing-the-lock-conflict", &mut vec![])
         .await;
     assert_eq!(row(&rows, CONFLICT)["update"]["version"], "2.0.0");
+}
+
+#[tokio::test]
+async fn catalog_installed_update_moves_a_shared_dependency_but_not_another_root() {
+    const BASE: &str = "@example/persona-session";
+    const CHAT: &str = "@example/persona-session-chat";
+    const CODE: &str = "@example/persona-session-code";
+    const WEB: &str = "@example/persona-session-code-web";
+    let f = Setup::new().await;
+    let r = &f.registry;
+    listing(
+        r,
+        BASE,
+        &[
+            release(r, BASE, "1.0.0", None, false),
+            release(r, BASE, "1.0.1", None, false),
+        ],
+    );
+    // Each 1.0.1 requires `^1.0.1` of the packages its 1.0.0 required.
+    for (name, requires) in [
+        (CHAT, &[BASE][..]),
+        (CODE, &[BASE][..]),
+        (WEB, &[BASE, CODE][..]),
+    ] {
+        let releases: Vec<_> = [("1.0.0", "^1.0.0"), ("1.0.1", "^1.0.1")]
+            .into_iter()
+            .map(|(version, range)| {
+                let requires: Vec<_> = requires.iter().map(|dep| (*dep, range)).collect();
+                release_requiring(r, name, version, &requires, &[BASE], false)
+            })
+            .collect();
+        listing(r, name, &releases);
+    }
+    let mut pins = vec![f.verify(BASE, "1.0.0", false).await];
+    for name in [CHAT, CODE, WEB] {
+        pins.push(f.verify(name, "1.0.0", true).await);
+    }
+    replace_pins(&f.store(), pins, "sessions-installed");
+    f.poll().await;
+    let rows = f.record("sessions-installed", &mut vec![]).await;
+    assert_eq!(row(&rows, CHAT)["update"]["version"], "1.0.1");
+    assert_eq!(row(&rows, CODE)["update"]["version"], "1.0.1");
+    // The web release needs code 1.0.1, and code is a selected root.
+    assert!(row(&rows, WEB).get("update").is_none());
+    assert_eq!(row(&rows, BASE)["update"]["version"], "1.0.1");
+
+    let pins = vec![
+        f.verify(BASE, "1.0.1", false).await,
+        f.verify(CHAT, "1.0.0", true).await,
+        f.verify(CODE, "1.0.1", true).await,
+        f.verify(WEB, "1.0.0", true).await,
+    ];
+    replace_pins(&f.store(), pins, "code-updated");
+    f.poll().await;
+    let rows = f.record("code-updated", &mut vec![]).await;
+    assert_eq!(row(&rows, WEB)["update"]["version"], "1.0.1");
+    assert_eq!(row(&rows, CHAT)["update"]["version"], "1.0.1");
+    assert!(row(&rows, CODE).get("update").is_none());
 }
 
 #[tokio::test]

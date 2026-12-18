@@ -2246,6 +2246,7 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             super::catalog_install_target::SET
                 | super::catalog_install_target::review_v2::PREPARE
                 | super::catalog_install_target::review_v2::APPLY
+                | super::catalog_install_target::review_v2::APPLY_CHECKED
         )
         || catalog::is_remove(method)
     {
@@ -4522,6 +4523,27 @@ mod agent_tests {
         assert_eq!(String::from_utf8(terminal.output).unwrap(), format!(
             "to be approved \"{a}\" (project \"Project A\")\nalready approved project \"Project B\" (\"B\")\n{AGENT_WRITE_NOTICE}\n"
         ));
+    }
+
+    #[tokio::test]
+    async fn project_approval_batch_cli_keeps_windows_separators_in_preview() {
+        let root = "D:\\work\\repo\u{2028}\u{2029}\u{202e}\n\\u{202e}";
+        let script = Script::new(vec![
+            Ok(batch_preview("A", root, "bound", "unapproved")),
+            Ok(json!({})),
+        ]);
+        let mut preview = Vec::new();
+        execute_approve_projects(&script, json!({"canonicalRoots":[root]}), &mut preview)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(preview).unwrap(),
+            format!(
+                "{}\n{AGENT_WRITE_NOTICE}\n",
+                r#"to be approved "D:\work\repo\u{2028}\u{2029}\u{202e}\u{a}\u{202e}" (project "Project A")"#,
+            ),
+        );
+        assert_eq!(script.calls()[1].1["expected"][0]["root"], root);
     }
 
     #[tokio::test]

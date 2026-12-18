@@ -35,7 +35,7 @@ impl Fixture {
         fs::create_dir_all(&scratch).unwrap();
         let scratch = scratch.canonicalize().unwrap();
         let path = scratch.join("store.db");
-        let mut store = RegistryStore::open(&StorageDescriptor {
+        let store = RegistryStore::open(&StorageDescriptor {
             module_id: "entorhinal".into(),
             storage_namespace: scratch.to_str().unwrap().into(),
             isolation: Isolation::Module,
@@ -44,7 +44,6 @@ impl Fixture {
             },
         })
         .unwrap();
-        store.set_root_records(true);
         let db = Connection::open(path).unwrap();
         Self {
             store,

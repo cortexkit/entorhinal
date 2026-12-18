@@ -74,7 +74,7 @@ pub(crate) struct Gauges {
     pub(crate) kind_defaults_pending: AtomicU64,
     pub(crate) legacy_packs: AtomicU64,
     #[cfg(test)]
-    pub(crate) pack_scans: AtomicU64,
+    completed_pack_pass: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<PackIdentity>>>>,
     #[cfg(test)]
     completed_passes: AtomicU64,
     #[cfg(test)]
@@ -94,6 +94,23 @@ impl Gauges {
         assert!(self.completed.lock().unwrap().replace(sender).is_none());
         receiver
     }
+
+    // Project pack scans run independently of status polls. After processing
+    // the due packs, each scan reports all of the packs it discovered.
+    #[cfg(test)]
+    pub(crate) fn pack_completions(
+        &self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Vec<PackIdentity>> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        assert!(self
+            .completed_pack_pass
+            .lock()
+            .unwrap()
+            .replace(sender)
+            .is_none());
+        receiver
+    }
+
     pub(crate) fn report(&self) -> serde_json::Value {
         let succeeded = self.succeeded.load(Ordering::Acquire);
         let success = self.last_success.load(Ordering::Relaxed);
@@ -164,6 +181,7 @@ struct Worker {
     defaults_wake: Arc<tokio::sync::Notify>,
     defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
     update_work: Option<crate::catalog_install_target::Work>,
+    automatic_wake: tokio::sync::Notify,
     checks: Arc<UpdateChecks>,
     #[cfg(test)]
     test_update_caps: Option<Vec<String>>,
@@ -450,11 +468,6 @@ impl Worker {
                     continue;
                 }
             };
-            #[cfg(test)]
-            self.health
-                .catalog
-                .pack_scans
-                .fetch_add(1, Ordering::Release);
             let due: Vec<_> = packs.iter().filter(|pack| ready(pack)).cloned().collect();
             retry.retain(|pack, _| packs.contains(pack));
             for pack in due {
@@ -496,6 +509,13 @@ impl Worker {
                     delay((self.clock)(), 0, failures)
                 };
                 retry.insert(pack, (failures, Instant::now() + interval));
+            }
+            #[cfg(test)]
+            {
+                let completion = self.health.catalog.completed_pack_pass.lock().unwrap();
+                if let Some(sender) = completion.as_ref() {
+                    let _ = sender.send(packs);
+                }
             }
             if let Some(due) = retry.values().map(|&(_, due)| due).min() {
                 tokio::select! { _ = notified => {}, _ = tokio::time::sleep_until(due) => {} }
@@ -560,7 +580,28 @@ impl Worker {
             self.run_packs(),
             self.run_defaults(),
             self.run_signed_installs(),
+            self.run_automatic(),
         );
+    }
+
+    async fn run_automatic(&self) {
+        while self.store.upgrade().is_some() {
+            self.automatic_wake.notified().await;
+            self.classify_automatic().await;
+        }
+    }
+
+    async fn classify_automatic(&self) {
+        if self.store().is_none() {
+            return;
+        }
+        if let Some(work) = &self.update_work {
+            if let Err(error) = work.check_automatic_updates().await {
+                tracing::debug!(code = %error.code, "automatic update classification did not finish");
+            }
+        }
+        #[cfg(test)]
+        self.checks.automatic_done.notify_waiters();
     }
     async fn run_polls(&self, initial_delay: Duration) {
         let mut offset = None;
@@ -684,7 +725,20 @@ impl ProjectsHandler {
     pub(super) async fn catalog_poll_once(&self) -> Result<(), Cow<'static, str>> {
         let worker = self.catalog_poll_worker();
         worker.listen();
-        worker.pass().await
+        let result = worker.pass().await;
+        tokio::select! {
+            biased;
+            _ = worker.automatic_wake.notified() => worker.classify_automatic().await,
+            _ = std::future::ready(()) => (),
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) async fn catalog_poll_unchecked_once(
+        &self,
+    ) -> Result<Option<Instant>, Cow<'static, str>> {
+        self.catalog_poll_worker().maybe_updates(false).await
     }
 
     #[cfg(test)]
@@ -696,7 +750,7 @@ impl ProjectsHandler {
         }
         // Aborting the task leaves its blocking jobs, and the startup seed's,
         // still running with a store handle; wait until they have all ended.
-        self.catalog_sql.wait().await;
+        tokio::join!(self.catalog_sql.wait(), self.hub_sql.wait());
     }
 
     #[cfg(test)]
@@ -712,7 +766,10 @@ impl ProjectsHandler {
                 let manual = worker.checks.wake.notified();
                 ready.send(()).unwrap();
                 manual.await;
-                worker.run_polls(Duration::from_secs(3_600)).await;
+                tokio::join!(
+                    worker.run_polls(Duration::from_secs(3_600)),
+                    worker.run_automatic()
+                );
             }));
         }
         waiting.await.unwrap();
@@ -744,6 +801,7 @@ impl ProjectsHandler {
             defaults_wake: Arc::default(),
             defaults: Some(self.kind_default_work()),
             update_work: Some(self.install_work()),
+            automatic_wake: tokio::sync::Notify::new(),
             checks: self.catalog_update_checks.clone(),
             #[cfg(test)]
             test_update_caps: None,

@@ -136,6 +136,123 @@ impl agent_ops::OperatorConfirmer for Confirm {
     }
 }
 
+// Folder identity refresh only runs where volume identities exist (macOS and
+// Linux); on Windows start-up has no folder read to get stuck on.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
+    let (dir, descriptor) = crate::tests::scratch_descriptor("startup-root-read");
+    let path = dir.join("project");
+    let unbound = dir.join("unbound");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::create_dir(&unbound).unwrap();
+    let root = RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap();
+    let unbound = RegistryStore::canonical_mutation_root(unbound.to_str().unwrap()).unwrap();
+    let store = RegistryStore::open(&descriptor).unwrap();
+    store
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some("pj-startup".into()),
+            name: "Startup".into(),
+            roots: vec![root.clone(), unbound.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    store.bind_root(&root, "test").unwrap();
+    drop(store);
+
+    let handler = ProjectsHandler::with_runtime("origin".into(), || 3);
+    let handler = Arc::new(handler);
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    let (entered, pending) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let health = handler.health.clone();
+    RegistryStore::before_root_read(root.clone(), move || {
+        entered
+            .send(health.store_ready.load(Ordering::Acquire))
+            .unwrap();
+        let _ = blocked.recv();
+    });
+    let (binding_started, binding_pending) = tokio::sync::oneshot::channel();
+    let (resume, blocked) = std::sync::mpsc::channel::<()>();
+    RegistryStore::before_root_read(unbound.clone(), move || {
+        binding_started.send(()).unwrap();
+        let _ = blocked.recv();
+    });
+    let mut ack = crate::tests::hello_ack(&descriptor);
+    ack.machine_id = Some(serde_json::from_value(json!(NEW)).unwrap());
+    let startup = tokio::spawn({
+        let handler = handler.clone();
+        async move { handler.on_hello_ack(&ack).await }
+    });
+
+    startup.await.unwrap();
+    let ready_at_probe = tokio::select! {
+        biased;
+        entered = pending => entered.unwrap(),
+        () = handler.root_maintenance_sql.wait() => panic!("startup did not try to read the bound root"),
+    };
+    assert!(
+        ready_at_probe,
+        "root read started before the store was ready"
+    );
+    let health = handler.health().await;
+    assert_eq!(health.metrics.unwrap()["storeOrigin"], "this_machine");
+
+    // The subsequent bind attempt means maintenance gave up waiting on the
+    // first probe. Its OS worker is still blocked, so new reads now fail fast.
+    tokio::select! {
+        biased;
+        entered = binding_pending => entered.unwrap(),
+        () = handler.root_maintenance_sql.wait() => panic!("startup did not try to bind the unbound root"),
+    }
+    let enumerate = || async {
+        result(
+            handler
+                .handle_served_request(br#"{"method":"enumerate","params":{}}"#, DIRECT)
+                .await,
+        )
+    };
+    let find_root = |reply: Value, path: &str| {
+        reply["projects"][0]["rootRecords"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["root"] == path)
+            .expect("registered root")
+            .clone()
+    };
+    // Enumerate also probes the unbound folder. Waiting for it before releasing
+    // the bind would make both operations expire at the bind's deadline.
+    let generation = handler.health.generation.load(Ordering::Acquire);
+    resume.send(()).unwrap();
+    let response = handler
+        .handle_served_request(
+            &serde_json::to_vec(&json!({"method":"resolve","params":{"canonicalRoot":root}}))
+                .unwrap(),
+            DIRECT,
+        )
+        .await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = response else {
+        panic!("expected unreadable root, got {response:?}");
+    };
+    assert_eq!(code, "root_identity_unverifiable");
+    assert_eq!(detail["reason"], "folder_unreadable");
+
+    handler.root_maintenance_sql.wait().await;
+    assert!(handler.health.generation.load(Ordering::Acquire) > generation);
+    let after = enumerate().await;
+    assert!(after["generation"].as_i64().unwrap() > generation);
+    assert!(find_root(after.clone(), &unbound)["registrationEpoch"].is_string());
+    assert_eq!(find_root(after, &root)["identity"], "unverifiable");
+    release.send(()).unwrap();
+    crate::tests::stop_store_tasks(&handler).await;
+    drop(handler);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn store_origin_first_start_adopts_equal_is_normal_and_no_id_is_unchecked() {
     for (recorded, daemon, label) in [

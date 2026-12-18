@@ -1,5 +1,8 @@
-//! `catalog.review_apply`: the one approval of a v2 install review.
-use super::{change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION};
+//! Applying v2 install reviews, including approvals on this computer.
+use super::{
+    change_digest, check_review_route, Binding, Built, ReviewChange, APPLY,
+    BUDGET_AFTER_CONFIRMATION,
+};
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
 use crate::catalog_install_target::SET;
@@ -24,6 +27,48 @@ struct Apply {
     review_digest: String,
     #[serde(default)]
     selections: Option<Value>,
+}
+
+struct ApplyRoute {
+    key: RouteKey,
+    peer: Option<FederatedPeerClass>,
+    checked: bool,
+}
+
+fn stored_change(review: &StoredReview) -> Result<ReviewChange, HandlerError> {
+    serde_json::from_value(review.body["change"].clone())
+        .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))
+}
+
+fn check_apply_kind(
+    store: &entorhinal_core::RegistryStore,
+    review_id: &str,
+    peer: Option<FederatedPeerClass>,
+    checked: bool,
+) -> Result<(), HandlerError> {
+    if !checked && peer.is_none() {
+        return Ok(());
+    }
+    let review = store.catalog_review_v2(review_id)?;
+    if let Some(review) = &review {
+        check_review_route(review, peer.is_some())?;
+    }
+    if !checked && peer != Some(FederatedPeerClass::Phone) {
+        return Ok(());
+    }
+    let review = review.ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
+    match (checked, stored_change(&review)?) {
+        (false, _) => Err(HandlerError::new(
+            "use_review_apply_checked",
+            "use catalog.review_apply_checked to apply a review from a phone",
+        )),
+        (true, ReviewChange::Remove(_)) => Err(HandlerError {
+            code: "invalid_params".into(),
+            message: "removal reviews cannot be applied with this operation".into(),
+            detail: Some(json!({"field":"review_id"})),
+        }),
+        (true, _) => Ok(()),
+    }
 }
 
 /// A refusal, and whether it came before anything could have been written.
@@ -123,8 +168,7 @@ pub(super) fn recover_attempt(
     let Some(review) = store.catalog_review_v2(&attempt.review_id)? else {
         return Ok(attempt);
     };
-    let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
-        .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+    let change = stored_change(&review)?;
     if matches!(change, ReviewChange::ApproveHere(_)) {
         // The local approval and the attempt outcome commit together.
         return Ok(attempt);
@@ -189,6 +233,7 @@ impl ProjectsHandler {
         key: RouteKey,
         peer: Option<FederatedPeerClass>,
         received: Instant,
+        checked: bool,
     ) -> Result<Vec<u8>, HandlerError> {
         let input: Apply = serde_json::from_value(params).map_err(invalid_params)?;
         if input.request_key.is_empty() || input.request_key.len() > 256 {
@@ -222,6 +267,8 @@ impl ProjectsHandler {
         };
         let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
+                // Refuse the wrong operation before it can bind or replay a request key.
+                check_apply_kind(&store, &attempt.review_id, peer, checked)?;
                 let bound = store.catalog_review_v2_bind(&attempt, now)?;
                 recover_attempt(&store, bound, now, true)
             })
@@ -273,21 +320,33 @@ impl ProjectsHandler {
                     .await
             }
             None => {
-                self.apply_review(&input, &fleet_key, review, key, peer, received)
-                    .await
+                self.apply_review(
+                    &input,
+                    &fleet_key,
+                    review,
+                    ApplyRoute { key, peer, checked },
+                    received,
+                )
+                .await
             }
         };
         let (state, code, reply, result) = match outcome {
             Ok(reply) => ("applied", None, reply.clone(), encode_result(reply)),
             Err(Failure {
-                error,
+                mut error,
                 before_write: true,
-            }) => (
-                "refused",
-                Some(error.code.clone()),
-                json!({"message":error.message,"detail":error.detail}),
-                Err(error),
-            ),
+            }) => {
+                if error.code == "consumer_unavailable" {
+                    // This key cannot write. The app can prepare again and retry with a new key.
+                    error.detail.get_or_insert_with(|| json!({}))["retryable"] = json!(true);
+                }
+                (
+                    "refused",
+                    Some(error.code.clone()),
+                    json!({"message":error.message,"detail":error.detail}),
+                    Err(error),
+                )
+            }
             Err(Failure { error, .. }) => return Err(error),
         };
         let request_key = input.request_key.clone();
@@ -371,30 +430,55 @@ impl ProjectsHandler {
         Ok(review_changed(&next))
     }
 
-    async fn confirm_review(
+    async fn confirm_catalog_action(
         &self,
         key: RouteKey,
         summary: &str,
         peer: Option<FederatedPeerClass>,
         direct_operation: Option<&str>,
     ) -> Result<ConfirmationGuard, HandlerError> {
+        // The daemon can waive prompts for operations listed in the module
+        // manifest. Only the local trusted Desktop may name one: a phone applies
+        // through `catalog.review_apply_checked` and a paired Desktop always
+        // prompts.
+        let operation = match peer {
+            Some(FederatedPeerClass::Phone | FederatedPeerClass::App) => None,
+            _ => direct_operation,
+        };
+        self.confirm_catalog_presence(key, summary, peer, operation)
+            .await
+    }
+
+    pub(crate) async fn confirm_catalog_operator(
+        &self,
+        key: RouteKey,
+        summary: &str,
+        peer: Option<FederatedPeerClass>,
+    ) -> Result<ConfirmationGuard, HandlerError> {
+        // Don't name a manifest operation: the daemon must prompt at every safety level.
+        self.confirm_catalog_presence(key, summary, peer, None)
+            .await
+    }
+
+    async fn confirm_catalog_presence(
+        &self,
+        key: RouteKey,
+        summary: &str,
+        peer: Option<FederatedPeerClass>,
+        operation: Option<&str>,
+    ) -> Result<ConfirmationGuard, HandlerError> {
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }
         let paired_summary;
-        let (summary, operation) = match peer {
-            Some(FederatedPeerClass::Phone) => (summary, Some(SET)),
-            Some(FederatedPeerClass::App) => {
-                let device = self
-                    .admission_for(key)
-                    .paired_app_device()
-                    .map(str::to_owned);
-                paired_summary =
-                    format!("{summary}{}", self.paired_prompt_suffix(device.as_deref()));
-                (paired_summary.as_str(), None)
-            }
-            _ => (summary, direct_operation),
+        let summary = if peer == Some(FederatedPeerClass::App) {
+            let admission = self.admission_for(key);
+            let suffix = self.paired_prompt_suffix(admission.paired_app_device());
+            paired_summary = format!("{summary}{suffix}");
+            paired_summary.as_str()
+        } else {
+            summary
         };
         let deadline = Instant::now() + Duration::from_secs(270);
         let confirm = async {
@@ -425,10 +509,10 @@ impl ProjectsHandler {
         input: &Apply,
         fleet_key: &str,
         review: StoredReview,
-        key: RouteKey,
-        peer: Option<FederatedPeerClass>,
+        route: ApplyRoute,
         received: Instant,
     ) -> Result<Value, Failure> {
+        let ApplyRoute { key, peer, checked } = route;
         if review.requested_by.is_some() {
             return Err(HandlerError::new(
                 "review_bound_to_proposal",
@@ -449,8 +533,7 @@ impl ProjectsHandler {
             return Err(review_changed(&review).into());
         }
         check_selections(&review, input.selections.as_ref())?;
-        let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
-            .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+        let change = stored_change(&review)?;
         let binding = Binding::default();
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
         if matches!(change, ReviewChange::ApproveHere(_)) {
@@ -472,14 +555,21 @@ impl ProjectsHandler {
         let edit = change.change(fleet_key)?;
         let (direct_operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (None, InstallApprovalSource::FedPhone),
-            None if before.proposal.allows_desktop_press(&edit) => {
+            None if !checked
+                && edit.update_roots.is_empty()
+                && before.proposal.allows_desktop_press(&edit) =>
+            {
                 (Some(SET), InstallApprovalSource::DesktopSkipped)
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard =
-            Box::pin(self.confirm_review(key, &before.proposal.summary, peer, direct_operation))
-                .await?;
+        let mut guard = Box::pin(self.confirm_catalog_action(
+            key,
+            &before.proposal.summary,
+            peer,
+            direct_operation,
+        ))
+        .await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
@@ -495,6 +585,7 @@ impl ProjectsHandler {
             attempt_key: Some(input.request_key.clone()),
         });
         let approval = self
+            .install_work()
             .legacy_proof(
                 &edit,
                 &change,
@@ -572,13 +663,14 @@ impl ProjectsHandler {
             }
         };
         let before = recheck(received + super::super::BUDGET).await?;
-        let summary = format!(
-            "Approve {} selected third-party package(s) on this computer for {}. Review SHA-256 {}",
+        let summary = local_approval_summary(
             before.packages.len(),
             review.body["subject"]["name"].as_str().unwrap_or_default(),
-            review.digest
+            &review.digest,
         );
-        let mut guard = self.confirm_review(key, &summary, peer, None).await?;
+        let mut guard = self
+            .confirm_catalog_action(key, &summary, peer, None)
+            .await?;
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
             biased;
@@ -645,6 +737,19 @@ impl ProjectsHandler {
     }
 }
 
+fn local_approval_summary(count: usize, subject: &str, digest: &str) -> String {
+    let subject = entorhinal_core::prompt_text::escape_untrusted(subject);
+    format!("Approve {count} selected third-party package(s) on this computer for {subject}. Review SHA-256 {digest}")
+}
+
+#[test]
+fn prompt_text_catalog_local_approval_escapes_review_subject() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Approve 1 selected third-party package(s) on this computer for Sample Name. Review SHA-256 digest",
+        |name| local_approval_summary(1, name, "digest"),
+    );
+}
+
 fn write_failure(error: HandlerError) -> Failure {
     let before_write = matches!(
         error.code.as_str(),
@@ -683,11 +788,11 @@ fn applied_reply(bytes: &[u8]) -> Result<Value, Failure> {
     )
 }
 
-impl ProjectsHandler {
+impl super::Work {
     /// Records the approval the way an approved `catalog.install_target_set`
     /// review does, so consumers read the same proof and selections through
     /// `catalog.card_status` with the generation's `card_id`.
-    pub(super) async fn legacy_proof(
+    pub(in crate::catalog_install_target) async fn legacy_proof(
         &self,
         edit: &crate::catalog_install_target::Change,
         change: &ReviewChange,
@@ -725,7 +830,6 @@ impl ProjectsHandler {
         let update = proposal.update_review.clone();
         let saved_detail = detail.clone();
         let (mut request, legacy) = self
-            .install_work()
             .db_until(deadline, "record install review proof", move |store| {
                 let request = store.consent_transaction(|tx| tx.begin_request(&request))?;
                 let current = match &request.elicitation_id {

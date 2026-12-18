@@ -74,8 +74,7 @@ impl Machine {
     fn open(descriptor: &StorageDescriptor) -> ProjectsHandler {
         let handler = ProjectsHandler::with_runtime("acceptance".into(), || 700)
             .with_operator_confirmer(std::sync::Arc::new(crate::agent_ops::tests::Yes));
-        let mut store = RegistryStore::open(descriptor).unwrap();
-        store.set_root_records(true);
+        let store = RegistryStore::open(descriptor).unwrap();
         install_store(
             &handler.store,
             &handler.health,
@@ -578,5 +577,6 @@ mod moves {
 
 mod archives;
 pub(crate) use archives::{
-    fleet_project_computers, rootless_fleet_outcomes, unplace_project_fleet_outcome,
+    fleet_project_computers, fleet_switch_samples, rootless_fleet_outcomes,
+    unplace_project_fleet_outcome,
 };

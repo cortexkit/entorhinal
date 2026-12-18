@@ -267,6 +267,9 @@ impl RegistryStore {
 }
 
 fn backfill_rows(tx: &Transaction<'_>, author: &str) -> Result<Vec<StoredFact>, RegistryError> {
+    // This copies every table of `tx`. Inside the writer `tx` is the live
+    // store and no prompt deadline applies; in the precheck `tx` is already a
+    // copy reduced to the tables replay uses.
     let copy = crate::read_connection::copy_snapshot(tx)?;
     let replay = copy.unchecked_transaction()?;
     let mut facts = Vec::new();
@@ -361,12 +364,32 @@ fn validate_backfill(conn: &Connection) -> Result<(), RegistryError> {
 impl RegistryStore {
     /// Validate on a disposable read snapshot before asking for operator presence.
     pub fn placement_backfill_precheck(&self) -> Result<String, RegistryError> {
-        let copy = self.read(crate::read_connection::copy_snapshot)?;
+        let copy = self.read(|conn| {
+            crate::read_connection::copy_snapshot_of(conn, &backfill_precheck_tables())
+        })?;
         let tx = copy.unchecked_transaction()?;
         validate_backfill(&tx)?;
         backfill_rows(&tx, "precheck")?;
         backfill_summary(&tx)
     }
+}
+
+/// The backfill replays the whole journal into the derived tables, so its
+/// precheck copies those as well as the tables a write precheck uses. Replay
+/// also reads which default catalog installs this store started with, and the
+/// catalog install entries it replays update their install bookkeeping.
+fn backfill_precheck_tables() -> Vec<&'static str> {
+    crate::read_connection::WRITE_PRECHECK_TABLES
+        .iter()
+        .chain(crate::derived_tables::DERIVED_TABLES)
+        .chain(&[
+            "catalog_default_install_genesis",
+            "catalog_install_marker",
+            "catalog_install_pending_proof",
+            "catalog_install_source_failure",
+        ])
+        .copied()
+        .collect()
 }
 
 fn backfill_summary(conn: &Connection) -> Result<String, RegistryError> {
@@ -441,11 +464,54 @@ mod tests {
             .facts
     }
     fn backfill(f: &Fixture) {
+        // The precheck replays the same history on its reduced copy; a table
+        // replay needs that the copy lacks fails here with "no such table".
+        f.store.placement_backfill_precheck().unwrap();
         attempt(f, "backfill", || {
             f.store
                 .with_principal("test")
                 .placement_backfill(BackfillRequest::default(), 10)
         });
+    }
+
+    #[test]
+    fn placement_backfill_precheck_copies_no_session_rows() {
+        let f = Fixture::new("placement-backfill-sessions");
+        f.store
+            .register(RegisterRequest {
+                project_id: Some("pj-P".into()),
+                name: "P".into(),
+                workspace_id: Some("W".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        enable(&f);
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms)
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+                     SELECT 'session','r'||i,'agent','host','s'||i,'','host',i FROM n",
+                    [],
+                )
+            })
+            .unwrap();
+        crate::read_connection::COPIED_ROWS.with(|log| log.borrow_mut().clear());
+        let summary = f.store.placement_backfill_precheck().unwrap();
+        assert!(summary.contains("placement history"), "{summary}");
+        let tables =
+            crate::read_connection::COPIED_ROWS.with(|log| std::mem::take(&mut *log.borrow_mut()));
+        assert!(
+            tables
+                .iter()
+                .any(|(table, rows)| table == "project" && *rows == 1),
+            "{tables:?}"
+        );
+        assert!(
+            !tables.iter().any(|(table, _)| table.starts_with("session")),
+            "{tables:?}"
+        );
     }
 
     #[test]

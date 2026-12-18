@@ -27,17 +27,17 @@ struct Preview {
     version: String,
 }
 
-pub(super) fn root<'a>(
+pub(super) fn installed<'a>(
     selection: &'a InstallSelection,
     name: &str,
 ) -> Result<&'a CatalogPin, HandlerError> {
     selection
         .closure
         .iter()
-        .find(|pin| pin.root && pin.name == name)
+        .find(|pin| pin.name == name)
         .ok_or_else(|| HandlerError {
             code: "not_a_root".into(),
-            message: "only an installed root can be updated".into(),
+            message: "only an installed package can be updated".into(),
             detail: Some(json!({"package":name})),
         })
 }
@@ -97,14 +97,19 @@ impl ProjectsHandler {
                 content_sha256: None,
             };
             let change = InstallEdit {
-                update: Some(update.clone()),
+                update: Some(update),
                 ..InstallEdit::default()
             };
             let plan = work
                 .resolve_edit(&old, &change, (self.clock)(), deadline)
                 .await?;
             let (_, comparison) = work
-                .review_update(&old, &plan.selection, Some(&update), deadline)
+                .review_update(
+                    &old,
+                    &plan.selection,
+                    change.update.as_ref().map(|u| u.name.as_str()),
+                    deadline,
+                )
                 .await?;
             comparison.expect("update was compared").reply(cap)
         })
@@ -157,17 +162,18 @@ impl Work {
         &self,
         old: &InstallSelection,
         roots: &BTreeMap<String, String>,
-        updated: &str,
+        updated: &BTreeSet<&str>,
+        dependency_update: Option<(&str, &semver::Version)>,
         deadline: Instant,
     ) -> Result<BTreeSet<String>, HandlerError> {
         let mut kept = BTreeSet::new();
         let mut queue: VecDeque<_> = roots
             .keys()
-            .filter(|name| name.as_str() != updated)
+            .filter(|name| !updated.contains(name.as_str()))
             .cloned()
             .collect();
         while let Some(name) = queue.pop_front() {
-            if name == updated || !kept.insert(name.clone()) {
+            if updated.contains(name.as_str()) || !kept.insert(name.clone()) {
                 continue;
             }
             let pin = old.closure.iter().find(|p| p.name == name).ok_or_else(|| {
@@ -182,10 +188,27 @@ impl Work {
                     let members = read(&bytes)?;
                     let manifest = record::parse_manifest(members["ck.json"])
                         .map_err(crate::catalog_blob::CatalogError::from)?;
-                    Ok(manifest.requires.packages.into_keys().collect::<Vec<_>>())
+                    Ok(manifest.requires.packages)
                 })
                 .await?;
-            queue.extend(requires);
+            // A dependency update must fit the installed dependent, even if a
+            // different release of that dependent could take the requested version.
+            if let Some((name, version)) = dependency_update {
+                if let Some(range) = requires.get(name) {
+                    if !range
+                        .parse::<semver::Range>()
+                        .is_ok_and(|r| r.satisfies(version))
+                    {
+                        return Err(super::pin_conflict(
+                            name,
+                            &version.to_string(),
+                            range.clone(),
+                            format!("{}@{}", pin.name, pin.version),
+                        ));
+                    }
+                }
+            }
+            queue.extend(requires.into_keys());
         }
         Ok(kept)
     }
@@ -228,7 +251,7 @@ impl Work {
         &self,
         old: &InstallSelection,
         next: &InstallSelection,
-        update: Option<&InstallUpdate>,
+        update: Option<&str>,
         deadline: Instant,
     ) -> Result<(Option<Value>, Option<Comparison>), HandlerError> {
         let Some(update) = update else {
@@ -248,9 +271,9 @@ impl Work {
                 })
             })
             .await?;
-        if update.name.starts_with(super::GITHUB) {
-            let before = super::github::lookup(old, &update.name)?;
-            let after = super::github::lookup(next, &update.name)?;
+        if update.starts_with(super::GITHUB) {
+            let before = super::github::lookup(old, update)?;
+            let after = super::github::lookup(next, update)?;
             let hashes = |pin: &CatalogPin| {
                 pin.source
                     .github()
@@ -260,7 +283,7 @@ impl Work {
             };
             return Ok((
                 Some(json!({
-                    "source":"github", "package":update.name, "from":before.version, "to":after.version,
+                    "source":"github", "package":update, "from":before.version, "to":after.version,
                     "from_content_sha256":hashes(before), "to_content_sha256":hashes(after),
                     "used_by_digest":users.digest, "used_by_total":users.total,
                     "used_by":users.users,
@@ -268,8 +291,8 @@ impl Work {
                 None,
             ));
         }
-        let before = root(old, &update.name)?;
-        let after = root(next, &update.name)?;
+        let before = installed(old, update)?;
+        let after = installed(next, update)?;
         let old_archive = self.archive(before).await?;
         let new_archive = self.archive(after).await?;
         let comparison =
@@ -277,7 +300,7 @@ impl Work {
                 Comparison::new(&read(&old_archive)?, &read(&new_archive)?, users)
             })
             .await?;
-        let review = comparison.review(&update.name, &before.version, &after.version);
+        let review = comparison.review(update, &before.version, &after.version);
         Ok((Some(review), Some(comparison)))
     }
 }

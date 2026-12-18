@@ -4,7 +4,7 @@ const OLD: &str = "11111111111111111111111111111111";
 const NEW: &str = "22222222222222222222222222222222";
 
 fn populated() -> (TestStore, String, String) {
-    let mut f = TestStore::new("store-origin");
+    let f = TestStore::new("store-origin");
     let root = f.root.join("repo");
     fs::create_dir_all(&root).unwrap();
     assert!(std::process::Command::new("git")
@@ -14,7 +14,6 @@ fn populated() -> (TestStore, String, String) {
         .unwrap()
         .success());
     let root = RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
-    f.store.set_root_records(true);
     f.store
         .register(RegisterRequest {
             project_id: Some("pj-P".into()),

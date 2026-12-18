@@ -327,6 +327,7 @@ enum Response {
     WrongReply,
     Redirect(String),
     Refused(String),
+    Conflict(String),
 }
 enum Lookup {
     Existing,
@@ -410,6 +411,7 @@ impl Registry {
                         "Content-Type: application/json\r\n".into(),
                         body,
                     ),
+                    Response::Conflict(body) => (409, "Content-Type: application/json\r\n".into(), body),
                     Response::Success => (201, "".into(), success(&upload).to_string()),
                     Response::AlreadyPublished => (200, "".into(), success(&upload).to_string()),
                 };
@@ -727,6 +729,24 @@ async fn publish_relative_and_noncanonical_paths_refused() {
     f.no_sign();
 }
 #[tokio::test]
+async fn prompt_text_catalog_publish_escapes_checked_manifest_fields() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let digest = check_package(&f.package, "@example")
+        .unwrap()
+        .checked
+        .archive_sha256;
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        &format!("Publish Sample Name 1 skill SHA256 {digest}"),
+        |name| {
+            let mut checked = check_package(&f.package, "@example").unwrap().checked;
+            checked.manifest.name = name.into();
+            checked.manifest.version = "1".into();
+            summary(&checked).unwrap()
+        },
+    );
+}
+
+#[tokio::test]
 async fn publish_complete_summary_never_truncated() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Success]).await;
@@ -806,7 +826,11 @@ async fn publish_unavailable_reuses_signed_bytes() {
     let registry = f
         .registry(vec![Response::Unavailable, Response::Success])
         .await;
-    assert_eq!(f.call().await.unwrap_err().code, "publish_unavailable");
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "publish_unavailable");
+    assert!(error
+        .message
+        .ends_with("; repeat the identical publish to retry"));
     f.call().await.unwrap();
     let uploads = registry.uploads.lock().unwrap();
     assert_eq!(uploads.len(), 2);
@@ -817,7 +841,11 @@ async fn publish_unavailable_reuses_signed_bytes() {
 async fn publish_lost_reply_durable_across_restart() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let registry = f.registry(vec![Response::Lost, Response::Success]).await;
-    assert!(f.call().await.is_err());
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "registry_transport");
+    assert!(error
+        .message
+        .ends_with("; repeat the identical publish to retry"));
     f.handler.catalog_publish = Publisher {
         vault: Some(f.vault.resolver()),
         client: f.handler.catalog_publish.client.clone(),
@@ -834,6 +862,22 @@ async fn publish_version_exists_named() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::VersionTaken]).await;
     assert_eq!(f.call().await.unwrap_err().code, "version_exists");
+}
+#[tokio::test]
+async fn publish_flow_version_not_increasing_preserves_message() {
+    let message = "Increase the flow version before publishing.";
+    let body = json!({"error": {
+        "code": "flow_version_not_increasing",
+        "message": message,
+        "detail": {"field": "version"}
+    }});
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Conflict(body.to_string())]).await;
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "flow_version_not_increasing");
+    assert_eq!(error.detail, Some(json!({"field": "version"})));
+    assert_eq!(error.message, message);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
 }
 #[tokio::test]
 async fn publish_refusals_preserve_code_and_field() {
@@ -905,20 +949,7 @@ async fn publish_kind_retired_reports_detail_unchanged() {
         error.detail,
         Some(json!({"field": "kind", "kind": "skill"}))
     );
-    assert!(
-        error.message.starts_with(
-            "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash."
-        ),
-        "{}",
-        error.message
-    );
-    assert!(
-        error
-            .message
-            .ends_with("; repeat the identical publish to retry"),
-        "{}",
-        error.message
-    );
+    assert_eq!(error.message, "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.");
     // A refused publish writes nothing beyond the single refused upload.
     assert_eq!(registry.uploads.lock().unwrap().len(), 1);
     assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
@@ -980,18 +1011,7 @@ async fn publish_malformed_or_oversized_registry_body_falls_back() {
         let registry = f.registry(vec![Response::Refused(body.to_string())]).await;
         let error = f.call().await.unwrap_err();
         assert_eq!(error.code, "registry_http_error", "{body}");
-        assert!(
-            error.message.starts_with("HTTP 422"),
-            "{body}: {}",
-            error.message
-        );
-        assert!(
-            error
-                .message
-                .ends_with("; repeat the identical publish to retry"),
-            "{body}: {}",
-            error.message
-        );
+        assert_eq!(error.message, "HTTP 422 Unprocessable Entity", "{body}");
         assert_eq!(registry.uploads.lock().unwrap().len(), 1, "{body}");
     }
 }

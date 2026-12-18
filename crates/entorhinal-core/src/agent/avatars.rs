@@ -188,7 +188,8 @@ impl AvatarManifestPlan {
         let Some(first) = pending.first() else {
             return Ok("No avatar changes".into());
         };
-        let avatar_type = avatar_type_label(&first.entry.avatar_type);
+        let avatar_type =
+            crate::prompt_text::escape_untrusted(&avatar_type_label(&first.entry.avatar_type));
         let version = first.entry.avatar_version;
         let target = if pending.iter().all(|p| p.entry.avatar_version == version) {
             format!("{avatar_type} version {version}")
@@ -207,7 +208,10 @@ impl AvatarManifestPlan {
                 text
             } else {
                 // Escaping an unusual name can make it too long even on its own.
-                format!("Change the avatar of {:?} to {target}", row.agent_id)
+                format!(
+                    "Change the avatar of {} to {target}",
+                    crate::prompt_text::quote_debug(&row.agent_id)
+                )
             }
         } else {
             let prefix = format!("Change the avatars of {count} Fonsos");
@@ -313,7 +317,7 @@ fn prompt_name(name: &str) -> String {
         name.into()
     } else {
         // Keep list separators and control characters in names out of the prompt's wording.
-        format!("{name:?}")
+        crate::prompt_text::quote_debug(name)
     }
 }
 
@@ -950,6 +954,26 @@ mod tests {
         assert_eq!(f.store.generation().unwrap(), head);
         assert!(f.store.agent_row(&a).unwrap().unwrap().avatar.is_none());
         assert!(f.store.agent_row(&b).unwrap().unwrap().avatar.is_none());
+    }
+
+    #[test]
+    fn prompt_text_avatar_manifest_escapes_stored_name() {
+        let f = fixture(true);
+        let id = create(&f, "Ada", "assistant", None, None);
+        crate::prompt_text::fixtures::assert_prompt(
+            r#"Change the avatar of "Sample Name" to Small Robots version 2"#,
+            |name| {
+                let mut pending = entry(&id, "c");
+                pending["avatar_type"] = json!("creature.small-robots");
+                pending["avatar_version"] = json!(2);
+                let mut plan = f
+                    .store
+                    .plan_avatar_manifest(request(json!([pending]), false))
+                    .unwrap();
+                plan.rows[0].row.as_mut().unwrap().name = name.into();
+                plan.summary().unwrap()
+            },
+        );
     }
 
     #[test]

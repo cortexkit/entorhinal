@@ -7,12 +7,14 @@
 //! keeps its `card_section` text as its section, except a flow consumer, which
 //! must serve v2 because the review carries no script text.
 use super::{
-    check_needs, decode_reply, dependency_closure, refused, unavailable, wire_packages, Consumer,
-    MAX_CHECKS_IN_FLIGHT,
+    check_needs, check_refused, decode_reply, dependency_closure, unavailable, wire_package,
+    wire_packages, Consumer, Replacements, MAX_CHECKS_IN_FLIGHT,
 };
 use crate::{log_client::TransportError, HandlerError};
 use entorhinal_catalog::{jcs, record::Manifest, Kind};
-use entorhinal_core::catalog_agent::{CardPicks, ConnectionNeed, ConsumerCheck, PreparedPackage};
+use entorhinal_core::catalog_agent::{
+    CardPicks, CatalogPin, ConnectionNeed, ConsumerCheck, PreparedPackage,
+};
 use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +29,7 @@ pub(crate) const MAX_SCRIPT_BYTES: u64 = 1_048_576;
 pub(crate) struct ReviewPackage<'a> {
     pub package: &'a PreparedPackage,
     pub present: bool,
-    pub updating: bool,
+    pub before: Option<&'a CatalogPin>,
 }
 
 impl ReviewPackage<'_> {
@@ -57,6 +59,10 @@ pub(crate) struct Section {
     /// Connection needs with the package each one belongs to.
     pub needs: Vec<(ConnectionNeed, String, String)>,
     pub proof: ConsumerCheck,
+    /// Exact packages the consumer checked and said ask for nothing new.
+    pub no_new_asks: BTreeSet<(String, String)>,
+    /// A need that is not attributable to a plugin keeping its sign-in.
+    pub manual_needs: bool,
 }
 
 fn violation(module: &str, field: &str, message: &str) -> HandlerError {
@@ -90,6 +96,7 @@ async fn request<'a>(
     plan_id: &str,
     packages: &'a [ReviewPackage<'a>],
     requires: &BTreeMap<String, Vec<String>>,
+    replacements: &Replacements,
     connect_ref: Option<&str>,
 ) -> (Vec<&'a ReviewPackage<'a>>, Result<Value, HandlerError>) {
     let required = dependency_closure(
@@ -115,6 +122,8 @@ async fn request<'a>(
     for (row, pkg) in wire.iter_mut().zip(&checked) {
         if pkg.present {
             row["status"] = json!("present");
+        } else if let Some(held) = consumer.replacement(pkg.package, replacements) {
+            row["replaces"] = wire_package(held);
         }
     }
     let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW});
@@ -177,6 +186,7 @@ pub(crate) async fn check(
     plan_id: &str,
     packages: &[ReviewPackage<'_>],
     requires: &BTreeMap<String, Vec<String>>,
+    replacements: &Replacements,
     connect_ref: Option<&str>,
 ) -> Result<Vec<Section>, HandlerError> {
     let mut ordered: Vec<_> = consumers
@@ -190,8 +200,18 @@ pub(crate) async fn check(
     ordered.sort_by_key(|consumer| consumer.module.as_str());
     let mut calls = FuturesOrdered::new();
     let mut remaining = ordered.iter().copied();
+    let request = |consumer| {
+        request(
+            consumer,
+            plan_id,
+            packages,
+            requires,
+            replacements,
+            connect_ref,
+        )
+    };
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
-        calls.push_back(request(consumer, plan_id, packages, requires, connect_ref));
+        calls.push_back(request(consumer));
     }
     let mut sections = Vec::new();
     let mut has_picks = false;
@@ -199,12 +219,12 @@ pub(crate) async fn check(
     for consumer in ordered.iter().copied() {
         let (checked, reply) = calls.next().await.expect("queued check for module");
         if let Some(next) = remaining.next() {
-            calls.push_back(request(next, plan_id, packages, requires, connect_ref));
+            calls.push_back(request(next));
         }
         let reply = reply?;
         let size = check_size(&reply, &checked, &consumer.module)?;
         if reply["ok"] != true {
-            return Err(refused(&consumer.module, reply["refusals"].clone()));
+            return Err(check_refused(consumer, reply["refusals"].clone()));
         }
         retained += size;
         if retained > crate::catalog_install_target::review_v2::MAX_REVIEW {
@@ -224,7 +244,7 @@ pub(crate) async fn check(
             .into_iter()
             .filter(|pkg| !pkg.context_only())
             .collect();
-        let section = validate(consumer, &displayed, &reply)?;
+        let section = validate(consumer, &displayed, replacements, &reply)?;
         if section.picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(violation(
                 &consumer.module,
@@ -272,6 +292,7 @@ fn check_size(
 fn validate(
     consumer: &Consumer,
     checked: &[&ReviewPackage<'_>],
+    replacements: &Replacements,
     reply: &Value,
 ) -> Result<Section, HandlerError> {
     let module = consumer.module.as_str();
@@ -282,7 +303,7 @@ fn validate(
             .iter()
             .any(|entry| entry.pointer("/flow/source/text").is_some())
     });
-    let content = if reply.get("flows").is_some()
+    let mut content = if reply.get("flows").is_some()
         && !inline_source
         && consumer.declared_kinds.contains(&Kind::Flow)
         && flows_checked
@@ -295,7 +316,7 @@ fn validate(
             ..unavailable(module, "review_v2_unsupported")
         });
     } else if reply.get("facts").is_some() {
-        Content::Facts(validate_facts(module, checked, reply)?)
+        Content::Facts(validate_facts(consumer, checked, replacements, reply)?)
     } else {
         match reply.get("card_section") {
             Some(Value::String(text)) if !text.trim().is_empty() => Content::Text(text.clone()),
@@ -309,6 +330,54 @@ fn validate(
             }
         }
     };
+    let mut no_new_asks = if matches!(&content, Content::Text(_)) {
+        reply
+            .get("package_asks")
+            .map(|rows| validate_package_asks(module, checked, rows))
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        if reply.get("package_asks").is_some() {
+            return Err(violation(
+                module,
+                "package_asks",
+                "returned package_asks with structured facts or flows",
+            ));
+        }
+        BTreeSet::new()
+    };
+    let asks_rows = match &mut content {
+        Content::Facts(rows) => Some(("package", rows)),
+        Content::Flows(rows) => Some(("name", rows)),
+        Content::Text(_) => None,
+    };
+    if let Some((name_key, rows)) = asks_rows {
+        for row in rows {
+            let asks = row.as_object_mut().expect("validated fact").remove("asks");
+            match asks {
+                Some(Value::Bool(false)) => {
+                    no_new_asks.insert((
+                        row[name_key]
+                            .as_str()
+                            .expect("validated package name")
+                            .into(),
+                        row["version"]
+                            .as_str()
+                            .expect("validated package version")
+                            .into(),
+                    ));
+                }
+                None | Some(Value::Bool(true)) => (),
+                _ => {
+                    return Err(violation(
+                        module,
+                        "asks",
+                        "returned a non-boolean asks fact",
+                    ))
+                }
+            }
+        }
+    }
     let picks = reply
         .get("card_picks")
         .map(|picks| pick_packages(module, checked, picks))
@@ -322,33 +391,85 @@ fn validate(
         && checked
             .iter()
             .all(|pkg| pkg.package.pin.kind == Kind::Plugin);
+    let top_level_needs = check_needs(reply, module);
     // Plugin facts already name the owner of each need. The top-level list
-    // is for legacy readers and can omit ownership or duplicate those needs.
+    // is for legacy readers and stays out of the review, but an unattributed
+    // need there must still prevent an automatic update.
     if !plugin_facts {
         let single = match added.as_slice() {
             [only] => Some(*only),
             _ => None,
         };
-        for (index, need) in check_needs(reply, module)?.into_iter().enumerate() {
+        for (index, need) in top_level_needs
+            .as_ref()
+            .map_err(Clone::clone)?
+            .iter()
+            .enumerate()
+        {
             let (name, version) = owner(module, checked, single, &reply["needs"][index])?;
-            needs.push((need, name, version));
+            needs.push((need.clone(), name, version));
         }
     }
+    let mut manual_needs = false;
+    let mut unchanged = BTreeSet::new();
+    // A provider and resource shared by several facts cannot supply ownership.
+    let mut need_owners = BTreeMap::new();
     if let Content::Facts(facts) = &content {
         for fact in facts {
             let name = fact["package"].as_str().expect("validated fact package");
             let version = fact["version"].as_str().expect("validated fact version");
-            let Some(rows) = fact.get("needs") else {
+            let identity = (name, version);
+            let keeps_sign_in = unchanged_plugin_sign_in(checked, fact, identity);
+            if keeps_sign_in {
+                unchanged.insert(identity);
+            }
+            let Some(rows) = fact["needs"].as_array() else {
                 continue;
             };
             let wrapped = json!({"needs":rows});
-            for need in check_needs(&wrapped, module)? {
+            for (row, need) in rows.iter().zip(check_needs(&wrapped, module)?) {
+                manual_needs |= !keeps_sign_in;
+                let key = (
+                    row["provider"].as_str().expect("validated need provider"),
+                    row["resource"].as_str(),
+                );
+                need_owners
+                    .entry(key)
+                    .and_modify(|owner| {
+                        if *owner != Some(identity) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert(Some(identity));
                 needs.push((need, name.to_owned(), version.to_owned()));
             }
         }
     }
+    manual_needs |= match top_level_needs {
+        Err(_) => true,
+        Ok(rows) => rows.iter().enumerate().any(|(index, need)| {
+            let row = &reply["needs"][index];
+            if row
+                .get("consumer")
+                .is_some_and(|consumer| consumer != module)
+            {
+                return true;
+            }
+            let identity = match (row.get("package"), row.get("version")) {
+                (Some(Value::String(name)), Some(Value::String(version))) => {
+                    Some((name.as_str(), version.as_str()))
+                }
+                (None, None) => need_owners
+                    .get(&(need.provider.as_str(), need.resource.as_deref()))
+                    .copied()
+                    .flatten(),
+                _ => None,
+            };
+            !identity.is_some_and(|identity| unchanged.contains(&identity))
+        }),
+    };
     let label = label(consumer, checked);
-    let card_facts = reply
+    let mut card_facts = reply
         .get("card_facts")
         .map(|facts| {
             facts.as_object().cloned().ok_or_else(|| {
@@ -377,6 +498,9 @@ fn validate(
             ),
             _ => None,
         });
+    if let Some(facts) = &mut card_facts {
+        super::strip_asks(facts);
+    }
     let proof = ConsumerCheck {
         module_id: module.into(),
         kinds: consumer
@@ -413,7 +537,93 @@ fn validate(
         picks,
         needs,
         proof,
+        no_new_asks,
+        manual_needs,
     })
+}
+
+/// Text replies carry automatic-update decisions outside the reviewed text.
+/// Only exact non-present packages from this check can make that decision.
+fn validate_package_asks(
+    module: &str,
+    checked: &[&ReviewPackage<'_>],
+    rows: &Value,
+) -> Result<BTreeSet<(String, String)>, HandlerError> {
+    let entries = rows.as_array().ok_or_else(|| {
+        violation(
+            module,
+            "package_asks",
+            "returned package_asks that is not an array",
+        )
+    })?;
+    let mut seen = BTreeSet::new();
+    let mut no_new_asks = BTreeSet::new();
+    for entry in entries {
+        let fields = entry.as_object().ok_or_else(|| {
+            violation(
+                module,
+                "package_asks",
+                "returned a non-object package_asks entry",
+            )
+        })?;
+        let package = fields.get("package").and_then(Value::as_str);
+        let version = fields.get("version").and_then(Value::as_str);
+        let asks = fields.get("asks").and_then(Value::as_bool);
+        let (Some(package), Some(version), Some(asks)) = (package, version, asks) else {
+            return Err(violation(
+                module,
+                "package_asks",
+                "returned a package_asks entry with invalid package, version or asks",
+            ));
+        };
+        if !checked.iter().any(|pkg| {
+            !pkg.present && pkg.package.pin.name == package && pkg.package.pin.version == version
+        }) {
+            return Err(violation(
+                module,
+                "package_asks",
+                "returned package_asks for a package that was not added or updated",
+            ));
+        }
+        let key = (package.to_owned(), version.to_owned());
+        if !seen.insert(key.clone()) {
+            return Err(violation(
+                module,
+                "package_asks",
+                "returned duplicate package_asks",
+            ));
+        }
+        if !asks {
+            no_new_asks.insert(key);
+        }
+    }
+    Ok(no_new_asks)
+}
+
+fn unchanged_plugin_sign_in(
+    checked: &[&ReviewPackage<'_>],
+    fact: &Value,
+    (name, version): (&str, &str),
+) -> bool {
+    let update = &fact["update"];
+    update.is_object()
+        && update["rows"].as_array().is_some_and(|rows| {
+            rows.iter().all(|row| {
+                row["label"]
+                    .as_str()
+                    .is_some_and(|label| label != "sign_in")
+            })
+        })
+        && update
+            .get("added_scopes")
+            .is_none_or(|scopes| scopes.as_array().is_some_and(Vec::is_empty))
+        && checked.iter().any(|pkg| {
+            let pin = &pkg.package.pin;
+            pin.kind == Kind::Plugin
+                && pkg.before.is_some()
+                && pin.name == name
+                && pin.version == version
+        })
 }
 
 /// The package a top-level need belongs to: the one it names, or the only
@@ -590,10 +800,10 @@ fn validate_flows(
         } else {
             "added"
         };
-        if !exact_fields(entry, &["name", "version", "status", "flow"], &[])
+        if !exact_fields(entry, &["name", "version", "status", "flow"], &["asks"])
             || entry["status"] != status
             || !valid_v2_flow(&entry["flow"])
-            || (requested.updating && entry["flow"].get("update").is_none())
+            || (requested.before.is_some() && entry["flow"].get("update").is_none())
             || !seen.insert((name, version))
         {
             return Err(malformed());
@@ -621,10 +831,12 @@ fn validate_flows(
 }
 
 fn validate_facts(
-    module: &str,
+    consumer: &Consumer,
     checked: &[&ReviewPackage<'_>],
+    replacements: &Replacements,
     reply: &Value,
 ) -> Result<Vec<Value>, HandlerError> {
+    let module = &consumer.module;
     let malformed = || violation(module, "facts", "returned invalid v2 facts");
     let facts = reply["facts"].as_array().ok_or_else(malformed)?;
     let mut seen = BTreeSet::new();
@@ -650,6 +862,17 @@ fn validate_facts(
                 .is_some_and(|update| !(update.is_null() || update.is_object()))
         {
             return Err(malformed());
+        }
+        if !package.present && package.package.pin.kind == Kind::Plugin {
+            if let Some(held) = consumer.replacement(package.package, replacements) {
+                if fact["update"]["from_version"].as_str() != Some(held.pin.version.as_str()) {
+                    return Err(violation(
+                        module,
+                        "facts",
+                        "returned a plugin fact without the matching update.from_version",
+                    ));
+                }
+            }
         }
     }
     if checked.iter().any(|pkg| {
@@ -729,6 +952,7 @@ mod tests {
             display_name: "Service Connections".into(),
             kinds: vec![kind],
             declared_kinds,
+            check_replaces: false,
             route: Arc::new(Unused),
         }
     }
@@ -765,6 +989,59 @@ mod tests {
             "connector":{"name":"Notion","url":"https://mcp.notion.example","tools":"from_server"},
             "needs":[{"provider":"notion","resource":"https://mcp.notion.example"}],
             "update":null,"warnings":[],"choices":[]})
+    }
+
+    #[test]
+    fn catalog_auto_updates_needs_are_checked_per_fact_and_owner() {
+        let notion = package("@example/plugin-notion", Kind::Plugin);
+        let other = package("@example/plugin-other", Kind::Plugin);
+        let before = |pkg: &PreparedPackage| CatalogPin {
+            version: "0.9.0".into(),
+            ..pkg.pin.clone()
+        };
+        let notion_before = before(&notion);
+        let other_before = before(&other);
+        let notion = ReviewPackage {
+            package: &notion,
+            present: false,
+            before: Some(&notion_before),
+        };
+        let mut other = ReviewPackage {
+            package: &other,
+            present: false,
+            before: Some(&other_before),
+        };
+        let mut notion_fact = plexus_fact();
+        notion_fact["update"] = json!({"from_version":"0.9.0","rows":[]});
+        let mut other_fact = notion_fact.clone();
+        other_fact["package"] = json!("@example/plugin-other");
+        let mut reply = json!({"facts":[notion_fact, other_fact], "needs":notion_fact["needs"]});
+        let plexus = consumer("plexus", Kind::Plugin, false);
+        let manual = |reply: &Value, other: &ReviewPackage<'_>| {
+            validate(&plexus, &[&notion, other], &Replacements::new(), reply)
+                .unwrap()
+                .manual_needs
+        };
+
+        // Two unchanged facts list the same provider and resource, so the
+        // compatibility need has no unique owner unless it names its package.
+        assert!(manual(&reply, &other));
+        reply["needs"][0]["package"] = json!("@example/plugin-notion");
+        reply["needs"][0]["version"] = json!("1.0.0");
+        assert!(!manual(&reply, &other));
+        reply["needs"][0]["consumer"] = json!("basal");
+        assert!(manual(&reply, &other));
+        reply["needs"][0]["consumer"] = json!("plexus");
+
+        // A passing owner of the reply-level need does not excuse a different
+        // plugin's need on first install or an update with a new scope.
+        other.before = None;
+        reply["facts"][1]["update"] = Value::Null;
+        assert!(manual(&reply, &other));
+        other.before = Some(&other_before);
+        reply["facts"][1]["update"] =
+            json!({"from_version":"0.9.0","rows":[],"added_scopes":[{"scope":"write"}]});
+        assert!(manual(&reply, &other));
     }
 
     #[tokio::test]
@@ -923,8 +1200,7 @@ mod tests {
                 .map(|package| ReviewPackage {
                     package,
                     present: false,
-                    updating: case.starts_with("update-")
-                        || (case.starts_with("scopes-") && case != "scopes-first-install"),
+                    before: None,
                 })
                 .collect();
             let consumer = Consumer {
@@ -936,6 +1212,7 @@ mod tests {
                 "real-recording",
                 &offered,
                 &BTreeMap::new(),
+                &Replacements::new(),
                 None,
             )
             .await
@@ -990,12 +1267,13 @@ mod tests {
         let checked = [ReviewPackage {
             package: &plugin,
             present: false,
-            updating: false,
+            before: None,
         }];
         let refs: Vec<_> = checked.iter().collect();
         let consumer = consumer("plexus", Kind::Plugin, false);
         let reply = json!({"ok":true,"review":REVIEW,"facts":[plexus_fact()]});
-        let section = validate(&consumer, &refs, &reply).unwrap();
+        let replacements = Replacements::new();
+        let section = validate(&consumer, &refs, &replacements, &reply).unwrap();
         assert!(matches!(&section.content, Content::Facts(facts) if facts[0] == plexus_fact()));
         assert_eq!(section.needs.len(), 1);
         assert_eq!(section.needs[0].1, "@example/plugin-notion");
@@ -1007,15 +1285,120 @@ mod tests {
         // Every added package needs its entry; `[]` alone is not an answer.
         let missing = json!({"ok":true,"review":REVIEW,"facts":[]});
         assert_eq!(
-            validate(&consumer, &refs, &missing).err().unwrap().code,
+            validate(&consumer, &refs, &replacements, &missing)
+                .err()
+                .unwrap()
+                .code,
             "consumer_contract_violation"
         );
         // An old-shape answer keeps the consumer's text.
         let old = json!({"ok":true,"card_section":"Connects Notion"});
         assert!(matches!(
-            validate(&consumer, &refs, &old).unwrap().content,
+            validate(&consumer, &refs, &replacements, &old).unwrap().content,
             Content::Text(text) if text == "Connects Notion"
         ));
+    }
+
+    #[test]
+    fn text_package_asks_are_validated_and_only_false_means_no_new_asks() {
+        let memory = package("@example/memory-pack", Kind::MemoryProfile);
+        let present = package("@example/memory-present", Kind::MemoryProfile);
+        let checked = [
+            ReviewPackage {
+                package: &memory,
+                present: false,
+                before: None,
+            },
+            ReviewPackage {
+                package: &present,
+                present: true,
+                before: None,
+            },
+        ];
+        let refs: Vec<_> = checked.iter().collect();
+        let memory_consumer = consumer("magic-context", Kind::MemoryProfile, false);
+        let replacements = Replacements::new();
+        let text = |package_asks: Option<Value>| {
+            let mut reply = json!({"ok":true,"card_section":"Adds project memory"});
+            if let Some(rows) = package_asks {
+                reply["package_asks"] = rows;
+            }
+            reply
+        };
+        let row = || json!({"package":"@example/memory-pack","version":"1.0.0","asks":false});
+        let error = |reply: &Value| {
+            let error = validate(&memory_consumer, &refs, &replacements, reply)
+                .err()
+                .expect("invalid package_asks must refuse");
+            assert_eq!(error.code, "consumer_contract_violation");
+            assert_eq!(
+                error.detail,
+                Some(json!({"module_id":"magic-context","field":"package_asks"}))
+            );
+        };
+
+        let without = validate(&memory_consumer, &refs, &replacements, &text(None)).unwrap();
+        assert!(without.no_new_asks.is_empty());
+        assert!(matches!(without.content, Content::Text(text) if text == "Adds project memory"));
+        for (rows, expected) in [
+            (json!([row()]), true),
+            (
+                json!([{"package":"@example/memory-pack","version":"1.0.0","asks":true}]),
+                false,
+            ),
+            (json!([]), false),
+        ] {
+            let section =
+                validate(&memory_consumer, &refs, &replacements, &text(Some(rows))).unwrap();
+            assert_eq!(
+                section
+                    .no_new_asks
+                    .contains(&("@example/memory-pack".into(), "1.0.0".into())),
+                expected
+            );
+            assert!(
+                matches!(section.content, Content::Text(text) if text == "Adds project memory")
+            );
+        }
+
+        for rows in [
+            json!({"package":"@example/memory-pack"}),
+            json!([null]),
+            json!([{"package":1,"version":"1.0.0","asks":false}]),
+            json!([{"package":"@example/memory-pack","version":1,"asks":false}]),
+            json!([{"package":"@example/memory-pack","version":"1.0.0","asks":"no"}]),
+            json!([{"package":"@example/memory-pack","version":"1.0.0"}]),
+            json!([{"package":"@example/memory-other","version":"1.0.0","asks":false}]),
+            json!([{"package":"@example/memory-present","version":"1.0.0","asks":false}]),
+            json!([row(), {"package":"@example/memory-pack","version":"1.0.0","asks":true}]),
+        ] {
+            error(&text(Some(rows)));
+        }
+
+        let facts = json!({"ok":true,"review":REVIEW,
+            "facts":[{"package":"@example/memory-pack","version":"1.0.0"}],
+            "package_asks":[]});
+        error(&facts);
+
+        let flow = package("@example/flow-watch", Kind::Flow);
+        let checked = [ReviewPackage {
+            package: &flow,
+            present: false,
+            before: None,
+        }];
+        let refs: Vec<_> = checked.iter().collect();
+        let flow_consumer = consumer("basal", Kind::Flow, true);
+        let view = json!({"title":"Watch","purpose":"p","explanation":"e","runs":"r",
+            "can_read":[],"can_change":[],"extra":[],"warnings":[],
+            "source":{"language":"javascript","member":"flow.js","sha256":"0".repeat(64),"bytes":27}});
+        let flows = json!({"ok":true,"review":REVIEW,"flows":[{
+            "name":"@example/flow-watch","version":"1.0.0","status":"added","flow":view}],
+            "package_asks":[]});
+        let refusal = validate(&flow_consumer, &refs, &replacements, &flows)
+            .err()
+            .expect("flows cannot carry package_asks");
+        assert_eq!(refusal.code, "consumer_contract_violation");
+        assert_eq!(refusal.detail.unwrap()["field"], "package_asks");
     }
 
     #[test]
@@ -1024,12 +1407,15 @@ mod tests {
         let checked = [ReviewPackage {
             package: &flow,
             present: true,
-            updating: false,
+            before: None,
         }];
         let refs: Vec<_> = checked.iter().collect();
         let consumer = consumer("basal", Kind::Flow, true);
         let old = json!({"ok":true,"card_section":"Installs flows"});
-        let refused = validate(&consumer, &refs, &old).err().unwrap();
+        let replacements = Replacements::new();
+        let refused = validate(&consumer, &refs, &replacements, &old)
+            .err()
+            .unwrap();
         assert_eq!(refused.code, "consumer_unavailable");
         assert_eq!(refused.detail.unwrap()["reason"], "review_v2_unsupported");
         let view = json!({"title":"Watch","purpose":"p","explanation":"e","runs":"r",
@@ -1038,12 +1424,12 @@ mod tests {
         let entry =
             json!({"name":"@example/flow-watch","version":"1.0.0","status":"present","flow":view});
         let reply = json!({"ok":true,"review":REVIEW,"flows":[entry.clone()]});
-        assert!(validate(&consumer, &refs, &reply).is_ok());
+        assert!(validate(&consumer, &refs, &replacements, &reply).is_ok());
         let mut added = entry;
         added["status"] = json!("added");
         let wrong_status = json!({"ok":true,"review":REVIEW,"flows":[added]});
         assert_eq!(
-            validate(&consumer, &refs, &wrong_status)
+            validate(&consumer, &refs, &replacements, &wrong_status)
                 .err()
                 .unwrap()
                 .code,
@@ -1051,7 +1437,10 @@ mod tests {
         );
         let empty = json!({"ok":true,"review":REVIEW,"flows":[]});
         assert_eq!(
-            validate(&consumer, &refs, &empty).err().unwrap().code,
+            validate(&consumer, &refs, &replacements, &empty)
+                .err()
+                .unwrap()
+                .code,
             "consumer_contract_violation"
         );
     }

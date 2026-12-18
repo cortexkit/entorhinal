@@ -18,6 +18,7 @@ pub struct CheckedArchive {
 pub enum PublisherRefusal {
     Catalog(Refusal),
     Ability(AbilityRefusal),
+    Plugin(Refusal),
 }
 
 /// Verify the catalog and review any command declaration using the same archive members.
@@ -26,8 +27,7 @@ pub fn check_for_publisher(
     scope: &str,
 ) -> Result<(CheckedArchive, Option<ReviewedAbility>), PublisherRefusal> {
     let members = archive_members(archive_bytes).map_err(PublisherRefusal::Catalog)?;
-    let checked =
-        check_members(archive_bytes, scope, &members).map_err(PublisherRefusal::Catalog)?;
+    let checked = check_members(archive_bytes, scope, &members)?;
     let ability = if checked.manifest.kind == Kind::Ability {
         let path = checked.manifest.body["ability"]["manifest"]
             .as_str()
@@ -43,7 +43,16 @@ pub fn check_for_publisher(
 /// Registry rate limits, key grants, quotas and version reservations remain remote checks.
 pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusal> {
     let members = archive_members(archive_bytes)?;
-    check_members(archive_bytes, scope, &members)
+    check_members(archive_bytes, scope, &members).map_err(|error| match error {
+        PublisherRefusal::Catalog(error) | PublisherRefusal::Plugin(error) => error,
+        PublisherRefusal::Ability(_) => unreachable!("ability commands are checked separately"),
+    })
+}
+
+impl From<Refusal> for PublisherRefusal {
+    fn from(error: Refusal) -> Self {
+        Self::Catalog(error)
+    }
 }
 
 fn archive_members(archive_bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, Refusal> {
@@ -57,28 +66,38 @@ fn check_members(
     archive_bytes: &[u8],
     scope: &str,
     members: &BTreeMap<String, &[u8]>,
-) -> Result<CheckedArchive, Refusal> {
+) -> Result<CheckedArchive, PublisherRefusal> {
     let manifest_bytes = members
         .get("ck.json")
         .ok_or_else(|| Refusal::field(RefusalCode::ManifestInvalid, "ck.json"))?;
-    let manifest = record::parse_manifest(manifest_bytes)?;
+    let manifest =
+        record::parse_manifest_for_publish(manifest_bytes).map_err(|(error, is_plugin)| {
+            if is_plugin {
+                PublisherRefusal::Plugin(error)
+            } else {
+                PublisherRefusal::Catalog(error)
+            }
+        })?;
     let mapped = names::map_name(&manifest.name).map_err(|e| Refusal::new(e.code))?;
     if format!("@{}", mapped.scope) != scope {
-        return Err(Refusal::field(RefusalCode::RecordMismatch, "scope"));
+        return Err(Refusal::field(RefusalCode::RecordMismatch, "scope").into());
     }
     let mut listed = BTreeSet::new();
     for file in &manifest.files {
         if members.get(&file.path).is_none_or(|bytes| {
             bytes.len() as u64 != file.bytes || sha256_hex(bytes) != file.sha256
         }) {
-            return Err(Refusal::field(RefusalCode::FilesMismatch, &file.path));
+            return Err(Refusal::field(RefusalCode::FilesMismatch, &file.path).into());
         }
         listed.insert(file.path.as_str());
     }
     for path in members.keys() {
         if path != "ck.json" && !listed.contains(path.as_str()) {
-            return Err(Refusal::field(RefusalCode::FilesMismatch, path));
+            return Err(Refusal::field(RefusalCode::FilesMismatch, path).into());
         }
+    }
+    if manifest.kind == Kind::Plugin {
+        crate::plugin::check(&manifest, members).map_err(PublisherRefusal::Plugin)?;
     }
     if manifest.kind == Kind::Role {
         record::validate_role_contract(&manifest.body)?;
@@ -89,7 +108,7 @@ fn check_members(
             .as_str()
             .ok_or_else(|| invalid("body.ability.namespace"))?;
         if !record::ability_guide_text(&manifest, members)?.contains(namespace) {
-            return Err(invalid("body.capability.guide"));
+            return Err(invalid("body.capability.guide").into());
         }
     }
     let flow_version = if manifest.kind == Kind::Flow {
@@ -99,7 +118,7 @@ fn check_members(
             .and_then(|text| jcs::parse(text).ok())
             .ok_or_else(|| Refusal::field(RefusalCode::RecordMismatch, "flow.json"))?;
         if flow["id"] != mapped.id {
-            return Err(Refusal::field(RefusalCode::FlowIdMismatch, "flow.json id"));
+            return Err(Refusal::field(RefusalCode::FlowIdMismatch, "flow.json id").into());
         }
         Some(
             crate::positive(&flow["version"])

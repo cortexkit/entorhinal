@@ -6,8 +6,8 @@ use std::{
 
 use entorhinal_catalog::{
     record::{self, Manifest},
-    resolver::RegistryVersion,
-    semver::Version,
+    resolver::{RegistryVersion, ResolveError},
+    semver::{Range, Version},
     status::State,
     Kind,
 };
@@ -54,9 +54,11 @@ pub struct UpdatePoll {
     pub caps: Vec<String>,
     pub platform: String,
     pub candidates: Vec<UpdateCandidate>,
-    pub roots: BTreeMap<String, Vec<UpdateAttempt>>,
-    #[serde(default)]
-    pub checked_roots: BTreeSet<String>,
+    // Keep the stored keys readable by builds that only check selected roots.
+    #[serde(rename = "roots")]
+    pub packages: BTreeMap<String, Vec<UpdateAttempt>>,
+    #[serde(default, rename = "checked_roots")]
+    pub checked_packages: BTreeSet<String>,
     pub status: Option<UpdateCheckStatus>,
 }
 
@@ -77,9 +79,9 @@ pub enum UpdateFailure {
     NotMapped { scope: String },
 }
 
-fn has_unchecked_roots(selection: &InstallSelection, checked: &BTreeSet<String>) -> bool {
+fn has_unchecked_packages(selection: &InstallSelection, checked: &BTreeSet<String>) -> bool {
     selection
-        .pins
+        .closure
         .iter()
         .any(|pin| pin.source.catalog().is_some() && !checked.contains(&pin.name))
 }
@@ -89,6 +91,18 @@ pub(crate) struct InstalledUpdate {
     version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_here: Option<crate::catalog_installed::ApprovalHere>,
+    #[serde(flatten)]
+    verdict: crate::catalog_auto_updates::Verdict,
+    #[serde(skip)]
+    offer: Offer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub pin: CatalogPin,
+    pub from_version: String,
+    pub first_party: bool,
+    pub base: String,
 }
 
 pub fn newer_release(installed: &Version, version: &Version) -> bool {
@@ -151,27 +165,34 @@ impl HeldLock {
 }
 
 impl RegistryStore {
+    pub fn catalog_auto_update_offers(&self) -> Result<Vec<Offer>, RegistryError> {
+        self.read(|conn| {
+            let selection = crate::catalog_install_target::read(conn)?;
+            let (updates, _) = read_updates(conn, self.store_folder(), &selection)?;
+            Ok(updates.into_values().map(|offer| offer.offer).collect())
+        })
+    }
     pub fn catalog_update_check_progress(
         &self,
-        detect_new_roots: bool,
+        detect_new_packages: bool,
     ) -> Result<(Option<i64>, bool), RegistryError> {
         self.read(|conn| {
-            let (checked_at, checked_roots): (Option<i64>, Option<String>) = conn
+            let (checked_at, checked_packages): (Option<i64>, Option<String>) = conn
                 .query_row(
                     "SELECT json_extract(snapshot, '$.status.checked_at_ms'),
                             CASE WHEN ?1 THEN json_extract(snapshot, '$.checked_roots') END
                      FROM catalog_update_poll WHERE id=1",
-                    [detect_new_roots],
+                    [detect_new_packages],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
                 .unwrap_or_default();
-            let unchecked = if detect_new_roots {
-                let checked = checked_roots
+            let unchecked = if detect_new_packages {
+                let checked = checked_packages
                     .as_deref()
                     .and_then(|text| serde_json::from_str(text).ok())
                     .unwrap_or_default();
-                has_unchecked_roots(&crate::catalog_install_target::read(conn)?, &checked)
+                has_unchecked_packages(&crate::catalog_install_target::read(conn)?, &checked)
             } else {
                 false
             };
@@ -285,58 +306,91 @@ impl<'a> Fit<'a> {
             .filter(|root| root.source.catalog().is_some())
             .map(|root| (root.name.clone(), format!("={}", root.version)))
             .collect();
-        if roots
-            .insert(subject.clone(), format!("={}", offer.pin.version))
-            .is_none()
-            || !self.eligible(&offer.pin, Some(offer))?
-        {
+        if !self.eligible(&offer.pin, Some(offer))? {
             return Ok(false);
+        }
+        if let Some(range) = roots.get_mut(subject) {
+            *range = format!("={}", offer.pin.version);
+        } else {
+            // A dependency release has to fit the dependents already installed,
+            // even if solving its new requirements could move one of them.
+            let Ok(version) = offer.pin.version.parse() else {
+                return Ok(false);
+            };
+            for name in &kept {
+                if let Some(range) = self.lock.manifests[name].requires.packages.get(subject) {
+                    if !range.parse::<Range>().is_ok_and(|r| r.satisfies(&version)) {
+                        return Ok(false);
+                    }
+                }
+            }
         }
 
-        let mut inputs = BTreeMap::new();
-        for pin in &self.lock.selection.closure {
-            if kept.contains(&pin.name) {
-                if !self.eligible(pin, None)? {
-                    return Ok(false);
+        let dependencies: Vec<_> = dependencies.into_iter().collect();
+        // As in an update review, other roots stay exact and the packages they
+        // reach keep their held versions while those still fit. A dependency
+        // that is not a selected root and whose held version no longer fits is
+        // released to the verified candidates, one package per pass, so the
+        // loop ends within the closure size.
+        let mut released = BTreeSet::new();
+        let (inputs, picks) = loop {
+            let mut inputs = BTreeMap::new();
+            for pin in &self.lock.selection.closure {
+                if kept.contains(&pin.name) {
+                    let eligible = self.eligible(pin, None)?;
+                    if !eligible && !released.contains(&pin.name) {
+                        return Ok(false);
+                    }
+                    if eligible {
+                        inputs.insert(
+                            (&pin.name, &pin.version),
+                            (pin, &self.lock.manifests[&pin.name]),
+                        );
+                    }
                 }
-                inputs.insert(
-                    (&pin.name, &pin.version),
-                    (pin, &self.lock.manifests[&pin.name]),
-                );
             }
-        }
-        inputs.insert((subject, &offer.pin.version), (&offer.pin, &offer.manifest));
-        for candidate in dependencies {
-            let pin = &candidate.pin;
-            if &pin.name != subject
-                && !kept.contains(&pin.name)
-                && self.eligible(pin, Some(candidate))?
-            {
-                inputs.insert((&pin.name, &pin.version), (pin, &candidate.manifest));
+            inputs.insert((subject, &offer.pin.version), (&offer.pin, &offer.manifest));
+            for &candidate in &dependencies {
+                let pin = &candidate.pin;
+                if &pin.name != subject
+                    && (!kept.contains(&pin.name) || released.contains(&pin.name))
+                    && self.eligible(pin, Some(candidate))?
+                {
+                    // A released package keeps its held identity for its held version.
+                    inputs
+                        .entry((&pin.name, &pin.version))
+                        .or_insert((pin, &candidate.manifest));
+                }
             }
-        }
-        let mut registry = BTreeMap::<_, Vec<_>>::new();
-        for ((name, version), (pin, manifest)) in &inputs {
-            registry
-                .entry((*name).clone())
-                .or_default()
-                .push(RegistryVersion {
-                    version: (*version).clone(),
-                    kind: pin.kind,
-                    role: pin.role,
-                    status: State::Available,
-                    requires: manifest.requires.clone(),
-                    refs: persona_refs(manifest),
-                });
-        }
-        // As in an update review, other roots and their dependencies are exact
-        // by construction: only their held identity entered the candidate set.
-        let subjects = roots.keys().cloned().collect::<Vec<_>>();
-        let Ok(picks) =
-            resolve_install_roots(registry, &roots, &subjects, &BTreeMap::new(), self.caps)
-        else {
-            return Ok(false);
+            let mut registry = BTreeMap::<_, Vec<_>>::new();
+            for ((name, version), (pin, manifest)) in &inputs {
+                registry
+                    .entry((*name).clone())
+                    .or_default()
+                    .push(RegistryVersion {
+                        version: (*version).clone(),
+                        kind: pin.kind,
+                        role: pin.role,
+                        status: State::Available,
+                        requires: manifest.requires.clone(),
+                        refs: persona_refs(manifest),
+                    });
+            }
+            let subjects = roots.keys().cloned().collect::<Vec<_>>();
+            match resolve_install_roots(registry, &roots, &subjects, &BTreeMap::new(), self.caps) {
+                Ok(picks) => break (inputs, picks),
+                Err(
+                    ResolveError::NoMatchingVersion { package, .. }
+                    | ResolveError::RangeConflict { package, .. },
+                ) if kept.contains(&package)
+                    && !roots.contains_key(&package)
+                    && released.insert(package.clone()) => {}
+                Err(_) => return Ok(false),
+            }
         };
+        if picks.get(subject) != Some(&offer.pin.version) {
+            return Ok(false);
+        }
         let manifests = picks.iter().map(|(name, version)| inputs[&(name, version)]);
         for (pin, manifest) in manifests.clone() {
             if (roots.contains_key(&pin.name) && !is_root_kind(pin.kind, pin.role))
@@ -380,9 +434,9 @@ pub(crate) fn read_updates(
         return Ok((updates, None));
     };
     if let Some(status) = &mut poll.status {
-        status.complete &= !has_unchecked_roots(selection, &poll.checked_roots);
+        status.complete &= !has_unchecked_packages(selection, &poll.checked_packages);
     }
-    if poll.roots.is_empty() || selection.pins.is_empty() {
+    if poll.packages.is_empty() || selection.pins.is_empty() {
         return Ok((updates, poll.status));
     }
     let lock = HeldLock::load(selection.clone(), folder);
@@ -392,15 +446,16 @@ pub(crate) fn read_updates(
         .iter()
         .map(|candidate| ((&candidate.pin.name, &candidate.pin.version), candidate))
         .collect();
-    for root in &selection.pins {
-        let Some(attempts) = poll.roots.get(&root.name) else {
+    let base = format!("{}:{}", selection.digest()?, selection.incarnation_digest());
+    for package in &selection.closure {
+        let Some(attempts) = poll.packages.get(&package.name) else {
             continue;
         };
-        let Ok(installed) = root.version.parse() else {
+        let Ok(installed) = package.version.parse() else {
             continue;
         };
         for attempt in attempts {
-            let Some(offer) = candidates.get(&(&root.name, &attempt.version)) else {
+            let Some(offer) = candidates.get(&(&package.name, &attempt.version)) else {
                 continue;
             };
             if !attempt
@@ -414,14 +469,23 @@ pub(crate) fn read_updates(
                 .dependencies
                 .iter()
                 .filter_map(|(name, version)| candidates.get(&(name, version)).copied());
-            if offer.pin.kind == root.kind && fit.accepts(offer, dependencies)? {
+            if offer.pin.kind == package.kind && fit.accepts(offer, dependencies)? {
                 let approval_here = local_approval_needed(conn, &offer.pin, offer.first_party)?
                     .then_some(crate::catalog_installed::ApprovalHere::Needed);
+                let offer = Offer {
+                    pin: offer.pin.clone(),
+                    from_version: package.version.clone(),
+                    first_party: offer.first_party,
+                    base: base.clone(),
+                };
+                let verdict = crate::catalog_auto_updates::verdict(conn, &offer)?;
                 updates.insert(
-                    root.name.clone(),
+                    package.name.clone(),
                     InstalledUpdate {
                         version: attempt.version.clone(),
                         approval_here,
+                        verdict,
+                        offer,
                     },
                 );
                 break;

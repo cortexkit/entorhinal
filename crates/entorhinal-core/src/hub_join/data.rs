@@ -326,6 +326,37 @@ fn plain(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn prompt_label(value: &str) -> String {
+    plain(&crate::prompt_text::escape_untrusted(value))
+}
+
+fn join_question(agents: usize, projects: usize, staying: usize, computers: &[String]) -> String {
+    let names: Vec<_> = computers.iter().map(|name| prompt_label(name)).collect();
+    let fleet_label = match names.as_slice() {
+        [] => "the other fleet".into(),
+        [a] => format!("the fleet with {a}"),
+        [a, b] => format!("the fleet with {a} and {b}"),
+        [a, b, c] => format!("the fleet with {a}, {b} and {c}"),
+        [a, b, c, more @ ..] => format!("the fleet with {a}, {b}, {c} and {} more", more.len()),
+    };
+    let mut question =
+        format!("Add this computer's {agents} Fonsos and {projects} projects to {fleet_label}?");
+    match staying {
+        0 => {}
+        1 => question.push_str(" 1 Fonso stays in the old fleet."),
+        n => question.push_str(&format!(" {n} Fonsos stay in the old fleet.")),
+    }
+    question
+}
+
+#[test]
+fn prompt_text_join_apply_escapes_computer_name() {
+    crate::prompt_text::fixtures::assert_prompt(
+        "Add this computer's 1 Fonsos and 1 projects to the fleet with Sample Name?",
+        |name| join_question(1, 1, 0, &[name.into()]),
+    );
+}
+
 fn placement<'a>(state: &'a SharedState, id: &str) -> Option<&'a str> {
     state
         .rows("project_workspace")
@@ -368,9 +399,9 @@ impl JoinPlan {
                 writes.push(table_write("workspace", row.clone()));
             }
             summary.push(if merged {
-                format!("Merge workspace {}", plain(id))
+                format!("Merge workspace {}", prompt_label(id))
             } else {
-                format!("Add workspace {}", plain(id))
+                format!("Add workspace {}", prompt_label(id))
             });
             workspaces.push(json!({"workspace_id":id,"merged":merged}));
         }
@@ -435,10 +466,12 @@ impl JoinPlan {
                 ));
             }
             mapping.insert(old.into(), new.into());
+            let shown_old = crate::prompt_text::escape_untrusted(old);
             summary.push(if matched {
                 format!(
-                    "Match project {} ({old}) to {new}{}",
-                    plain(name),
+                    "Match project {} ({shown_old}) to {}{}",
+                    prompt_label(name),
+                    crate::prompt_text::escape_untrusted(new),
                     if placement_changed {
                         " in the fleet's workspace"
                     } else {
@@ -446,7 +479,7 @@ impl JoinPlan {
                     }
                 )
             } else {
-                format!("Add project {} ({old})", plain(name))
+                format!("Add project {} ({shown_old})", prompt_label(name))
             });
             projects.push(json!({"old_id":old,"new_id":new,"name":name,"matched":matched,"placement_changed":placement_changed}));
         }
@@ -553,10 +586,10 @@ impl JoinPlan {
                 summary.push(match &holder_name {
                     Some(computer) => format!(
                         "Leave Fonso {} in the old fleet on {}",
-                        plain(&row.name),
-                        plain(computer)
+                        prompt_label(&row.name),
+                        prompt_label(computer)
                     ),
-                    None => format!("Leave Fonso {} in the old fleet", plain(&row.name)),
+                    None => format!("Leave Fonso {} in the old fleet", prompt_label(&row.name)),
                 });
                 staying.push(json!({"agent_id":row.agent_id,"name":row.name,"holder":holder,"holder_name":holder_name}));
                 continue;
@@ -594,11 +627,11 @@ impl JoinPlan {
                 if row.status != "live" {
                     summary.push(format!(
                         "Keep the fleet's record of Fonso {}",
-                        plain(&theirs.name)
+                        prompt_label(&theirs.name)
                     ));
                     continue;
                 }
-                summary.push(format!("Return Fonso {}", plain(&theirs.name)));
+                summary.push(format!("Return Fonso {}", prompt_label(&theirs.name)));
                 agents.push(json!({"agent_id":row.agent_id,"name":theirs.name,"workspace_id":theirs.workspace_id,"returning":true}));
                 claims.push(row.agent_id.clone());
                 continue;
@@ -607,7 +640,7 @@ impl JoinPlan {
                 summary.push(format!(
                     "Leave {} Fonso {} in the old fleet",
                     row.status,
-                    plain(&row.name)
+                    prompt_label(&row.name)
                 ));
                 staying.push(json!({"agent_id":row.agent_id,"name":row.name,"holder":null,"holder_name":null}));
                 continue;
@@ -617,8 +650,9 @@ impl JoinPlan {
                 .take_if(|s| !kept.contains(s) && !fleet_ids.contains(s.as_str()))
             {
                 summary.push(format!(
-                    "Fonso {} joins without its supervisor {supervisor}, which stays in the old fleet",
-                    plain(&row.name)
+                    "Fonso {} joins without its supervisor {}, which stays in the old fleet",
+                    prompt_label(&row.name),
+                    crate::prompt_text::escape_untrusted(&supervisor)
                 ));
             }
             let before = row.name.clone();
@@ -684,22 +718,26 @@ impl JoinPlan {
                     row.updated_at_ms = now;
                     summary.push(format!(
                         "Rename Fonso {} to {}",
-                        plain(&before),
-                        plain(&row.name)
+                        prompt_label(&before),
+                        prompt_label(&row.name)
                     ));
                 } else {
-                    summary.push(format!("Add Fonso {}", plain(&before)));
+                    summary.push(format!("Add Fonso {}", prompt_label(&before)));
                 }
                 named.insert(key(&claim.normalized_name));
                 claims.push(row.agent_id.clone());
             } else if let Some(survivor) = &merge_target {
                 summary.push(format!(
                     "Merge head {} into {}",
-                    plain(&before),
-                    plain(survivor)
+                    prompt_label(&before),
+                    prompt_label(survivor)
                 ));
             } else {
-                summary.push(format!("Carry {} Fonso {}", row.status, plain(&before)));
+                summary.push(format!(
+                    "Carry {} Fonso {}",
+                    row.status,
+                    prompt_label(&before)
+                ));
             }
             agents.push(item);
             let op = match row.status.as_str() {
@@ -749,26 +787,21 @@ impl JoinPlan {
         let mut fleet_computers: Vec<_> = b
             .rows("member_name")
             .iter()
-            .map(|row| plain(text(row, "display_name")))
+            .map(|row| {
+                text(row, "display_name")
+                    .split(|ch: char| ch.is_whitespace() && !crate::prompt_text::is_invisible(ch))
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
             .collect();
         fleet_computers.sort();
-        let fleet_label = match fleet_computers.as_slice() {
-            [] => "the other fleet".into(),
-            [a] => format!("the fleet with {a}"),
-            [a, b] => format!("the fleet with {a} and {b}"),
-            [a, b, c] => format!("the fleet with {a}, {b} and {c}"),
-            [a, b, c, more @ ..] => format!("the fleet with {a}, {b}, {c} and {} more", more.len()),
-        };
-        let mut question = format!(
-            "Add this computer's {} Fonsos and {} projects to {fleet_label}?",
+        let question = join_question(
             agents.len(),
-            projects.len()
+            projects.len(),
+            staying.len(),
+            &fleet_computers,
         );
-        match staying.len() {
-            0 => {}
-            1 => question.push_str(" 1 Fonso stays in the old fleet."),
-            n => question.push_str(&format!(" {n} Fonsos stay in the old fleet.")),
-        }
         summary.insert(0, question);
         let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":[],"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
         report["report_digest"] = entorhinal_catalog::sha256_hex(canonical_bytes(&report)).into();

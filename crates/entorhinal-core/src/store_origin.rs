@@ -1,11 +1,74 @@
 //! Store provenance is machine-local. Adoption that clears state records that
 //! reset in the journal, so replay cannot resurrect the previous machine's approvals.
-use crate::{RegistryError, RegistryStore};
-use rusqlite::{params, OptionalExtension, Transaction};
+use crate::{binding, workspace_approval, RegistryError, RegistryStore};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 pub(crate) const V14_STORE_ORIGIN: &str =
     "CREATE TABLE store_origin(machine_id TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL);";
+
+fn recorded_origin(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT machine_id FROM store_origin", [], |row| row.get(0))
+        .optional()
+}
+
+#[derive(Default)]
+struct IdentityCandidates {
+    workspaces: Vec<workspace_approval::IdentityCandidate>,
+    projects: Vec<binding::IdentityCandidate>,
+}
+
+#[derive(Default)]
+struct IdentityRefresh {
+    workspaces: Vec<(
+        workspace_approval::IdentityCandidate,
+        workspace_approval::FolderIdentity,
+    )>,
+    projects: Vec<(
+        binding::IdentityCandidate,
+        workspace_approval::FolderIdentity,
+    )>,
+}
+
+impl IdentityCandidates {
+    fn read(conn: &Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            workspaces: workspace_approval::identity_candidates(conn)?,
+            projects: binding::identity_candidates(conn)?,
+        })
+    }
+
+    fn observe(self, deadline: Option<Instant>) -> IdentityRefresh {
+        let time_left = || deadline.is_none_or(|deadline| Instant::now() < deadline);
+        IdentityRefresh {
+            workspaces: self
+                .workspaces
+                .into_iter()
+                .take_while(|_| time_left())
+                .filter_map(|row| row.observe().map(|live| (row, live)))
+                .collect(),
+            projects: self
+                .projects
+                .into_iter()
+                .take_while(|_| time_left())
+                .filter_map(|row| row.observe().map(|live| (row, live)))
+                .collect(),
+        }
+    }
+}
+
+impl IdentityRefresh {
+    fn apply(self, tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+        for (row, live) in self.workspaces {
+            row.apply(tx, live, now)?;
+        }
+        for (row, live) in self.projects {
+            row.apply(tx, live, now)?;
+        }
+        Ok(())
+    }
+}
 
 /// Clear journal-derived local authority. A previously shared registry must be
 /// empty to rejoin the log, so that form also resets the shared projections.
@@ -55,6 +118,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_install_pending_proof",
     "catalog_install_source_failure",
     "catalog_default_install_failure",
+    "catalog_auto_update_offer",
     "catalog_generation",
     "catalog_prepared",
     "catalog_plan",
@@ -94,18 +158,12 @@ impl RegistryStore {
         let origin = self
             .db
             .with_conn_fenced(|tx| {
-                let mut origin: Option<String> = tx
-                    .query_row("SELECT machine_id FROM store_origin", [], |r| r.get(0))
-                    .optional()?;
+                let mut origin = recorded_origin(tx)?;
                 if origin.is_none() {
                     if let Some(id) = daemon {
                         tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![id, now])?;
                         origin = Some(id.to_owned());
                     }
-                }
-                if daemon.is_some() && daemon == origin.as_deref() {
-                    crate::workspace_approval::maintain_identities(tx, now)?;
-                    crate::binding::maintain_identities(tx, now)?;
                 }
                 Ok(origin)
             })
@@ -117,6 +175,41 @@ impl RegistryStore {
         Ok(origin)
     }
 
+    /// Refresh journaled folder evidence for a confirmed local store. Read
+    /// candidates, release the snapshot, then probe folders and apply only to
+    /// bindings and approvals that still match the original candidates.
+    pub fn refresh_folder_identities(
+        &self,
+        machine: &str,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<(), RegistryError> {
+        if self.is_foreign() || !cfg!(any(target_os = "macos", target_os = "linux")) {
+            return Ok(());
+        }
+        let candidates = self.read(|conn| {
+            if recorded_origin(conn)?.as_deref() != Some(machine) {
+                return Ok(IdentityCandidates::default());
+            }
+            IdentityCandidates::read(conn)
+        })?;
+        let refresh = candidates.observe(Some(deadline));
+        if refresh.workspaces.is_empty() && refresh.projects.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .with_conn_fenced(|tx| {
+                if Instant::now() < deadline
+                    && !self.is_foreign()
+                    && recorded_origin(tx)?.as_deref() == Some(machine)
+                {
+                    refresh.apply(tx, now)?;
+                }
+                Ok(())
+            })
+            .map_err(RegistryError::Store)
+    }
+
     /// Called only after module admission and operator confirmation. Unless
     /// `same_machine` is set, the adoption journal entry and state clearing
     /// commit atomically with the new provenance. The journal itself is kept.
@@ -126,8 +219,22 @@ impl RegistryStore {
         same_machine: bool,
         now: i64,
     ) -> Result<(), RegistryError> {
+        // Same-machine adoption keeps its atomic provenance and identity
+        // update, but neither a reader nor the writer is held during probing.
+        let refresh = if same_machine && cfg!(any(target_os = "macos", target_os = "linux")) {
+            self.read(|conn| {
+                if recorded_origin(conn)?.is_some_and(|id| id != daemon) {
+                    IdentityCandidates::read(conn)
+                } else {
+                    Ok(IdentityCandidates::default())
+                }
+            })?
+            .observe(None)
+        } else {
+            IdentityRefresh::default()
+        };
         let adopted = self.db.with_conn_fenced(|tx| {
-            let origin: Option<String> = tx.query_row("SELECT machine_id FROM store_origin", [], |r| r.get(0)).optional()?;
+            let origin = recorded_origin(tx)?;
             let Some(origin) = origin.filter(|id| id != daemon) else { return Ok(false); };
             if !same_machine {
                 let reset_shared: bool = tx.query_row("SELECT state<>'disabled' FROM identity_log_state WHERE id=1", [], |r|r.get(0))?;
@@ -144,10 +251,7 @@ impl RegistryStore {
             }
             tx.execute("DELETE FROM store_origin", [])?;
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;
-            if same_machine {
-                crate::workspace_approval::maintain_identities(tx, now)?;
-                crate::binding::maintain_identities(tx, now)?;
-            }
+            refresh.apply(tx, now)?;
             Ok(true)
         }).map_err(RegistryError::Store)?;
         if !adopted {

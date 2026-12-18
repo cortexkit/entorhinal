@@ -9,6 +9,19 @@ use crate::{
 const PROJECT: &str = "pj-pack-project";
 
 #[test]
+fn prompt_text_project_pack_set_and_clear_escape_project_and_pack_names() {
+    use crate::prompt_text::fixtures::assert_prompt;
+    assert_prompt("Use memory pack @scope/pack 1 for project Sample Name? Memories and end dates stay. Nightly upkeep skips 1 memories in absent categories. New tasks replace old ones.", |name| {
+        let pack = PackIdentity { name: "@scope/pack".into(), version: "1".into(), manifest_sha256: String::new(), archive_sha256: String::new(), publisher_fingerprint: String::new() };
+        prompt(name, PROJECT, Some(&pack), Some(1)).unwrap()
+    });
+    assert_prompt("Clear the memory pack for project P? Memories stay. Sample Name takes over; nightly upkeep skips 1 memories.", |name| {
+        let preview = ClearPreview { affected: 1, default: ClearDefault::Chosen { name: name.into(), version: "1".into(), selected_by: ClearDefaultSource::DomainDefault } };
+        clear_prompt("P", PROJECT, Some(&preview)).unwrap()
+    });
+}
+
+#[test]
 fn project_pack_preview_clear_prompt_keeps_the_full_fallback_name_within_the_limit() {
     let name = format!(
         "@{}/{}",
