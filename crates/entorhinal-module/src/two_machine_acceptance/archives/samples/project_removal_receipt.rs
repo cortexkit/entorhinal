@@ -428,6 +428,89 @@ async fn project_removal_owners_hub_receipt_vectors() {
         *row = row.replace(id, "e406b4d621bd4ce9b8cb6196ecb90c5d");
     }
     drop(remote);
+    let combined = combined_owners_records(&a, &b).await;
     ArchiveMachine::close_all([a, b]).await;
     published_file("project-removal-v1", "served.json", records);
+    published_file("project-removal-v1", "combined-owners.json", combined);
+}
+
+async fn combined_owners_records(a: &ArchiveMachine, b: &ArchiveMachine) -> Vec<String> {
+    let project_id = "pj-combined-owners";
+    register_on_peer(a, b, project_id).await;
+    let owners = json!([
+        {"computer":A,"scope":"all_computers","module":"magic-context","review_digest":"a".repeat(64),
+            "selected":["activity","project-memory"],"shared_with":[A,B]},
+        {"computer":A,"scope":"this_computer","module":"magic-context","review_digest":"b".repeat(64),
+            "selected":["project-cache","exports"]},
+        {"computer":A,"scope":"this_computer","module":"prefrontal","review_digest":"c".repeat(64),
+            "selected":[]},
+    ]);
+    let mut records = Vec::new();
+    let mut request = json!({"project_id":project_id,"owners":owners});
+    let (preview, _) = record(
+        &mut records,
+        a,
+        APP,
+        "preview-reviewed-groups",
+        PROJECT_PREVIEW,
+        request.clone(),
+    )
+    .await;
+    let studio = json!({"id":A,"name":"Studio"});
+    let workshop = json!({"id":B,"name":"Workshop"});
+    assert_eq!(
+        preview["result"]["affected"],
+        json!([
+            {"scope":"all_computers","module":"magic-context","computers":[studio,workshop],"selected_groups":2},
+            {"scope":"this_computer","module":"magic-context","computers":[studio],"selected_groups":2},
+            {"scope":"this_computer","module":"prefrontal","computers":[studio],"selected_groups":0},
+        ])
+    );
+
+    request["plan_digest"] = preview["result"]["plan_digest"].clone();
+    request["request_key"] = json!("confirm-combined-owners");
+    let (reply, _) = record(
+        &mut records,
+        a,
+        APP,
+        "remove-reviewed-groups",
+        PROJECT,
+        request,
+    )
+    .await;
+    let id = reply["result"]["removal_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("remove did not return a receipt id: {reply}"));
+    assert!(valid_id(id));
+    assert_eq!(reply["result"]["project_id"], project_id);
+    let (get, _) = record(
+        &mut records,
+        a,
+        APP,
+        "get-receipt",
+        RECEIPT,
+        json!({"removal_id":id}),
+    )
+    .await;
+    let receipt = &get["result"];
+    assert_eq!(
+        *receipt,
+        json!({"removal_id":id,"project_id":project_id,"removed_at_ms":700,"owners":owners})
+    );
+    let (list, _) = record(
+        &mut records,
+        a,
+        APP,
+        "list-receipts",
+        RECEIPTS,
+        json!({"project_id":project_id}),
+    )
+    .await;
+    assert_eq!(list["result"]["receipts"], json!([receipt]));
+
+    // Replace the random receipt id only after checking both receipt replies.
+    records
+        .into_iter()
+        .map(|row| row.replace(id, "5e1b658a9fbe4a16aa3f08d269abba2b"))
+        .collect()
 }
