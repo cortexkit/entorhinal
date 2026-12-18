@@ -25,7 +25,10 @@ test archives; stand-in consumers supply the package review facts.
   not classified it against the current lock. Treat an unknown reason as
   “needs a person.” An already-applied update carries `updated_automatically`,
   including on another computer whose exact outside release still needs local
-  approval. The first-party tool addition does not need `asks: false`.
+  approval. The first-party tool addition installs automatically without
+  `asks: false`. (`asks: false` is a checking module saying that an outside
+  publisher's new version asks for nothing the installed version didn't: no new
+  tool, scope, access, reach or nightly task. It never reaches an app.)
 
 Regenerate with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_auto_updates`,
