@@ -6,7 +6,11 @@ const OUTSIDE: &str = "@example/plugin-linear";
 const OUTSIDE_URL: &str = "https://issues.example.invalid/mcp";
 const ROOT: &str = "@cortexkit/skill-issue-workflow";
 
-fn serve(registry: &FakeRegistry, mut manifest: Value, files: &[(&str, &[u8])]) -> Value {
+pub(super) fn serve(
+    registry: &FakeRegistry,
+    mut manifest: Value,
+    files: &[(&str, &[u8])],
+) -> Value {
     manifest["files"] = json!(files
         .iter()
         .map(|(path, bytes)| json!({
@@ -38,7 +42,12 @@ fn serve(registry: &FakeRegistry, mut manifest: Value, files: &[(&str, &[u8])]) 
     )
 }
 
-fn new_plugin(registry: &FakeRegistry, name: &str, version: &str, url: Option<&str>) -> Value {
+pub(super) fn new_plugin(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    url: Option<&str>,
+) -> Value {
     new_plugin_with_extra_skills(registry, name, version, url, &[])
 }
 

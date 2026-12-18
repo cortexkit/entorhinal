@@ -165,7 +165,7 @@ fn serve_first_party_with_title(f: &mut Fixture, dependency: bool, title: Option
     );
 }
 
-fn record(
+pub(crate) fn record(
     case: &str,
     method: &str,
     params: &Value,

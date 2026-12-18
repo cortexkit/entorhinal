@@ -121,7 +121,7 @@ impl ReviewChange {
         })
     }
 
-    fn subject(&self) -> &str {
+    pub(super) fn subject(&self) -> &str {
         match self {
             Self::Add(add) => &add.name,
             Self::Update(update) => &update.name,
@@ -159,7 +159,14 @@ pub(crate) struct Built<T = super::Proposal> {
     authority: Value,
 }
 
-fn review_id() -> Result<String, HandlerError> {
+pub(super) struct UpdateReview {
+    pub(super) built: Built,
+    pub(super) no_new_asks: BTreeSet<(String, String)>,
+    pub(super) old: super::InstallSelection,
+    pub(super) candidates: super::Candidates,
+}
+
+pub(super) fn review_id() -> Result<String, HandlerError> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes)
         .map_err(|_| HandlerError::new("entropy_unavailable", "cannot allocate review id"))?;
@@ -431,6 +438,7 @@ fn reached_packages(subject: &str, requires: &super::Requirements) -> BTreeSet<S
 }
 
 impl Work {
+    #[allow(clippy::too_many_arguments)]
     async fn review_sections(
         &self,
         prepared: &[PreparedPackage],
@@ -439,13 +447,23 @@ impl Work {
         pin_digest: &str,
         connect_ref: Option<&str>,
         deadline: Instant,
+        check_active_consumers: bool,
     ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Some(vec![]));
         }
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
-            let consumers = catalog_consumer::discover(self.daemon.as_ref(), prepared).await?;
+            let catalog = super::InstalledCatalog::read(self.daemon.as_ref()).await?;
+            if check_active_consumers {
+                let active = self
+                    .db_until(deadline, "read active install consumers", |store| {
+                        Ok(store.catalog_active_install_consumers()?)
+                    })
+                    .await?;
+                catalog.require_known_kinds(&active)?;
+            }
+            let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
             let replaced: Vec<_> = packages
                 .iter()
                 .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
@@ -491,6 +509,21 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<Built, HandlerError> {
+        Ok(self
+            .build_update_review(change, binding, connect_ref, now, deadline, false)
+            .await?
+            .built)
+    }
+
+    pub(super) async fn build_update_review(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        connect_ref: &str,
+        now: i64,
+        deadline: Instant,
+        check_active_consumers: bool,
+    ) -> Result<UpdateReview, HandlerError> {
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
         let review_use = if binding.hire.is_some() {
@@ -612,9 +645,23 @@ impl Work {
                     .map_err(entorhinal_core::RegistryError::from)?,
                 Some(connect_ref),
                 deadline,
+                check_active_consumers,
             )
             .await?;
         complete &= sections.is_some();
+        let mut asks = BTreeMap::new();
+        for section in sections.iter().flatten() {
+            for package in &section.packages {
+                let safe = section.no_new_asks.contains(package);
+                asks.entry(package.clone())
+                    .and_modify(|previous| *previous &= safe)
+                    .or_insert(safe);
+            }
+        }
+        let no_new_asks = asks
+            .into_iter()
+            .filter_map(|(package, safe)| safe.then_some(package))
+            .collect();
         let (sections, sources, picks, needs, checks) =
             assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
         let mut proof = json!(checks);
@@ -684,12 +731,17 @@ impl Work {
             internal["used_by_digest"] = json!(digest);
             internal["uses_by_package"] = json!(facts.uses_by_package);
         }
-        Ok(Built {
-            body,
-            internal,
-            digest,
-            proposal,
-            authority,
+        Ok(UpdateReview {
+            built: Built {
+                body,
+                internal,
+                digest,
+                proposal,
+                authority,
+            },
+            no_new_asks,
+            old: facts.old,
+            candidates: facts.candidates,
         })
     }
 

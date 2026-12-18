@@ -289,9 +289,8 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn catalog_installed_update_check_manual_vectors() {
-    let _hold_clock = crate::fake_registry::hold_paused_clock();
     let f = Setup::new().await;
     let r = &f.registry;
     let old = release(r, CORTEXKIT, "1.0.0", None, false);
@@ -379,8 +378,13 @@ async fn catalog_installed_update_check_manual_vectors() {
             reply,
             json!({"result":{"state":"running","started_at_ms":700}})
         );
+        let classified = &f.fixture.handler.catalog_update_checks.automatic_done;
+        let first = classified.notified();
+        tokio::pin!(first);
+        first.as_mut().enable();
         release_response.notify_one();
         let done = received.recv().await.unwrap();
+        first.await;
         let result = check_inventory(&f, &mut records, "complete-with-offer").await;
         assert_eq!(
             result["updates"],
@@ -411,45 +415,61 @@ async fn catalog_installed_update_check_manual_vectors() {
             1
         );
 
-        listing(r, CORTEXKIT, &[old]);
-        replace_pins(
-            &f.store(),
-            vec![root.clone(), extra.clone()],
-            "add-root-after-check",
-        );
-        received.recv().await.unwrap();
-        let result = check_inventory(&f, &mut records, "root-added-after-check").await;
-        assert_eq!(
-            result["updates"],
-            json!({"checked_at_ms":700,"complete":false})
-        );
-        assert!(row(&result["packages"], KEEPER).get("update").is_none());
-
-        assert_eq!(
-            f.fixture
-                .success(DIRECT, crate::catalog_poll::CHECK_UPDATES, json!({}))
-                .await["state"],
-            "recent"
-        );
-        advance_check_floor();
-        tokio::time::advance(std::time::Duration::from_secs(600)).await;
-        received.recv().await.unwrap();
-        let result = check_inventory(&f, &mut records, "complete-no-offer").await;
-        assert_eq!(
-            result["updates"],
-            json!({"checked_at_ms":600_700,"complete":true})
-        );
-        assert!(result["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row.get("update").is_none()));
         sink.cancel.notify_one();
         [initial, done]
     };
-    let (outcome, frames) = tokio::join!(stream, client);
+    let (outcome, frames) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(stream, client)
+    })
+    .await
+    .expect("the manual check must finish and wake the installed watch");
     assert!(matches!(outcome, HandlerOutcome::Streamed));
     f.fixture.handler.stop_catalog_poll().await;
+
+    listing(r, CORTEXKIT, &[old]);
+    replace_pins(
+        &f.store(),
+        vec![root.clone(), extra],
+        "add-root-after-check",
+    );
+    let result = check_inventory(&f, &mut records, "root-added-after-check").await;
+    assert_eq!(
+        result["updates"],
+        json!({"checked_at_ms":700,"complete":false})
+    );
+    assert!(row(&result["packages"], KEEPER).get("update").is_none());
+    assert_eq!(
+        f.fixture
+            .success(DIRECT, crate::catalog_poll::CHECK_UPDATES, json!({}))
+            .await["state"],
+        "recent"
+    );
+    // Test the unchecked-package check at the ten-minute cooldown boundary
+    // without racing a timer against earlier watch notices and the blocking pool.
+    assert!(f
+        .fixture
+        .handler
+        .catalog_poll_unchecked_once()
+        .await
+        .unwrap()
+        .is_some());
+    advance_check_floor();
+    f.fixture
+        .handler
+        .catalog_poll_unchecked_once()
+        .await
+        .unwrap();
+    let result = check_inventory(&f, &mut records, "complete-no-offer").await;
+    assert_eq!(
+        result["updates"],
+        json!({"checked_at_ms":600_700,"complete":true})
+    );
+    assert!(result["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("update").is_none()));
+
     let notices = frames
         .iter()
         .map(|bytes| std::str::from_utf8(bytes).unwrap())
@@ -707,12 +727,16 @@ pub(super) async fn record_update_available() {
         frames.push(received.recv().await.unwrap());
         let rows = f.record("verified-updates", &mut records).await;
         assert_eq!(row(&rows, CORTEXKIT)["selected"], true);
-        assert_eq!(row(&rows, CORTEXKIT)["update"], json!({"version":"2.0.0"}));
-        assert_eq!(
-            row(&rows, THIRD_PARTY)["update"],
-            json!({"version":"2.0.0","approval_here":"needed"})
-        );
-        assert_eq!(row(&rows, APPROVED)["update"], json!({"version":"2.0.0"}));
+        assert_eq!(row(&rows, CORTEXKIT)["update"]["version"], "2.0.0");
+        assert!(row(&rows, CORTEXKIT)["update"]
+            .get("approval_here")
+            .is_none());
+        assert_eq!(row(&rows, THIRD_PARTY)["update"]["version"], "2.0.0");
+        assert_eq!(row(&rows, THIRD_PARTY)["update"]["approval_here"], "needed");
+        assert_eq!(row(&rows, APPROVED)["update"]["version"], "2.0.0");
+        assert!(row(&rows, APPROVED)["update"]
+            .get("approval_here")
+            .is_none());
         assert_eq!(row(&rows, FALLBACK)["update"]["version"], "2.0.0");
         assert_eq!(row(&rows, TRANSITIVE)["update"]["version"], "2.0.0");
         assert!(row(&rows, CONFLICT).get("update").is_none());
@@ -805,10 +829,8 @@ async fn catalog_installed_dependency_update_offers_patch_but_not_major() {
     assert_eq!(row(rows, PERSONA)["selected"], true);
     assert!(row(rows, PERSONA).get("update").is_none());
     assert!(row(rows, BOARD_FLOW).get("selected").is_none());
-    assert_eq!(
-        row(rows, BOARD_FLOW)["update"],
-        json!({"version":"1.0.1","approval_here":"needed"})
-    );
+    assert_eq!(row(rows, BOARD_FLOW)["update"]["version"], "1.0.1");
+    assert_eq!(row(rows, BOARD_FLOW)["update"]["approval_here"], "needed");
 
     listing(r, BOARD_FLOW, &[old, major]);
     f.poll().await;

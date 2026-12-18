@@ -110,7 +110,7 @@ impl Confirmed {
 
     async fn recompute(&self, change: Change, deadline: Instant) -> Result<Proposal, HandlerError> {
         let approved = &self.approved;
-        if approved.review_fence.is_some() {
+        if approved.review_fence.is_some() || approved.automatic.is_some() {
             // Neither a fresh resolution nor legacy consumer facts can stand
             // in for the proposal bound to the review. The preview transaction
             // checks its exact base and trust against the current log head.
@@ -346,7 +346,20 @@ impl ProjectsHandler {
         install: HubInstall<'_>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        let sql = self.served_hub_sql();
+        self.install_work()
+            .hub_install_target(log, install, deadline)
+            .await
+    }
+}
+
+impl Work {
+    pub(super) async fn hub_install_target(
+        &self,
+        log: Arc<dyn SharedLog>,
+        install: HubInstall<'_>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let sql = &self.hub_sql;
         let attempt = sql.attempt(install.key, deadline).await?;
         let (approved, approval) = if let Some(saved) = install.saved {
             let approval = saved.install_approval().cloned().map(Box::new);
@@ -363,7 +376,7 @@ impl ProjectsHandler {
             })?
         };
         let confirmed = Arc::new(Confirmed {
-            work: self.install_work(),
+            work: self.clone(),
             key: install.key.to_owned(),
             principal: install.principal.to_owned(),
             approved,

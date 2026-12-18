@@ -91,6 +91,18 @@ pub(crate) struct InstalledUpdate {
     version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_here: Option<crate::catalog_installed::ApprovalHere>,
+    #[serde(flatten)]
+    verdict: crate::catalog_auto_updates::Verdict,
+    #[serde(skip)]
+    offer: Offer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub pin: CatalogPin,
+    pub from_version: String,
+    pub first_party: bool,
+    pub base: String,
 }
 
 pub fn newer_release(installed: &Version, version: &Version) -> bool {
@@ -153,6 +165,13 @@ impl HeldLock {
 }
 
 impl RegistryStore {
+    pub fn catalog_auto_update_offers(&self) -> Result<Vec<Offer>, RegistryError> {
+        self.read(|conn| {
+            let selection = crate::catalog_install_target::read(conn)?;
+            let (updates, _) = read_updates(conn, self.store_folder(), &selection)?;
+            Ok(updates.into_values().map(|offer| offer.offer).collect())
+        })
+    }
     pub fn catalog_update_check_progress(
         &self,
         detect_new_packages: bool,
@@ -427,6 +446,7 @@ pub(crate) fn read_updates(
         .iter()
         .map(|candidate| ((&candidate.pin.name, &candidate.pin.version), candidate))
         .collect();
+    let base = format!("{}:{}", selection.digest()?, selection.incarnation_digest());
     for package in &selection.closure {
         let Some(attempts) = poll.packages.get(&package.name) else {
             continue;
@@ -452,11 +472,20 @@ pub(crate) fn read_updates(
             if offer.pin.kind == package.kind && fit.accepts(offer, dependencies)? {
                 let approval_here = local_approval_needed(conn, &offer.pin, offer.first_party)?
                     .then_some(crate::catalog_installed::ApprovalHere::Needed);
+                let offer = Offer {
+                    pin: offer.pin.clone(),
+                    from_version: package.version.clone(),
+                    first_party: offer.first_party,
+                    base: base.clone(),
+                };
+                let verdict = crate::catalog_auto_updates::verdict(conn, &offer)?;
                 updates.insert(
                     package.name.clone(),
                     InstalledUpdate {
                         version: attempt.version.clone(),
                         approval_here,
+                        verdict,
+                        offer,
                     },
                 );
                 break;

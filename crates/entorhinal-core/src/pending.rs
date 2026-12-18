@@ -73,6 +73,8 @@ pub struct HubContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_fence: Option<crate::catalog_review_v2::ReviewFence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catalog_install_pins: Vec<crate::catalog_agent::CatalogPin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) catalog_use_agents: Vec<String>,
 }
 
@@ -166,6 +168,7 @@ impl HubContinuation {
             install_approval: None,
             install_replan: None,
             review_fence: None,
+            catalog_install_pins: Vec::new(),
             catalog_use_agents: Vec::new(),
         })
     }

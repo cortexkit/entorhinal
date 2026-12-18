@@ -724,6 +724,13 @@ pub(crate) fn make_install_generation_legacy(store: &RegistryStore, id: &str) {
 }
 
 pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<String>) {
+    // Historical inventories describe the wire before the automatic update
+    // members. The dedicated current samples assert the additional bytes.
+    if directory != "catalog-auto-updates-v1" {
+        for record in &mut records {
+            catalog_installed::preserve_before_automatic_updates(record);
+        }
+    }
     if matches!(
         directory,
         "catalog-installed-v1"

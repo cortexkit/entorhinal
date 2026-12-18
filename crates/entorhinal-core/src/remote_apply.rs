@@ -57,6 +57,8 @@ enum Decoded {
     ProjectPack(crate::project_pack::PackEntry),
     ProjectDefaults(crate::project_pack::defaults::Entry),
     User(crate::user_profile::UserEntry),
+    AutoUpdates(crate::catalog_auto_updates::SwitchEntry),
+    AutoUpdateTried(crate::catalog_auto_updates::TriedEntry),
     Membership(Value),
 }
 
@@ -378,16 +380,25 @@ impl RegistryStore {
             requesting_agent_id: None,
             authorization: None,
         };
-        for part in parts {
+        for (part, entry) in parts.into_iter().zip(entries) {
             if part.member_name.is_some() {
                 merged.member_name = part.member_name;
             }
             if part.member_box.is_some() {
                 merged.member_box = part.member_box;
             }
-            for (table, changes) in part.tables {
+            for (table, mut changes) in part.tables {
                 if !changes.delete.is_empty() {
                     return Err(domain("apply_failed", "snapshot cannot delete rows"));
+                }
+                if table == crate::catalog_auto_updates::SWITCH_TABLE {
+                    // A standalone journal position cannot be used to compare
+                    // switch reads from two different computers.
+                    for row in &mut changes.upsert {
+                        if let Some(position) = row.get_mut("log_position") {
+                            *position = json!(entry.position);
+                        }
+                    }
                 }
                 merged
                     .tables
@@ -707,19 +718,67 @@ fn apply(
                 let pins: crate::catalog_install_target::InstallPinSet =
                     serde_json::from_value(value).map_err(decode_error)?;
                 pins.selection.digest()?;
+                if pins
+                    .automatic_audit
+                    .iter()
+                    .any(|row| row.computer != entry.author)
+                    || pins
+                        .automatic_tried
+                        .iter()
+                        .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
+                {
+                    return Err(invalid(
+                        "automatic update history differs from its log author",
+                    ));
+                }
                 Decoded::InstallPins(pins)
             }
             ("change", crate::catalog_use::ENTRY_OP) => {
                 Decoded::CatalogUse(serde_json::from_value(value).map_err(decode_error)?)
             }
             ("change", crate::catalog_remove::OP) => {
-                Decoded::CatalogRemove(serde_json::from_value(value).map_err(decode_error)?)
+                let remove: crate::catalog_remove::Entry =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                if remove
+                    .automatic_tried
+                    .iter()
+                    .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
+                {
+                    return Err(invalid(
+                        "automatic update history differs from its log author",
+                    ));
+                }
+                Decoded::CatalogRemove(remove)
             }
             ("change", "user.set") => {
                 let user: crate::user_profile::UserEntry =
                     serde_json::from_value(value).map_err(decode_error)?;
                 user.validate(tx).map_err(crate::user_profile::sql_error)?;
                 Decoded::User(user)
+            }
+            ("change", crate::catalog_auto_updates::SET_OP) => {
+                let setting: crate::catalog_auto_updates::SwitchEntry =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                if setting.changed_on != entry.author || setting.log_position != entry.position {
+                    return Err(invalid(
+                        "automatic updates setting differs from its log envelope",
+                    ));
+                }
+                Decoded::AutoUpdates(setting)
+            }
+            ("change", crate::catalog_auto_updates::TRIED_OP) => {
+                let tried: crate::catalog_auto_updates::TriedEntry =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                if tried
+                    .records
+                    .iter()
+                    .any(|row| row.computer.as_deref() != Some(entry.author.as_str()))
+                {
+                    return Err(invalid(
+                        "automatic update failure differs from its log author",
+                    ));
+                }
+                Decoded::AutoUpdateTried(tried)
             }
             ("change", op) if AGENT_OPS.contains(&op) => {
                 let agent: AgentChangeEntry =
@@ -786,6 +845,36 @@ fn apply(
                     &user.principal,
                 )?;
                 user.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::AutoUpdates(setting) => {
+                let payload = json!({"entry":setting});
+                let seq = append(
+                    tx,
+                    crate::catalog_auto_updates::SET_OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
+                setting.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::AutoUpdateTried(tried) => {
+                let payload = json!({"entry":tried});
+                let seq = append(
+                    tx,
+                    crate::catalog_auto_updates::TRIED_OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
+                tried.restore(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq
             }

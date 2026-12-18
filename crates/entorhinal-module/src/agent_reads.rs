@@ -1988,6 +1988,7 @@ mod tests {
             "catalog.install_target_set",
             "catalog.review_apply",
             "catalog.review_apply_checked",
+            "catalog.auto_updates_set",
             "catalog.remove_from_all",
             "catalog.use_set",
             "catalog.use_clear",

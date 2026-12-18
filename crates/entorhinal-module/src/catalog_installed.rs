@@ -38,13 +38,17 @@ impl ProjectsHandler {
                         .as_ref()
                         .map_or_else(BTreeSet::new, |r| r.use_member_ids(position))
                 };
-                let membership = if store.hub_log_base()?.is_some() {
+                let shared = store.hub_log_base()?.is_some();
+                let membership = if shared {
                     Membership::Shared(&members)
                 } else {
                     Membership::Local(local_box.as_deref())
                 };
+                let ready = residence
+                    .as_ref()
+                    .is_some_and(|residence| residence.ready());
                 Ok((
-                    store.catalog_installed_snapshot(membership)?,
+                    store.catalog_installed_snapshot(membership, ready)?,
                     store.store_folder().to_path_buf(),
                 ))
             })

@@ -264,7 +264,7 @@ async fn record_skips_and_removal(records: &mut Vec<String>) {
         .unwrap();
     assert_eq!(
         f.success(READER, METHOD, json!({})).await,
-        json!({"packages":[]})
+        json!({"packages":[],"auto_updates":{"on":false,"log_position":0}})
     );
 }
 

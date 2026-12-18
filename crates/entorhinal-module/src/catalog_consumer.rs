@@ -173,6 +173,12 @@ pub(super) struct InstalledCatalog {
     disabled: BTreeSet<String>,
 }
 
+fn strip_asks(facts: &mut serde_json::Map<String, Value>) {
+    for row in facts.values_mut().filter_map(Value::as_object_mut) {
+        row.remove("asks");
+    }
+}
+
 impl InstalledCatalog {
     pub(super) async fn read(daemon: &dyn ConsumerDiscovery) -> Result<Self, HandlerError> {
         let catalog = daemon
@@ -561,9 +567,10 @@ async fn check_details(
                     ),
                     detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
                 };
-                let object = facts.as_object().ok_or_else(contract_error)?;
-                let canonical =
-                    entorhinal_catalog::jcs::to_string(facts).map_err(|_| contract_error())?;
+                let mut object = facts.as_object().cloned().ok_or_else(contract_error)?;
+                strip_asks(&mut object);
+                let canonical = entorhinal_catalog::jcs::to_string(&Value::Object(object.clone()))
+                    .map_err(|_| contract_error())?;
                 if canonical.len() > CARD_FACTS_MAX_BYTES {
                     return Err(HandlerError {
                         code: "card_facts_too_large".into(),
@@ -574,7 +581,7 @@ async fn check_details(
                         detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
                     });
                 }
-                Ok(object.clone())
+                Ok(object)
             })
             .transpose()?;
         let picks = reply

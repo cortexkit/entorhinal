@@ -2068,6 +2068,7 @@ enum Write {
     Member(entorhinal_core::shared_entry::MemberName),
     InstallTarget(Box<InstallTargetWrite>),
     User(entorhinal_core::user_profile::UserSetRequest),
+    AutoUpdates(entorhinal_core::catalog_auto_updates::SetRequest, String),
 }
 
 impl Write {
@@ -2193,6 +2194,7 @@ impl Write {
         let key = match self {
             Self::PlacementBackfill(r) => r.request_key.as_deref(),
             Self::User(req) => return store.probe_user_set(req).map_err(Into::into),
+            Self::AutoUpdates(..) => unreachable!("automatic updates probe before confirmation"),
             Self::ManifestAvatar(approval, index) => return approval.probe(store, *index),
             Self::Retire(approval, index) => {
                 return Ok(approval.plan.probe_entry(store, *index)?)
@@ -2260,6 +2262,9 @@ impl Write {
         match self {
             Self::PlacementBackfill(r) => writer.placement_backfill(r, now),
             Self::User(req) => writer.user_set(req, now, approval),
+            Self::AutoUpdates(req, computer) => {
+                writer.set_catalog_auto_updates(&req, &computer, now)
+            }
             Self::ManifestAvatar(approval, index) => return approval.apply(store, index, now),
             Self::Retire(approval, index) => return approval.apply(store, index, now),
             Self::Consent(plan, commit) => {
@@ -3707,6 +3712,91 @@ impl ProjectsHandler {
         self.execute(request, key)
     }
 
+    pub(super) async fn write_catalog_auto_updates(
+        &self,
+        req: entorhinal_core::catalog_auto_updates::SetRequest,
+        computer: String,
+        principal: &str,
+        expected_hub: bool,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        use entorhinal_core::catalog_auto_updates::SET_OP;
+        let writer = timeout_at(deadline, self.writer.lock())
+            .await
+            .map_err(|_| {
+                HandlerError::new("identity_log_contended", "writer lock deadline expired")
+            })?;
+        let sql = self.served_hub_sql();
+        let check = req.clone();
+        let hub = sql
+            .run(deadline, SET_OP, move |store| {
+                let hub = store.hub_log_base()?.is_some();
+                let setting = store.catalog_auto_updates()?;
+                check.check_fleet(&setting)?;
+                if hub != expected_hub {
+                    return Err(HandlerError {
+                        code: "setting_changed".into(),
+                        message: "the registry changed while confirming automatic updates".into(),
+                        detail: Some(json!(setting)),
+                    });
+                }
+                Ok(hub)
+            })
+            .await?;
+        let body = if hub {
+            drop(writer);
+            self.health.hub.require_not_seeding()?;
+            self.hub_shared_write(
+                &WireRequest {
+                    method: SET_OP.into(),
+                    params: json!(req),
+                },
+                Write::AutoUpdates(req, computer),
+                principal,
+                None,
+                None,
+                deadline,
+            )
+            .await?
+        } else {
+            let principal = principal.to_owned();
+            let now = (self.clock)();
+            let body = sql
+                .run(deadline, SET_OP, move |store| {
+                    if store.identity_log_status()?.state != "disabled" {
+                        return Err(HandlerError::new(
+                            "hub_not_ready",
+                            "the shared registry is not ready",
+                        ));
+                    }
+                    Ok(store
+                        .with_principal(&principal)
+                        .set_catalog_auto_updates(&req, &computer, now)?)
+                })
+                .await?;
+            drop(writer);
+            body
+        };
+        self.commits.notify_waiters();
+        self.record_mutation(Ok(body))
+    }
+
+    pub(super) fn auto_updates_hub_request(
+        req: &entorhinal_core::catalog_auto_updates::SetRequest,
+    ) -> Result<(String, String), HandlerError> {
+        let (key, digest) = hub_request(
+            &WireRequest {
+                method: entorhinal_core::catalog_auto_updates::SET_OP.into(),
+                params: json!(req),
+            },
+            &Write::AutoUpdates(req.clone(), String::new()),
+        )?;
+        Ok((
+            key.expect("setting writes always have a request key"),
+            digest,
+        ))
+    }
+
     async fn hub_shared_write(
         &self,
         request: &WireRequest,
@@ -3753,8 +3843,13 @@ impl ProjectsHandler {
         if let Some(reply) = reply {
             return hub_reply(reply);
         }
-        let owner_removal =
-            matches!(&write, Write::ConfirmedRemove(removal) if removal.0.owners.is_some());
+        let resume_capability = match &write {
+            Write::ConfirmedRemove(removal) if removal.0.owners.is_some() => {
+                Some(entorhinal_core::project_removal_receipt::SHARED_OP)
+            }
+            Write::AutoUpdates(..) => Some(entorhinal_core::catalog_auto_updates::SET_OP),
+            _ => None,
+        };
         let now = saved_time.unwrap_or_else(self.clock);
         let principal = principal.to_owned();
         let preview = Arc::new(
@@ -3779,12 +3874,9 @@ impl ProjectsHandler {
         let (expected, body, continuation) = if let Some(attempt) = attempt {
             // A saved attempt only exposes its header here, so check that
             // every computer can read receipts before resuming the attempt.
-            if owner_removal {
-                log.require_capability_for_write(
-                    entorhinal_core::project_removal_receipt::SHARED_OP,
-                    deadline,
-                )
-                .await?;
+            if let Some(capability) = resume_capability {
+                log.require_capability_for_write(capability, deadline)
+                    .await?;
             }
             let record = crate::fleet_record::UnverifiedRecord::parse(
                 &attempt.write.key,
@@ -3863,6 +3955,8 @@ fn hub_request(
             "consent:{}:{}:{}",
             identity.agent_id, identity.tool, identity.request_key
         ))
+    } else if let Write::AutoUpdates(req, _) = write {
+        Some(req.write_key())
     } else {
         request.params["request_key"]
             .as_str()
@@ -3915,7 +4009,7 @@ pub(super) fn preview_local(
     let preview = captured.lock().unwrap().take();
     match (preview, result) {
         (Some((bytes, reply, approvals, generation)), Err(_)) => {
-            let body = serde_json::from_slice(&bytes).map_err(invalid_params)?;
+            let body: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
             let result = &reply["result"];
             let roots = result["projectId"].as_str().and_then(|id| {
                 let paths = |field: &str| {
@@ -3938,22 +4032,23 @@ pub(super) fn preview_local(
                     parents,
                 })
             });
-            Ok(HubPreview::Shared(
-                body,
-                Box::new(
-                    entorhinal_core::HubContinuation::prepare_with_approvals(
-                        store,
-                        entry_id,
-                        now,
-                        reply,
-                        roots,
-                        label,
-                        consent.cloned().map(Into::into),
-                        approvals,
-                    )?
-                    .with_catalog_generation(generation),
-                ),
-            ))
+            let mut continuation = entorhinal_core::HubContinuation::prepare_with_approvals(
+                store,
+                entry_id,
+                now,
+                reply,
+                roots,
+                label,
+                consent.cloned().map(Into::into),
+                approvals,
+            )?
+            .with_catalog_generation(generation);
+            if body["op"] == entorhinal_core::catalog_install_target::SET_OP {
+                let selection: entorhinal_core::catalog_install_target::InstallSelection =
+                    serde_json::from_value(body["selection"].clone()).map_err(invalid_params)?;
+                continuation.catalog_install_pins = selection.closure;
+            }
+            Ok(HubPreview::Shared(body, Box::new(continuation)))
         }
         (None, Err(error)) => Err(error),
         (None, Ok(reply)) => Ok(HubPreview::Local(reply)),
@@ -3964,17 +4059,37 @@ pub(super) fn preview_local(
     }
 }
 
-fn hub_reply(bytes: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+pub(super) fn hub_reply(bytes: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
     let value: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
     if let Some(error) = value.get("error") {
-        return Err(HandlerError::new(
+        let mut failure = HandlerError::new(
             error["code"].as_str().unwrap_or("storage_error"),
             error["message"]
                 .as_str()
                 .unwrap_or("local continuation refused"),
-        ));
+        );
+        // A stale automatic-updates write returns the current switch value.
+        // Other shared operations replay only the stored code and message.
+        if failure.code == "setting_changed" {
+            failure.detail = error
+                .get("detail")
+                .filter(|detail| !detail.is_null())
+                .cloned();
+        }
+        return Err(failure);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_auto_updates_hub_reply_preserves_setting_changed_detail() {
+    let current = json!({"on":true,"log_position":7});
+    let reply =
+        json!({"error":{"code":"setting_changed","message":"switch changed","detail":current}});
+    let error = hub_reply(reply.to_string().into_bytes()).unwrap_err();
+    assert_eq!(error.code, "setting_changed");
+    assert_eq!(error.detail, Some(current));
 }
 
 fn preview_hub_create(

@@ -8,6 +8,8 @@ pub(crate) const CHECK_UPDATES: &str = "catalog.check_updates";
 pub(crate) struct UpdateChecks {
     active: tokio::sync::Mutex<Option<Active>>,
     pub(super) wake: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) automatic_done: tokio::sync::Notify,
 }
 
 struct Active {
@@ -113,14 +115,19 @@ impl Worker {
         // Keep completion and admission in order: once the store notifies a
         // watch, a caller can read the finished check instead of joining it.
         let mut active = self.checks.active.lock().await;
-        let result = match result {
-            Ok((poll, last_error)) => self
-                .save_updates(poll)
-                .await
-                .and(last_error.map_or(Ok(()), Err)),
-            Err(error) => Err(error),
+        let (saved, result) = match result {
+            Ok((poll, last_error)) => {
+                let saved = self.save_updates(poll).await;
+                (saved.is_ok(), saved.and(last_error.map_or(Ok(()), Err)))
+            }
+            Err(error) => (false, Err(error)),
         };
         *active = None;
+        drop(active);
+        if saved {
+            // A slow consumer review must not delay the next registry poll.
+            self.automatic_wake.notify_one();
+        }
         result.map(|()| None)
     }
 }

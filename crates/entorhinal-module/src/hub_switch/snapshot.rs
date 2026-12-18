@@ -268,6 +268,11 @@ pub(crate) async fn transfer_join<T: LogTransport, U: Trust + Send + Sync + 'sta
 fn gated_snapshot_ops(snapshot: &HubSnapshot) -> Vec<&'static str> {
     let rows = |table| snapshot.tables.get(table).into_iter().flatten();
     let mut ops = Vec::new();
+    for (table, capability) in entorhinal_core::catalog_auto_updates::TABLE_OPS {
+        if rows(table).next().is_some() {
+            ops.push(capability);
+        }
+    }
     if rows(entorhinal_core::project_removal_receipt::TABLE)
         .next()
         .is_some()

@@ -18,6 +18,8 @@ const REMIND_AT: &str = "@example/flow-remind-at";
 mod agent_plugins;
 #[path = "review_v2_tests/approve_here.rs"]
 mod approve_here;
+#[path = "review_v2_tests/auto_updates.rs"]
+mod auto_updates;
 #[path = "review_v2_tests/phone_key_provider.rs"]
 mod phone_key_provider;
 #[path = "review_v2_tests/plugin_picks.rs"]
@@ -38,6 +40,7 @@ struct Modules {
     next_v2_check: Mutex<Option<Arc<Gate>>>,
     no_automations: std::sync::atomic::AtomicBool,
     prefrontal_stopped: std::sync::atomic::AtomicBool,
+    prefrontal_plugins: std::sync::atomic::AtomicBool,
     flow_check_replaces: std::sync::atomic::AtomicBool,
     plugin_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
@@ -85,6 +88,16 @@ impl ConsumerDiscovery for Daemon {
         let mut modules = vec![
             json!({"module_id":"prefrontal","display_name":"Agent Coordination","state":state,"ready":!stopped,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PERSONA],"requires":[]}}),
         ];
+        if self
+            .0
+            .prefrontal_plugins
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            modules[0]["capabilities"]["provides"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(catalog_consumer::PLUGIN));
+        }
         if !self
             .0
             .no_automations
@@ -1063,9 +1076,18 @@ async fn report_board_tidy_uses(
     f: &Fixture,
     agents: std::ops::RangeInclusive<usize>,
 ) -> Vec<Value> {
+    report_uses(f, BOARD_TIDY, "basal", agents).await
+}
+
+async fn report_uses(
+    f: &Fixture,
+    package: &str,
+    owner: &str,
+    agents: std::ops::RangeInclusive<usize>,
+) -> Vec<Value> {
     let store = f.store();
     let lock = store.catalog_install_selection().unwrap();
-    let incarnation = lock.incarnation(BOARD_TIDY);
+    let incarnation = lock.incarnation(package);
     let key = format!("board-tidy-uses-{}", agents.start());
     let users: Vec<_> = agents
         .map(|n| {
@@ -1085,14 +1107,14 @@ async fn report_board_tidy_uses(
         .collect();
     let uses: Vec<_> = users
         .iter()
-        .map(|user| json!({"package":BOARD_TIDY,"incarnation":incarnation,"user":user}))
+        .map(|user| json!({"package":package,"incarnation":incarnation,"user":user}))
         .collect();
     let reported = result(
         f.op(
-            crate::tests::reserved("basal"),
+            crate::tests::reserved(owner),
             crate::catalog_use::SYNC,
-            json!({"request_key":key,"owner":"basal","users":users,"uses":uses,
-                "seen":[{"package":BOARD_TIDY,"incarnation":incarnation}]}),
+            json!({"request_key":key,"owner":owner,"users":users,"uses":uses,
+                "seen":[{"package":package,"incarnation":incarnation}]}),
         )
         .await,
     );

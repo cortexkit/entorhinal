@@ -1604,8 +1604,67 @@ A prerelease is eligible only when the installed version is itself a prerelease
 with the same major, minor and patch. The nested `approval_here: "needed"` means the offered release
 is not certified by the CortexKit root and its exact version and digests have
 not been approved on this computer. The old release's approval does not count.
-The offer itself does not install anything or replace the update review. See
-the [compatible patch and excluded major](../test-vectors/catalog-installed-v1/dependency-updates.json) samples.
+The offer itself does not replace the update review. See the
+[compatible patch and excluded major](../test-vectors/catalog-installed-v1/dependency-updates.json) samples.
+
+### Automatic package updates
+
+`catalog.installed` reports the shared `auto_updates` switch. Before it is set,
+a caught-up computer reports `{on: false, log_position: 0}`. After it is set,
+the result includes `changed_at_ms` (Unix milliseconds) and `changed_on` (the
+32-hex machine ID of the writer). A computer that can't read a current switch
+omits `auto_updates`; it never installs automatically. A shared registry also
+reports `fleet`, the first entry ID of its identity log, even when the switch
+hasn't been set. It's stable across hub moves but changes when this computer
+joins a different fleet. Compare positions only within the same fleet. A
+standalone store omits `fleet`. The first write uses `expect_log_position: 0`.
+
+`catalog.auto_updates_set {on, expect_log_position, expect_fleet?, request_key}` always
+prompts on the asking device, for On and Off, at every safety level. It uses
+the same routes as `catalog.review_apply`, but it doesn't name an install
+operation the daemon can approve without a prompt. The reply is the new switch value.
+Send `expect_fleet` with the fleet from the read, or omit it on a standalone
+store. If the fleet or position doesn't match, `setting_changed` carries the
+current value in `detail`. Both are checked again after the prompt, inside the
+write. A retry of a saved request replays its reply without prompting;
+changing `on`, `expect_log_position`, or `expect_fleet` under the same key
+refuses `request_key_conflict`. A computer that isn't caught up refuses
+`hub_not_ready` before prompting. Local and remote switch changes wake
+`catalog.installed_watch`. Turning On also requires every fleet member to
+advertise automatic-updates support; otherwise it refuses `peer_build_too_old`.
+
+The hourly and manual update checks classify offers against the same v2
+review the apps show. An offer has `automatic: true` or `manual_reason`:
+`major`, `too_new` (with `automatic_after_ms`), `publisher`, `asks`, `picks`,
+`needs`, `removes`, `tried`, or `review_incomplete`. If neither field is present,
+the offer hasn't been classified against the current lock. An unknown reason
+means the update needs a person. Reads never contact consumers.
+
+Automatic updates stay on the same major version, wait 24 hours after
+publication, and require a complete review with no picks, connection needs,
+or removals. Each added or changed release must be root-certified by CortexKit
+or already approved here; a new dependency from an outside publisher waits
+for a person. Each consumer checking an outside release must also report
+`asks: false` on that release's `catalog_consumer.check` fact. Absent or `true`
+means it asks. The flag is not included in reviews or their digests.
+CortexKit's own releases do not need this flag.
+
+When On, the computer can apply an eligible update without prompting. Off
+wins if it lands before the install. A locally known revocation prevents a
+shared install up to the point when the request is sent. A revocation learned
+while the append is in flight can still leave the release selected, but the
+activation checks prevent a blocked release from running. Each release in
+its current automatic install carries `updated_automatically {version, at_ms,
+computer}` from the shared audit, even on a computer that still needs local
+approval. The audit records
+the previous version (if installed), new version, review digest, computer, and
+time in the same journal write as the install. A final activation
+refusal or a person's removal or rollback marks the affected release tried,
+as well as the original offer if an automatic install brought that release in.
+A later check won't automatically retry a tried version. A rollback made
+while some computer still ran an older build isn't remembered. If the switch
+is turned on later, automatic updates may offer that version again.
+See the [served samples](../test-vectors/catalog-auto-updates-v1/).
 
 The top-level `updates: {checked_at_ms, complete, failed?}` describes the latest
 finished check on this computer and is absent before the first check finishes.
@@ -1633,7 +1692,7 @@ routes without a Fonso or flow claim can ask for a check without confirmation.
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
 notice, including when a release stops needing approval here, the selection
-graph becomes known, or an update check finishes.
+graph becomes known, an update check finishes, or the automatic switch changes.
 The stream carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.
