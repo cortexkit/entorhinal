@@ -293,10 +293,10 @@ fn apply_moves(
 
 /// The operator prompt for a carry: `move <project> to
 /// <workspace>: <names>`, names in agent id order, one clause per project in
-/// project id order, joined by `; `. Data is Debug-escaped like every other
-/// operator summary. Names that don't fit the prompt limit are counted in a
-/// trailing `and N more`.
+/// project id order, joined by `; `. Names that don't fit the prompt limit
+/// are counted in a trailing `and N more`.
 fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
+    use crate::prompt_text::quote_untrusted as quote;
     let total: usize = carries.iter().map(|carry| carry.moves.len()).sum();
     for shown in (0..=total).rev() {
         let mut left = shown;
@@ -305,11 +305,15 @@ fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
             .map(|carry| {
                 let count = left.min(carry.moves.len());
                 left -= count;
-                let mut clause = format!("move {:?} to {:?}", carry.project_id, carry.workspace_id);
+                let mut clause = format!(
+                    "move {} to {}",
+                    quote(&carry.project_id),
+                    quote(&carry.workspace_id)
+                );
                 if count > 0 {
                     let names = carry.moves[..count]
                         .iter()
-                        .map(|planned| format!("{:?}", planned.row.name))
+                        .map(|planned| quote(&planned.row.name))
                         .collect::<Vec<_>>()
                         .join(", ");
                     clause.push_str(&format!(": {names}"));
@@ -397,7 +401,8 @@ impl JournalWriter<'_> {
         let Some(workspace_id) = workspace_id else {
             return self.admit_carry(conn, &[]);
         };
-        let summary = format!("take {project_id:?} out of {workspace_id:?}");
+        use crate::prompt_text::quote_untrusted as quote;
+        let summary = format!("take {} out of {}", quote(project_id), quote(workspace_id));
         let fingerprint = blake3::hash(json!([project_id, workspace_id]).to_string().as_bytes())
             .to_hex()
             .to_string();
@@ -1347,6 +1352,35 @@ mod tests {
             .assign_workspace(assign("pj-P", "W2", "move"))
             .unwrap();
         assert!(agent_mismatches(&f).is_empty());
+    }
+
+    #[test]
+    fn prompt_text_agent_carry_escapes_stored_name() {
+        let f = fixture(true);
+        placed(&f, "pj-P", "W1");
+        let id = create(&f, "Head", "head", Some("pj-P"), None);
+        crate::prompt_text::fixtures::assert_prompt(
+            r#"move "pj-P" to "W2": "Sample Name""#,
+            |name| {
+                f.store
+                    .apply_entry("fixture", "{}", "test", None, |tx| {
+                        tx.execute("UPDATE agent SET name=?1 WHERE agent_id=?2", [name, &id])
+                    })
+                    .unwrap();
+                let AgentPrecheck::Placement(plan) = f
+                    .store
+                    .precheck_agent_confirmation(
+                        "assign_workspace",
+                        json!({"projectId":"pj-P","workspaceId":"W2"}),
+                        100,
+                    )
+                    .unwrap()
+                else {
+                    panic!("a carrying move asks the operator")
+                };
+                plan.summary
+            },
+        );
     }
 
     #[test]

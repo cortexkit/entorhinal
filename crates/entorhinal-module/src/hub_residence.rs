@@ -2191,7 +2191,7 @@ impl ProjectsHandler {
         }
         let summary = format!(
             "Take residence of Fonso '{}' at generation {} on this computer",
-            input.agent_id,
+            entorhinal_core::prompt_text::escape_untrusted(&input.agent_id),
             plan.1.gen - 1
         );
         let bound = received + crate::shared_write::OPERATOR_BOUND;

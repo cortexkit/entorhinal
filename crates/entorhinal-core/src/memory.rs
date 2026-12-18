@@ -63,10 +63,20 @@ fn summary(text: String) -> Result<String, RegistryError> {
     Ok(text)
 }
 pub(crate) fn domain_summary(name: &str, value: Option<&str>) -> Result<String, RegistryError> {
+    use crate::prompt_text::escape_untrusted as escape;
     summary(format!(
-        "set domain of project {name} to {}",
-        value.unwrap_or("unset")
+        "set domain of project {} to {}",
+        escape(name),
+        escape(value.unwrap_or("unset"))
     ))
+}
+
+#[test]
+fn prompt_text_project_domain_escapes_project_name() {
+    crate::prompt_text::fixtures::assert_prompt(
+        "set domain of project Sample Name to unset",
+        |name| domain_summary(name, None).unwrap(),
+    );
 }
 fn plan_domain(conn: &Connection, req: &SetProjectDomainRequest) -> Result<String, RegistryError> {
     key(&req.request_key)?;

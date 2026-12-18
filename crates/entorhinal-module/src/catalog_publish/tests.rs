@@ -729,6 +729,24 @@ async fn publish_relative_and_noncanonical_paths_refused() {
     f.no_sign();
 }
 #[tokio::test]
+async fn prompt_text_catalog_publish_escapes_checked_manifest_fields() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let digest = check_package(&f.package, "@example")
+        .unwrap()
+        .checked
+        .archive_sha256;
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        &format!("Publish Sample Name 1 skill SHA256 {digest}"),
+        |name| {
+            let mut checked = check_package(&f.package, "@example").unwrap().checked;
+            checked.manifest.name = name.into();
+            checked.manifest.version = "1".into();
+            summary(&checked).unwrap()
+        },
+    );
+}
+
+#[tokio::test]
 async fn publish_complete_summary_never_truncated() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Success]).await;

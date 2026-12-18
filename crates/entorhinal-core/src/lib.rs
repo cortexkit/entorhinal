@@ -54,6 +54,7 @@ pub mod project_kind;
 pub mod project_pack;
 pub mod project_removal_receipt;
 pub mod project_remove;
+pub mod prompt_text;
 pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
 pub mod enable_state;

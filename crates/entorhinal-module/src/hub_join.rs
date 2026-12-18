@@ -216,6 +216,7 @@ fn cancel_summary(report: &Value) -> String {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .map(entorhinal_core::prompt_text::escape_untrusted)
         .collect();
     const AFTER: &str = "? Nothing on this computer has changed yet.";
     // As in the apply prompt, show at most three names. If they do not fit,
@@ -223,7 +224,7 @@ fn cancel_summary(report: &Value) -> String {
     for shown in (1..=names.len().min(3)).rev() {
         let remaining = names.len() - shown;
         let list = match (remaining, &names[..shown]) {
-            (0, [a]) => (*a).to_owned(),
+            (0, [a]) => a.clone(),
             (0, [a, b]) => format!("{a} and {b}"),
             (0, [a, b, c]) => format!("{a}, {b} and {c}"),
             (_, names) => format!("{}, …and {remaining} more", names.join(", ")),
@@ -234,6 +235,14 @@ fn cancel_summary(report: &Value) -> String {
         }
     }
     format!("Cancel joining the other fleet{AFTER}")
+}
+
+#[test]
+fn prompt_text_join_cancel_escapes_computer_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Cancel joining the fleet with Sample Name? Nothing on this computer has changed yet.",
+        |name| cancel_summary(&json!({"fleet_computers":[name]})),
+    );
 }
 
 #[test]

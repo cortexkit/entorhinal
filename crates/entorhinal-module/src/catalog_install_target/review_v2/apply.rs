@@ -652,11 +652,10 @@ impl ProjectsHandler {
             }
         };
         let before = recheck(received + super::super::BUDGET).await?;
-        let summary = format!(
-            "Approve {} selected third-party package(s) on this computer for {}. Review SHA-256 {}",
+        let summary = local_approval_summary(
             before.packages.len(),
             review.body["subject"]["name"].as_str().unwrap_or_default(),
-            review.digest
+            &review.digest,
         );
         let mut guard = self
             .confirm_catalog_action(key, &summary, peer, None)
@@ -725,6 +724,19 @@ impl ProjectsHandler {
         .map_err(write_failure)?;
         applied_reply(&bytes)
     }
+}
+
+fn local_approval_summary(count: usize, subject: &str, digest: &str) -> String {
+    let subject = entorhinal_core::prompt_text::escape_untrusted(subject);
+    format!("Approve {count} selected third-party package(s) on this computer for {subject}. Review SHA-256 {digest}")
+}
+
+#[test]
+fn prompt_text_catalog_local_approval_escapes_review_subject() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Approve 1 selected third-party package(s) on this computer for Sample Name. Review SHA-256 digest",
+        |name| local_approval_summary(1, name, "digest"),
+    );
 }
 
 fn write_failure(error: HandlerError) -> Failure {

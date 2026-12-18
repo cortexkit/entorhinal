@@ -58,6 +58,24 @@ fn unknown_member_refusal(to: &str, known: Vec<String>) -> HandlerError {
     }
 }
 
+fn move_summary(name: &str, id: &str, peer: &str) -> String {
+    use entorhinal_core::prompt_text::quote_untrusted as quote;
+    format!(
+        "move Fonso {} ({}) to {}",
+        quote(name),
+        quote(id),
+        quote(peer)
+    )
+}
+
+#[test]
+fn prompt_text_move_escapes_fonso_and_destination_names() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        r#"move Fonso "Sample Name" ("ID") to "Sample Name""#,
+        |name| move_summary(name, "ID", name),
+    );
+}
+
 impl ProjectsHandler {
     pub(super) async fn admit_move(
         &self,
@@ -248,10 +266,8 @@ impl ProjectsHandler {
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
         if direct || paired_app {
-            let mut summary = format!(
-                "move Fonso \"{}\" (\"{}\") to \"{}\"",
-                agent.name, agent.agent_id, peer_name
-            );
+            use entorhinal_core::prompt_text::escape_untrusted as escape;
+            let mut summary = move_summary(&agent.name, &agent.agent_id, &peer_name);
             if let Some(target) = &target {
                 for participant in plan.iter().filter(|p| p.description.optional) {
                     let module = &participant.client.module_id;
@@ -262,7 +278,11 @@ impl ProjectsHandler {
                                 .iter()
                                 .all(|r| p.ref_kinds.contains(&r.ref_kind))
                     }) {
-                        summary.push_str(&format!("; {module} data stays on {own}"));
+                        summary.push_str(&format!(
+                            "; {} data stays on {}",
+                            escape(module),
+                            escape(&own)
+                        ));
                     }
                 }
             }

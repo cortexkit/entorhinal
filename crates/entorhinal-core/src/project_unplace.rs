@@ -164,19 +164,46 @@ impl AssignmentWorkspace {
         } else {
             ""
         };
-        format!("{new}workspace {:?} ({:?})", self.name, self.id)
+        use crate::prompt_text::quote_untrusted as quote;
+        format!("{new}workspace {} ({})", quote(&self.name), quote(&self.id))
     }
 }
 
 impl AssignmentState {
     fn summary(&self) -> String {
-        let project = format!("project {:?} ({:?})", self.project_name, self.project_id);
+        use crate::prompt_text::quote_untrusted as quote;
+        let project = format!(
+            "project {} ({})",
+            quote(&self.project_name),
+            quote(&self.project_id)
+        );
         match (&self.source, &self.destination) {
             (_, Some(destination)) => format!("Place {project} in {}", destination.label()),
             (Some(source), None) => format!("Take {project} out of {}", source.label()),
             (None, None) => format!("Clear workspace placement for {project}"),
         }
     }
+}
+
+#[test]
+fn prompt_text_assignment_escapes_project_and_workspace() {
+    crate::prompt_text::fixtures::assert_prompt(
+        r#"Place project "Sample Name" ("P") in workspace "Sample Name" ("W")"#,
+        |name| {
+            AssignmentState {
+                project_id: "P".into(),
+                project_name: name.into(),
+                created_at: 1,
+                source: None,
+                destination: Some(AssignmentWorkspace {
+                    id: "W".into(),
+                    name: name.into(),
+                    created_at: Some(1),
+                }),
+            }
+            .summary()
+        },
+    );
 }
 
 pub(crate) enum AssignmentCheck<'a> {

@@ -323,19 +323,18 @@ impl WorkspaceRootWrite {
                 ))
             }
         };
+        let name = crate::prompt_text::quote_untrusted(&before.name);
         let summary = match (root.as_deref(), before.root.as_deref()) {
-            (Some(root), _) => folder_summary(
-                &format!("{action} workspace {:?}: ", before.name),
-                root,
-                suffix,
-            ),
+            (Some(root), _) => {
+                folder_summary(&format!("{action} workspace {name}: "), root, suffix)
+            }
             (None, Some(root)) => folder_summary(
-                &format!("Clear the root of workspace {:?}: ", before.name),
+                &format!("Clear the root of workspace {name}: "),
                 root,
                 suffix,
             ),
             (None, None) => {
-                let summary = format!("Clear the root of workspace {:?}{suffix}", before.name);
+                let summary = format!("Clear the root of workspace {name}{suffix}");
                 (summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT).then_some(summary)
             }
         }
@@ -1024,6 +1023,31 @@ mod tests {
         );
         assert!(migrated.verify().unwrap().ok);
         assert!(migrated.rebuild().unwrap().replay.ok);
+    }
+
+    #[test]
+    fn prompt_text_workspace_root_escapes_workspace_name() {
+        let f = fixture();
+        crate::prompt_text::fixtures::assert_prompt(
+            r#"Clear the root of workspace "Sample Name""#,
+            |name| {
+                f.store
+                    .apply_entry("fixture", "{}", "test", None, |tx| {
+                        tx.execute(
+                            "UPDATE workspace SET name=?1 WHERE workspace_id='studio'",
+                            [name],
+                        )
+                    })
+                    .unwrap();
+                let WorkspaceRootPrecheck::Ready(plan) = WorkspaceRootWrite::Set(set_request(None))
+                    .precheck(&f.store)
+                    .unwrap()
+                else {
+                    panic!("expected a prompt")
+                };
+                plan.summary().to_owned()
+            },
+        );
     }
 
     #[test]

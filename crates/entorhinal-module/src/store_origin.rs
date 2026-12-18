@@ -57,6 +57,23 @@ impl Origin {
     }
 }
 
+fn adoption_summary(old: &str, daemon: &str, action: &str) -> String {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    format!(
+        "Adopt store {} on {}: {action}.",
+        escape(old),
+        escape(daemon)
+    )
+}
+
+#[test]
+fn prompt_text_store_adoption_escapes_both_ids() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Adopt store Sample Name on Sample Name: nothing is cleared.",
+        |name| adoption_summary(name, name, "nothing is cleared"),
+    );
+}
+
 impl ProjectsHandler {
     pub(super) fn resume_after_store_adoption(&self) {
         if !self
@@ -170,7 +187,7 @@ impl ProjectsHandler {
         } else {
             "keep projects; clear local authority and execution state"
         };
-        let summary = format!("Adopt store {old} on {daemon}: {action}.");
+        let summary = adoption_summary(old, daemon, action);
         let mut guard = agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
         let deadline = received + Duration::from_secs(270);
         tokio::select! {

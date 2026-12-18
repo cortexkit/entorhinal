@@ -67,20 +67,21 @@ fn project_name(conn: &Connection, row: &AgentRow) -> Result<Option<String>, Age
 }
 
 fn entry_label(row: &AgentRow, project: Option<&str>) -> String {
+    use crate::prompt_text::quote_untrusted as quote;
     let role = if row.role == "workspace_head" {
         "workspace head"
     } else {
         &row.role
     };
     let project = project
-        .map(|name| format!(", project {name:?}"))
+        .map(|name| format!(", project {}", quote(name)))
         .unwrap_or_default();
     let status = if row.status == "live" {
         ""
     } else {
         "; already retired"
     };
-    format!("{:?} ({role}{project}{status})", row.name)
+    format!("{} ({role}{project}{status})", quote(&row.name))
 }
 
 fn committed_reply(
@@ -333,6 +334,26 @@ mod tests {
             &OperatorApproval::new(plan.summary()),
             200,
         )
+    }
+
+    #[test]
+    fn prompt_text_retirement_escapes_stored_name() {
+        let f = fixture(true);
+        let id = create(&f, "Ada", "assistant", None, None);
+        crate::prompt_text::fixtures::assert_prompt(
+            r#"Retire 1 Fonso: "Sample Name" (assistant). Their ids stay reserved."#,
+            |name| {
+                f.store
+                    .apply_entry("fixture", "{}", "test", None, |tx| {
+                        tx.execute("UPDATE agent SET name=?1 WHERE agent_id=?2", [name, &id])
+                    })
+                    .unwrap();
+                f.store
+                    .plan_retirement(request(std::slice::from_ref(&id), "retire"))
+                    .unwrap()
+                    .summary()
+            },
+        );
     }
 
     #[test]

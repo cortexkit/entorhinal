@@ -108,6 +108,7 @@ fn render(
 }
 
 fn home_relative<'a>(path: &'a str, homes: &[PathBuf]) -> Cow<'a, str> {
+    // Match on the filesystem spelling: an escape's backslash is not a Windows separator.
     for home in homes {
         if let Ok(rest) = Path::new(path).strip_prefix(home) {
             if rest.as_os_str().is_empty() {
@@ -191,6 +192,8 @@ fn path_choices(path: &str, windows: bool) -> Vec<(String, usize)> {
             if tail[i + 1..].starts_with(is_separator) {
                 continue;
             }
+            // Cut only between raw path components, then measure the escaped candidate.
+            // Cutting the rendered path could split a Unicode or backslash escape.
             let candidate = quote_folder(&format!("{head}{}…{}", &tail[..1], &tail[i..]));
             let len = candidate.chars().count();
             if len >= full_len || len > OPERATOR_SUMMARY_LIMIT {
@@ -206,6 +209,44 @@ fn path_choices(path: &str, windows: bool) -> Vec<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_text_folder_escapes_invisible_characters() {
+        let layouts = [vec![Folder::new(
+            "",
+            "/repo/team\u{2028}\u{2029}\u{202e}\n",
+            "",
+        )]];
+        assert_eq!(
+            fit_with_home("Approve ", "?", &layouts, || panic!("the full prompt fits")),
+            Some(r#"Approve "/repo/team\u{2028}\u{2029}\u{202e}\u{a}"?"#.into())
+        );
+        let plain = [vec![Folder::new("", "/repo/team", "")]];
+        assert_eq!(
+            fit_with_home("Approve ", "?", &plain, Vec::new),
+            Some(r#"Approve "/repo/team"?"#.into())
+        );
+    }
+
+    #[test]
+    fn prompt_text_folder_shortens_on_component_boundaries_with_escaped_lengths() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\someone"
+        } else {
+            "/home/someone"
+        });
+        let component = "repo\u{2028}\u{2029}\u{202e}\n";
+        let path = home.join("Projects").join("d".repeat(150)).join(component);
+        let layouts = [vec![Folder::new("", path.to_str().unwrap(), "")]];
+        let escaped_sep = if cfg!(windows) { r"\\" } else { "/" };
+        let shown =
+            format!(r#""~{escaped_sep}…{escaped_sep}repo\u{{2028}}\u{{2029}}\u{{202e}}\u{{a}}""#);
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layouts, || vec![home]),
+            Some(format!("{prefix}{shown}"))
+        );
+    }
 
     #[test]
     fn folder_presence_uses_home_only_if_needed_and_stops_before_elision() {
@@ -225,7 +266,7 @@ mod tests {
         );
 
         let sep = std::path::MAIN_SEPARATOR;
-        let relative = format!(r#""~{sep}Projects{sep}repo""#);
+        let relative = quote_folder(&format!("~{sep}Projects{sep}repo"));
         let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - relative.chars().count());
         assert_eq!(
             fit_with_home(&prefix, "", &layouts, || vec![home]),

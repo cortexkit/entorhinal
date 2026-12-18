@@ -86,12 +86,34 @@ impl Source {
     }
 
     fn description(&self) -> String {
+        use entorhinal_core::prompt_text::escape_untrusted as escape;
         match self {
             Self::Empty => "empty folder".into(),
-            Self::Github { repository, .. } => format!("GitHub repository {repository}"),
-            Self::Url { url } => format!("public URL {url}"),
+            Self::Github { repository, .. } => format!("GitHub repository {}", escape(repository)),
+            Self::Url { url } => format!("public URL {}", escape(url)),
         }
     }
+}
+
+#[test]
+fn prompt_text_project_folder_creation_escapes_source_description() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        r#"Create and approve project folder:"/path" from public URL https://example.test/Sample Name"#,
+        |name| {
+            let source = Source::Url {
+                url: format!("https://example.test/{name}"),
+            };
+            folder_creation_summary("/path", &source, "").unwrap()
+        },
+    );
+}
+
+fn folder_creation_summary(path: &str, source: &Source, suffix: &str) -> Option<String> {
+    entorhinal_core::folder_approval::folder_summary(
+        "Create and approve project folder:",
+        path,
+        &format!(" from {}{suffix}", source.description()),
+    )
 }
 
 #[derive(Deserialize)]
@@ -900,7 +922,8 @@ impl ProjectsHandler {
                     ));
                 }
                 let summary = format!(
-                    "Cancel project folder job {id}{}",
+                    "Cancel project folder job {}{}",
+                    entorhinal_core::prompt_text::escape_untrusted(&id),
                     self.paired_prompt_suffix(admission.paired_app_device())
                 );
                 let _guard = self
@@ -1009,14 +1032,10 @@ impl ProjectsHandler {
             })
             .await?;
         let git = self.project_folders.git.preflight().await?;
-        let summary = entorhinal_core::folder_approval::folder_summary(
-            "Create and approve project folder:",
+        let summary = folder_creation_summary(
             &plan.target().to_string_lossy(),
-            &format!(
-                " from {}{}",
-                plan.request.source.description(),
-                self.paired_prompt_suffix(admission.paired_app_device())
-            ),
+            &plan.request.source,
+            &self.paired_prompt_suffix(admission.paired_app_device()),
         )
         .ok_or_else(|| {
             HandlerError::new(

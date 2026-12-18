@@ -288,14 +288,15 @@ fn propose(
 }
 
 pub fn removal_summary(agent: &str, drops: &[RemovedPackage]) -> String {
+    use crate::prompt_text::escape_untrusted as escape;
     let Some((subject, dependencies)) = drops.split_first() else {
         return String::new();
     };
-    let mut summary = format!("Remove {} from {agent}", subject.label());
+    let mut summary = format!("Remove {} from {}", escape(&subject.label()), escape(agent));
     if !dependencies.is_empty() {
         let labels = dependencies
             .iter()
-            .map(RemovedPackage::label)
+            .map(|package| escape(&package.label()))
             .collect::<Vec<_>>();
         summary.push_str(&format!(
             ". Also removes unused dependencies: {}",
@@ -303,4 +304,17 @@ pub fn removal_summary(agent: &str, drops: &[RemovedPackage]) -> String {
         ));
     }
     summary
+}
+
+#[test]
+fn prompt_text_package_removal_escapes_agent_and_package() {
+    crate::prompt_text::fixtures::assert_prompt("Remove Sample Name 1 from Sample Name", |name| {
+        removal_summary(
+            name,
+            &[RemovedPackage {
+                name: name.into(),
+                version: "1".into(),
+            }],
+        )
+    });
 }

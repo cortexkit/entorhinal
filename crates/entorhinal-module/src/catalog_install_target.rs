@@ -129,27 +129,26 @@ impl Change {
         third_party: usize,
         digest: &str,
     ) -> String {
+        use entorhinal_core::prompt_text::escape_prefix;
         let subject = if let Some(update) = &self.update {
-            let name: String = update.name.chars().take(40).collect();
+            let name = escape_prefix(&update.name, 40);
             if self.add.is_empty() && self.remove.is_empty() {
-                let from: String = before
+                let from = &before
                     .closure
                     .iter()
                     .find(|pin| pin.name == update.name)
                     .expect("update subject was checked")
-                    .version
-                    .chars()
-                    .take(12)
-                    .collect();
-                let to: String = update
+                    .version;
+                let to = update
                     .version
                     .as_ref()
                     .or(update.commit.as_ref())
-                    .expect("decoded update")
-                    .chars()
-                    .take(12)
-                    .collect();
-                format!("update {name} {from} -> {to}")
+                    .expect("decoded update");
+                format!(
+                    "update {name} {} -> {}",
+                    escape_prefix(from, 12),
+                    escape_prefix(to, 12)
+                )
             } else {
                 format!(
                     "{} add, {} remove, update {name}",
@@ -158,15 +157,13 @@ impl Change {
                 )
             }
         } else {
-            let name: String = self
+            let name = self
                 .add
                 .first()
                 .map(|a| a.name.as_str())
                 .or_else(|| self.remove.first().map(String::as_str))
-                .expect("decoded change")
-                .chars()
-                .take(45)
-                .collect();
+                .expect("decoded change");
+            let name = escape_prefix(name, 45);
             format!(
                 "{} add, {} remove ({name})",
                 self.add.len(),
@@ -292,6 +289,23 @@ impl Change {
         }
         Ok(change)
     }
+}
+
+#[test]
+fn prompt_text_catalog_install_review_escapes_package_name() {
+    entorhinal_core::prompt_text::fixtures::assert_prompt(
+        "Computer packages: 0 add, 1 remove (Sample Name); 0 locked, 0 third-party; SHA-256 digest",
+        |name| {
+            Change {
+                request_key: "review".into(),
+                add: vec![],
+                remove: vec![name.into()],
+                update: None,
+                approve: None,
+            }
+            .summary(&InstallSelection::default(), 0, 0, "digest")
+        },
+    );
 }
 
 #[derive(Clone)]

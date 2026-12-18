@@ -387,21 +387,8 @@ fn parent_file(path: &str) -> Result<Option<String>, RegistryError> {
         .map_err(|failure| failure.refusal(path))
 }
 
-// Quote a folder for the presence prompt as the person would type it. Debug
-// formatting would double every Windows backslash, so only quotes and
-// control characters are escaped.
 pub fn quote_folder(root: &str) -> String {
-    let mut quoted = String::with_capacity(root.len() + 2);
-    quoted.push('"');
-    for c in root.chars() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            c if c.is_control() => quoted.extend(c.escape_default()),
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
+    crate::prompt_text::quote_untrusted(root)
 }
 
 pub fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
@@ -782,7 +769,10 @@ impl FolderWrite {
             (Self::Approve { .. } | Self::ApproveChecked { .. }, _) => "Approve for",
             (Self::ApproveProjects(_), _) => unreachable!("batch has its own summary"),
         };
-        let mut prefix = format!("{action} project {:?}", target.name);
+        let mut prefix = format!(
+            "{action} project {}",
+            crate::prompt_text::quote_untrusted(&target.name)
+        );
         if let Some(workspace) = &workspace {
             prefix.push_str(&format!(" in {}", workspace.label()));
         }
@@ -1272,19 +1262,18 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    fn folder_presence_prompt_quotes_folders_as_typed() {
-        // A Windows path must read with single backslashes, on every OS.
+    fn folder_presence_prompt_distinguishes_windows_separators_from_escapes() {
         assert_eq!(
             folder_summary(r#"Register project "P": "#, r"C:\Users\a\repo", "").as_deref(),
-            Some(r#"Register project "P": "C:\Users\a\repo""#)
+            Some(r#"Register project "P": "C:\\Users\\a\\repo""#)
         );
-        assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\nc""#);
+        assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\u{a}c""#);
     }
 
     #[test]
     fn folder_presence_prompt_elides_windows_path_at_character_limit() {
         let path = format!(r"C:\Users\{}\Projects\long-name", "d".repeat(150));
-        let shortened = r#""C:\…\Projects\long-name""#;
+        let shortened = r#""C:\\…\\Projects\\long-name""#;
         let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
         assert_eq!(
             folder_summary(&prefix, &path, ""),
@@ -1326,6 +1315,28 @@ mod tests {
             panic!("a folder name cannot be truncated to fit the prompt");
         };
         code(error, "operator_summary_too_long");
+    }
+
+    #[test]
+    fn prompt_text_folder_approval_escapes_registration_name() {
+        let f = Fixture::new("presence-register-name");
+        let root = f.dir("repo");
+        let root_display = quote_folder(&root);
+        crate::prompt_text::fixtures::assert_prompt(
+            &format!(r#"Register and approve project "Sample Name": {root_display}"#),
+            |name| {
+                let request = FolderWrite::Register(RegisterRequest {
+                    project_id: Some("pj-P".into()),
+                    name: name.into(),
+                    roots: vec![root.clone()],
+                    ..Default::default()
+                });
+                let FolderPrecheck::Ready(plan) = request.precheck(&f.store, 70).unwrap() else {
+                    panic!("expected a prompt")
+                };
+                plan.summary().unwrap().to_owned()
+            },
+        );
     }
 
     #[test]

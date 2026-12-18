@@ -186,11 +186,12 @@ fn vault_error(credential: &SigningCredential<'_>, e: CredentialResolverError) -
     result
 }
 fn summary(checked: &catalog::publish::CheckedArchive) -> Result<String, HandlerError> {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
     let kind = serde_json::to_value(checked.manifest.kind).map_err(storage)?;
     let summary = format!(
         "Publish {} {} {} SHA256 {}",
-        checked.manifest.name,
-        checked.manifest.version,
+        escape(&checked.manifest.name),
+        escape(&checked.manifest.version),
         kind.as_str().unwrap_or_default(),
         checked.archive_sha256
     );
