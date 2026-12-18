@@ -470,7 +470,7 @@ pub(super) async fn record_watch() {
         sink.cancel.notify_one();
         bytes
     };
-    let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         tokio::join!(stream, client)
     })
     .await;

@@ -239,22 +239,19 @@ async fn memory_pack_v1_4_backfills_local_legacy_record() {
     })).unwrap();
     let generation = store.generation().unwrap();
 
+    let mut completions = f.handler.health.catalog.pack_completions();
     f.handler.start_catalog_poll();
-    let resolved = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let reply = f
-                .success(READER, "context.session", json!({"agent_id":HEAD}))
-                .await;
-            if reply["project_pack"].get("dependencies").is_some() {
-                break reply;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
+    let first_pass = tokio::time::timeout(Duration::from_secs(120), completions.recv()).await;
     f.handler.stop_catalog_poll().await;
-    let resolved = resolved.expect(
-        "the first background pass must resolve a legacy pack even when its archive is local",
+    first_pass
+        .expect("the first project pack pass did not finish")
+        .expect("project pack completion channel closed");
+    let resolved = f
+        .success(READER, "context.session", json!({"agent_id":HEAD}))
+        .await;
+    assert!(
+        resolved["project_pack"].get("dependencies").is_some(),
+        "the first background pass must resolve a legacy pack even when its archive is local"
     );
     assert_eq!(resolved["project_pack"]["pack"]["publisher"], certified());
     assert_eq!(

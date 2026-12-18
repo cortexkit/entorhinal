@@ -74,7 +74,7 @@ pub(crate) struct Gauges {
     pub(crate) kind_defaults_pending: AtomicU64,
     pub(crate) legacy_packs: AtomicU64,
     #[cfg(test)]
-    pub(crate) pack_scans: AtomicU64,
+    completed_pack_pass: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<PackIdentity>>>>,
     #[cfg(test)]
     completed_passes: AtomicU64,
     #[cfg(test)]
@@ -94,6 +94,23 @@ impl Gauges {
         assert!(self.completed.lock().unwrap().replace(sender).is_none());
         receiver
     }
+
+    // Project pack scans run independently of status polls. After processing
+    // the due packs, each scan reports all of the packs it discovered.
+    #[cfg(test)]
+    pub(crate) fn pack_completions(
+        &self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Vec<PackIdentity>> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        assert!(self
+            .completed_pack_pass
+            .lock()
+            .unwrap()
+            .replace(sender)
+            .is_none());
+        receiver
+    }
+
     pub(crate) fn report(&self) -> serde_json::Value {
         let succeeded = self.succeeded.load(Ordering::Acquire);
         let success = self.last_success.load(Ordering::Relaxed);
@@ -451,11 +468,6 @@ impl Worker {
                     continue;
                 }
             };
-            #[cfg(test)]
-            self.health
-                .catalog
-                .pack_scans
-                .fetch_add(1, Ordering::Release);
             let due: Vec<_> = packs.iter().filter(|pack| ready(pack)).cloned().collect();
             retry.retain(|pack, _| packs.contains(pack));
             for pack in due {
@@ -497,6 +509,13 @@ impl Worker {
                     delay((self.clock)(), 0, failures)
                 };
                 retry.insert(pack, (failures, Instant::now() + interval));
+            }
+            #[cfg(test)]
+            {
+                let completion = self.health.catalog.completed_pack_pass.lock().unwrap();
+                if let Some(sender) = completion.as_ref() {
+                    let _ = sender.send(packs);
+                }
             }
             if let Some(due) = retry.values().map(|&(_, due)| due).min() {
                 tokio::select! { _ = notified => {}, _ = tokio::time::sleep_until(due) => {} }
