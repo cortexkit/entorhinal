@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "replaces/memory_pack_asks.rs"]
+mod memory_pack_asks;
 use std::sync::atomic::Ordering;
 
 #[path = "replaces/phone.rs"]

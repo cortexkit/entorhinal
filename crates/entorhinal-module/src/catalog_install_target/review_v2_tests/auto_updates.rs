@@ -355,7 +355,7 @@ fn text_package_asks(params: &Value, asks: Option<bool>) -> Value {
     json!({"ok":true,"card_section":PACK_TEXT,"package_asks":package_asks})
 }
 
-async fn memory_profile_offer() -> V2 {
+pub(super) async fn memory_profile_fixture(installed: bool) -> V2 {
     let V2 {
         mut f,
         modules,
@@ -378,32 +378,36 @@ async fn memory_profile_offer() -> V2 {
             &[],
         )
     };
-    let old = release("1.0.0");
-    list_section_versions(&f.registry, PACK, std::slice::from_ref(&old));
-    let pin = entorhinal_core::catalog_agent::CatalogPin {
-        name: PACK.into(),
-        version: "1.0.0".into(),
-        kind: Kind::MemoryProfile,
-        role: Some(entorhinal_catalog::record::MemoryRole::Project),
-        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
-            entorhinal_core::catalog_pin_source::CatalogDigests {
-                manifest_sha256: old["record"]["manifest_sha256"].as_str().unwrap().into(),
-                archive_sha256: old["record"]["archive_sha256"].as_str().unwrap().into(),
-                publisher_fingerprint: vectors("record")["keys"]["trusted"]["fingerprint"]
-                    .as_str()
-                    .unwrap()
-                    .into(),
-            },
-        ),
-        root: true,
-        range: Some("=1.0.0".into()),
-    };
-    crate::catalog_agent::tests::install_target::replace_pins(
-        &f.store(),
-        vec![pin],
-        "memory-profile-before-auto-update",
-    );
-    list_section_versions(&f.registry, PACK, &[old, release(PATCH)]);
+    let updated = release(PATCH);
+    if installed {
+        let old = release("1.0.0");
+        let pin = entorhinal_core::catalog_agent::CatalogPin {
+            name: PACK.into(),
+            version: "1.0.0".into(),
+            kind: Kind::MemoryProfile,
+            role: Some(entorhinal_catalog::record::MemoryRole::Project),
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: old["record"]["manifest_sha256"].as_str().unwrap().into(),
+                    archive_sha256: old["record"]["archive_sha256"].as_str().unwrap().into(),
+                    publisher_fingerprint: vectors("record")["keys"]["trusted"]["fingerprint"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                },
+            ),
+            root: true,
+            range: Some("=1.0.0".into()),
+        };
+        crate::catalog_agent::tests::install_target::replace_pins(
+            &f.store(),
+            vec![pin],
+            "memory-profile-before-auto-update",
+        );
+        list_section_versions(&f.registry, PACK, &[old, updated]);
+    } else {
+        list_section_versions(&f.registry, PACK, &[updated]);
+    }
     V2 {
         f,
         modules,
@@ -867,7 +871,7 @@ async fn catalog_auto_updates_text_package_asks_is_stripped_from_stored_review()
 
 #[tokio::test]
 async fn catalog_auto_updates_text_package_asks_memory_profile_vectors() {
-    let V2 { f, modules, .. } = memory_profile_offer().await;
+    let V2 { f, modules, .. } = memory_profile_fixture(true).await;
     check(&f).await;
     let offer = f
         .store()

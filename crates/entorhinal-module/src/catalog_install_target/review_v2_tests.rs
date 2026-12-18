@@ -45,6 +45,7 @@ struct Modules {
     prefrontal_plugins: std::sync::atomic::AtomicBool,
     flow_check_replaces: std::sync::atomic::AtomicBool,
     plugin_check_replaces: std::sync::atomic::AtomicBool,
+    memory_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
 }
 
@@ -136,6 +137,14 @@ impl ConsumerDiscovery for Daemon {
                         .load(std::sync::atomic::Ordering::Relaxed)
                 {
                     provides.push(replaces::CAPABILITY);
+                }
+                if module == "magic-context"
+                    && self
+                        .0
+                        .memory_check_replaces
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    provides.push(catalog_consumer::CHECK_REPLACES);
                 }
                 modules.push(json!({"module_id":module,"display_name":label,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":provides,"requires":[]}}));
             }

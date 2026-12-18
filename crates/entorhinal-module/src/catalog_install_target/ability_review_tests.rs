@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog_agent::tests::app_install::{configure_first_party, AppConfirmation};
+use crate::catalog_install_target::review_v2::PREPARE;
 use entorhinal_catalog::{archive, sha256_hex};
 
 const NAME: &str = "@cortexkit/ability-install-check";
@@ -15,6 +16,11 @@ const CHECK_V2: &str =
     include_str!("../../tests/fixtures/ability-install-review-v1/check-widened.request.json");
 const REPLY_V2: &str =
     include_str!("../../tests/fixtures/ability-install-review-v1/check-widened.reply.json");
+const REPLY_V1_WITH_ASKS: &str =
+    include_str!("../../tests/fixtures/ability-install-review-package-asks/check.reply.json");
+const REPLY_V2_WITH_ASKS: &str = include_str!(
+    "../../tests/fixtures/ability-install-review-package-asks/check-widened.reply.json"
+);
 
 struct RecordedAbility {
     reply: Mutex<&'static str>,
@@ -169,6 +175,185 @@ fn assert_review(review: &Value, version: &str, recorded_reply: &str) {
     assert_eq!(review["presence"], false);
     assert!(review.get("picks").is_none());
     assert!(review.get("needs").is_none());
+}
+
+#[track_caller]
+fn replay_response(outcome: HandlerOutcome, method: &str, recording: &str) -> Vec<u8> {
+    let HandlerOutcome::Response(bytes) = outcome else {
+        panic!("{method} refused {recording}: {outcome:?}");
+    };
+    bytes
+}
+
+fn mask_review_id(bytes: &[u8], id: &str) -> String {
+    // Both handlers mint a fresh ID. Compare the original wire bytes apart
+    // from that field, leaving the digest and the rest of the payload intact.
+    std::str::from_utf8(bytes).unwrap().replacen(
+        &format!("\"review_id\":\"{id}\""),
+        "\"review_id\":\"<review-id>\"",
+        1,
+    )
+}
+
+struct Replay {
+    v2_reply: String,
+    v2_digest: String,
+    legacy_reply: String,
+    legacy_card: Vec<u8>,
+}
+
+async fn replay_ability_review(
+    version: &str,
+    sites: &[&str],
+    request: &str,
+    reply: &'static str,
+    recording: &str,
+) -> Replay {
+    let mut f = Fixture::new().await;
+    configure_first_party(&mut f);
+    f.tools.handler.install_platform_override = Some("macos");
+    let consumer = Arc::new(RecordedAbility {
+        reply: Mutex::new(reply),
+        checks: Mutex::default(),
+    });
+    f.tools.handler.catalog_agent.consumers = Arc::new(AbilityDiscovery(consumer.clone()));
+    let release = ability_version(&f.registry, version, sites);
+    list_versions(&f.registry, std::slice::from_ref(&release));
+
+    let change = json!({"add":{"name":NAME,"version":version}});
+    let v2_bytes = replay_response(
+        f.op(
+            Principal::Direct,
+            PREPARE,
+            json!({"change":change,"review":"v2"}),
+        )
+        .await,
+        PREPARE,
+        recording,
+    );
+    assert_checks(&consumer, request, &release);
+    let v2: Value = serde_json::from_slice::<Value>(&v2_bytes).unwrap()["result"].clone();
+    let recorded: Value = serde_json::from_str(reply).unwrap();
+    assert_eq!(v2["state"], "review");
+    assert_eq!(v2["complete"], true, "{recording}: {v2}");
+    assert_eq!(v2["packages"][0]["status"], "added");
+    assert_eq!(v2["sections"][0]["module_id"], CEREBELLUM);
+    assert_eq!(
+        v2["sections"][0]["text"],
+        recorded["result"]["card_section"]
+    );
+    let v2_id = v2["review_id"].as_str().unwrap();
+    let stored = f.store().catalog_review_v2(v2_id).unwrap().unwrap();
+    let (built, no_new_asks) = f
+        .tools
+        .handler
+        .install_work()
+        .without_trust_writes()
+        .build_automatic_review_for_test(
+            &serde_json::from_value(change).unwrap(),
+            stored.internal["connect_ref"].as_str().unwrap(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("rebuilding {recording} failed: {error:?}"));
+    assert_checks(&consumer, request, &release);
+    assert_eq!(built.digest, stored.digest);
+    assert_eq!(v2["review_digest"], stored.digest);
+    assert!(no_new_asks.is_empty(), "{recording}: {no_new_asks:?}");
+
+    let legacy_bytes = replay_response(
+        f.op(
+            Principal::Direct,
+            SET,
+            json!({"request_key":"ability-pinned","add":[{"name":NAME,"version":version}]}),
+        )
+        .await,
+        SET,
+        recording,
+    );
+    let legacy: Value = serde_json::from_slice::<Value>(&legacy_bytes).unwrap()["result"].clone();
+    assert_review(&legacy, version, reply);
+    assert_checks(&consumer, request, &release);
+    let legacy_id = legacy["review_id"].as_str().unwrap();
+    let card_status = crate::catalog_card_status::METHOD;
+    let legacy_card = replay_response(
+        f.op(
+            crate::tests::reserved(CEREBELLUM),
+            card_status,
+            json!({"card_id":legacy_id}),
+        )
+        .await,
+        card_status,
+        recording,
+    );
+    let card: Value = serde_json::from_slice(&legacy_card).unwrap();
+    assert_eq!(card["result"]["state"], "pending");
+    assert_eq!(
+        card["result"]["facts"][CEREBELLUM],
+        recorded["result"]["card_facts"]
+    );
+
+    Replay {
+        v2_reply: mask_review_id(&v2_bytes, v2_id),
+        v2_digest: stored.digest,
+        legacy_reply: mask_review_id(&legacy_bytes, legacy_id),
+        legacy_card,
+    }
+}
+
+async fn assert_package_asks_replay(
+    file: &str,
+    version: &str,
+    sites: &[&str],
+    request: &str,
+    old: &'static str,
+    new: &'static str,
+) {
+    let reply: Value = serde_json::from_str(new).unwrap();
+    assert_eq!(
+        reply["result"]["package_asks"],
+        json!([{"package":NAME,"version":version,"asks":true}]),
+        "{file} must exercise the first-install asks decision"
+    );
+    let baseline =
+        replay_ability_review(version, sites, request, old, &format!("old {file}")).await;
+    let replayed =
+        replay_ability_review(version, sites, request, new, &format!("new {file}")).await;
+    assert_eq!(replayed.v2_digest, baseline.v2_digest, "{file}: v2 digest");
+    assert_eq!(replayed.v2_reply, baseline.v2_reply, "{file}: v2 app reply");
+    assert_eq!(
+        replayed.legacy_reply, baseline.legacy_reply,
+        "{file}: legacy app reply"
+    );
+    assert_eq!(
+        replayed.legacy_card, baseline.legacy_card,
+        "{file}: legacy card proof"
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_review_package_asks_initial() {
+    assert_package_asks_replay(
+        "check.reply.json",
+        "1.0.0",
+        &["https://example.com"],
+        CHECK_V1,
+        REPLY_V1,
+        REPLY_V1_WITH_ASKS,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_review_package_asks_widened() {
+    assert_package_asks_replay(
+        "check-widened.reply.json",
+        "1.0.1",
+        &["https://example.com", "https://example.org"],
+        CHECK_V2,
+        REPLY_V2,
+        REPLY_V2_WITH_ASKS,
+    )
+    .await;
 }
 
 #[tokio::test]
