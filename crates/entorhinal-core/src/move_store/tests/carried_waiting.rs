@@ -42,6 +42,36 @@ fn receive_with_browser_waiting(f: &Fixture, cut: &str) {
     assert!(f.store.update_agent_move(&received).unwrap());
 }
 
+#[test]
+fn archive_admission_carries_the_current_waiting_rows() {
+    let f = Fixture::new();
+    view_agent(&f);
+    hold(&f, AGENT, HERE, 1);
+    receive_with_browser_waiting(&f, "cut");
+
+    let mut archive = checkpoint("archive", MoveSide::Source);
+    archive.agent_id = AGENT.into();
+    archive.kind = Some(MoveKind::Archive);
+    archive.step = MoveStep::WaitingForTurn;
+    archive.abort_requested = None;
+    archive.plan = json!({
+        "agent_id": AGENT,
+        "participants": [{
+            "module_id": "browser",
+            "refs": [{"ref_kind": "agent", "ref": AGENT}],
+            "carried": true,
+        }],
+        "carried": {"browser": {"cut_id": "cut", "streams": [stream("s1")]}},
+    });
+    let mut stale = archive.clone();
+    stale.plan["carried"]["browser"]["cut_id"] = json!("stale");
+    let refused = f.store.admit_agent_move(&stale, &[]).unwrap_err();
+    assert_eq!(refused.code, "waiting_changed");
+    assert_eq!(refused.detail.unwrap(), json!({"modules":["browser"]}));
+    f.store.admit_agent_move(&archive, &[]).unwrap();
+    assert_eq!(f.store.agent_waiting_rows(AGENT).unwrap().len(), 1);
+}
+
 /// Move admission reads the waiting rows, builds a plan that carries them,
 /// asks the person to confirm, and only then commits the move. A late import
 /// that finishes in that window deletes the row and activates Browser here;

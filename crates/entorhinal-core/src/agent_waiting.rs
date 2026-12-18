@@ -282,17 +282,6 @@ pub(crate) fn importing_module(
     .optional()
 }
 
-/// Every module with data waiting here for this Fonso, sorted.
-pub(crate) fn waiting_module_names(
-    conn: &Connection,
-    agent_id: &str,
-) -> rusqlite::Result<Vec<String>> {
-    let mut statement =
-        conn.prepare_cached("SELECT module FROM agent_waiting WHERE agent_id=?1 ORDER BY module")?;
-    let rows = statement.query_map([agent_id], |row| row.get(0))?;
-    rows.collect()
-}
-
 /// The modules whose waiting rows differ from what a move plan carries: a
 /// row the plan doesn't name, or a planned `(module, cut_id)` with no such
 /// row here any more. Sorted.

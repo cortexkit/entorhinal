@@ -859,49 +859,33 @@ impl RegistryStore {
                         Some(serde_json::json!({"late_import":module})),
                     ));
                 }
-                if row.kind == Some(MoveKind::Archive) {
-                    // An archive cannot carry data still waiting for its module
-                    // here, and must not leave it behind.
-                    let modules = crate::agent_waiting::waiting_module_names(tx, &row.agent_id)?;
-                    if !modules.is_empty() {
-                        return Err(crate::session_refusal(
-                            "agent_data_waiting",
-                            "the Fonso has data waiting for modules this computer does not run yet",
-                            Some(serde_json::json!({"modules":modules})),
-                        ));
-                    }
-                }
-                if row.kind != Some(MoveKind::Archive) {
-                    // The plan carries the waiting rows admission read before
-                    // the confirmation prompt. A late import may have finished
-                    // since (activating the module here and deleting its row),
-                    // or a row may have changed: the plan must match the rows
-                    // as they are now, or the move would leave data active here.
-                    let planned: std::collections::BTreeMap<String, String> = row
-                        .plan
-                        .get("carried")
-                        .and_then(serde_json::Value::as_object)
-                        .map(|carried| {
-                            carried
-                                .iter()
-                                .map(|(module, data)| {
-                                    (
-                                        module.clone(),
-                                        data["cut_id"].as_str().unwrap_or_default().to_owned(),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let modules =
-                        crate::agent_waiting::changed_since_plan(tx, &row.agent_id, &planned)?;
-                    if !modules.is_empty() {
-                        return Err(crate::session_refusal(
-                            "waiting_changed",
-                            "data waiting for a module changed while the move was being admitted",
-                            Some(serde_json::json!({"modules":modules})),
-                        ));
-                    }
+                // A late import may have activated a module and deleted its
+                // row since admission built the plan. A move or archive with
+                // that stale plan would carry old bytes and leave data active here.
+                let planned = row
+                    .plan
+                    .get("carried")
+                    .and_then(serde_json::Value::as_object)
+                    .map(|carried| {
+                        carried
+                            .iter()
+                            .map(|(module, data)| {
+                                (
+                                    module.clone(),
+                                    data["cut_id"].as_str().unwrap_or_default().to_owned(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let modules =
+                    crate::agent_waiting::changed_since_plan(tx, &row.agent_id, &planned)?;
+                if !modules.is_empty() {
+                    return Err(crate::session_refusal(
+                        "waiting_changed",
+                        "data waiting for a module changed while the move was being admitted",
+                        Some(serde_json::json!({"modules":modules})),
+                    ));
                 }
                 let open = open_moves(tx)?;
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
@@ -1912,7 +1896,7 @@ mod tests {
     }
 
     #[test]
-    fn late_import_holds_the_move_slot_and_archives_refuse_waiting_data() {
+    fn late_import_holds_the_move_slot_and_settles_waiting_data() {
         use crate::agent_waiting::{CarriedStream, WaitingModule, WaitingReason, WaitingRefusal};
 
         let f = Fixture::new();
@@ -2001,16 +1985,7 @@ mod tests {
             failed
         );
 
-        let mut archive = next.clone();
-        archive.cut_id = "archive".into();
-        archive.request_key = Some("key-archive".into());
-        archive.kind = Some(MoveKind::Archive);
-        archive.step = MoveStep::WaitingForTurn;
-        let refused = f.store.admit_agent_move(&archive, &[]).unwrap_err();
-        assert_eq!(refused.code, "agent_data_waiting");
-        assert_eq!(refused.detail.unwrap(), json!({"modules":["browser"]}));
-
-        // A plain move carries the row, and the open move keeps the late import out.
+        // The move carries the row, and the open move keeps the late import out.
         let mut stale = next.clone();
         stale.plan.as_object_mut().unwrap().remove("carried");
         let refused = f.store.admit_agent_move(&stale, &[]).unwrap_err();

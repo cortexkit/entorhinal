@@ -1397,6 +1397,17 @@ impl Source {
         match row.step {
             Step::Exported => {
                 if !row.seal_sent {
+                    if !plan.carried.is_empty()
+                        && !self
+                            .hub()?
+                            .fleet_advertises(hub_moves::MOVE_WAITING_OP)
+                            .await
+                            .map_err(hub_failure)?
+                    {
+                        let mut failure = Failure::new("archive.seal", "agent_data_waiting");
+                        failure.detail = json!({"modules":plan.carried.keys().collect::<Vec<_>>()});
+                        return Err(failure);
+                    }
                     row.seal_sent = true;
                     self.save(row, plan, false).await?;
                     if row.abort_requested.is_some() {
@@ -2096,6 +2107,7 @@ impl Source {
         if reply.outcome != ReleaseOutcome::Published {
             return Err(Failure::new("cut.release", "door_protocol"));
         }
+        self.forget_carried(row, plan).await?;
         Self::change_step(row, plan, Step::Done);
         self.save(row, plan, true).await
     }

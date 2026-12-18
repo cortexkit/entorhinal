@@ -12,6 +12,7 @@ use super::{
 };
 use cortexkit_role_agent_data::busy::BusyState;
 use entorhinal_core::{
+    agent_waiting::WaitingRow,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveSide, MoveStep},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
@@ -294,13 +295,9 @@ impl ProjectsHandler {
         }
         let waits_readable = hub.fleet_advertises(MOVE_WAITING_OP).await?;
         if !waiting_rows.is_empty() && !waits_readable {
-            return Err(HandlerError {
-                code: "agent_data_waiting".into(),
-                message: "some computers can't carry data still waiting for its module yet".into(),
-                detail: Some(
-                    json!({"modules":waiting_rows.iter().map(|r| &r.module).collect::<Vec<_>>()}),
-                ),
-            });
+            return Err(waiting_unsupported(
+                waiting_rows.iter().map(|r| r.module.as_str()),
+            ));
         }
         plan.retain(|p| !waiting_rows.iter().any(|r| r.module == p.client.module_id));
         let (target, readiness) = match hub.watched_node_readiness(&peer).await? {
@@ -310,16 +307,7 @@ impl ProjectsHandler {
         if let Some(node) = &target {
             check_receiver_formats(&plan, node)?;
         }
-        let carried: Vec<MoveParticipant> = waiting_rows
-            .iter()
-            .map(|row| MoveParticipant {
-                module_id: row.module.clone(),
-                refs: row.refs.clone(),
-                external: vec![],
-                optional: false,
-                carried: true,
-            })
-            .collect();
+        let carried = carried_participants(&waiting_rows);
         // The modules the destination doesn't run whose data will wait there,
         // as the person is told before confirming. Unknown without its record.
         let approved_waiting: Option<Vec<String>> = target.as_ref().map(|node| {
@@ -419,15 +407,7 @@ impl ProjectsHandler {
         let mut participants = freeze_participants(&plan);
         participants.extend(carried);
         participants.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-        let carried_data: serde_json::Map<String, Value> = waiting_rows
-            .iter()
-            .map(|row| {
-                (
-                    row.module.clone(),
-                    json!({"cut_id":row.cut_id,"streams":row.streams}),
-                )
-            })
-            .collect();
+        let carried_data = carried_data(&waiting_rows);
         let mut random = [0u8; 16];
         getrandom::getrandom(&mut random)
             .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
@@ -645,6 +625,37 @@ pub(super) fn freeze_participants(plan: &[PlannedParticipant]) -> Vec<MovePartic
             carried: false,
         })
         .collect()
+}
+
+pub(super) fn carried_participants(rows: &[WaitingRow]) -> Vec<MoveParticipant> {
+    rows.iter()
+        .map(|row| MoveParticipant {
+            module_id: row.module.clone(),
+            refs: row.refs.clone(),
+            external: vec![],
+            optional: false,
+            carried: true,
+        })
+        .collect()
+}
+
+pub(super) fn carried_data(rows: &[WaitingRow]) -> serde_json::Map<String, Value> {
+    rows.iter()
+        .map(|row| {
+            (
+                row.module.clone(),
+                json!({"cut_id":row.cut_id,"streams":row.streams}),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn waiting_unsupported<'a>(modules: impl Iterator<Item = &'a str>) -> HandlerError {
+    HandlerError {
+        code: "agent_data_waiting".into(),
+        message: "some computers can't carry data still waiting for its module yet".into(),
+        detail: Some(json!({"modules":modules.collect::<Vec<_>>()})),
+    }
 }
 
 impl ProjectsHandler {

@@ -36,7 +36,7 @@ fn can_take_is_false_while_waiting_data_cannot_travel() {
         ],
     );
     // `waits` is false: an older computer in the fleet can't read `waiting`.
-    let found = reasons(&source, &runs_everything, false);
+    let found = reasons(&source, &runs_everything, false, true);
     assert_eq!(
         serde_json::to_value(&found).unwrap(),
         json!([{"kind":"waits_for_module","module":"browser"}])

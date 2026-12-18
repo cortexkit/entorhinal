@@ -3,6 +3,8 @@
 use super::{Progress as ReceiverProgress, *};
 use crate::{
     door_client::{ArchiveTicket, DoorError, ReleaseOutcome, TakeoverArchive, TakeoverState},
+    hub_moves::MOVE_WAITING_OP,
+    move_admission::waiting_unsupported,
     session_move::restore_plan::{read_restore_plan, RestorePlan, UNREADABLE},
 };
 
@@ -170,7 +172,7 @@ fn freeze_plan(row: &mut AgentMove, plan: RestorePlan) -> Result<(), Failure> {
             refs,
             external: Vec::new(),
             optional: participant.optional,
-            carried: false,
+            carried: participant.carried,
         };
         if !valid_refs || participants.insert(module_id, p).is_some() {
             return Err(Failure::hold(UNREADABLE, json!({"reason":"invalid"})));
@@ -403,7 +405,7 @@ impl Receiver {
         }
         match state {
             TakeoverState::Taken => {
-                let plan = read_restore_plan(
+                let (plan, items) = read_restore_plan(
                     &self.worker.door,
                     &self.cut,
                     &row.agent_id,
@@ -411,6 +413,29 @@ impl Receiver {
                 )
                 .await
                 .map_err(restore_failure)?;
+                let mut carried: Vec<_> = plan
+                    .participants
+                    .iter()
+                    .filter(|p| p.carried)
+                    .map(|p| p.module.as_str())
+                    .collect();
+                if !carried.is_empty() {
+                    // The sealed plan is only visible after takeover. Refuse
+                    // before calling participants or writing a residence claim.
+                    let hub = self
+                        .worker
+                        .hub()
+                        .ok_or_else(|| Failure::hold("hub_not_ready", Value::Null))?;
+                    if !hub
+                        .fleet_advertises(MOVE_WAITING_OP)
+                        .await
+                        .map_err(restore_failure)?
+                    {
+                        carried.sort_unstable();
+                        return Err(restore_failure(waiting_unsupported(carried.into_iter())));
+                    }
+                    progress.hub_items = Some(items);
+                }
                 freeze_plan(row, plan)?;
                 Self::step(row, progress, Step::PickedUp);
                 self.save(row, progress).await?;
@@ -438,11 +463,18 @@ impl Receiver {
         supervisor: &SupervisorListResponse,
         catalog: &CatalogList,
     ) -> Result<(), Failure> {
+        if plan.participants.iter().any(|p| p.carried) {
+            self.decide_waiting(row, plan, progress, supervisor, catalog)
+                .await?;
+        }
         if progress.skipped_absent.is_none() {
             let absent = absent_participants(plan, supervisor, catalog);
             let mut missing = Vec::new();
             for participant in &plan.participants {
                 let module = &participant.module_id;
+                if progress.waits(plan, module) {
+                    continue;
+                }
                 let reason = if absent.contains(&participant) {
                     Some(MissingReason::Absent)
                 } else {
@@ -469,7 +501,8 @@ impl Receiver {
                         let kind = &reference.ref_kind;
                         let written = row.plan["formats"][module][kind].as_str();
                         !description.ref_kinds.contains(kind)
-                            || !crate::hub_moves::Formats::can_read(formats.as_ref(), written)
+                            || (!participant.carried
+                                && !crate::hub_moves::Formats::can_read(formats.as_ref(), written))
                     });
                     unreadable.then_some(MissingReason::FormatUnreadable)
                 };

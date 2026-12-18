@@ -11,6 +11,8 @@ use crate::{
 };
 use entorhinal_core::agent_waiting::LateClaim;
 
+mod archive;
+
 const BROWSER: &str = "browser";
 const OPTIONAL: &str = "optional";
 const MODULES: &[&str] = &["runner", BROWSER, OPTIONAL];

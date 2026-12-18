@@ -4,10 +4,11 @@ use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     door_client::{ArchiveLabel, ArchiveParticipant},
     encode_result,
+    hub_moves::MOVE_WAITING_OP,
     liveness_bus::Read,
     move_admission::{
-        busy_refusal, check_live_ref_cap, freeze_participants, move_busy, plan_move_participants,
-        BusyProbe,
+        busy_refusal, carried_data, carried_participants, check_live_ref_cap, freeze_participants,
+        move_busy, plan_move_participants, waiting_unsupported, BusyProbe,
     },
     move_driver::{backoff, Worker},
     participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
@@ -97,6 +98,7 @@ struct Snapshot {
     refs: Vec<MoveRef>,
     participants: Vec<MoveParticipant>,
     formats: Formats,
+    carried: serde_json::Map<String, Value>,
     label: ArchiveLabel,
 }
 
@@ -193,6 +195,9 @@ fn modules(row: &AgentMove) -> impl Iterator<Item = &str> {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(move |participant| {
+            row.kind != Some(MoveKind::Archive) || participant["carried"] != true
+        })
         .filter_map(|participant| participant["module_id"].as_str())
 }
 
@@ -293,7 +298,9 @@ fn restore_participant_state(row: &AgentMove, kind: &str, completed: &str) -> Va
             .is_some_and(|modules| modules.iter().any(|m| m == module))
     };
     let next = modules(row).find(|module| {
-        !listed(&progress["skipped_absent"], module) && !listed(&progress[completed], module)
+        !listed(&progress["skipped_absent"], module)
+            && !listed(&progress["waiting_here"], module)
+            && !listed(&progress[completed], module)
     });
     // After the last participant, entorhinal validates or installs bindings
     // before checkpointing the next state.
@@ -462,8 +469,9 @@ impl ProjectsHandler {
         agent_id: &str,
     ) -> Result<(Snapshot, Vec<PlannedParticipant>), HandlerError> {
         let hub = self.residence().filter(|_| self.hub_backend_selected());
+        let location_hub = hub.clone();
         let id = agent_id.to_owned();
-        let (agent, own, location, refs) = self
+        let (agent, own, location, refs, waiting) = self
             .move_sql(received, move |handler| {
                 if handler
                     .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))?
@@ -481,20 +489,40 @@ impl ProjectsHandler {
                     });
                 }
                 handler.with_agent_store(|store| store.ensure_agent_has_no_live_reports(&id))?;
-                let hub = hub.ok_or_else(claim_unavailable)?;
+                let hub = location_hub.ok_or_else(claim_unavailable)?;
                 let location = held_here(handler.with_agent_store(|store| {
                     hub.with_context(|context| store.hub_agent_where(&id, context))
                 })?)?;
                 let own = hub.move_box().to_owned();
                 let refs = handler.with_store(|store| store.agent_bound_refs(&id))?;
-                Ok((agent, own, location, refs))
+                let waiting = handler.with_store(|store| store.agent_waiting_rows(&id))?;
+                Ok((agent, own, location, refs, waiting))
             })
             .await?;
 
         check_live_ref_cap(&refs)?;
+        if !waiting.is_empty()
+            && !hub
+                .ok_or_else(claim_unavailable)?
+                .fleet_advertises(MOVE_WAITING_OP)
+                .await?
+        {
+            return Err(waiting_unsupported(
+                waiting.iter().map(|r| r.module.as_str()),
+            ));
+        }
+        if let Some(row) = waiting.iter().find(|row| row.importing) {
+            return Err(HandlerError {
+                code: "move_in_progress".into(),
+                message: "waiting data for the Fonso is being imported".into(),
+                detail: Some(json!({"late_import":row.module})),
+            });
+        }
         let available = self.discover_move_participants().await?;
         let mut plan = plan_move_participants(&available, agent_id, &refs, true).await?;
-        plan.retain(|p| !p.refs.is_empty());
+        plan.retain(|p| {
+            !p.refs.is_empty() && !waiting.iter().any(|r| r.module == p.client.module_id)
+        });
         if !plan.iter().any(|p| {
             p.client.module_id == "entorhinal"
                 && p.refs.iter().any(|r| r.ref_kind == SESSION_BINDINGS_KIND)
@@ -527,7 +555,11 @@ impl ProjectsHandler {
                 (!writes.is_empty()).then(|| (p.client.module_id.clone(), writes))
             })
             .collect();
-        let participants = freeze_participants(&plan);
+        let mut participants = freeze_participants(&plan);
+        if !waiting.is_empty() {
+            participants.extend(carried_participants(&waiting));
+            participants.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        }
         let label = ArchiveLabel {
             agent_id: agent.agent_id,
             name: agent.name,
@@ -549,6 +581,7 @@ impl ProjectsHandler {
                 refs,
                 participants,
                 formats,
+                carried: carried_data(&waiting),
                 label,
             },
             plan,
@@ -611,24 +644,6 @@ impl ProjectsHandler {
             }
             return Err(error);
         }
-        let agent_id = request.agent_id.clone();
-        let waiting = self
-            .move_sql(received, move |handler| {
-                handler.with_store(|s| s.agent_waiting_rows(&agent_id))
-            })
-            .await?;
-        if !waiting.is_empty() {
-            // An archive can't carry data still waiting for its module here,
-            // and must not leave it behind. The store refuses again at admission.
-            return Err(HandlerError {
-                code: "agent_data_waiting".into(),
-                message: "the Fonso has data waiting for modules this computer does not run yet"
-                    .into(),
-                detail: Some(
-                    json!({"modules":waiting.iter().map(|r| &r.module).collect::<Vec<_>>()}),
-                ),
-            });
-        }
         let (mut snapshot, mut plan) = self.archive_snapshot(received, &request.agent_id).await?;
         use super::door_client::ArchiveProtection;
         if self.read_archive_protection().await? == Some(ArchiveProtection::PasswordRequired)
@@ -657,7 +672,7 @@ impl ProjectsHandler {
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
                 result = timeout_at(deadline, self.archive_snapshot(received, &request.agent_id)) => {
                     result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?.map_err(|error| {
-                        if error.code == "has_reports" { error } else { stale() }
+                        if matches!(error.code.as_str(), "has_reports" | "agent_data_waiting") { error } else { stale() }
                     })?
                 }
             };
@@ -684,6 +699,9 @@ impl ProjectsHandler {
         let mut stored_plan = json!({"agent_id":request.agent_id,"from":snapshot.own,
             "claim_version":snapshot.generation,"hub_gen":snapshot.generation,
             "participants":snapshot.participants,"formats":snapshot.formats,"label":snapshot.label});
+        if !snapshot.carried.is_empty() {
+            stored_plan["carried"] = Value::Object(snapshot.carried);
+        }
         let step = match classify_busy(&busy, false)? {
             Busy::Running(entry) => {
                 let turn = turn(entry, self.move_sql(received, binding_read(entry)).await?);
@@ -1067,6 +1085,7 @@ async fn wait_tick(
     let participants: Vec<MoveParticipant> =
         serde_json::from_value(row.plan["participants"].clone())
             .map_err(|_| HandlerError::new("invalid_state", "invalid archive participants"))?;
+    let participants: Vec<_> = participants.into_iter().filter(|p| !p.carried).collect();
     let mut routes = Vec::new();
     for participant in &participants {
         let refs: Vec<_> = participant

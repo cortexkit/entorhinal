@@ -68,6 +68,8 @@ pub(crate) struct PlanParticipant {
     /// for the kinds present in `refs`; absent when it declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) formats: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) carried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +125,7 @@ impl RestorePlan {
                     module: p.module_id,
                     optional: p.optional,
                     formats: (!formats.is_empty()).then_some(formats),
+                    carried: p.carried,
                 }
             })
             .collect();
@@ -269,7 +272,7 @@ fn read_failure(error: DoorError) -> HandlerError {
     }
 }
 
-/// Read the restore plan sealed into the archive behind `restore_cut`.
+/// Read the restore plan and its cut's manifest from the archive behind `restore_cut`.
 ///
 /// `source_cut` is the cut the archive was sealed under: the plan item's
 /// session ref derives from it, while every read names the restore's own
@@ -282,7 +285,7 @@ pub(crate) async fn read_restore_plan(
     restore_cut: &str,
     agent: &str,
     source_cut: &str,
-) -> Result<RestorePlan, HandlerError> {
+) -> Result<(RestorePlan, Vec<CutItem>), HandlerError> {
     let read = door
         .read(&DoorCut {
             cut_id: restore_cut.into(),
@@ -302,7 +305,7 @@ pub(crate) async fn read_restore_plan(
     let wanted = plan_session_ref(agent, source_cut);
     let item = read
         .items
-        .into_iter()
+        .iter()
         .find(|i| i.session_ref == wanted && i.stream == STREAM)
         .ok_or_else(|| unreadable("missing", "the archive carries no restore plan"))?;
     if item.end_offset > CALL_CAP as u64 {
@@ -356,5 +359,5 @@ pub(crate) async fn read_restore_plan(
             "the restore plan names another version or Fonso",
         ));
     }
-    Ok(plan)
+    Ok((plan, read.items))
 }

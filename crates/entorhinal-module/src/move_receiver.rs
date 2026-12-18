@@ -724,7 +724,7 @@ impl Receiver {
         p: &wire::MoveParticipant,
     ) -> Result<CutRequest, Failure> {
         let mut request = self.request(p)?;
-        if row.kind == Some(MoveKind::Restore) {
+        if row.kind == Some(MoveKind::Restore) && !p.carried {
             request.source_cut_id = Some(
                 cortexkit_role_agent_data::refs::CutId::new(restore::source_cut(row)?.to_owned())
                     .map_err(|_| Failure::hold("invalid_cut_id", Value::Null))?,

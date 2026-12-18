@@ -114,7 +114,7 @@ struct Member {
 /// as waiting for that module rather than as a different runner. Without it,
 /// every module whose data still waits here reports waiting for that module
 /// too: no move can carry that data until every computer reads `waiting`.
-fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
+fn reasons(source: &[SourceModule], node: &Node, waits: bool, live: bool) -> Vec<Reason> {
     let mut reasons = Vec::new();
     for module in source {
         if module.carried && !waits {
@@ -124,15 +124,17 @@ fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
             continue;
         }
         let Some(target) = node.participants.iter().find(|p| p.module == module.module) else {
-            reasons.push(if waits && crate::hub_moves::can_wait(&module.module) {
-                Reason::WaitsForModule {
-                    module: module.module.clone(),
-                }
-            } else {
-                Reason::DifferentRunner {
-                    module: module.module.clone(),
-                }
-            });
+            reasons.push(
+                if waits && (module.carried || live && crate::hub_moves::can_wait(&module.module)) {
+                    Reason::WaitsForModule {
+                        module: module.module.clone(),
+                    }
+                } else {
+                    Reason::DifferentRunner {
+                        module: module.module.clone(),
+                    }
+                },
+            );
             continue;
         };
         if module.carried {
@@ -165,8 +167,8 @@ fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
 /// any format pair is untested, or it lacks a module the agent can't do
 /// without. A missing optional module still shows as a reason, since that
 /// module's data stays behind in the file. Waiting for a module clears it only
-/// while some computer can't read `waiting` (`waits` false), since `agent.move`
-/// then refuses `agent_data_waiting`.
+/// while some computer can't read `waiting` (`waits` false), since a move or
+/// restore then refuses to carry waiting data.
 fn can_take(source: &[SourceModule], reasons: &[Reason], waits: bool) -> bool {
     reasons.iter().all(|reason| match reason {
         Reason::Unknown | Reason::VersionPairUntested { .. } => false,
@@ -179,13 +181,18 @@ fn can_take(source: &[SourceModule], reasons: &[Reason], waits: bool) -> bool {
 
 /// One target per member, sorted by box. `source` is `None` when what the
 /// archive holds is unknown, which makes every target unknown.
-fn targets(source: Option<&[SourceModule]>, mut members: Vec<Member>, waits: bool) -> Vec<Target> {
+fn targets(
+    source: Option<&[SourceModule]>,
+    mut members: Vec<Member>,
+    waits: bool,
+    live: bool,
+) -> Vec<Target> {
     members.sort_by(|a, b| a.box_id.cmp(&b.box_id));
     members
         .into_iter()
         .map(|member| match (source, member.node) {
             (Some(source), Some(node)) => {
-                let reasons = reasons(source, &node, waits);
+                let reasons = reasons(source, &node, waits, live);
                 Target {
                     box_id: member.box_id,
                     name: member.name,
@@ -269,12 +276,12 @@ fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
                     .map(|r| r.ref_kind)
                     .filter(|kind| kind != PACKAGE_CLOSURE_KIND)
                     .collect();
-                (!kinds.is_empty()).then_some(SourceModule {
+                (!kinds.is_empty() || participant.carried).then_some(SourceModule {
                     kinds,
                     module: participant.module,
                     optional: participant.optional,
                     writes: participant.formats.unwrap_or_default(),
-                    carried: false,
+                    carried: participant.carried,
                 })
             })
             .collect(),
@@ -370,15 +377,13 @@ impl ProjectsHandler {
             })
             .collect();
         let live = archived.is_none();
-        // Waiting data travels only where every computer reads `waiting`, and
-        // never yet through an archive file.
-        let waits = live
-            && members.iter().all(|member| {
-                member
-                    .node
-                    .as_ref()
-                    .is_some_and(|node| node.advertises(crate::hub_moves::MOVE_WAITING_OP))
-            });
+        // Waiting data travels only where every computer reads `waiting`.
+        let waits = members.iter().all(|member| {
+            member
+                .node
+                .as_ref()
+                .is_some_and(|node| node.advertises(crate::hub_moves::MOVE_WAITING_OP))
+        });
         let waiting = if live {
             store
                 .agent_waiting_rows(&agent_id)?
@@ -401,10 +406,9 @@ impl ProjectsHandler {
         };
         let mut reply = json!({
             "agent_id":agent_id,
-            "targets":targets(source.as_deref(), members, waits),
+            "targets":targets(source.as_deref(), members, waits, live),
         });
-        if !waiting.is_empty() {
-            // Archiving refuses while data waits here; moves still carry it.
+        if !waiting.is_empty() && !waits {
             reply["archive_refused"] = json!({
                 "code":"agent_data_waiting",
                 "modules":waiting.iter().map(|row| &row.module).collect::<Vec<_>>(),
@@ -536,7 +540,7 @@ mod tests {
                 participant("prefrontal", &["agent"], None),
             ],
         );
-        let reasons = reasons(&source, &target, false);
+        let reasons = reasons(&source, &target, false, false);
         assert_eq!(
             serde_json::to_value(&reasons).unwrap(),
             json!([
@@ -576,7 +580,7 @@ mod tests {
             }],
         );
         let bare = node(B, vec![]);
-        let waits = reasons(&source, &bare, true);
+        let waits = reasons(&source, &bare, true, true);
         assert_eq!(
             serde_json::to_value(&waits).unwrap(),
             json!([
@@ -588,7 +592,7 @@ mod tests {
         assert!(!can_take(&source, &waits, true));
         // Until every computer reads `waiting`, a missing module is a different
         // runner, and data already waiting here can't travel at all.
-        let older = reasons(&source, &bare, false);
+        let older = reasons(&source, &bare, false, true);
         assert_eq!(
             serde_json::to_value(&older).unwrap(),
             json!([
@@ -607,7 +611,7 @@ mod tests {
                 participant("browser", &["agent"], None),
             ],
         );
-        let reasons = reasons(&source, &runner, true);
+        let reasons = reasons(&source, &runner, true, true);
         assert_eq!(
             reasons,
             [Reason::WaitsForModule {
@@ -631,7 +635,7 @@ mod tests {
                 participant("runner", &["session"], Some((&[], &["r/1"]))),
             ],
         );
-        let reasons_able = reasons(&source, &able, false);
+        let reasons_able = reasons(&source, &able, false, false);
         assert_eq!(
             reasons_able,
             [Reason::DifferentRunner {
@@ -644,7 +648,7 @@ mod tests {
             A,
             vec![participant("mc", &["agent"], Some((&[], &["mc/1"])))],
         );
-        let reasons_missing = reasons(&source, &without_required, false);
+        let reasons_missing = reasons(&source, &without_required, false, false);
         assert_eq!(
             reasons_missing,
             [
@@ -671,7 +675,7 @@ mod tests {
                 ),
             ]
         };
-        let known = serde_json::to_value(targets(Some(&source), members(), false)).unwrap();
+        let known = serde_json::to_value(targets(Some(&source), members(), false, false)).unwrap();
         assert_eq!(
             known,
             json!([
@@ -682,7 +686,7 @@ mod tests {
                 {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
             ])
         );
-        let unknown = serde_json::to_value(targets(None, members(), false)).unwrap();
+        let unknown = serde_json::to_value(targets(None, members(), false, false)).unwrap();
         assert_eq!(
             unknown,
             json!([

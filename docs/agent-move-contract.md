@@ -646,6 +646,7 @@ file is still the Fonso's archived residence. It opens a distinct restore cut,
 verifies the sealed plan, and checks live participant support for the plan's
 ref kinds and formats before importing. A missing or incompatible required
 participant stops the restore; an incompatible optional participant is skipped.
+A carried participant is the exception: its data can wait again (§13.3).
 Once imports are staged, the receiver checks the local Fonso row again in the
 transaction that saves the first residence write intent. If a retirement has
 already been applied, the restore aborts with the same `gone` detail as at
@@ -746,7 +747,7 @@ cannot move (`agent_data_waiting`, `detail: {modules}`).
 ### 13.2 Late import
 
 The move driver looks at the waiting rows without polling: at start, when the
-daemon's catalog changes, after a move writes waiting rows, and after journal
+daemon's catalog changes, after a move or restore writes waiting rows, and after journal
 commits (a retire arrives that way). A row is considered again only once its
 module's daemon entries (supervisor and catalog, including its build version)
 changed since its last settled attempt; only a transient failure (an
@@ -765,18 +766,40 @@ ready in the daemon's lists, the driver asks `describe`:
   the module's daemon entries change, or after a restart.
 - The slot is taken only while the Fonso has no open move, archive or
   restore here and is not retired or merged. While it is held, `agent.move`
-  refuses `move_in_progress` with `detail: {late_import: module}` (an
-  archive already refuses while any data waits). The mark survives a
+  and `agent.archive` refuse `move_in_progress` with
+  `detail: {late_import: module}`. The mark survives a
   restart, which resumes the same import; the participant answers a repeated
   `import` or `activate` with its saved outcome.
 - A module that stops running puts its row back to `not_installed`.
 
 ### 13.3 Archive and retire
 
-`agent.archive` refuses `agent_data_waiting` (`detail: {modules}`, sorted)
-before anything is frozen while the Fonso has waiting rows here, and
-`agent.archive_targets` adds the same `archive_refused: {code, modules}`.
-Carrying waiting data in an archive file is not supported yet.
+`agent.archive` takes carried streams from the waiting rows without calling
+their modules to prepare or export. As for a move, the admission transaction
+checks that the rows still match the plan; a changed set of module and cut IDs
+refuses `waiting_changed`. The sealed restore plan marks each carried
+participant with `carried: true`. The source forgets its waiting rows only
+after committing the archive, when the Fonso has left this computer. An
+aborted archive keeps them.
+
+A restore of such a file follows the move receiver's rules for carried
+participants. A running module that advertises `carried_import` gets
+`carried: {kind: "move", agent_id, streams}` on `diverged`, `import` and
+`activate`, with no `sourceCutId`. Otherwise, the activation commit writes
+a waiting row using the accepted cut's stream floors (§13.1), and the same
+late import path applies. This does not change how a restore handles missing
+or incompatible participants that were not carried.
+
+Carried data can be archived or restored only while every fleet member
+advertises `agent.move.waiting`. In a mixed fleet, `agent.archive` refuses
+`agent_data_waiting` (`detail: {modules}`, sorted) before freezing anything,
+and `agent.archive_targets` adds `archive_refused: {code, modules}` for a
+live Fonso with waiting rows. It also clears `can_take` for each restore target
+of a carried archive. The restorer can read the authoritative plan only after
+opening the file, so a mixed-fleet restore fails with `agent_data_waiting`
+before calling any participant or changing residence. It aborts its restore
+cut, leaving the file available to retry. A restorer too old to read the
+`carried` member of a sealed participant refuses `archive_plan_unreadable`.
 
 Once the Fonso is retired, the driver asks Backup and Restore to
 `cut.discard_waiting {module, sessionRef}` each waiting stream and deletes

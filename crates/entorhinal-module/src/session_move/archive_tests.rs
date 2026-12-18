@@ -98,6 +98,7 @@ fn expected_plan() -> RestorePlan {
                     reference: AGENT.into(),
                 }],
                 formats: None,
+                carried: false,
             },
             PlanParticipant {
                 module: "prefrontal".into(),
@@ -108,6 +109,7 @@ fn expected_plan() -> RestorePlan {
                 }],
                 // Only the kinds the participant has refs for.
                 formats: Some([("agent".into(), "prefrontal-agent/3".into())].into()),
+                carried: false,
             },
         ],
     }
@@ -248,7 +250,8 @@ async fn own_participant_archive_carries_the_restore_plan_and_restores_from_the_
     assert_eq!(
         read_restore_plan(&receiver.door_client, RESTORE, AGENT, ARCHIVE)
             .await
-            .unwrap(),
+            .unwrap()
+            .0,
         expected_plan()
     );
     let missing = read_restore_plan(&receiver.door_client, RESTORE, AGENT, MOVE)
