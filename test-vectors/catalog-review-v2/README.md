@@ -13,8 +13,8 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`agent-plugin-present-dependency.json`, `approve-here.json`, `cto-pair.json`,
-`compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`agent-plugin-present-dependency.json`, `approve-here-phone.json`, `approve-here.json`,
+`cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
@@ -34,9 +34,11 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `@example/persona-cto` and `@example/persona-second-root`, both require
   `@example/flow-board-tidy`. A review naming either root lists board-tidy
   as the only release needing approval. Applying through the CTO root from
-  a paired phone approves the shared flow for both; the next inventory includes
-  the second root and the flow without approval markers. A paired desktop also
-  approves a release; unpaired routes still refuse prepare and apply. The
+  a paired phone with `catalog.review_apply_here` approves the shared flow for
+  both; `catalog.review_apply` from the phone refuses `use_review_apply_here`.
+  The next inventory includes the second root and the flow without approval
+  markers. A paired desktop also approves a release; unpaired routes still
+  refuse prepare and apply. The
   recorder includes `review_changed` when a release changes after prepare or
   the selection changes during confirmation. A review can also name board-tidy
   directly as a dependency-only release and approve it without selecting it as
@@ -45,6 +47,11 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   the same release. The `other-computer-already-approved`,
   `target-computer-still-needs-approval`, and `target-computer-now-approved`
   inventory reads use the local operator route on the named computer.
+- `approve-here-phone.json`: the phone's `catalog.review_apply_here` rejects
+  a removal review with `invalid_params` and `detail.field: "review_id"`.
+  The old operation rejects `approve_here` with `use_review_apply_here` before
+  and after approval. The phone reuses the unbound key to apply via the new
+  operation with one plain prompt, reads status, and replays without a prompt.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown

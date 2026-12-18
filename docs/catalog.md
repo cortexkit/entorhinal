@@ -1060,15 +1060,28 @@ or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
 
 Prepare and apply use the same local operator, paired Alfonso Desktop, and
-paired phone routes as add, update, and remove. The app shows the target
-computer; the person confirms on the device they are using. The client does
-not send a `confirm` field. Even trusted local Alfonso Desktop needs presence
-to approve here. The digest binds the target computer and the exact package
-identities (name, version, manifest and archive digests) to approve. Apply
+paired phone routes as add, update, and remove. Apply with
+`catalog.review_apply_here {request_key, review_id, review_digest}`. This
+operation accepts only `approve_here` reviews; another kind refuses
+`invalid_params` with `detail.field: "review_id"`. A phone must use this
+operation: `catalog.review_apply` refuses `approve_here` from a phone with
+`use_review_apply_here`. Local operator and paired Desktop routes can still
+use `catalog.review_apply` for `approve_here`. Phone clients must not fall
+back to `catalog.review_apply` on older computers that lack the new operation.
+Neither wrong-operation refusal binds the request key.
+
+The app shows the target computer. A new approval always prompts on the
+device the person is using, at every safety level, even on trusted local
+Alfonso Desktop. The client sends neither `confirm` nor `selections` to
+`catalog.review_apply_here`. The digest binds the target computer and the exact
+package identities (name, version, manifest and archive digests) to approve. Apply
 refuses `review_changed` if the selection changes. If the selection changed
 or the release no longer needs approval, the refusal does not include a
 replacement review. After a lost reply, check `catalog.review_status` on the
-target using the same `request_key`.
+target using the same `request_key`. Replay returns the existing outcome
+without another prompt, but apply refuses `review_unknown` if the review has
+been removed and its kind cannot be checked. Status can still report a retained
+attempt.
 
 Success has the ordinary `{state: "applied", generation, pin_digest}` shape.
 Apply records approval only for the marked packages, in one local transaction
