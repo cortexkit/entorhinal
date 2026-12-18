@@ -550,17 +550,7 @@ async fn removal_offer() -> (Fixture, &'static str) {
     let name = "@cortexkit/skill-auto";
     let dependency = agent_plugins::new_plugin(&f.registry, FIRST, "1.0.0", None);
     list_section_versions(&f.registry, FIRST, &[dependency]);
-    let release = |version, packages| {
-        agent_plugins::serve(
-            &f.registry,
-            json!({
-                "schema":"ck-package/v1","kind":"skill","name":name,"version":version,
-                "summary":"Automatic update fixture","license":"MIT","source":"https://example.invalid/",
-                "requires":{"capabilities":[],"packages":packages},"body":{"entry":"SKILL.md","audience":"user","scripts":[]},
-            }),
-            &[("SKILL.md", b"# Fixture\n")],
-        )
-    };
+    let release = |version, packages| skill_release(&f.registry, name, version, packages);
     let old = release("1.0.0", json!({(FIRST):"=1.0.0"}));
     list_section_versions(&f.registry, name, std::slice::from_ref(&old));
     let review = result(app(&f, PREPARE, add(name)).await);
@@ -570,6 +560,68 @@ async fn removal_offer() -> (Fixture, &'static str) {
     );
     list_section_versions(&f.registry, name, &[old, release(PATCH, json!({}))]);
     (f, name)
+}
+
+fn skill_release(registry: &FakeRegistry, name: &str, version: &str, packages: Value) -> Value {
+    agent_plugins::serve(
+        registry,
+        json!({
+            "schema":"ck-package/v1","kind":"skill","name":name,"version":version,
+            "summary":"Automatic update fixture","license":"MIT","source":"https://example.invalid/",
+            "requires":{"capabilities":[],"packages":packages},"body":{"entry":"SKILL.md","audience":"user","scripts":[]},
+        }),
+        &[("SKILL.md", b"# Fixture\n")],
+    )
+}
+
+#[tokio::test]
+async fn catalog_auto_updates_first_party_root_waits_for_unapproved_dependency() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    f.tools.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
+    f.tools.handler.clock = mature;
+    // The dependency's module reports no new permissions or capabilities,
+    // leaving publisher approval as the only reason to refuse the update.
+    modules.answer("plexus", |params| plugin_facts(params, "no-asks"));
+    let name = "@cortexkit/skill-auto";
+    let old = skill_release(&f.registry, name, "1.0.0", json!({}));
+    list_section_versions(&f.registry, name, std::slice::from_ref(&old));
+    let review = result(app(&f, PREPARE, add(name)).await);
+    assert_eq!(
+        result(app(&f, APPLY, apply(&review, "install-root")).await)["state"],
+        "applied"
+    );
+    let outside = agent_plugins::new_plugin(&f.registry, OUTSIDE, "1.0.0", None);
+    list_section_versions(&f.registry, OUTSIDE, &[outside]);
+    let next = skill_release(&f.registry, name, PATCH, json!({(OUTSIDE):"=1.0.0"}));
+    list_section_versions(&f.registry, name, &[old, next]);
+    check(&f).await;
+    let offers = f.store().catalog_auto_update_offers().unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].pin.name, name);
+    assert!(offers[0].first_party);
+
+    assert_eq!(result(app(&f, SET, set(true, 0, "on")).await)["on"], true);
+    f.tools
+        .handler
+        .install_work()
+        .check_automatic_updates()
+        .await
+        .unwrap();
+
+    let inventory = local(
+        &f,
+        &mut vec![],
+        "root-waits-for-dependency",
+        READ,
+        json!({}),
+    )
+    .await;
+    let row = package(&inventory, name);
+    assert_eq!(row["update"]["manual_reason"], "publisher", "{inventory}");
+    assert_eq!(row["update"]["version"], PATCH);
+    assert!(row.get("updated_automatically").is_none());
+    assert_eq!(installed(&f), [(name.to_owned(), "1.0.0".to_owned())]);
 }
 
 #[tokio::test]
