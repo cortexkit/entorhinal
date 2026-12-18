@@ -87,6 +87,7 @@ mod catalog_use;
 mod catch_up;
 mod claims;
 mod cli;
+mod doctor;
 #[cfg(test)]
 mod fake_registry;
 mod fleet_epoch_current;
@@ -219,6 +220,10 @@ fn install_test_tls_provider() {
 // `serve`, claim the module's identity against the daemon, and sit there
 // looking healthy while doing nothing the operator asked for.
 fn main() -> std::process::ExitCode {
+    let mut args = std::env::args_os();
+    if args.nth(1).is_some_and(|verb| verb == "doctor") {
+        return doctor::run(&args.collect::<Vec<_>>());
+    }
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let module_started_at = Instant::now();
     // The user-facing command surface is `ck projects`, `ck workspaces` and `ck agents`,
@@ -3638,6 +3643,7 @@ fn manifest() -> ModuleManifest {
     // surface require a new capability version.
     .capabilities(Some(CapabilityDeclarations {
         provides: vec![PROJECT_IDENTITY_CAPABILITY.to_owned(), "agent-identity/v1".to_owned(),
+            "doctor/v1".to_owned(),
             // Route admission trusts the daemon's session metadata, not a caller-supplied project.
             BIND_NO_PROJECT_CAPABILITY.to_owned(),
             subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY.to_owned(),
@@ -6739,6 +6745,7 @@ mod tests {
             serde_json::json!([
                 "project-identity/v1",
                 "agent-identity/v1",
+                "doctor/v1",
                 "bind-no-project/v1",
                 "scope-federated/v1",
                 "permissions/v1",

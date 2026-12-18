@@ -7,6 +7,35 @@ with the rule that decides who may call it. The manifest
 (`manifest()` in `crates/entorhinal-module/src/main.rs`) declares each one as
 a query or a mutation; `ck-entorhinal --manifest` prints it.
 
+## Doctor
+
+Fonsos and Projects advertises `doctor/v1`. `ck doctor` can run these verbs
+without connecting to the daemon or taking the store lease:
+
+- `ck-entorhinal doctor manifest` prints the generated diagnostics manifest,
+  including the log sources and templates, and does not open the store.
+- `ck-entorhinal doctor check --json` checks the store version, local project
+  folders and their approvals, and packages in the install set waiting for
+  approval on this computer. An unreadable folder is not reported as missing.
+  The quick check finishes within 10 seconds.
+- `ck-entorhinal doctor check --json --full` also checks SQLite integrity and
+  runs the same registry-to-journal comparison as `ck projects verify`, on a
+  copy in memory.
+- `ck-entorhinal doctor fix <id> --digest <digest> [--full]` refuses: this
+  module does not apply automatic fixes. When there is a manual command, it
+  appears in the finding's local `command` evidence; public reports replace
+  it with a short identifier rather than including the command text.
+  A command too long for the wire format is omitted rather than shortened.
+
+The checks read `$XDG_DATA_HOME/cortexkit/entorhinal/store.db` without
+migrating it or creating files. If SQLite sidecars exist, the check reports
+`store.in_use` instead of opening SQLite. The version check reads the SQLite
+header and the registry's migration ledger. It does not query projections or
+replay the journal on an older or newer schema. The daemon supplies the authoritative
+computer ID during registration, so the offline check cannot tell whether
+the store belongs to another computer; `ck health entorhinal` reports this
+while the module runs.
+
 ## Placement facts
 
 - `placement.read {after?, limit?}` is open to every principal and uses the read

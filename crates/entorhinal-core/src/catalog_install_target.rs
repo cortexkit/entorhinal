@@ -1247,6 +1247,33 @@ pub struct InstallGenerationSnapshot {
     pub default_errors: Vec<crate::catalog_default_install::Failure>,
 }
 
+/// Selected releases still waiting for approval in this computer's store.
+pub fn install_set_waiting_trust(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let selection = read(conn)?;
+    if selection.closure.is_empty() {
+        return Ok(Vec::new());
+    }
+    let selected_digest = selection.digest()?;
+    let selected_incarnation = selection.incarnation_digest();
+    let generations = read_install_generations(conn)?;
+    let current = generations
+        .iter()
+        .filter(|(generation, facts)| {
+            generation.pin_digest == selected_digest
+                && facts.incarnation_digest.as_deref() == Some(&selected_incarnation)
+        })
+        .max_by_key(|(generation, _)| generation.state == "ready");
+    let mut waiting = Vec::new();
+    for pin in &selection.closure {
+        if !current.is_some_and(|(_, facts)| facts.skipped.contains_key(&pin.name))
+            && approval::local_approval_needed(conn, pin, approval::selected_requires_root(pin))?
+        {
+            waiting.push(format!("{}@{}", pin.name, pin.version));
+        }
+    }
+    Ok(waiting)
+}
+
 impl RegistryStore {
     pub fn catalog_install_generations(
         &self,

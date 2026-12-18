@@ -62,6 +62,7 @@ pub mod hub_join;
 pub mod hub_move;
 pub mod hub_store;
 mod legacy_sharing;
+pub use legacy_sharing::{open_immutable_store, recorded_schema_version};
 mod log_schema;
 mod member_box;
 pub mod move_record;
@@ -1114,11 +1115,7 @@ impl RegistryStore {
     }
 
     fn generation_from_connection(&self, conn: &Connection) -> rusqlite::Result<i64> {
-        conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM registry_journal",
-            [],
-            |row| row.get(0),
-        )
+        journal_generation(conn)
     }
 
     fn reply_for_project(

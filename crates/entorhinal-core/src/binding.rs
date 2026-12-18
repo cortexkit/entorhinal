@@ -285,6 +285,7 @@ pub(crate) enum RootReadKind {
     FileId,
     BindingIdentity,
     GithubRemotes,
+    FolderPresence,
 }
 
 type RootReadValue = Box<dyn Any + Send>;
@@ -395,7 +396,7 @@ pub(crate) fn read_root<T: Send + 'static>(
     root: &str,
     read: impl FnOnce(&str) -> T + Send + 'static,
 ) -> Result<T, IdentityFailure> {
-    run_root_read(root, None, read, |value| {
+    run_root_read(root, None, None, read, |value| {
         value.take().map(|value| {
             *value
                 .downcast::<T>()
@@ -410,7 +411,7 @@ pub(crate) fn read_shared_root<T: Clone + Send + 'static>(
     kind: RootReadKind,
     read: impl FnOnce(&str) -> T + Send + 'static,
 ) -> Result<T, IdentityFailure> {
-    run_root_read(root, Some(kind), read, |value| {
+    run_root_read(root, Some(kind), None, read, |value| {
         value.as_ref().map(|value| {
             value
                 .downcast_ref::<T>()
@@ -441,13 +442,13 @@ fn root_read_limit(_root: &str) -> Duration {
 fn run_root_read<T: Send + 'static>(
     root: &str,
     kind: Option<RootReadKind>,
+    mut deadline: Option<Instant>,
     read: impl FnOnce(&str) -> T + Send + 'static,
     result: impl FnOnce(&mut Option<RootReadValue>) -> Option<T>,
 ) -> Result<T, IdentityFailure> {
     // macOS may block a filesystem call indefinitely while asking permission.
     // All callers on a path use the active worker's deadline. A different
     // operation can start after it finishes, but only with the time left.
-    let mut deadline: Option<Instant> = None;
     let (reading, deadline) = loop {
         let mut active = active_root_reads();
         let now = Instant::now();
@@ -467,7 +468,8 @@ fn run_root_read<T: Send + 'static>(
             continue;
         }
 
-        let deadline = deadline.unwrap_or_else(|| now + root_read_limit(root));
+        let limit = now + root_read_limit(root);
+        let deadline = deadline.map_or(limit, |deadline| deadline.min(limit));
         let reading = Arc::new(RootRead {
             kind,
             deadline,
@@ -503,6 +505,29 @@ fn run_root_read<T: Send + 'static>(
         RootReadPhase::Finished { value, .. } => result(value).ok_or_else(root_read_unavailable),
         _ => unreachable!("waiting succeeded only if the read finished"),
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum FolderPresence {
+    Present,
+    Missing,
+    Unreadable,
+}
+
+/// Probe a folder without inspecting or recording its binding identity.
+pub fn probe_registered_folder(root: &str, deadline: Instant) -> FolderPresence {
+    run_root_read(
+        root,
+        Some(RootReadKind::FolderPresence),
+        Some(deadline),
+        |root| match fs::read_dir(root) {
+            Ok(_) => FolderPresence::Present,
+            Err(error) if error.kind() == ErrorKind::NotFound => FolderPresence::Missing,
+            Err(_) => FolderPresence::Unreadable,
+        },
+        |value| value.as_ref()?.downcast_ref::<FolderPresence>().copied(),
+    )
+    .unwrap_or(FolderPresence::Unreadable)
 }
 
 pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
