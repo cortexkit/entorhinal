@@ -224,11 +224,10 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
             .expect("registered root")
             .clone()
     };
-    let before = enumerate().await;
-    let generation = before["generation"].as_i64().unwrap();
-    assert!(find_root(before.clone(), &unbound)["registrationEpoch"].is_null());
-    let blocked_root = find_root(before, &root);
-    assert_eq!(blocked_root["identity"], "unverifiable");
+    // Enumerate also probes the unbound folder. Waiting for it before releasing
+    // the bind would make both operations expire at the bind's deadline.
+    let generation = handler.health.generation.load(Ordering::Acquire);
+    resume.send(()).unwrap();
     let response = handler
         .handle_served_request(
             &serde_json::to_vec(&json!({"method":"resolve","params":{"canonicalRoot":root}}))
@@ -242,12 +241,12 @@ async fn startup_serves_health_and_reads_while_a_root_read_is_stuck() {
     assert_eq!(code, "root_identity_unverifiable");
     assert_eq!(detail["reason"], "folder_unreadable");
 
-    resume.send(()).unwrap();
     handler.root_maintenance_sql.wait().await;
     assert!(handler.health.generation.load(Ordering::Acquire) > generation);
     let after = enumerate().await;
     assert!(after["generation"].as_i64().unwrap() > generation);
-    assert!(find_root(after, &unbound)["registrationEpoch"].is_string());
+    assert!(find_root(after.clone(), &unbound)["registrationEpoch"].is_string());
+    assert_eq!(find_root(after, &root)["identity"], "unverifiable");
     release.send(()).unwrap();
     crate::tests::stop_store_tasks(&handler).await;
     drop(handler);

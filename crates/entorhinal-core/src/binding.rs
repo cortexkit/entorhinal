@@ -4632,11 +4632,26 @@ mod root_read_limit_tests {
             }
         }
 
-        let root = std::env::temp_dir()
-            .join(format!("entorhinal-root-wait-{}", std::process::id()))
-            .to_str()
-            .unwrap()
-            .to_owned();
+        let fixture = crate::mutations::tests::Fixture::new("root-stuck-bind-retry");
+        let root = fixture.dir("checkout");
+        fixture
+            .store
+            .register(crate::RegisterRequest {
+                project_id: Some("pj-stuck".into()),
+                name: "Stuck".into(),
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let maintenance = || {
+            fixture
+                .store
+                .bind_startup_roots(Instant::now() + Duration::from_secs(30))
+                .unwrap()
+                .into_iter()
+                .map(|report| (report.root, report.outcome))
+                .collect::<Vec<_>>()
+        };
         let (entered, pending) = mpsc::channel();
         let (release, stalled) = mpsc::channel::<()>();
         let (done, finished) = mpsc::channel();
@@ -4652,23 +4667,24 @@ mod root_read_limit_tests {
         );
         assert!(is_stuck(&root));
 
-        // A real location probe would say the root is missing. It must not be
-        // started while the worker that timed out is still blocked.
+        // Neither another probe nor maintenance can read the folder while the
+        // worker that timed out is still blocked.
         let failure = match root_location(&root) {
             Err(failure) => failure,
             Ok(_) => panic!("a stuck root must not be read again"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        assert_eq!(
+            maintenance(),
+            vec![(root.clone(), "root_identity_unverifiable".to_owned())]
+        );
         assert!(is_stuck(&root));
 
         release.send(()).unwrap();
         // The abandoned result is dropped after its worker clears the entry.
         finished.recv().unwrap();
-        let failure = match root_location(&root) {
-            Err(failure) => failure,
-            Ok(_) => panic!("the folder does not exist"),
-        };
-        assert_eq!(failure.reason, IdentityReason::FolderMissing);
         assert!(!active_root_reads().contains_key(&root));
+        assert_eq!(maintenance(), vec![(root, "bound".to_owned())]);
+        assert!(maintenance().is_empty(), "the root is already bound");
     }
 }
