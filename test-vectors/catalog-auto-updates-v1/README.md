@@ -13,6 +13,13 @@ test archives; stand-in consumers supply the package review facts.
   A caught-up computer that has never set the switch reports
   `{on: false, log_position: 0}` without change metadata. An unknown switch
   (including on a computer that is not caught up) omits `auto_updates` entirely.
+  The phone also records `operator_declined`, `operator_presence_unavailable`
+  with `detail.reason: "timeout"`, and `hub_not_ready` (no prompt when the
+  shared registry isn't caught up).
+  The shared-registry exchanges include `fleet` in reads and replies and
+  `expect_fleet` in writes. A missing or mismatched fleet refuses with the
+  current value; replay binds the expected fleet. The recorder makes the
+  signed test log's randomly generated first entry ID stable in the samples.
 - `inventory.json`: terminal and phone reads of eligible offers, each manual
   reason, and a pending offer that has neither member because a review has
   not classified it against the current lock. Treat an unknown reason as
