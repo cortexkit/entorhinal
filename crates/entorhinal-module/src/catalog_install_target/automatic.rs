@@ -46,12 +46,12 @@ fn too_new(at: i64) -> (Verdict, Option<review_v2::Built>) {
 }
 
 fn review_change(offer: &Offer) -> review_v2::ReviewChange {
-    review_v2::ReviewChange::Update(InstallUpdate {
+    review_v2::ReviewChange::Update(review_v2::ReviewUpdate::Single(InstallUpdate {
         name: offer.pin.name.clone(),
         version: Some(offer.pin.version.clone()),
         commit: None,
         content_sha256: None,
-    })
+    }))
 }
 
 impl Work {

@@ -337,7 +337,7 @@ pub(super) const CATALOG: &[Verb; 8] = &[
     ]),
     verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins, grants or confirmation."),
     verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after operator confirmation; use the Alfonso app if the package needs choices"),
-    verb("update", "--computer <name>@<version>", "", "update an installed package to an exact version after operator confirmation; use the Alfonso app if the package needs choices"),
+    verb("update", "--computer <name>@<version> [<name>@<version> ...]", "", "update an installed package, or up to 16 distinct selected roots together, to exact versions after operator confirmation; use the Alfonso app for a single package that needs choices"),
     verb("remove", "(--computer <name> | --all <name>)", "", "remove a package after operator confirmation; --all lists and detaches its fleet uses"),
     verb("status", "--computer", "", "show local install generations and skipped packages"),
     verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after operator confirmation").without_json(),

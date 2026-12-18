@@ -956,6 +956,15 @@ An incompatible range refuses `pin_conflict` with `detail.requested_by`
 naming the dependent; a name outside the install set refuses `not_a_root`.
 The review lists the dependency as `status: "updated"` with `from_version`.
 
+Only unscoped local `Direct` can prepare or use `change: {update: [{name,
+version}, ...]}`. The array contains 1–16 distinct installed selected catalog
+roots with exact versions; other names refuse `not_a_root` with
+`detail.package`. Paired desktops and phones refuse the array form with
+`invalid_params` and `detail.field: "change.update"`. The review's `subject`
+and `update.package` name the first root; its packages, sections, update rows
+and use counts cover all changes. The same apply operation and request-key
+replay apply to the whole batch, with one mandatory operator confirmation.
+
 Install and hire reviews include `publisher.first_party: true` only for a
 signing key certified by the pinned CortexKit root; otherwise it is absent.
 A section is `{label, value, flow?}`. `value` remains the full consumer text;

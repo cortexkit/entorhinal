@@ -638,7 +638,9 @@ installed/approved/ready/active/degraded states.
 `ck packages remove --computer @scope/plugin-name` change the computer install
 target. To change the version of an already-installed package, use
 `ck packages update --computer @scope/plugin-name@1.2.3 [--json]` with an exact
-version. The same commands work for roles and abilities. Install uses
+version. To update selected roots together, pass more than one `name@version`
+after `--computer`, up to 16 distinct names. The same commands work for roles
+and abilities. Install uses
 `catalog.install_target_set`, which requires an operator-opened `Direct` route.
 Update uses [install review v2](#install-review-v2) to prepare and apply the change.
 Entorhinal verifies the proposal before asking
@@ -651,11 +653,12 @@ trusted-desktop bypass.
 The terminal shows any install or update review on stderr (as JSON with `--json`)
 before the computer's confirmation prompt. An update review lists what changes or
 stays installed, including dependencies, and how many uses the update affects.
-A review with choices must be approved in the Alfonso app. If the review changes,
-the command shows the replacement and exits without approving it; rerun the
-command to continue. The apply result goes to stdout.
+A single-package review with choices must be approved in the Alfonso app. The
+terminal cannot approve a batch with choices, and batches are not available in
+the app. If the review changes, the command shows the replacement and exits
+without approving it; rerun the command to continue. The apply result goes to stdout.
 
-An update requests one exact version of an installed package, whether it is a
+A single update requests one exact version of an installed package, whether it is a
 selected root or a dependency. A name outside the install set refuses
 `not_a_root`. Updating a dependency does not make it a selected root. The
 requested version must satisfy every installed package that depends on it;
@@ -670,13 +673,19 @@ moves to the highest available version that every package depending on it in
 the new closure accepts, under the same trust and status rules as any install.
 Other dependencies do not move. If no version fits every dependent, the update
 refuses `pin_conflict` with the dependency, its held version, and the range and
-dependent that the held version does not satisfy. An update never changes
-another selected root: if the new release needs a different version of one,
-it refuses `pin_conflict` naming that root in `package`, so the person updates
-that root first. Every dependency that moves appears in the review's
+dependent that the held version does not satisfy. A single update never changes
+another selected root. If interlocked roots cannot move one at a time, their
+single updates refuse with `pin_conflict` or `no_matching_version` and identify
+the incompatible ranges. Every dependency that moves appears in the review's
 `packages` as `updated` with its `from_version`, in `update.rows`, and in the
 consumer checks, with `replaces` for consumers that ask for it. See the
 [flow patch review](../test-vectors/catalog-review-v2/dependency-flow-update.json).
+
+A batch resolves every named selected root at its requested exact version in
+one resolution. Other roots stay exact and the shared-dependency rule still
+applies. A remaining pin conflict refuses with the same `pin_conflict` detail.
+The batch has one review, one computer confirmation and one install-generation
+change. See the [served batch update](../test-vectors/catalog-review-v2/multi-update-direct.json).
 
 Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
@@ -938,7 +947,12 @@ computer answers `review_unknown`. See the
 `catalog.review_prepare {change, review: "v2", replaces?}` takes one change:
 `{add: {name, version?}}`, `{update: {name, version}}` (or a GitHub skill's
 `{name, commit, content_sha256}`), `{remove: {name}}`, or
-`{approve_here: {name, version}}`. It resolves,
+`{approve_here: {name, version}}`. The unscoped local `Direct` route can also
+send `{update: [{name, version}, ...]}` for 1–16 distinct installed selected
+catalog roots. Paired desktops and phones cannot prepare, read or apply those
+reviews. The array form returns the first requested root as `subject` and
+`update.package`; `packages`, `sections`, `update.rows` and use counts cover the
+whole change. It resolves,
 verifies and checks the change with the same machinery as
 `catalog.install_target_set`, for every package kind, and never prompts or
 writes the selection, a pin, a grant, a generation, or trust and status state.

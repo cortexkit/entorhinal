@@ -300,7 +300,7 @@ pub struct InstallUpdate {
 }
 
 pub struct InstallEditCheck<'a> {
-    pub edit: InstallEdit,
+    pub edit: Option<InstallEdit>,
     pub membership: crate::catalog_use::Membership<'a>,
     pub used_by_digest: Option<&'a str>,
 }
@@ -1042,7 +1042,7 @@ impl JournalWriter<'_> {
                     op: SET_OP.into(),
                     selection,
                     base_pin_digest: check.as_ref().map(|_| req.base_pin_digest),
-                    edit: check.map(|check| check.edit),
+                    edit: check.and_then(|check| check.edit),
                     default_install,
                     automatic_audit,
                     automatic_tried,

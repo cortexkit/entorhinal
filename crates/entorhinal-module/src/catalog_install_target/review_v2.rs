@@ -4,7 +4,9 @@
 //! `catalog.review_apply_checked` and `catalog.review_status`). Preparing resolves,
 //! verifies and checks the change, but never prompts or writes the selection;
 //! the review is stored in a machine-local table.
-use super::{Candidates, Change, InstallAdd, InstallUpdate, Requirements, ReviewUse, Work};
+use super::{
+    Candidates, Change, ExactUpdate, InstallAdd, InstallUpdate, Requirements, ReviewUse, Work,
+};
 use crate::catalog_consumer::{
     self,
     review_v2::{self as consumer_v2, Content, ReviewPackage},
@@ -94,9 +96,48 @@ pub(crate) fn admit(
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ReviewChange {
     Add(InstallAdd),
-    Update(InstallUpdate),
+    Update(ReviewUpdate),
     Remove(RemoveName),
     ApproveHere(approve_here::ApproveHere),
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReviewUpdate {
+    Single(InstallUpdate),
+    Roots(Vec<ExactUpdate>),
+}
+
+impl<'de> Deserialize<'de> for ReviewUpdate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if let Some(updates) = value.as_array() {
+            if updates.iter().any(|row| !row.is_object()) {
+                return Err(serde::de::Error::custom(
+                    "update array items must be objects",
+                ));
+            }
+            Vec::deserialize(value).map(Self::Roots)
+        } else {
+            InstallUpdate::deserialize(value).map(Self::Single)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+fn local_update_only() -> HandlerError {
+    HandlerError {
+        code: "invalid_params".into(),
+        message: "an update array requires the local operator route".into(),
+        detail: Some(json!({"field":"change.update"})),
+    }
+}
+
+fn check_review_route(review: &StoredReview, paired: bool) -> Result<(), HandlerError> {
+    if paired && review.body["change"]["update"].is_array() {
+        return Err(local_update_only());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -110,7 +151,12 @@ impl ReviewChange {
     pub(crate) fn change(&self, request_key: &str) -> Result<Change, HandlerError> {
         Change::decode(match self {
             Self::Add(add) => json!({"request_key":request_key,"add":[add]}),
-            Self::Update(update) => json!({"request_key":request_key,"update":update}),
+            Self::Update(ReviewUpdate::Single(update)) => {
+                json!({"request_key":request_key,"update":update})
+            }
+            Self::Update(ReviewUpdate::Roots(updates)) => {
+                return Change::update_roots(request_key, updates)
+            }
             Self::Remove(remove) => json!({"request_key":request_key,"remove":[remove.name]}),
             Self::ApproveHere(_) => {
                 return Err(HandlerError::new(
@@ -124,7 +170,8 @@ impl ReviewChange {
     pub(super) fn subject(&self) -> &str {
         match self {
             Self::Add(add) => &add.name,
-            Self::Update(update) => &update.name,
+            Self::Update(ReviewUpdate::Single(update)) => &update.name,
+            Self::Update(ReviewUpdate::Roots(updates)) => &updates[0].name,
             Self::Remove(remove) => &remove.name,
             Self::ApproveHere(approval) => &approval.name,
         }
@@ -547,9 +594,25 @@ impl Work {
             candidates: &facts.candidates,
             requires: &facts.requires,
         };
-        // The packages this change brings, changes or keeps: the edited root
-        // and its dependencies in the new closure.
-        let reached = reached_packages(change.subject(), &facts.requires);
+        // Include each edited root and its dependencies. A shared dependency
+        // can also change the closure of a root not named in the batch.
+        let mut reached = reached_packages(change.subject(), &facts.requires);
+        if let ReviewChange::Update(ReviewUpdate::Roots(updates)) = change {
+            for update in &updates[1..] {
+                reached.extend(reached_packages(&update.name, &facts.requires));
+            }
+            reached.extend(
+                next.iter()
+                    .filter(|pin| {
+                        !old.closure.iter().any(|held| {
+                            held.name == pin.name
+                                && held.version == pin.version
+                                && held.same_content(pin)
+                        })
+                    })
+                    .map(|pin| pin.name.clone()),
+            );
+        }
         let mut packages = Vec::new();
         let mut subject_title = None;
         let mut complete = !facts.discovery_unavailable;
@@ -928,16 +991,25 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_store_method(method)?;
-        let peer = admit(&self.admission_for(key))?;
+        let admission = self.admission_for(key);
+        if method == PREPARE
+            && params["change"]["update"].is_array()
+            && !(matches!(admission.principal, Some(subc_protocol::Principal::Direct))
+                && admission.is_unscoped_local())
+        {
+            return Err(local_update_only());
+        }
+        let peer = admit(&admission)?;
         match method {
             PREPARE => Box::pin(self.review_prepare(params, received)).await,
             GET => {
                 let ById { review_id } = serde_json::from_value(params).map_err(invalid_params)?;
                 let review = self.stored_review(&review_id, received).await?;
+                check_review_route(&review, peer.is_some())?;
                 encode_result(review.reply())
             }
-            SOURCE => self.review_source(params, received).await,
-            COMPARE => self.review_compare(params, received).await,
+            SOURCE => self.review_source(params, peer.is_some(), received).await,
+            COMPARE => self.review_compare(params, peer.is_some(), received).await,
             APPLY | APPLY_CHECKED => {
                 Box::pin(self.review_apply(params, key, peer, received, method == APPLY_CHECKED))
                     .await
@@ -1030,6 +1102,7 @@ impl ProjectsHandler {
     async fn review_source(
         &self,
         params: Value,
+        paired: bool,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let read: SourceRead = serde_json::from_value(params).map_err(invalid_params)?;
@@ -1041,6 +1114,7 @@ impl ProjectsHandler {
             ));
         }
         let review = self.stored_review(&read.review_id, received).await?;
+        check_review_route(&review, paired)?;
         review.check_current((self.clock)())?;
         let source = review.internal["sources"]
             .as_array()
@@ -1114,10 +1188,12 @@ impl ProjectsHandler {
     async fn review_compare(
         &self,
         params: Value,
+        paired: bool,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let read: CompareRead = serde_json::from_value(params).map_err(invalid_params)?;
         let review = self.stored_review(&read.review_id, received).await?;
+        check_review_route(&review, paired)?;
         review.check_current((self.clock)())?;
         let row = review.body["update"]["rows"]
             .as_array()

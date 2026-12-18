@@ -145,10 +145,12 @@ pub(crate) async fn execute_computer_edit(
     write_computer_review(output, &review, command.json).map_err(print_error)?;
     output.flush().map_err(print_error)?;
     if review.get("picks").is_some() {
-        return Err((
-            EXIT_REFUSED,
-            "this package needs choices and must be approved in the Alfonso app".into(),
-        ));
+        let message = if params["change"]["update"].is_array() {
+            "this batch needs choices; the terminal cannot approve it"
+        } else {
+            "this package needs choices and must be approved in the Alfonso app"
+        };
+        return Err((EXIT_REFUSED, message.into()));
     }
     let digest = review["review_digest"]
         .as_str()
@@ -206,22 +208,31 @@ fn write_computer_review(
     };
     let subject = &review["subject"];
     let packages = review["packages"].as_array().map_or(&[][..], Vec::as_slice);
-    let publisher = review.get("publisher").or_else(|| {
-        packages
-            .iter()
-            .find(|row| row["name"] == subject["name"])
-            .and_then(|row| row.get("publisher"))
-    });
-    let publisher = publisher.unwrap_or(&Value::Null);
-    writeln!(
-        output,
-        "Package review: {}@{} ({})\nPublisher: {} ({})",
-        text(&subject["name"]),
-        text(&subject["version"]),
-        text(&subject["kind"]),
-        text(&publisher["scope"]),
-        text(&publisher["fingerprint"]),
-    )?;
+    let update_roots = review["change"]["update"].as_array();
+    if let Some(roots) = update_roots {
+        writeln!(
+            output,
+            "Package review: update {} selected roots",
+            roots.len()
+        )?;
+    } else {
+        let publisher = review.get("publisher").or_else(|| {
+            packages
+                .iter()
+                .find(|row| row["name"] == subject["name"])
+                .and_then(|row| row.get("publisher"))
+        });
+        let publisher = publisher.unwrap_or(&Value::Null);
+        writeln!(
+            output,
+            "Package review: {}@{} ({})\nPublisher: {} ({})",
+            text(&subject["name"]),
+            text(&subject["version"]),
+            text(&subject["kind"]),
+            text(&publisher["scope"]),
+            text(&publisher["fingerprint"]),
+        )?;
+    }
     for row in packages {
         let version = text(&row["version"]);
         let versions = if let Some(from) = row.get("from_version") {
@@ -235,6 +246,17 @@ fn write_computer_review(
             text(&row["status"]),
             text(&row["name"])
         )?;
+        if update_roots.is_some() && row["status"] != "removed" {
+            let publisher = &row["publisher"];
+            if !publisher.is_null() {
+                writeln!(
+                    output,
+                    "    Publisher: {} ({})",
+                    text(&publisher["scope"]),
+                    text(&publisher["fingerprint"])
+                )?;
+            }
+        }
     }
     if let Some(total) = review["update"]["used_by_total"].as_u64() {
         writeln!(output, "Uses affected: {total}")?;
@@ -394,6 +416,38 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             _ => Err(fail()),
         };
     }
+    if command.verb == "update" && command.args.len() > 2 {
+        let [flag, subjects @ ..] = command.args.as_slice() else {
+            return Err(fail());
+        };
+        if flag != "--computer" || subjects.len() > crate::catalog_install_target::MAX_UPDATE_ROOTS
+        {
+            return Err(fail());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        let mut updates = Vec::new();
+        for subject in subjects {
+            let (name, version) = split_subject(subject);
+            let version = version
+                .filter(|version| {
+                    version
+                        .parse::<entorhinal_catalog::semver::Version>()
+                        .is_ok()
+                })
+                .ok_or_else(fail)?;
+            if !entorhinal_catalog::names::map_name(name).is_ok_and(|n| n.canonical == name) {
+                return Err(fail());
+            }
+            if !names.insert(name) {
+                return Err(format!("duplicate update package: {name}"));
+            }
+            updates.push(json!({"name":name,"version":version}));
+        }
+        return Ok((
+            PREPARE.into(),
+            json!({"review":"v2","change":{"update":updates}}),
+        ));
+    }
     if matches!(command.verb.as_str(), "install" | "update" | "remove") {
         let [flag, subject] = command.args.as_slice() else {
             return Err(fail());
@@ -413,12 +467,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
         if flag != "--computer" {
             return Err(fail());
         }
-        let (name, version) = subject
-            .strip_prefix('@')
-            .and_then(|s| s.rsplit_once('@'))
-            .map_or((subject.as_str(), None), |(name, version)| {
-                (&subject[..name.len() + 1], Some(version))
-            });
+        let (name, version) = split_subject(subject);
         let valid = entorhinal_catalog::names::map_name(name).is_ok_and(|n| n.canonical == name);
         if !valid
             || version.is_some_and(|v| {
@@ -525,6 +574,15 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     Ok((method.into(), params))
 }
 
+fn split_subject(subject: &str) -> (&str, Option<&str>) {
+    subject
+        .strip_prefix('@')
+        .and_then(|s| s.rsplit_once('@'))
+        .map_or((subject, None), |(name, version)| {
+            (&subject[..name.len() + 1], Some(version))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +632,71 @@ mod tests {
         ) {
             Invocation::Command(c) => build(&c),
             _ => Err("not a command".into()),
+        }
+    }
+
+    #[test]
+    fn catalog_install_target_cli_parses_batch_update() {
+        let (method, params) = command(&[
+            "update",
+            "--computer",
+            "@example/a@1.2.3",
+            "@example/b@2.0.0",
+        ])
+        .unwrap();
+        assert_eq!(method, PREPARE);
+        assert_eq!(
+            params,
+            json!({"review":"v2","change":{"update":[
+                {"name":"@example/a","version":"1.2.3"},{"name":"@example/b","version":"2.0.0"}
+            ]}})
+        );
+        for bad in ["@example/a@2.0.0", "@example/b@^2.0.0", "@example/b"] {
+            assert!(command(&["update", "--computer", "@example/a@1.2.3", bad]).is_err());
+        }
+        let specs: Vec<_> = (0..17)
+            .map(|i| format!("@example/root-{i}@1.0.0"))
+            .collect();
+        let args: Vec<_> = ["update", "--computer"]
+            .into_iter()
+            .chain(specs.iter().map(String::as_str))
+            .collect();
+        assert_eq!(
+            command(&args[..18]).unwrap().1["change"]["update"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert!(command(&args).is_err());
+        assert!(cli_usage::catalog_usage(true)
+            .contains("--computer <name>@<version> [<name>@<version> ...]"));
+    }
+
+    #[test]
+    fn catalog_install_target_cli_renders_batch_review() {
+        let review = json!({
+            "change":{"update":[{"name":"@example/a","version":"1.2.3"},{"name":"@example/b","version":"2.0.0"}]},
+            "packages":[
+                {"name":"@example/a","status":"updated","from_version":"1.0.0","version":"1.2.3",
+                    "publisher":{"scope":"@example","fingerprint":"one"}},
+                {"name":"@example/b","status":"updated","from_version":"1.0.0","version":"2.0.0",
+                    "publisher":{"scope":"@example","fingerprint":"two"}}
+            ],
+            "sections":[{"label":"Service Connections","text":"Both packages are ready."}]
+        });
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for line in [
+            "Package review: update 2 selected roots",
+            "updated @example/a: 1.0.0 → 1.2.3",
+            "Publisher: @example (one)",
+            "updated @example/b: 1.0.0 → 2.0.0",
+            "Publisher: @example (two)",
+            "Service Connections:\nBoth packages are ready.",
+        ] {
+            assert!(out.contains(line), "missing {line:?} in {out}");
         }
     }
 

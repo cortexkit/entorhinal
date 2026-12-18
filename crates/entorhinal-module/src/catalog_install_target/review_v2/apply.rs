@@ -1,5 +1,8 @@
 //! Applying v2 install reviews, including approvals on this computer.
-use super::{change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION};
+use super::{
+    change_digest, check_review_route, Binding, Built, ReviewChange, APPLY,
+    BUDGET_AFTER_CONFIRMATION,
+};
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
 use crate::catalog_install_target::SET;
@@ -43,12 +46,17 @@ fn check_apply_kind(
     peer: Option<FederatedPeerClass>,
     checked: bool,
 ) -> Result<(), HandlerError> {
+    if !checked && peer.is_none() {
+        return Ok(());
+    }
+    let review = store.catalog_review_v2(review_id)?;
+    if let Some(review) = &review {
+        check_review_route(review, peer.is_some())?;
+    }
     if !checked && peer != Some(FederatedPeerClass::Phone) {
         return Ok(());
     }
-    let review = store
-        .catalog_review_v2(review_id)?
-        .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
+    let review = review.ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
     match (checked, stored_change(&review)?) {
         (false, _) => Err(HandlerError::new(
             "use_review_apply_checked",
@@ -547,7 +555,10 @@ impl ProjectsHandler {
         let edit = change.change(fleet_key)?;
         let (direct_operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (None, InstallApprovalSource::FedPhone),
-            None if !checked && before.proposal.allows_desktop_press(&edit) => {
+            None if !checked
+                && edit.update_roots.is_empty()
+                && before.proposal.allows_desktop_press(&edit) =>
+            {
                 (Some(SET), InstallApprovalSource::DesktopSkipped)
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),

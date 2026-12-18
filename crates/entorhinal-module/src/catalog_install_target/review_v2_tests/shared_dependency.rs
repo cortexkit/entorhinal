@@ -252,6 +252,306 @@ async fn catalog_update_refuses_a_dependency_move_another_dependent_rejects() {
     assert_eq!(installed(&f), before);
 }
 
+const INTERLOCKED: [&str; 4] = [BASE, CHAT, CODE, WEB];
+
+fn offer_interlocked(registry: &FakeRegistry, publish_patch: bool) {
+    for (name, needs) in [
+        (BASE, None),
+        (CHAT, Some(BASE)),
+        (CODE, Some(BASE)),
+        (WEB, Some(CODE)),
+    ] {
+        let held: Vec<_> = needs.map(|dep| (dep, "=1.0.0")).into_iter().collect();
+        let patch: Vec<_> = needs.map(|dep| (dep, "^1.0.1")).into_iter().collect();
+        let mut releases = vec![("1.0.0", held.as_slice())];
+        if publish_patch {
+            releases.push(("1.0.1", patch.as_slice()));
+        }
+        list(registry, name, &releases);
+    }
+}
+
+fn multi_update(names: &[&str]) -> Value {
+    let rows: Vec<_> = names
+        .iter()
+        .map(|name| json!({"name":name,"version":"1.0.1"}))
+        .collect();
+    json!({"change":{"update":rows},"review":"v2"})
+}
+
+#[tokio::test]
+async fn catalog_review_v2_updates_interlocked_roots_in_one_generation() {
+    let V2 {
+        f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
+    modules.plugin_check_replaces.store(true, Ordering::Relaxed);
+    modules.answer("plexus", plexus);
+    offer_interlocked(&f.registry, false);
+    for (root, generation) in INTERLOCKED.iter().zip(["base", "chat", "code", "web"]) {
+        install(&f, root, generation).await;
+    }
+    offer_interlocked(&f.registry, true);
+    let before = installed(&f);
+    assert_eq!(
+        before,
+        INTERLOCKED.map(|name| (name.to_owned(), "1.0.0".into()))
+    );
+    let prompt_count = confirm.calls.lock().unwrap().len();
+    let generation = || {
+        rusqlite::Connection::open(f.store().store_folder().join("store.db"))
+            .unwrap()
+            .query_row("SELECT MAX(seq) FROM registry_journal", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let base_generation = generation();
+    let mut records = Vec::new();
+    for (root, case) in
+        INTERLOCKED
+            .iter()
+            .zip(["single-base", "single-chat", "single-code", "single-web"])
+    {
+        let error = local(&f, &mut records, case, PREPARE, update(root, "1.0.1")).await;
+        assert!(
+            matches!(
+                error["code"].as_str(),
+                Some("pin_conflict" | "no_matching_version")
+            ),
+            "{root}: {error}"
+        );
+        if error["code"] == "pin_conflict" {
+            assert_ne!(error["detail"]["range"], Value::Null, "{error}");
+        } else {
+            assert!(
+                error["detail"]["ranges"]
+                    .as_array()
+                    .is_some_and(|ranges| ranges.len() >= 2),
+                "{error}"
+            );
+        }
+    }
+    let prepared = local(
+        &f,
+        &mut records,
+        "prepare",
+        PREPARE,
+        multi_update(&INTERLOCKED),
+    )
+    .await;
+    assert_eq!(prepared["result"]["complete"], true, "{prepared}");
+    let review = &prepared["result"];
+    assert_eq!(installed(&f), before);
+    assert_eq!(generation(), base_generation);
+    assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
+    let args = apply(review, "update-interlocked");
+    for (route, method) in [
+        (bind(&f, 60, crate::tests::app_stamp()).await, APPLY),
+        (
+            bind(&f, 61, crate::tests::phone_stamp(None)).await,
+            APPLY_CHECKED,
+        ),
+    ] {
+        for (op, params) in [
+            (GET, json!({"review_id":review["review_id"]})),
+            (method, args.clone()),
+        ] {
+            let error = refusal(on_route(&f, route, op, &params).await);
+            assert_eq!(error["code"], "invalid_params", "{error}");
+            assert_eq!(error["detail"]["field"], "change.update");
+        }
+    }
+    for (i, root) in INTERLOCKED.iter().enumerate() {
+        let row = &review["packages"][i];
+        assert_eq!(row["name"], *root);
+        assert_eq!(row["status"], "updated");
+        assert_eq!(row["version"], "1.0.1");
+        assert_eq!(row["from_version"], "1.0.0");
+        assert_eq!(review["update"]["rows"][i]["package"], *root);
+        let facts = review["sections"][0]["facts"].as_array().unwrap();
+        assert!(facts.iter().any(|fact| fact["package"] == *root
+            && fact["version"] == "1.0.1"
+            && fact["update"]["from_version"] == "1.0.0"));
+    }
+    let applied = local(&f, &mut records, "apply", APPLY, args.clone()).await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    let replayed = local(&f, &mut records, "apply-replay", APPLY, args).await;
+    assert_eq!(replayed, applied);
+    assert_eq!(applied["result"]["generation"], base_generation + 1);
+    assert_eq!(generation(), base_generation + 1);
+    let updated = INTERLOCKED.map(|name| (name.to_owned(), "1.0.1".into()));
+    assert_eq!(installed(&f), updated);
+    activate(&f, "interlocked-batch").await;
+    let (active, _) = f
+        .store()
+        .catalog_install_generations()
+        .unwrap()
+        .into_iter()
+        .find(|(generation, _)| generation.state == "active")
+        .unwrap();
+    assert_eq!(active.generation_id, "interlocked-batch");
+    assert_eq!(
+        active
+            .closure
+            .into_iter()
+            .map(|pin| (pin.name, pin.version))
+            .collect::<Vec<_>>(),
+        updated
+    );
+    let prompts = confirm.calls.lock().unwrap();
+    assert_eq!(prompts.len(), prompt_count + 1);
+    let (operation, summary, _) = &prompts[prompt_count];
+    assert!(operation.is_none());
+    assert!(summary.chars().count() <= 200, "{summary}");
+    for root in INTERLOCKED {
+        assert!(summary.contains(&format!("{root}@1.0.1")), "{summary}");
+    }
+    publish("multi-update-direct.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_validates_roots_and_route() {
+    let V2 { f, .. } = installed_sessions(&[WEB]).await;
+    let too_many: Vec<_> = (0..17).map(|i| format!("@example/root-{i}")).collect();
+    let mut range = multi_update(&[WEB]);
+    range["change"]["update"][0]["version"] = json!("^1.0.1");
+    for invalid in [
+        multi_update(&[WEB, WEB]),
+        multi_update(&[]),
+        range,
+        multi_update(&too_many.iter().map(String::as_str).collect::<Vec<_>>()),
+    ] {
+        let error = refusal(app(&f, PREPARE, invalid).await);
+        assert_eq!(error["code"], "invalid_params", "{error}");
+        assert_eq!(error["detail"]["field"], "change.update");
+    }
+    let params = multi_update(&[WEB, CODE]);
+    for route in [
+        bind(&f, 60, crate::tests::app_stamp()).await,
+        bind(&f, 61, crate::tests::phone_stamp(None)).await,
+    ] {
+        let error = refusal(on_route(&f, route, PREPARE, &params).await);
+        assert_eq!(error["code"], "invalid_params", "{error}");
+        assert_eq!(error["detail"]["field"], "change.update");
+    }
+    let error = refusal(app(&f, PREPARE, params).await);
+    assert_eq!(error["code"], "not_a_root", "{error}");
+    assert_eq!(error["detail"]["package"], CODE);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_keeps_other_roots_exact() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    modules.answer("plexus", plexus);
+    offer_interlocked(&f.registry, false);
+    for (root, generation) in [BASE, CHAT, CODE].into_iter().zip(["base", "chat", "code"]) {
+        install(&f, root, generation).await;
+    }
+    offer_interlocked(&f.registry, true);
+    let error = refusal(app(&f, PREPARE, multi_update(&[BASE, CHAT])).await);
+    assert_eq!(error["code"], "pin_conflict", "{error}");
+    assert_eq!(
+        error["detail"],
+        json!({"code":"pin_conflict","package":BASE,
+        "pinned_version":"1.0.1","range":"=1.0.0","requested_by":format!("{CODE}@1.0.0")})
+    );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_replan_reuses_review_and_peer_replays_selection() {
+    use crate::catalog_install_target::{
+        batch_replan_for_test,
+        review_v2::{Binding, ReviewChange},
+    };
+    use entorhinal_core::{catalog_review_v2::ReviewFence, remote_apply::RemoteEntry};
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let V2 { f, modules, .. } = installed_sessions(&[CHAT, CODE]).await;
+    let params = multi_update(&[CHAT, CODE]);
+    let review = result(app(&f, PREPARE, params.clone()).await);
+    let handler = &f.tools.handler;
+    let work = handler.install_work();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let id = review["review_id"].as_str().unwrap();
+    let stored = handler.stored_review(id, Instant::now()).await.unwrap();
+    let change: ReviewChange = serde_json::from_value(params["change"].clone()).unwrap();
+    let mut approved = work
+        .build_review(
+            &change,
+            &Binding::default(),
+            stored.internal["connect_ref"].as_str().unwrap(),
+            stored.created_at_ms,
+            deadline,
+        )
+        .await
+        .unwrap()
+        .proposal;
+    approved.review_fence = Some(ReviewFence {
+        id: id.into(),
+        digest: stored.digest,
+        attempt_key: None,
+    });
+    let expected = serde_json::to_value(&approved.selection).unwrap();
+    let checks = modules.checks("plexus").len();
+
+    f.store()
+        .apply_entry("fixture.enable", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled', hub_log_base=0 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // A previous append attempt has no edit for the batch, only the approved selection.
+    let replan = batch_replan_for_test(work, change.change("replan-batch").unwrap(), approved);
+    let input = json!({"op": SET, "selection":expected});
+    let entry_id = "8f".repeat(16);
+    let entry = match replan(input, entry_id.clone(), deadline).await.unwrap() {
+        crate::hub_write::Replanned::WithLocal(entry, _) => entry,
+        crate::hub_write::Replanned::Refused(error) => {
+            panic!(
+                "the fenced batch was refused: {}: {}",
+                error.code, error.message
+            );
+        }
+        _ => panic!("the fenced batch must replan without a journal edit"),
+    };
+    assert_eq!(
+        modules.checks("plexus").len(),
+        checks,
+        "must not run fresh consumer checks"
+    );
+    assert_eq!(entry["selection"]["closure"], expected["closure"]);
+    assert!(entry.get("edit").is_none(), "{entry}");
+    assert_eq!(version_of(&f, BASE), "1.0.0", "replan is a preview");
+
+    // The existing strict install-entry decoder must accept this on another computer.
+    let peer = Fixture::new().await;
+    peer.store()
+        .apply_remote_entry(
+            &RemoteEntry {
+                position: 1,
+                entry_id,
+                author: "batch-test".into(),
+                signer: "batch-test".into(),
+                key_id: "fixture".into(),
+                envelope_version: 1,
+                kind: "change".into(),
+                entry: serde_json::to_vec(&entry).unwrap(),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        installed(&peer),
+        [BASE, CHAT, CODE].map(|name| (name.to_owned(), "1.0.1".into()))
+    );
+}
+
 async fn installed_persona() -> V2 {
     let v2 = v2_fixture().await;
     v2.modules

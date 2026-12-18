@@ -646,6 +646,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "compare.json"
             | "dependency-flow-update.json"
             | "in-use.json"
+            | "multi-update-direct.json"
             | "phone.json"
             | "plugin-update-connector-added.json"
             | "plugin-update-connector-dropped.json"

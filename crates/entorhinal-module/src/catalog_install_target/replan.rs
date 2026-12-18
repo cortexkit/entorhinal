@@ -14,9 +14,28 @@ struct Confirmed {
     work: Work,
     key: String,
     principal: String,
+    change: Change,
     approved: Proposal,
     approval: Option<Box<InstallApprovalWrite>>,
     clock: fn() -> i64,
+}
+
+#[cfg(test)]
+pub(crate) fn batch_replan_for_test(
+    work: Work,
+    change: Change,
+    approved: Proposal,
+) -> TargetReplan {
+    Arc::new(Confirmed {
+        clock: work.clock,
+        key: change.request_key.clone(),
+        principal: "entorhinal".into(),
+        work,
+        change,
+        approved,
+        approval: None,
+    })
+    .replan()
 }
 
 impl Confirmed {
@@ -77,9 +96,17 @@ impl Confirmed {
         Arc::new(move |saved, id, deadline| {
             let this = this.clone();
             Box::pin(async move {
-                let mut args = saved["edit"].clone();
-                args["request_key"] = json!(this.key);
-                let change = Change::decode(args)?;
+                let change = if this.approved.review_fence.is_some()
+                    && !this.change.update_roots.is_empty()
+                {
+                    // Batch entries carry only the resolved selection. The caller
+                    // supplies the change from the fenced review, including on resume.
+                    this.change.clone()
+                } else {
+                    let mut args = saved["edit"].clone();
+                    args["request_key"] = json!(this.key);
+                    Change::decode(args)?
+                };
                 let planned = timeout_at(deadline, this.recompute(change.clone(), deadline))
                     .await
                     .map_err(|_| crate::catalog_sql::expired("replan computer install target"))?;
@@ -379,6 +406,7 @@ impl Work {
             work: self.clone(),
             key: install.key.to_owned(),
             principal: install.principal.to_owned(),
+            change: install.change,
             approved,
             approval,
             clock: self.clock,
@@ -395,7 +423,7 @@ impl Work {
                     plan.preview(
                         store,
                         &membership,
-                        install.change,
+                        plan.change.clone(),
                         &plan.approved,
                         &hub_write::new_op_id()?,
                     )

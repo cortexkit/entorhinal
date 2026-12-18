@@ -14,7 +14,7 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
-`cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`cto-pair.json`, `compare.json`, `in-use.json`, `multi-update-direct.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
@@ -95,6 +95,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   and `replace_mismatch`, `source_mismatch` on read, and `review_expired`.
 - `compare.json`: an update review with `from`/`to` `{version,
   archive_sha256}` rows and `catalog.review_compare` over those archives.
+- `multi-update-direct.json`: four signed stand-in session roots cannot update
+  individually because their installed versions constrain one another. On the
+  local operator route, the array accepts all four exact target versions in
+  one review, including the Service Connections facts and every update row.
+  One confirmation applies all four changes; repeating the request key returns
+  the original generation without prompting again.
 - `in-use.json`: paired desktop and phone update reviews of the same
   board-tidy flow as `phone.json`, with use reported by Automations through
   `catalog.use_sync`. First both Fonsos are listed (`used_by_total: 2`).
@@ -263,6 +269,7 @@ test route, not a paired device. No apply case invokes the terminal CLI.
 | `cto-pair.json` | `apply` | Paired Desktop |
 | `dependency-flow-update.json` | `apply-flow-patch` | Local Desktop (Direct) |
 | `hire.json` | `apply-proposal-review` | Local Desktop (Direct) |
+| `multi-update-direct.json` | `apply`, `apply-replay` | Local Desktop (Direct) |
 | `phone-checked.json` | `phone-install-apply`, `phone-update-apply`, `phone-approve-here-apply`, `phone-install-legacy-apply-refused`, `phone-update-legacy-apply-refused`, `phone-approve-here-legacy-apply-refused` | Phone |
 | `phone-checked.json` | `phone-apply-remove-refused`, `phone-checked-refuses-remove`, `phone-approve-here-replay`, `phone-legacy-replay-refused`, `phone-legacy-purged-review`, `phone-checked-purged-review` | Phone |
 | `phone.json` | `phone-apply-cto` | Phone |

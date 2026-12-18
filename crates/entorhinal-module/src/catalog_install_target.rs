@@ -60,6 +60,8 @@ pub(super) mod remove;
 mod replan;
 pub(super) mod review_v2;
 mod update;
+#[cfg(test)]
+pub(crate) use replan::batch_replan_for_test;
 pub(super) use replan::HubInstall;
 
 pub(super) enum ReviewUse {
@@ -93,6 +95,20 @@ pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bo
 }
 pub(super) use update::{admit as admit_preview, PREVIEW as UPDATE_PREVIEW};
 
+pub(crate) const MAX_UPDATE_ROOTS: usize = 16;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExactUpdate {
+    name: String,
+    version: String,
+}
+
+enum ResolutionEdit<'a> {
+    Single(&'a InstallEdit),
+    Roots(&'a [ExactUpdate]),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
@@ -103,6 +119,8 @@ pub(super) struct Change {
     remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<InstallUpdate>,
+    #[serde(skip)]
+    update_roots: Vec<ExactUpdate>,
     #[serde(default, skip_serializing)]
     pub approve: Option<Approve>,
 }
@@ -115,11 +133,42 @@ impl Change {
     ) -> Result<Self, HandlerError> {
         Self::decode(json!({"request_key":request_key,"add":[{"name":name,"version":version}]}))
     }
+
+    fn update_roots(request_key: &str, updates: &[ExactUpdate]) -> Result<Self, HandlerError> {
+        let mut names = BTreeSet::new();
+        if !(1..=MAX_UPDATE_ROOTS).contains(&updates.len())
+            || updates.iter().any(|update| {
+                !names::map_name(&update.name).is_ok_and(|name| name.canonical == update.name)
+                    || update.version.parse::<semver::Version>().is_err()
+                    || !names.insert(&update.name)
+            })
+        {
+            return Err(HandlerError {
+                code: "invalid_params".into(),
+                message: format!("update requires 1 to {MAX_UPDATE_ROOTS} distinct canonical names with exact versions"),
+                detail: Some(json!({"field":"change.update"})),
+            });
+        }
+        Ok(Self {
+            request_key: request_key.into(),
+            add: vec![],
+            remove: vec![],
+            update: None,
+            update_roots: updates.to_vec(),
+            approve: None,
+        })
+    }
+
     fn review_subject(&self) -> Option<&str> {
+        self.update_subject()
+            .or_else(|| self.add.first().map(|add| add.name.as_str()))
+    }
+
+    fn update_subject(&self) -> Option<&str> {
         self.update
             .as_ref()
             .map(|update| update.name.as_str())
-            .or_else(|| self.add.first().map(|add| add.name.as_str()))
+            .or_else(|| self.update_roots.first().map(|update| update.name.as_str()))
     }
 
     fn summary(
@@ -130,6 +179,27 @@ impl Change {
         digest: &str,
     ) -> String {
         use entorhinal_core::prompt_text::escape_prefix;
+        if !self.update_roots.is_empty() {
+            use entorhinal_core::prompt_text::escape_untrusted;
+            let packages = self
+                .update_roots
+                .iter()
+                .map(|update| {
+                    format!(
+                        "{}@{}",
+                        escape_untrusted(&update.name),
+                        escape_untrusted(&update.version)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let summary = format!("Update computer packages: {packages}");
+            return if summary.chars().count() <= 200 {
+                summary
+            } else {
+                format!("Update {} computer packages", self.update_roots.len())
+            };
+        }
         let subject = if let Some(update) = &self.update {
             let name = escape_prefix(&update.name, 40);
             if self.add.is_empty() && self.remove.is_empty() {
@@ -182,6 +252,12 @@ impl Change {
     }
 
     pub(super) fn digest(&self) -> Result<String, HandlerError> {
+        if !self.update_roots.is_empty() {
+            return crate::hub_write::params_digest(
+                SET,
+                &json!({"request_key":self.request_key,"update":self.update_roots}),
+            );
+        }
         crate::hub_write::params_digest(SET, &json!(self))
     }
 
@@ -301,10 +377,26 @@ fn prompt_text_catalog_install_review_escapes_package_name() {
                 add: vec![],
                 remove: vec![name.into()],
                 update: None,
+                update_roots: vec![],
                 approve: None,
             }
             .summary(&InstallSelection::default(), 0, 0, "digest")
         },
+    );
+}
+
+#[test]
+fn catalog_review_v2_batch_update_long_prompt_uses_count() {
+    let updates: Vec<_> = (0..5)
+        .map(|i| ExactUpdate {
+            name: format!("@example/package-with-a-long-catalog-name-{i}"),
+            version: "1.0.1".into(),
+        })
+        .collect();
+    let change = Change::update_roots("review", &updates).unwrap();
+    assert_eq!(
+        change.summary(&InstallSelection::default(), 5, 0, "digest"),
+        "Update 5 computer packages"
     );
 }
 
@@ -965,7 +1057,8 @@ impl Proposal {
             confirmation_stamp: self.confirmation_stamp.clone(),
         };
         let check = entorhinal_core::catalog_install_target::InstallEditCheck {
-            edit,
+            // Other computers replay the resolved selection, not the local review's array.
+            edit: change.update_roots.is_empty().then_some(edit),
             membership,
             used_by_digest: self.used_by_digest(),
         };
@@ -1167,10 +1260,16 @@ impl Work {
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
         let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
+        let edit = change.edit();
+        let resolution_edit = if change.update_roots.is_empty() {
+            ResolutionEdit::Single(&edit)
+        } else {
+            ResolutionEdit::Roots(&change.update_roots)
+        };
         let plan = self
             .resolve_edit_holding(
                 &old,
-                &change.edit(),
+                resolution_edit,
                 None,
                 now,
                 deadline,
@@ -1200,7 +1299,7 @@ impl Work {
         }
         self.refuse_leaving_uses(&old, &selection, deadline).await?;
         let (update_review, comparison) = self
-            .review_update(&old, &selection, change.update.as_ref(), deadline)
+            .review_update(&old, &selection, change.update_subject(), deadline)
             .await?;
         let digest = selection
             .digest()
@@ -1246,7 +1345,7 @@ impl Work {
         let added: Vec<_> = applicable
             .iter()
             .filter(|pkg| {
-                (!change.add.is_empty() || change.update.is_some())
+                (!change.add.is_empty() || change.update_subject().is_some())
                     && !old.closure.iter().any(|pin| {
                         pin.name == pkg.pin.name
                             && pin.same_content(&pkg.pin)
@@ -1406,19 +1505,31 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<SelectionPlan, HandlerError> {
-        self.resolve_edit_holding(old, change, None, now, deadline, false)
-            .await
+        self.resolve_edit_holding(
+            old,
+            ResolutionEdit::Single(change),
+            None,
+            now,
+            deadline,
+            false,
+        )
+        .await
     }
 
     async fn resolve_edit_holding(
         &self,
         old: &InstallSelection,
-        change: &InstallEdit,
+        edit: ResolutionEdit<'_>,
         before_remove: Option<&InstallSelection>,
         now: i64,
         deadline: Instant,
         review_recheck: bool,
     ) -> Result<SelectionPlan, HandlerError> {
+        let empty = InstallEdit::default();
+        let (change, batch) = match edit {
+            ResolutionEdit::Single(change) => (change, &[][..]),
+            ResolutionEdit::Roots(updates) => (&empty, updates),
+        };
         let held_pins = before_remove
             .into_iter()
             .flat_map(|before| &before.closure)
@@ -1463,14 +1574,35 @@ impl Work {
                 .held_by_other_roots(
                     old,
                     &roots,
-                    &update.name,
-                    dependency_version.as_ref(),
+                    &BTreeSet::from([update.name.as_str()]),
+                    dependency_version
+                        .as_ref()
+                        .map(|version| (update.name.as_str(), version)),
                     deadline,
                 )
                 .await?;
             held.retain(|name, _| kept.contains(name));
             if subject.root {
                 roots.insert(update.name.clone(), format!("={version}"));
+            }
+        }
+        if !batch.is_empty() {
+            for update in batch {
+                if !roots.contains_key(&update.name) {
+                    return Err(HandlerError {
+                        code: "not_a_root".into(),
+                        message: "only an installed selected root can be updated in a batch".into(),
+                        detail: Some(json!({"package":update.name})),
+                    });
+                }
+            }
+            let updated = batch.iter().map(|update| update.name.as_str()).collect();
+            let kept = self
+                .held_by_other_roots(old, &roots, &updated, None, deadline)
+                .await?;
+            held.retain(|name, _| kept.contains(name));
+            for update in batch {
+                roots.insert(update.name.clone(), format!("={}", update.version));
             }
         }
         let mut versions = held.clone();
@@ -1480,6 +1612,11 @@ impl Work {
                 update.version.clone().expect("decoded catalog update"),
             );
         }
+        versions.extend(
+            batch
+                .iter()
+                .map(|update| (update.name.clone(), update.version.clone())),
+        );
         for add in change
             .add
             .iter()
@@ -1551,6 +1688,12 @@ impl Work {
             if let Some((name, version)) = dependency_update {
                 fixed.insert(name.into(), version.into());
             }
+            // Exact selected roots are also fixed for range-conflict reporting.
+            fixed.extend(
+                batch
+                    .iter()
+                    .map(|update| (update.name.clone(), update.version.clone())),
+            );
             let error = match resolve(
                 &roots,
                 &candidates,
@@ -1570,7 +1713,7 @@ impl Work {
                 .map(str::to_owned);
             match package {
                 Some(package)
-                    if catalog_update.is_some()
+                    if (catalog_update.is_some() || !batch.is_empty())
                         && error.code == "pin_conflict"
                         && fixed.contains_key(&package)
                         && !dependency_update.is_some_and(|(name, _)| name == package)

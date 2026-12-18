@@ -97,14 +97,19 @@ impl ProjectsHandler {
                 content_sha256: None,
             };
             let change = InstallEdit {
-                update: Some(update.clone()),
+                update: Some(update),
                 ..InstallEdit::default()
             };
             let plan = work
                 .resolve_edit(&old, &change, (self.clock)(), deadline)
                 .await?;
             let (_, comparison) = work
-                .review_update(&old, &plan.selection, Some(&update), deadline)
+                .review_update(
+                    &old,
+                    &plan.selection,
+                    change.update.as_ref().map(|u| u.name.as_str()),
+                    deadline,
+                )
                 .await?;
             comparison.expect("update was compared").reply(cap)
         })
@@ -157,18 +162,18 @@ impl Work {
         &self,
         old: &InstallSelection,
         roots: &BTreeMap<String, String>,
-        updated: &str,
-        dependency_version: Option<&semver::Version>,
+        updated: &BTreeSet<&str>,
+        dependency_update: Option<(&str, &semver::Version)>,
         deadline: Instant,
     ) -> Result<BTreeSet<String>, HandlerError> {
         let mut kept = BTreeSet::new();
         let mut queue: VecDeque<_> = roots
             .keys()
-            .filter(|name| name.as_str() != updated)
+            .filter(|name| !updated.contains(name.as_str()))
             .cloned()
             .collect();
         while let Some(name) = queue.pop_front() {
-            if name == updated || !kept.insert(name.clone()) {
+            if updated.contains(name.as_str()) || !kept.insert(name.clone()) {
                 continue;
             }
             let pin = old.closure.iter().find(|p| p.name == name).ok_or_else(|| {
@@ -188,17 +193,19 @@ impl Work {
                 .await?;
             // A dependency update must fit the installed dependent, even if a
             // different release of that dependent could take the requested version.
-            if let (Some(version), Some(range)) = (dependency_version, requires.get(updated)) {
-                if !range
-                    .parse::<semver::Range>()
-                    .is_ok_and(|r| r.satisfies(version))
-                {
-                    return Err(super::pin_conflict(
-                        updated,
-                        &version.to_string(),
-                        range.clone(),
-                        format!("{}@{}", pin.name, pin.version),
-                    ));
+            if let Some((name, version)) = dependency_update {
+                if let Some(range) = requires.get(name) {
+                    if !range
+                        .parse::<semver::Range>()
+                        .is_ok_and(|r| r.satisfies(version))
+                    {
+                        return Err(super::pin_conflict(
+                            name,
+                            &version.to_string(),
+                            range.clone(),
+                            format!("{}@{}", pin.name, pin.version),
+                        ));
+                    }
                 }
             }
             queue.extend(requires.into_keys());
@@ -244,7 +251,7 @@ impl Work {
         &self,
         old: &InstallSelection,
         next: &InstallSelection,
-        update: Option<&InstallUpdate>,
+        update: Option<&str>,
         deadline: Instant,
     ) -> Result<(Option<Value>, Option<Comparison>), HandlerError> {
         let Some(update) = update else {
@@ -264,9 +271,9 @@ impl Work {
                 })
             })
             .await?;
-        if update.name.starts_with(super::GITHUB) {
-            let before = super::github::lookup(old, &update.name)?;
-            let after = super::github::lookup(next, &update.name)?;
+        if update.starts_with(super::GITHUB) {
+            let before = super::github::lookup(old, update)?;
+            let after = super::github::lookup(next, update)?;
             let hashes = |pin: &CatalogPin| {
                 pin.source
                     .github()
@@ -276,7 +283,7 @@ impl Work {
             };
             return Ok((
                 Some(json!({
-                    "source":"github", "package":update.name, "from":before.version, "to":after.version,
+                    "source":"github", "package":update, "from":before.version, "to":after.version,
                     "from_content_sha256":hashes(before), "to_content_sha256":hashes(after),
                     "used_by_digest":users.digest, "used_by_total":users.total,
                     "used_by":users.users,
@@ -284,8 +291,8 @@ impl Work {
                 None,
             ));
         }
-        let before = installed(old, &update.name)?;
-        let after = installed(next, &update.name)?;
+        let before = installed(old, update)?;
+        let after = installed(next, update)?;
         let old_archive = self.archive(before).await?;
         let new_archive = self.archive(after).await?;
         let comparison =
@@ -293,7 +300,7 @@ impl Work {
                 Comparison::new(&read(&old_archive)?, &read(&new_archive)?, users)
             })
             .await?;
-        let review = comparison.review(&update.name, &before.version, &after.version);
+        let review = comparison.review(update, &before.version, &after.version);
         Ok((Some(review), Some(comparison)))
     }
 }

@@ -128,7 +128,14 @@ impl Work {
                         ..InstallEdit::default()
                     };
                     if let Ok(mut candidate) = self
-                        .resolve_edit_holding(&selection, &add, Some(&before), now, deadline, false)
+                        .resolve_edit_holding(
+                            &selection,
+                            super::ResolutionEdit::Single(&add),
+                            Some(&before),
+                            now,
+                            deadline,
+                            false,
+                        )
                         .await
                     {
                         // A replacement may keep a held dependency, but cannot require
