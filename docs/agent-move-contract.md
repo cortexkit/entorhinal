@@ -296,6 +296,14 @@ human-readable `reason`. Entorhinal stores and displays it with the participant
 and ref; it never interprets the text. An absent reason stays absent, and a
 malformed reason remains a participant contract violation.
 
+`diverged` asks whether importing would lose a local write. A participant may
+answer `at_cut` when every local write since the cut survives `import` and
+`activate` unchanged by construction, for the exact data it holds. A store that
+only merges (a union that never removes or rewrites a local entry) qualifies
+even when the destination gained entries the cut lacks. It answers `advanced`
+when import would replace, delete or reorder anything local, and `unknown` when
+it cannot read its local state.
+
 | Status | When | What clears it |
 |---|---|---|
 | `abort_stuck` | A participant refused `agent_data.abort` with an operator-retry action. The source Fonso stays frozen. | An operator retry (`ck agents move-abort <cut_id>` again, `Direct` only, with operator confirmation), which retries once; or one fresh attempt after the driver restarts. A second refusal holds again. |
