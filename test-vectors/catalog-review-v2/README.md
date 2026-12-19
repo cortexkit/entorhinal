@@ -205,22 +205,42 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   an optional `alfonsos` pick. Apply selects one Fonso, and `reserved:plexus`
   reads the approved fact, selection and picks digest through
   `catalog.card_status`.
-- `plugin-update-picks-note.json` (synthetic): the same Linear update with a
-  pick section `note`, a member Service Connections does not send yet. The
-  consumer reply is a copy of the tagged `update-connector-added.json` reply
-  made in the test, not a recording: its pick label reads
-  `Give more Fonsos access to Linear?`, the section adds
-  `note: "Fonsos that already use it keep their access."`, and `picks_digest`
-  is recomputed over the changed `card_picks`. A `note` is optional plain
-  text held to the rules of a section `label`; the review passes it through
-  unchanged in `picks.sections[]`, and the review digest covers it. Apply
-  selects one Fonso, and `reserved:plexus` reads the selection and picks
-  digest through `catalog.card_status`.
+- `plugin-update-picks-note.json` (synthetic reply): a paired phone updates
+  Linear from 1.0.0 to 1.1.0, the update in `plugin-update-keeps-access.json`
+  that keeps existing access, with a pick section `note`, a member Service
+  Connections does not send yet. It sends a `note` only on an update that
+  keeps access; on an update that adds a connector it offers the first-install
+  pick section without one. The consumer reply is made in the test, not
+  recorded: it is the
+  [tagged keeps-access reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-keeps-access.json)
+  plus a `card_picks` section. That recording offers no picks, so the test
+  takes the `alfonsos` section of the
+  [tagged connector-added reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-connector-added.json),
+  labels it `Give more Fonsos access to Linear?`, adds
+  `note: "Fonsos that already use it keep their access."`, and sets
+  `picks_digest` to the SHA-256 of the JCS form of the changed `card_picks`.
+  A `note` is optional plain text held to the rules of a section `label`; the
+  review passes it through unchanged in `picks.sections[]`, and the review
+  digest covers it. Apply selects one Fonso, and `reserved:plexus` reads the
+  selection and picks digest through `catalog.card_status`.
+  The archives are the synthetic signed test archives built by `plugin_version`
+  in `review_v2_tests.rs`, the same as in `plugin-update-keeps-access.json`.
+  Their bytes are not published in these vectors; their digests are:
+  - 1.0.0: `archive_sha256` `431d041a606abfb26a96ab5b2cb9465df0237628b9ddbeecd326ce5ceec72f3b`,
+    `manifest_sha256` `3bbe7ae1596bca3992afa92579807c9ba2056626ebc0f1af9f495e0be3e7eeaa`
+  - 1.1.0: `archive_sha256` `92758bcd48fd4c6eaa79bde531217e848225589b029eee9e2da17840412e381b`,
+    `manifest_sha256` `96d46726dc12e11e56806e222fe87c7e7f7b92b8ec55bff1d87888793bb89c3d`
+
+  Both archive digests also appear in the `update.rows` of the prepare replies
+  in `plugin-update-keeps-access.json` and `plugin-update-picks-note.json`, and
+  both pairs of digests appear in the check request in
+  `plugin-update-picks-note-consumer.json` (1.0.0 under `replaces`).
 - `plugin-update-picks-note-consumer.json` (synthetic reply): the
   `catalog_consumer.check` exchange with Service Connections (`plexus`) behind
   the prepare in `plugin-update-picks-note.json`. `request_bytes` is the exact
-  request this build sends; `reply_bytes` is the synthetic reply with the pick
-  section `note`, not a Service Connections recording. Every compact/v2 check
+  request this build sends, naming the installed 1.0.0 package in `replaces`;
+  `reply_bytes` is the synthetic keeps-access reply with the pick section
+  `note`, not a Service Connections recording. Every compact/v2 check
   request carries `accepts: ["picks.note"]`, the sorted list of optional reply
   members this build accepts. A consumer adds a pick section `note` only when
   the request lists `picks.note`, because older builds refuse it.

@@ -808,19 +808,44 @@ async fn catalog_review_v2_plugin_update_connector_added_vectors() {
     publish("plugin-update-connector-added.json", records);
 }
 
-/// Synthetic until Service Connections sends a pick-section `note`: the
-/// consumer reply is a copy of its recorded `update-connector-added.json`
-/// with the pick label reworded, a `note` added and `picks_digest` recomputed.
-/// The review passes the note through unchanged in `picks.sections[]`.
+/// Synthetic until Service Connections sends a pick-section `note`, which it
+/// adds only on an update that keeps existing access. Linear 1.0.0 (reviewed
+/// tools, three writes, no sign-in) is installed, then 1.1.0 removes one write:
+/// the same preserving update as `plugin-update-keeps-access.json`. The
+/// consumer reply is its recorded `update-keeps-access.json` reply plus a pick
+/// section. That recording offers no picks, so the section is the one
+/// recorded in `update-connector-added.json`, relabelled "Give more Fonsos
+/// access to Linear?" with a `note` added, and `picks_digest` is computed over
+/// the resulting `card_picks`. The review passes the note through unchanged in
+/// `picks.sections[]`.
 #[tokio::test]
 async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     const PREFIX: &str = "phone-plugin-update-picks-note";
     const NOTE: &str = "Fonsos that already use it keep their access.";
+    const KEEPS: &str = "1.1.0";
     let V2 { mut f, modules, .. } = v2_fixture().await;
     configure_first_party(&mut f);
-    install_connectorless_linear(&f, &modules).await;
+    let registry = &f.registry;
+    let before = plugin_version(registry, LINEAR, VERSION, LINEAR_URL, None, Some(3));
+    list_section_versions(registry, LINEAR, std::slice::from_ref(&before));
+    modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
+    let installed_review = result(app(&f, PREPARE, add(LINEAR)).await);
+    assert_eq!(installed_review["complete"], true, "{installed_review}");
+    let installed_pin = modules.checks("plexus").pop().unwrap()["packages"][0].clone();
+    assert_eq!(
+        result(app(&f, APPLY, apply(&installed_review, "hold-linear-v1")).await)["state"],
+        "applied"
+    );
+    modules
+        .plugin_check_replaces
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let after = plugin_version(registry, LINEAR, KEEPS, LINEAR_URL, None, Some(2));
+    list_section_versions(registry, LINEAR, &[before, after]);
 
-    let mut check = recorded_reply(UPDATE_CONNECTOR_ADDED);
+    let mut check = recorded_reply(UPDATE_KEEPS_ACCESS);
+    assert_eq!(check["facts"][0]["update"]["keeps_access"], true);
+    assert!(check.get("card_picks").is_none(), "{check}");
+    check["card_picks"] = recorded_reply(UPDATE_CONNECTOR_ADDED)["card_picks"].clone();
     let section = &mut check["card_picks"]["sections"][0];
     section["label"] = json!("Give more Fonsos access to Linear?");
     section["note"] = json!(NOTE);
@@ -830,7 +855,6 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     };
     let digest = digest_of(&check);
     check["picks_digest"] = json!(digest);
-
     // A note with a control character is refused the way a label is, but
     // names the note.
     let mut bad = check.clone();
@@ -838,7 +862,7 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     bad["picks_digest"] = json!(digest_of(&bad));
     let answer = bad.clone();
     modules.answer("plexus", move |_| answer.clone());
-    let refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, UPDATE)).await);
+    let refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, KEEPS)).await);
     assert_eq!(
         refused,
         json!({"code":"consumer_contract_violation",
@@ -848,7 +872,7 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     bad_label["card_picks"]["sections"][0]["label"] = json!("Give more\u{0007} access?");
     bad_label["picks_digest"] = json!(digest_of(&bad_label));
     modules.answer("plexus", move |_| bad_label.clone());
-    let label_refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, UPDATE)).await);
+    let label_refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, KEEPS)).await);
     assert_eq!(label_refused["code"], refused["code"]);
     assert_eq!(label_refused["message"], refused["message"]);
     assert_eq!(label_refused["detail"], json!({"field":"card_picks"}));
@@ -859,7 +883,7 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
         // Service Connections adds `note` only when the request accepts it.
         assert_eq!(params["accepts"], json!(["picks.note"]));
         assert_eq!(params["packages"][0]["name"], LINEAR);
-        assert_eq!(params["packages"][0]["version"], UPDATE);
+        assert_eq!(params["packages"][0]["version"], KEEPS);
         answer.clone()
     });
     let mut records = Vec::new();
@@ -870,11 +894,12 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
         records: &mut records,
     };
     let review = recorder
-        .prepare("prepare", section_change("update", LINEAR, UPDATE))
+        .prepare("prepare", section_change("update", LINEAR, KEEPS))
         .await;
     // The check request sent to Service Connections for this prepare and its
     // synthetic reply, published on their own for the consumer side.
     let request = modules.checks("plexus").pop().unwrap();
+    assert_eq!(request["packages"][0]["replaces"], installed_pin);
     let consumer = json!({
         "case":format!("{PREFIX}-plexus-check"),
         "request_bytes":json!({"method":"catalog_consumer.check","params":request}).to_string(),
@@ -887,9 +912,17 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     );
     let mut picks = check["card_picks"].clone();
     picks["sections"][0]["package"] = json!(LINEAR);
-    picks["sections"][0]["version"] = json!(UPDATE);
+    picks["sections"][0]["version"] = json!(KEEPS);
     assert_eq!(review["picks"], picks);
     assert_eq!(review["picks"]["sections"][0]["note"], NOTE);
+    let row = &review["update"]["rows"][0];
+    assert_eq!(row["from"]["version"], VERSION);
+    assert_eq!(row["to"]["version"], KEEPS);
+    assert!(review.get("needs").is_none(), "{review}");
+    assert_eq!(
+        review["sections"],
+        json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
+    );
     let id = review["review_id"].as_str().unwrap();
     let stored = f.store().catalog_review_v2(id).unwrap().unwrap();
     assert_eq!(stored.internal["card_picks"], picks);
@@ -899,7 +932,7 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     args["selections"] = selections.clone();
     let applied = recorder.call("apply", APPLY_CHECKED, args).await;
     assert_eq!(applied["state"], "applied");
-    assert_eq!(installed(&f), vec![(LINEAR.to_owned(), UPDATE.to_owned())]);
+    assert_eq!(installed(&f), vec![(LINEAR.to_owned(), KEEPS.to_owned())]);
     let card = f.store().catalog_pending_install_card().unwrap().unwrap();
     let params = json!({"card_id":card});
     let method = crate::catalog_card_status::METHOD;
