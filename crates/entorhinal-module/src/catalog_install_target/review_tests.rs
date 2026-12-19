@@ -11,6 +11,8 @@ use crate::served_vectors::published_file;
 mod ability_review_tests;
 #[path = "compact_flow_tests.rs"]
 pub(in crate::catalog_agent::tests) mod compact_flow_tests;
+#[path = "module_off_tests.rs"]
+mod module_off_tests;
 #[path = "pending_tests.rs"]
 mod pending_tests;
 

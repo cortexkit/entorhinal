@@ -211,6 +211,12 @@ impl InstalledCatalog {
             .collect()
     }
 
+    /// Whether the daemon lists `module` and its settings don't turn it off.
+    /// A module that is listed but not running yet still counts as on.
+    pub(super) fn lists_enabled(&self, module: &str) -> bool {
+        self.enabled.iter().any(|entry| entry.module_id == module)
+    }
+
     pub(super) fn kinds(&self) -> Vec<Kind> {
         self.enabled.iter().flat_map(declared_kinds).collect()
     }
@@ -395,27 +401,38 @@ fn with_agent(mut params: Value, agent_id: Option<&str>) -> Value {
     params
 }
 
+/// Checks packages the way agent-scoped generations did, without skip codes.
+#[cfg(test)]
 pub async fn check(
     consumers: &[Consumer],
     plan_id: &str,
     agent_id: Option<&str>,
     packages: &[PreparedPackage],
 ) -> Result<Vec<ConsumerCheck>, HandlerError> {
-    check_with_ref(consumers, plan_id, agent_id, packages, None).await
-}
-
-pub async fn check_with_ref(
-    consumers: &[Consumer],
-    plan_id: &str,
-    agent_id: Option<&str>,
-    packages: &[PreparedPackage],
-    connect_ref: Option<&str>,
-) -> Result<Vec<ConsumerCheck>, HandlerError> {
     Ok(
-        check_details(consumers, plan_id, agent_id, packages, connect_ref, None)
+        check_details(consumers, plan_id, agent_id, packages, None, None, None)
             .await?
             .checks,
     )
+}
+
+/// Checks the packages of this computer's install generation. Consumers may
+/// leave out newly added packages that need a module turned off on this
+/// computer; those come back with the module that is off. `active` names the
+/// packages with any version in this computer's active generation: leaving
+/// one of those out would make its consumer remove what is already installed,
+/// so a consumer may not skip them.
+pub(super) async fn check_install_target(
+    consumers: &[Consumer],
+    plan_id: &str,
+    packages: &[PreparedPackage],
+    active: &BTreeSet<String>,
+) -> Result<(Vec<ConsumerCheck>, ModuleOff), HandlerError> {
+    // The computer-wide target belongs to no Alfonso, so consumers receive no
+    // agent_id.
+    let result =
+        check_details(consumers, plan_id, None, packages, None, None, Some(active)).await?;
+    Ok((result.checks, result.module_off))
 }
 
 pub(super) struct CheckedFlowSection {
@@ -427,6 +444,7 @@ pub(super) struct CheckedFlowSection {
 pub(super) struct ReviewChecks {
     pub checks: Vec<ConsumerCheck>,
     pub flows: BTreeMap<String, CheckedFlowSection>,
+    pub module_off: ModuleOff,
 }
 
 pub(super) struct ReviewContext<'a> {
@@ -443,7 +461,16 @@ pub(super) async fn check_review(
     context: &ReviewContext<'_>,
     connect_ref: Option<&str>,
 ) -> Result<ReviewChecks, HandlerError> {
-    check_details(consumers, plan_id, None, added, connect_ref, Some(context)).await
+    check_details(
+        consumers,
+        plan_id,
+        None,
+        added,
+        connect_ref,
+        Some(context),
+        None,
+    )
+    .await
 }
 
 async fn request_check<'a>(
@@ -453,6 +480,7 @@ async fn request_check<'a>(
     packages: &'a [PreparedPackage],
     connect_ref: Option<&str>,
     context: Option<&'a ReviewContext<'a>>,
+    skip_codes: &[&str],
 ) -> (Vec<&'a PreparedPackage>, usize, Result<Value, HandlerError>) {
     let mut checked = subset(consumer, packages);
     let added_count = checked.len();
@@ -487,6 +515,9 @@ async fn request_check<'a>(
     if let Some(connect_ref) = connect_ref {
         params["connect_ref"] = json!(connect_ref);
     }
+    if !skip_codes.is_empty() {
+        params["skip_codes"] = json!(skip_codes);
+    }
     let reply = call(
         consumer,
         "catalog_consumer.check",
@@ -504,14 +535,29 @@ async fn check_details(
     packages: &[PreparedPackage],
     connect_ref: Option<&str>,
     context: Option<&ReviewContext<'_>>,
+    // Some when the request lists `module_off` in `skip_codes`: the packages
+    // with a version in this computer's active generation, which a consumer
+    // may not skip.
+    skips: Option<&BTreeSet<String>>,
 ) -> Result<ReviewChecks, HandlerError> {
+    let skip_codes: &[&str] = if skips.is_some() { &[MODULE_OFF] } else { &[] };
+    let active = skips.cloned().unwrap_or_default();
     let persona_review = context.is_some_and(|context| context.persona_flows.is_some());
     let mut ordered: Vec<_> = consumers.iter().collect();
     ordered.sort_by_key(|consumer| consumer.module.as_str());
     let mut calls = FuturesOrdered::new();
     let mut remaining = ordered.iter().copied();
-    let request =
-        |consumer| request_check(consumer, plan_id, agent_id, packages, connect_ref, context);
+    let request = |consumer| {
+        request_check(
+            consumer,
+            plan_id,
+            agent_id,
+            packages,
+            connect_ref,
+            context,
+            skip_codes,
+        )
+    };
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
         calls.push_back(request(consumer));
     }
@@ -529,6 +575,13 @@ async fn check_details(
         if reply["ok"] != true {
             return Err(check_refused(consumer, reply["refusals"].clone()));
         }
+        check_skipped(
+            &reply,
+            &consumer.module,
+            &checked[..added_count],
+            (skip_codes, &active),
+            &mut result.module_off,
+        )?;
         let invalid_section = || HandlerError {
             code: "consumer_contract_violation".into(),
             message: format!("{} returned no human card text", consumer.module),
@@ -727,6 +780,66 @@ fn valid_flow(flow: &Value) -> bool {
         && text_row(&flow["source"], "language", "text")
 }
 
+/// The only `skipped` code this build understands. The computer-wide install
+/// target lists it in the check request's `skip_codes`, and a consumer may
+/// answer with a `skipped` entry only for a code the request listed.
+pub(super) const MODULE_OFF: &str = "module_off";
+
+/// Packages a consumer's check left out of this computer's install generation
+/// because they need a module that is turned off here: package name to the
+/// id of that module.
+pub(super) type ModuleOff = BTreeMap<String, String>;
+
+fn check_skipped(
+    reply: &Value,
+    module: &str,
+    added: &[&PreparedPackage],
+    (skip_codes, active): (&[&str], &BTreeSet<String>),
+    skipped: &mut ModuleOff,
+) -> Result<(), HandlerError> {
+    let Some(entries) = reply.get("skipped") else {
+        return Ok(());
+    };
+    let malformed = || HandlerError {
+        code: "consumer_contract_violation".into(),
+        message: format!("{module} returned invalid skipped packages"),
+        detail: Some(json!({"module_id":module,"field":"skipped"})),
+    };
+    let mut seen = BTreeSet::new();
+    for entry in entries.as_array().ok_or_else(malformed)? {
+        let field = |name: &str| entry.get(name).and_then(Value::as_str);
+        let (Some(package), Some(version), Some(code), Some(off)) = (
+            field("package"),
+            field("version"),
+            field("code"),
+            field("module"),
+        ) else {
+            return Err(malformed());
+        };
+        if !has_field_count(entry, 4)
+            || code != MODULE_OFF
+            || !skip_codes.contains(&code)
+            || off.trim().is_empty()
+            || off.len() > 128
+            || off.chars().any(char::is_control)
+            // Only a newly added package can be skipped. Leaving out one that
+            // has any version installed here would make its consumer remove
+            // it, with its state and approvals.
+            || !added
+                .iter()
+                .any(|p| p.pin.name == package && p.pin.version == version)
+            || active.contains(package)
+            || !seen.insert(package)
+        {
+            return Err(malformed());
+        }
+        skipped
+            .entry(package.to_owned())
+            .or_insert_with(|| off.to_owned());
+    }
+    Ok(())
+}
+
 fn check_needs(reply: &Value, module: &str) -> Result<Vec<ConnectionNeed>, HandlerError> {
     let Some(needs) = reply.get("needs") else {
         return Ok(vec![]);
@@ -868,6 +981,92 @@ async fn catalog_consumer_checks_overlap_in_module_order() {
             .collect::<Vec<_>>(),
         ["alpha", "zeta"]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_consumer_check_accepts_skipped_only_for_requested_codes() {
+    let package = PreparedPackage {
+        pin: entorhinal_core::catalog_agent::CatalogPin {
+            name: "@example/flow".into(),
+            version: "1.0.0".into(),
+            kind: Kind::Flow,
+            role: None,
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: "01".repeat(32),
+                    archive_sha256: "02".repeat(32),
+                    publisher_fingerprint: "03".repeat(32),
+                },
+            ),
+            root: true,
+            range: Some("=1.0.0".into()),
+        },
+        trust: "trusted".into(),
+        capabilities: vec![],
+        has_scripts: false,
+        root_certified: false,
+    };
+    let entry =
+        json!({"package":"@example/flow","version":"1.0.0","code":MODULE_OFF,"module":"plexus"});
+    let read = |reply: Value, codes: &[&str]| {
+        let mut skipped = ModuleOff::new();
+        check_skipped(
+            &reply,
+            "automations",
+            &[&package],
+            (codes, &BTreeSet::new()),
+            &mut skipped,
+        )
+        .map(|()| skipped)
+    };
+    let refused = |result: Result<ModuleOff, HandlerError>| {
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "consumer_contract_violation");
+        assert_eq!(
+            error.detail,
+            Some(json!({"module_id":"automations","field":"skipped"}))
+        );
+    };
+    assert_eq!(
+        read(json!({"skipped":[entry]}), &[MODULE_OFF]).unwrap(),
+        ModuleOff::from([("@example/flow".into(), "plexus".into())])
+    );
+    // A request without skip codes accepts no entries; empty and absent lists
+    // mean nothing was skipped.
+    refused(read(json!({"skipped":[entry]}), &[]));
+    for reply in [json!({}), json!({"skipped":[]})] {
+        assert!(read(reply.clone(), &[]).unwrap().is_empty());
+        assert!(read(reply, &[MODULE_OFF]).unwrap().is_empty());
+    }
+    // A code must be both known here and listed in the request.
+    let mut other = entry.clone();
+    other["code"] = json!("catalog_unavailable");
+    refused(read(
+        json!({"skipped":[other]}),
+        &[MODULE_OFF, "catalog_unavailable"],
+    ));
+    // Only newly added packages can be skipped: not one sent as present, and
+    // not one with any version in this computer's active generation.
+    let reply = json!({"skipped":[entry]});
+    let mut skipped = ModuleOff::new();
+    let present = check_skipped(
+        &reply,
+        "automations",
+        &[],
+        (&[MODULE_OFF], &BTreeSet::new()),
+        &mut skipped,
+    );
+    refused(present.map(|()| skipped.clone()));
+    let active = BTreeSet::from(["@example/flow".to_owned()]);
+    let installed = check_skipped(
+        &reply,
+        "automations",
+        &[&package],
+        (&[MODULE_OFF], &active),
+        &mut skipped,
+    );
+    refused(installed.map(|()| skipped));
 }
 
 #[cfg(test)]

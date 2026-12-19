@@ -1184,16 +1184,43 @@ pub struct InstallGenerationFacts {
     pub incarnation_digest: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Why a selected package is left out of this computer's install generation.
+/// It is stored and served as a `reason` member next to the package's version,
+/// plus a `module` member for `module_off`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
 pub enum InstallSkipReason {
+    /// No running module on this computer consumes the package's kind.
     NoConsumer,
+    /// Every package that needs it is skipped here.
     DependentSkipped,
+    /// A consumer's check said the package needs `module`, which is turned
+    /// off on this computer.
+    ModuleOff { module: String },
+}
+
+impl InstallSkipReason {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoConsumer => "no_consumer",
+            Self::DependentSkipped => "dependent_skipped",
+            Self::ModuleOff { .. } => "module_off",
+        }
+    }
+
+    /// The turned-off module named by a `module_off` skip.
+    pub fn module(&self) -> Option<&str> {
+        match self {
+            Self::ModuleOff { module } => Some(module),
+            Self::NoConsumer | Self::DependentSkipped => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedInstallPackage {
     pub version: String,
+    #[serde(flatten)]
     pub reason: InstallSkipReason,
 }
 

@@ -249,6 +249,8 @@ pub(crate) struct FakeConsumers {
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
     cingulate_applies_to: AtomicBool,
+    /// More daemon catalog rows, such as modules that consume no package kind.
+    listed: Mutex<Vec<Value>>,
 }
 
 impl FakeConsumers {
@@ -299,6 +301,7 @@ pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
         has_role: AtomicBool::new(true),
         cingulate_picks: AtomicBool::new(false),
         cingulate_applies_to: AtomicBool::new(false),
+        listed: Mutex::default(),
     })
 }
 
@@ -345,6 +348,7 @@ impl ConsumerDiscovery for FakeConsumers {
         if !cingulate_capabilities.is_empty() {
             modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":cingulate_capabilities,"requires":[]}}));
         }
+        modules.extend(self.listed.lock().unwrap().iter().cloned());
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
