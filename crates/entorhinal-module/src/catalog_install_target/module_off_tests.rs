@@ -125,11 +125,35 @@ async fn catalog_install_target_module_off_skips_flow_until_module_is_on() {
     );
 
     let zeta = crate::tests::reserved("zeta");
-    let ready = result(f.op(zeta.clone(), GENERATION, json!({})).await);
+    let mut records = Vec::new();
+    // A generation lists only the packages it applies; the skipped flow is
+    // absent from the closure.
+    let ready = result(
+        call(
+            &f,
+            &mut records,
+            "generation-with-module-off",
+            zeta.clone(),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
     assert_eq!(closure_names(&ready["ready"][0]), [ABILITY]);
+    // Incarnations come from fresh entry IDs; mask them so the sample is stable.
+    let incarnations: std::collections::BTreeSet<_> = ready["locked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(ready["ready"][0]["closure"].as_array().unwrap())
+        .filter_map(|row| row["incarnation"].as_str())
+        .collect();
+    for (i, incarnation) in incarnations.into_iter().enumerate() {
+        let record = records.last_mut().unwrap();
+        *record = record.replace(incarnation, &format!("{:032x}", i + 1));
+    }
     let skipped =
         json!([{"name":FLOW_NAME,"version":"1.0.0","reason":"module_off","module":PLEXUS}]);
-    let mut records = Vec::new();
     let status = result(
         call(
             &f,
@@ -432,4 +456,269 @@ async fn catalog_install_target_module_off_skips_dependencies_reached_only_throu
         .reconcile(|| panic!("the named module is still not listed"), 101)
         .await
         .unwrap());
+}
+
+const FLOW_WITH_SKILL: &str = "@example/flow-with-skill";
+
+/// Serves a signed flow, cloned from the hello-flow vector package, that
+/// requires the vector skill.
+fn serve_flow_requiring_skill(registry: &FakeRegistry) {
+    use base64::Engine as _;
+    use entorhinal_catalog::archive;
+    let records = vectors("record");
+    let flow = &records["packages"]["flow"];
+    let template = base64::engine::general_purpose::STANDARD
+        .decode(flow["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let parsed = archive::read(&template).unwrap();
+    let mut flow_doc: Value =
+        serde_json::from_str(std::str::from_utf8(parsed["flow.json"]).unwrap()).unwrap();
+    flow_doc["id"] = json!(
+        entorhinal_catalog::names::map_name(FLOW_WITH_SKILL)
+            .unwrap()
+            .id
+    );
+    let flow_bytes = flow_doc.to_string().into_bytes();
+    let mut manifest: Value =
+        serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["name"] = json!(FLOW_WITH_SKILL);
+    manifest["requires"]["packages"] = json!({NAME:"=1.0.0"});
+    for file in manifest["files"].as_array_mut().unwrap() {
+        if file["path"] == "flow.json" {
+            file["sha256"] = json!(entorhinal_catalog::sha256_hex(&flow_bytes));
+            file["bytes"] = json!(flow_bytes.len());
+        }
+    }
+    let manifest = manifest.to_string();
+    let members: Vec<_> = parsed
+        .iter()
+        .map(|(path, bytes)| {
+            let content: &[u8] = match path.as_str() {
+                "ck.json" => manifest.as_bytes(),
+                "flow.json" => &flow_bytes,
+                _ => bytes,
+            };
+            archive::Member::regular(path, content)
+        })
+        .collect();
+    let archive = archive::write(&members).unwrap();
+    let mut record = records["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["record"]["name"] == NAME)
+        .unwrap()["record"]
+        .clone();
+    let archive_digest = entorhinal_catalog::sha256_hex(&archive);
+    record["archive_sha256"] = json!(archive_digest);
+    record["archive_bytes"] = json!(archive.len());
+    record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
+    record["name"] = json!(FLOW_WITH_SKILL);
+    record["flow_version"] = flow_doc["version"].clone();
+    let signed_record = signed(record.clone(), &records["keys"]["trusted"]);
+    let mut status = vectors("status")["records"][0]["record"].clone();
+    status["name"] = json!(FLOW_WITH_SKILL);
+    status["archive_sha256"] = json!(archive_digest);
+    let status = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
+    let url = format!("/v1/packages/{}", &FLOW_WITH_SKILL[1..]);
+    registry.serve(&url, Reply::bytes(json!({"name":FLOW_WITH_SKILL,"versions":[{
+        "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":status,
+    }]}).to_string()));
+    registry.serve(&format!("{url}/1.0.0/ck.json"), Reply::bytes(manifest));
+    registry.serve(
+        &format!("/v1/archives/{archive_digest}"),
+        Reply::bytes(archive),
+    );
+}
+
+fn check_requests(consumer: &FakeConsumer) -> Vec<Value> {
+    let calls = consumer.calls.lock().unwrap();
+    calls
+        .iter()
+        .filter(|(method, _)| method == CHECK)
+        .map(|(_, params)| params.clone())
+        .collect()
+}
+
+/// Install generations ever prepared on this computer, superseded ones included.
+fn generation_rows(f: &Fixture) -> i64 {
+    rusqlite::Connection::open(f.store().store_folder().join("store.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM catalog_generation WHERE target='install'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Reads `catalog.install_status` after each local commit until `matches`.
+async fn status_when(f: &Fixture, matches: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let wake = f.tools.handler.commits.notified();
+        tokio::pin!(wake);
+        wake.as_mut().enable();
+        let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+        if matches(&status) {
+            return status;
+        }
+        wake.await;
+    }
+}
+
+/// Advances past the next retry tick and waits for the pass it starts.
+async fn tick(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<
+        crate::catalog_install_target::InstallWorkerEvent,
+    >,
+) {
+    use crate::catalog_install_target::InstallWorkerEvent;
+    tokio::time::advance(std::time::Duration::from_secs(16)).await;
+    loop {
+        if let Some(InstallWorkerEvent::PeriodicTick { suppressed }) = events.recv().await {
+            assert!(!suppressed);
+            break;
+        }
+    }
+    loop {
+        if let Some(InstallWorkerEvent::Waiting { error, .. }) = events.recv().await {
+            assert_eq!(error, None);
+            break;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_install_worker_skips_module_off_flow_until_plexus_is_on() {
+    use crate::catalog_install_target::INSTALL_WORKER_EVENTS;
+    // Registry replies arrive over loopback sockets, whose readiness does not
+    // follow virtual time. Holding a blocking task stops Tokio from advancing
+    // the paused clock by itself while those sockets are idle, so only the
+    // test's own advances fire the worker's retry ticks.
+    let (clock_guard, hold_clock) = tokio::sync::oneshot::channel::<()>();
+    let clock_task = tokio::task::spawn_blocking(|| hold_clock.blocking_recv());
+
+    let mut f = Fixture::flow().await;
+    serve_flow_requiring_skill(&f.registry);
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let flows = f.consumers.consumer.clone();
+    let skills = fixture_consumers(&f.store()).consumer.clone();
+    *f.consumers.extra.lock().unwrap() = Some(skills.clone());
+    f.consumers.listed.lock().unwrap().push(plexus_row(false));
+    let daemon = crate::fake_daemon::FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![]));
+    f.tools.handler.provider_resolver = Arc::new(daemon.clone());
+    result(
+        f.op(
+            Principal::Direct,
+            SET,
+            json!({
+                "request_key":"two-flows",
+                "add":[{"name":FLOW_NAME,"version":"1.0.0"},{"name":FLOW_WITH_SKILL,"version":"1.0.0"}],
+                "remove":[]
+            }),
+        )
+        .await,
+    );
+    // Review checks never ask a consumer to skip packages.
+    let reviews = check_requests(&flows);
+    assert!(!reviews.is_empty());
+    assert!(reviews
+        .iter()
+        .all(|params| params.get("skip_codes").is_none()));
+    flows.calls.lock().unwrap().clear();
+    skills.calls.lock().unwrap().clear();
+
+    // The flow consumer says the new flow needs Service Connections, which is
+    // turned off. Its skill is reached only through that flow.
+    *flows.check_reply.lock().unwrap() = skipping(json!([
+        {"package":FLOW_WITH_SKILL,"version":"1.0.0","code":"module_off","module":PLEXUS}
+    ]));
+    let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+    INSTALL_WORKER_EVENTS.sync_scope(observed, || f.tools.handler.start_catalog_install_target());
+    let status = status_when(&f, |status| !status["ready"][0].is_null()).await;
+    let skipped: BTreeMap<_, _> = status["ready"][0]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["name"].as_str().unwrap().to_owned(), row.clone()))
+        .collect();
+    assert_eq!(
+        skipped,
+        BTreeMap::from([
+            (
+                FLOW_WITH_SKILL.to_owned(),
+                json!({"name":FLOW_WITH_SKILL,"version":"1.0.0","reason":"module_off","module":PLEXUS})
+            ),
+            (
+                NAME.to_owned(),
+                json!({"name":NAME,"version":"1.0.0","reason":"dependent_skipped"})
+            ),
+        ])
+    );
+    // The generation check carries the skip code to every consumer.
+    for consumer in [&flows, &skills] {
+        let checks = check_requests(consumer);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0]["skip_codes"], json!(["module_off"]));
+    }
+    assert_eq!(
+        methods(&skills),
+        [CHECK],
+        "the skipped skill is not prefetched"
+    );
+    let writer = crate::tests::reserved(crate::WRITER_MODULE);
+    let generation_id = status["ready"][0]["generation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let active = result(
+        f.op(
+            writer.clone(),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":generation_id}),
+        )
+        .await,
+    );
+    assert_eq!(active["generation"]["state"], "active");
+    assert_eq!(closure_names(&active["generation"]), [FLOW_NAME]);
+    assert_eq!(generation_rows(&f), 1);
+
+    // While Service Connections stays turned off, retries prepare nothing new
+    // and don't check again.
+    for _ in 0..3 {
+        tick(&mut events).await;
+    }
+    assert_eq!(generation_rows(&f), 1);
+    assert_eq!(check_requests(&flows).len(), 1);
+
+    // Turning it on rebuilds exactly once. The consumer checks the flow again
+    // and no longer skips it.
+    *f.consumers.listed.lock().unwrap() = vec![plexus_row(true)];
+    *flows.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Verified flow section"});
+    daemon.catalog_notice(Some(2));
+    let status = status_when(&f, |status| {
+        status["ready"][0]["generation_id"]
+            .as_str()
+            .is_some_and(|id| id != generation_id)
+    })
+    .await;
+    assert_eq!(status["ready"][0]["skipped"], json!([]));
+    for _ in 0..2 {
+        tick(&mut events).await;
+    }
+    assert_eq!(generation_rows(&f), 2);
+    assert_eq!(check_requests(&flows).len(), 2);
+    let ready = result(f.op(writer, GENERATION, json!({})).await);
+    let mut names = closure_names(&ready["ready"][0]);
+    names.sort_unstable();
+    assert_eq!(names, [FLOW_WITH_SKILL, FLOW_NAME]);
+    let skill = result(
+        f.op(crate::tests::reserved("zeta"), GENERATION, json!({}))
+            .await,
+    );
+    assert_eq!(closure_names(&skill["ready"][0]), [NAME]);
+
+    f.tools.handler.stop_catalog_install_target().await;
+    clock_guard.send(()).unwrap();
+    clock_task.await.unwrap().unwrap();
 }

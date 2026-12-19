@@ -39,6 +39,10 @@ and detail `{module_id, field: "skipped"}`, like other malformed replies.
 
 `install-status.json` records what the person's apps then read:
 
+- `generation-with-module-off`: the ability consumer's
+  `catalog.install_generation` read. Generations list only the packages they
+  apply, so the skipped flow is simply absent from the closure; no generation
+  reply carries skip reasons. Incarnation IDs are masked as `000…001`.
 - `ready-with-module-off` and `active-with-module-off`: `catalog.install_status`
   lists the skip as `{name, version, reason: "module_off", module}`. The
   generation holds only the ability; packages reached only through a skipped
@@ -49,10 +53,17 @@ and detail `{module_id, field: "skipped"}`, like other malformed replies.
   as turned off, the next pass prepares a new generation. The consumer checks
   the flow again, and the new ready generation skips nothing.
 
-`catalog.install_generation` replies never list skipped packages; the flow is
-simply absent from the closure. Nothing about the skip is stored beyond the
-generation. While Service Connections stays turned off, no new generation is
-prepared for the same selection.
+Nothing about the skip is stored beyond the generation. While Service
+Connections stays turned off, no new generation is prepared for the same
+selection.
+
+Rollback: the generation stores a `module_off` skip as
+`reason: "no_consumer"` plus `module`, and this build reads that pair back as
+`module_off`. A build from before this change ignores `module` and reads the
+skip as `no_consumer`. Install status, `catalog.installed` and its install
+worker stay readable. That build's next pass prepares a generation without the
+skip, and its check, which carries no `skip_codes`, gets the consumer's refusal
+for the whole set, as it did before this change.
 
 Install reviews don't ask consumers to skip packages. A review treats a package
 that the newest generation for the current selection skipped this way like a
@@ -67,3 +78,8 @@ Verify or regenerate from the worktree root (setting
 cargo test --workspace --all-targets --locked -- catalog_install_target_module_off_skips_flow_until_module_is_on
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_target_module_off_skips_flow_until_module_is_on
 ```
+
+`catalog_install_worker_skips_module_off_flow_until_plexus_is_on` runs the same
+behaviour through the background install worker with a paused clock: a skipped
+new flow and its dependency-only skill, no new generation across retry ticks
+while Service Connections is off, and exactly one rebuild once it is on.

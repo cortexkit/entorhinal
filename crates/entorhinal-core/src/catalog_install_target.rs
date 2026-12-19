@@ -1185,10 +1185,9 @@ pub struct InstallGenerationFacts {
 }
 
 /// Why a selected package is left out of this computer's install generation.
-/// It is stored and served as a `reason` member next to the package's version,
-/// plus a `module` member for `module_off`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "reason", rename_all = "snake_case")]
+/// Served as `reason` next to the package's version, plus `module` for
+/// `module_off`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallSkipReason {
     /// No running module on this computer consumes the package's kind.
     NoConsumer,
@@ -1218,10 +1217,115 @@ impl InstallSkipReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredSkip", into = "StoredSkip")]
 pub struct SkippedInstallPackage {
     pub version: String,
-    #[serde(flatten)]
     pub reason: InstallSkipReason,
+}
+
+/// How a skip is stored in a generation's facts. Builds from before
+/// `module_off` know only the two stored reasons and ignore unknown members,
+/// and they fail to read a generation with any other reason. So a
+/// `module_off` skip is stored as `no_consumer` plus `module`: after a
+/// rollback, an older build reads it as a package no consumer here uses.
+#[derive(Serialize, Deserialize)]
+struct StoredSkip {
+    version: String,
+    reason: StoredReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredReason {
+    NoConsumer,
+    DependentSkipped,
+}
+
+impl From<StoredSkip> for SkippedInstallPackage {
+    fn from(stored: StoredSkip) -> Self {
+        let reason = match (stored.reason, stored.module) {
+            (StoredReason::NoConsumer, Some(module)) => InstallSkipReason::ModuleOff { module },
+            (StoredReason::NoConsumer, None) => InstallSkipReason::NoConsumer,
+            (StoredReason::DependentSkipped, _) => InstallSkipReason::DependentSkipped,
+        };
+        Self {
+            version: stored.version,
+            reason,
+        }
+    }
+}
+
+impl From<SkippedInstallPackage> for StoredSkip {
+    fn from(skip: SkippedInstallPackage) -> Self {
+        let (reason, module) = match skip.reason {
+            InstallSkipReason::NoConsumer => (StoredReason::NoConsumer, None),
+            InstallSkipReason::DependentSkipped => (StoredReason::DependentSkipped, None),
+            InstallSkipReason::ModuleOff { module } => (StoredReason::NoConsumer, Some(module)),
+        };
+        Self {
+            version: skip.version,
+            reason,
+            module,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn module_off_skip_is_stored_in_a_shape_older_builds_read() {
+    // The shape that builds from before module_off decode.
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    enum OldReason {
+        NoConsumer,
+        DependentSkipped,
+    }
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct OldSkip {
+        version: String,
+        reason: OldReason,
+    }
+    let skip = |reason| SkippedInstallPackage {
+        version: "1.0.0".into(),
+        reason,
+    };
+    for (reason, stored, old) in [
+        (
+            InstallSkipReason::ModuleOff {
+                module: "plexus".into(),
+            },
+            r#"{"version":"1.0.0","reason":"no_consumer","module":"plexus"}"#,
+            OldReason::NoConsumer,
+        ),
+        (
+            InstallSkipReason::NoConsumer,
+            r#"{"version":"1.0.0","reason":"no_consumer"}"#,
+            OldReason::NoConsumer,
+        ),
+        (
+            InstallSkipReason::DependentSkipped,
+            r#"{"version":"1.0.0","reason":"dependent_skipped"}"#,
+            OldReason::DependentSkipped,
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&skip(reason.clone())).unwrap(),
+            stored
+        );
+        assert_eq!(
+            serde_json::from_str::<SkippedInstallPackage>(stored).unwrap(),
+            skip(reason)
+        );
+        assert_eq!(
+            serde_json::from_str::<OldSkip>(stored).unwrap(),
+            OldSkip {
+                version: "1.0.0".into(),
+                reason: old,
+            }
+        );
+    }
 }
 
 #[derive(Default)]
