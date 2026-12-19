@@ -3,7 +3,7 @@
   "name": "archive-release",
   "reply": {
     "result": {
-      "enforced": false
+      "enforced": true
     }
   },
   "request": {

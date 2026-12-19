@@ -4,7 +4,7 @@
 //! Cerebellum keeps per-agent flags. Its owner recorded what its real
 //! participant answered while one agent was archived and then restored on a
 //! new computer and on the computer that wrote the archive, under
-//! `cortexkit-role-agent-data` 0.4.2; a byte-exact copy lives in
+//! `cortexkit-role-agent-data` 0.5.1; a byte-exact copy lives in
 //! `tests/fixtures/cerebellum-agent-data-archive-v1/`, with its origin in
 //! `SOURCE.txt` and Cerebellum's description of every file in `README.md`.
 //! Each file is one `{name, frame, request, reply}` exchange.
@@ -13,10 +13,12 @@
 //! answered with the recorded reply, so a sample entorhinal would reject or
 //! read differently fails naming its file. The other tests check what the
 //! driver does with each reply:
-//! - `describe`'s `archive` and `formats` reach this computer's hub record;
-//! - the release to an archive file answers `enforced: false`;
+//! - `describe`'s `archive` and `formats` reach this computer's hub record,
+//!   and its store's `sync_class` and `carried_import` feature read as sent;
+//! - the release to an archive file answers `enforced: true`;
 //! - each restore `diverged` reaches the receiver's import-or-abort decision:
-//!   `at_cut` lets it import, `advanced` aborts the restore as diverged;
+//!   every recorded restore answers `at_cut`, which lets it import (an
+//!   `advanced` or `unknown` entry would abort the restore as diverged);
 //! - `import`, `activate` and `abort` name the archiving cut as `sourceCutId`;
 //! - the one refusal, `sourceCutId` on `diverged`, is one entorhinal's own
 //!   decoder makes too, and it ends the move.
@@ -27,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use cortexkit_role_agent_data::describe::{sync_class, Store as StoreDescription, CARRIED_IMPORT};
 use cortexkit_role_agent_data::errors::{
     allowed_refusals, driver_action_for, DriverAction, RefusalCode,
 };
@@ -88,7 +91,7 @@ const FILES: [(&str, &str); 17] = [
 ];
 const README: &str = "README.md";
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "5be96f8f173a4e1b7e57050b7ce9c2f3e299dd02eefae74f8036a9a820125812";
+const SUMS_SHA256: &str = "17dc8240a95e4b8cdcc5c2f7f5863ab49fd66b30b5dd26d4506982369a961e50";
 
 /// The cut the agent was archived under, the restore's own cut, and the
 /// archive file, as Cerebellum's README gives them.
@@ -429,6 +432,22 @@ async fn cerebellum_agent_data_samples_describe_archive_and_formats_reach_the_hu
         ["cerebellum-flags/1"],
         "{DESCRIBE_FILE}: formats.reads"
     );
+    // Cerebellum's one store merges flags from every computer, and it takes
+    // carried streams, so a receiver imports data that waited for it rather
+    // than leaving it waiting. Neither member goes into the hub record.
+    assert_eq!(
+        description.stores,
+        [StoreDescription::new(
+            "cerebellum-marks/v1",
+            sync_class::SHARED_MERGED
+        )],
+        "{DESCRIBE_FILE}: stores"
+    );
+    assert_eq!(
+        description.features.as_deref(),
+        Some([CARRIED_IMPORT.to_owned()].as_slice()),
+        "{DESCRIBE_FILE}: features"
+    );
 
     let logs = Logs::default();
     let output = logs.clone();
@@ -466,12 +485,12 @@ async fn cerebellum_agent_data_samples_describe_archive_and_formats_reach_the_hu
 
 // An archive saves the agent to a file held by no computer. Cerebellum seals
 // the agent's flags as one item, answers the archive-form release
-// `enforced: false` (it records the release but keeps its local flags
-// writable), and then reports the cut `released`. The source records
-// `enforced` per participant; `move_source`'s tests feed such a reply through
-// that path and show it is kept as false.
+// `enforced: true` (it keeps its local flags but refuses later local tool
+// calls for the agent `agent_moved`), and then reports the cut `released`.
+// The source records `enforced` per participant; `move_source`'s tests feed
+// such a reply through that path and show it is kept as true.
 #[test]
-fn cerebellum_agent_data_samples_archive_release_names_the_archive_and_is_not_enforced() {
+fn cerebellum_agent_data_samples_archive_release_names_the_archive_and_is_enforced() {
     let samples = load_samples();
     let Request::Prepare(prepared) = request(&samples, PREPARE_FILE) else {
         panic!("{PREPARE_FILE}: not a prepare");
@@ -505,7 +524,7 @@ fn cerebellum_agent_data_samples_archive_release_names_the_archive_and_is_not_en
     };
     assert_eq!(archive.as_str(), ARCHIVE, "{RELEASE_FILE}: archive");
     let reply: ReleaseReply = typed(&samples, RELEASE_FILE);
-    assert!(!reply.enforced, "{RELEASE_FILE}: enforced");
+    assert!(reply.enforced, "{RELEASE_FILE}: enforced");
 
     let Request::Status(status) = request(&samples, RELEASED_STATUS_FILE) else {
         panic!("{RELEASED_STATUS_FILE}: not a status");
@@ -520,11 +539,11 @@ fn cerebellum_agent_data_samples_archive_release_names_the_archive_and_is_not_en
 // the cut, and imports only when every entry is `at_cut`; `advanced` or
 // `unknown` aborts the restore as diverged, the same as a move.
 //
-// Cerebellum answers from its record of the agent's flags at its last export
-// or import: a new computer has no flags, and the writing computer's flags
-// are unchanged since the archive's export, so both answer `at_cut`. A
-// computer with flags but no record of them cannot match them to the
-// archived item and answers `advanced`, so the receiver stops there.
+// Cerebellum's store merges incoming flags with the local ones, so it never
+// reads the archive to answer: while the agent's labels are readable it
+// answers `at_cut` on a new computer, on the computer that wrote the
+// archive, and on a computer with flags but no record of them at any cut.
+// The receiver imports in all three.
 #[tokio::test(start_paused = true)]
 async fn cerebellum_agent_data_samples_restore_diverged_decides_import_or_abort() {
     let samples = load_samples();
@@ -534,7 +553,7 @@ async fn cerebellum_agent_data_samples_restore_diverged_decides_import_or_abort(
     for (file, state, aborts) in [
         (NEW_DIVERGED_FILE, DivergedState::AtCut, false),
         (WRITING_DIVERGED_FILE, DivergedState::AtCut, false),
-        (UNRECORDED_DIVERGED_FILE, DivergedState::Advanced, true),
+        (UNRECORDED_DIVERGED_FILE, DivergedState::AtCut, false),
     ] {
         let Request::Diverged(cut) = request(&samples, file) else {
             panic!("{file}: not a diverged");
@@ -562,9 +581,10 @@ async fn cerebellum_agent_data_samples_restore_diverged_decides_import_or_abort(
 
 // `import`, `activate` and `abort` of a restore name the archiving cut as
 // `sourceCutId`: Cerebellum finds the archived item under that cut's session
-// and reads it under the restore's own cut. Import applies the archived flags
-// at once, so on either computer it returns exactly the item the archive
-// sealed; activate and abort are bookkeeping, answering `{}`.
+// and reads it under the restore's own cut. Import reads and holds the
+// archived flags, so on either computer it returns exactly the item the
+// archive sealed; activate adds the held flags to the local ones and abort
+// discards them, both answering `{}`.
 #[test]
 fn cerebellum_agent_data_samples_restore_steps_name_the_archive_cut() {
     let samples = load_samples();

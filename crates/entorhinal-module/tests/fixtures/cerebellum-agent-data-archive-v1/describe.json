@@ -5,6 +5,9 @@
     "result": {
       "archive": true,
       "external": false,
+      "features": [
+        "carried_import"
+      ],
       "formats": {
         "reads": [
           "cerebellum-flags/1"
@@ -19,7 +22,7 @@
       "stores": [
         {
           "name": "cerebellum-marks/v1",
-          "sync_class": "agent"
+          "sync_class": "shared_merged"
         }
       ]
     }
