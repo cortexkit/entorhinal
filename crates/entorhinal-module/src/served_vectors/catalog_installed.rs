@@ -128,6 +128,16 @@ pub(super) fn preserve_before_automatic_updates(record: &mut String) {
     });
 }
 
+// Samples published before `pending_error` was added to the inventory keep
+// their bytes; `pending-error.json` records the member.
+pub(super) fn preserve_before_pending_error(record: &mut String) {
+    project_inventory(record, |reply| {
+        if let Some(result) = reply.get_mut("result").and_then(Value::as_object_mut) {
+            result.remove("pending_error");
+        }
+    });
+}
+
 fn project_inventory(record: &mut String, remove_fields: impl Fn(&mut Value)) {
     if !record.contains(METHOD) {
         return;
