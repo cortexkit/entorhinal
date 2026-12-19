@@ -1165,7 +1165,13 @@ Session bindings are machine-local and never journaled. A binding is marked
 ended by `agent.end_session` or an observed DEL for a previously decoded
 session in the authoritative bus mirror, never from missing keys or an
 unavailable watch. The mirror requires a live watch, a finished initial replay
-and a valid `_reconciled` marker. Delegated bindings that ended more than 365
+and a valid `_reconciled` marker. A Fonso leaving this computer also ends its
+head bindings: the source of a move ends the live head refs it carried when it
+records `released` (an archive's source when it records `done`), stamped with
+that checkpoint's time, and a receiver's activation ends any other open head
+binding of the Fonso that the move does not carry as live (see
+[session binding moves](agent-move-contract.md#11-session-bindings)). Each such
+end reaches `agent.sessions_watch` like any other. Delegated bindings that ended more than 365
 days ago are pruned shortly after startup and hourly after that, unless the
 Fonso has an open move. Head bindings (the default when no role is sent) and
 bindings that never ended do not expire. Held-elsewhere rows follow the same

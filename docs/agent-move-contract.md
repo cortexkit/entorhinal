@@ -552,6 +552,15 @@ session's network value or ending a session is not fenced: a change made after
 per cut and saved under `session-moves/<cut_id>/` in the store folder, so a
 repeated `prepare` returns the same item.
 
+The checkpoint that records the source's `released` step (`done` for an
+archive's source) also stamps `ended_at_ms`, with that checkpoint's time, on
+the frozen binding refs that are still open here, in the same transaction.
+Only head bindings are frozen, so delegated work stays open on the computer
+that launched it. This computer no longer serves those sessions, so
+`agent.sessions` with `open: true` stops listing them and
+`agent.sessions_watch` reports the change. A binding that already ended keeps
+its first end time, and an aborted move ends nothing.
+
 **Stream.** Format `session-bindings/v1` when all data travels as refs, or
 `session-bindings/v2` when finished metadata names a data holder, on the `reserved:entorhinal`
 session-door stream, in its own session container
@@ -589,7 +598,11 @@ The rows are installed in the transaction that records `activated`, in place
 of the placeholders written before rows were carried:
 
 - A binding this machine already has, with the same `(ref_kind, ref)`, keeps its
-  own row and history; the carried copy is skipped.
+  own row and history; the carried copy is skipped. The exception is a live
+  ref whose local row has ended, for example when this machine stamped it at
+  an earlier release: it was still open on the source when the move froze the
+  Fonso, so the local row is reopened (`ended_at_ms` and `held_on` cleared),
+  with its own history.
 - A live-at-admission carried row whose `(harness, session_id)` or `(runner, session_id)` is held
   by another binding here is installed as a placeholder (no host session,
   runner or end time, `registered_by` `move`), still with its carried history.
@@ -603,6 +616,13 @@ of the placeholders written before rows were carried:
   `since_ms` values are the source machine's clock, like the times of the content
   they are compared with.
 - A move ref with no carried row gets a placeholder, as before.
+- Any other open head binding of the Fonso on this machine is ended: it was left
+  here when the Fonso moved away and is not live in this move. A carried
+  finished copy of the same ref supplies its `ended_at_ms` and `held_on`
+  (cleared when it names this machine); otherwise it ends at activation.
+
+After activation the Fonso's open head bindings here are exactly the move's
+live refs. Every binding row these rules change reaches `agent.sessions_watch`.
 
 The receiver stores a finished row's incoming `held_on`, clearing it to null
 when it equals the receiver's store-origin machine ID. A→B→C therefore keeps
@@ -633,6 +653,11 @@ Tests: `export_reads_every_binding_with_its_history_under_the_open_source_move`,
 `activation_installs_carried_rows_and_history_verbatim`,
 `activation_keeps_an_existing_local_binding_and_its_history`,
 `activation_downgrades_a_colliding_row_to_a_placeholder_and_still_activates`,
+`source_release_ends_the_heads_that_left_and_notifies_session_watches`,
+`move_back_ends_heads_left_open_here_and_keeps_only_the_carried_live_head_open`,
+`round_trip_ends_the_head_on_each_source_and_reopens_it_where_it_returns`,
+`archive_ends_the_heads_and_restoring_it_reopens_them`,
+`sessions_watch_open_drops_heads_that_moved_away_and_shows_only_the_returning_head`,
 `session_bindings_stream_golden_round_trip`.
 
 ## 12. Archive and restore

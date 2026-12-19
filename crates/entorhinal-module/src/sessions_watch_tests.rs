@@ -115,6 +115,87 @@ async fn registry_review_sessions_watch_reports_placeholder_move_import() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn sessions_watch_open_drops_heads_that_moved_away_and_shows_only_the_returning_head() {
+    use entorhinal_core::{
+        move_record::MoveRef,
+        move_store::{AgentMove, MoveSide, MoveStep},
+        session_carry::CarriedBinding,
+    };
+    let f = seeded("sessions-watch-moved-away").await;
+    register(&f, HEAD, "old", "broca", "old", "broca");
+    let (sink, mut receiver) = Sink::new();
+    let body = request(SESSIONS, json!({"agent_id":HEAD,"open":true}));
+    let watch = f.handler.serve_watch(&sink, &body, READER);
+    tokio::pin!(watch);
+    pending(watch.as_mut()).await;
+    let opening = notice(&mut receiver);
+    assert_eq!(opening["sessions"][0]["session"], "old");
+    assert_eq!(opening["sessions"], listed(&f, true));
+
+    // The Fonso moves away with its head: the released source checkpoint
+    // ends it, and the open-only watch drops it.
+    let plan = |reference: &str| {
+        json!({"participants":[{"module_id":"broca",
+            "refs":[{"ref_kind":"broca","ref":reference}],"external":[]}]})
+    };
+    let db = store(&f);
+    let mut away = AgentMove {
+        agent_id: HEAD.into(),
+        step: MoveStep::Releasing,
+        ..crate::session_move::archive_tests::row("cut-away", MoveSide::Source, None, plan("old"))
+    };
+    db.insert_agent_move(&away).unwrap();
+    away.step = MoveStep::Released;
+    away.updated_at_ms = 800;
+    db.checkpoint_agent_move(&away, true).unwrap();
+    debounce(watch.as_mut()).await;
+    assert_eq!(
+        notice(&mut receiver),
+        json!({"kind":"changes","sessions":[],"removed":[{"harness":"broca","session":"old"}]})
+    );
+    assert_eq!(listed(&f, true), json!([]));
+    assert_eq!(listed(&f, false)[0]["ended_at_ms"], 800);
+
+    // It comes back with a new head: only that one is open here.
+    let refs = [MoveRef {
+        ref_kind: "broca".into(),
+        reference: "new".into(),
+    }];
+    let new = CarriedBinding {
+        ref_kind: "broca".into(),
+        session_ref: "new".into(),
+        runner: Some("broca".into()),
+        harness: Some("broca".into()),
+        session_id: Some("new".into()),
+        project_root: "/work".into(),
+        registered_by: "orchestrator".into(),
+        registered_at_ms: 900,
+        ended_at_ms: None,
+        network_history: Vec::new(),
+        held_on: None,
+    };
+    let mut back = AgentMove {
+        agent_id: HEAD.into(),
+        step: MoveStep::Activating,
+        ..crate::session_move::archive_tests::row("cut-back", MoveSide::Receiver, None, plan("new"))
+    };
+    db.insert_agent_move(&back).unwrap();
+    back.step = MoveStep::Activated;
+    back.activated_at_ms = Some(901);
+    db.activate_agent_move_carrying(&back, &refs, &[new])
+        .unwrap();
+    debounce(watch.as_mut()).await;
+    let change = notice(&mut receiver);
+    assert_eq!(change["removed"], json!([]));
+    assert_eq!(change["sessions"], listed(&f, true));
+    let open = listed(&f, true);
+    assert_eq!(open.as_array().unwrap().len(), 1);
+    assert_eq!(open[0]["session"], "new");
+    sink.cancel.send_replace(true);
+    assert!(matches!(watch.await, HandlerOutcome::Streamed));
+}
+
+#[tokio::test(start_paused = true)]
 async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
     let f = seeded("sessions-watch-lifecycle").await;
     register(&f, HEAD, "old", "broca", "old", "runner");

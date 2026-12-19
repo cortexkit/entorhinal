@@ -1050,7 +1050,9 @@ impl RegistryStore {
         row: &AgentMove,
         clear_abort: bool,
     ) -> Result<AgentMove, RegistryError> {
-        self.with_where_move_changes(|tx| {
+        let mut keys = Vec::new();
+        let mut resync = false;
+        let saved = self.with_where_move_changes(|tx| {
             let current = load_move(tx, &row.cut_id)?;
             let starts_activation =
                 row.step == MoveStep::Activating && current.step == MoveStep::Claimed;
@@ -1096,9 +1098,31 @@ impl RegistryStore {
                 next.protection_ticket = None;
             }
             next.write(tx, false)?;
+            // The Fonso has left this computer with its live head sessions once
+            // a move's source releases or an archive's source finishes. End
+            // them here, with the checkpoint, so a restart cannot leave them
+            // listed as open on a computer that no longer serves them.
+            let left = next.side == MoveSide::Source
+                && !current.step.is_terminal()
+                && match next.kind {
+                    None => next.step == MoveStep::Released,
+                    Some(MoveKind::Archive) => next.step == MoveStep::Done,
+                    Some(MoveKind::Restore) => false,
+                };
+            if left {
+                resync = crate::session_carry::end_moved_away_bindings(
+                    tx,
+                    &next.agent_id,
+                    &next.plan,
+                    next.updated_at_ms,
+                    &mut keys,
+                )?;
+            }
             Ok(Ok(next))
-        })
-        .map_err(RegistryError::Store)?
+        });
+        let saved = saved.map_err(RegistryError::Store)??;
+        self.notify_session_batch(keys, resync.then(|| saved.agent_id.clone()));
+        Ok(saved)
     }
 
     /// Decide an operator abort without a read/write gap. Refusal leaves every
