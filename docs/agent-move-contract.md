@@ -552,7 +552,7 @@ session's network value or ending a session is not fenced: a change made after
 per cut and saved under `session-moves/<cut_id>/` in the store folder, so a
 repeated `prepare` returns the same item.
 
-The checkpoint that records the source's `released` step (`done` for an
+The checkpoint that records the source's `released` or `taken_over` step (`done` for an
 archive's source) also stamps `ended_at_ms`, with that checkpoint's time, on
 the frozen binding refs that are still open here, in the same transaction.
 Only head bindings are frozen, so delegated work stays open on the computer
@@ -654,6 +654,7 @@ Tests: `export_reads_every_binding_with_its_history_under_the_open_source_move`,
 `activation_keeps_an_existing_local_binding_and_its_history`,
 `activation_downgrades_a_colliding_row_to_a_placeholder_and_still_activates`,
 `source_release_ends_the_heads_that_left_and_notifies_session_watches`,
+`source_taken_over_ends_the_heads_that_left_like_a_release`,
 `move_back_ends_heads_left_open_here_and_keeps_only_the_carried_live_head_open`,
 `round_trip_ends_the_head_on_each_source_and_reopens_it_where_it_returns`,
 `archive_ends_the_heads_and_restoring_it_reopens_them`,

@@ -1099,13 +1099,14 @@ impl RegistryStore {
             }
             next.write(tx, false)?;
             // The Fonso has left this computer with its live head sessions once
-            // a move's source releases or an archive's source finishes. End
-            // them here, with the checkpoint, so a restart cannot leave them
-            // listed as open on a computer that no longer serves them.
+            // a move's source releases, or records that the receiver took the
+            // Fonso over, or an archive's source finishes. End them here, with
+            // the checkpoint, so a restart cannot leave them listed as open on
+            // a computer that no longer serves them.
             let left = next.side == MoveSide::Source
                 && !current.step.is_terminal()
                 && match next.kind {
-                    None => next.step == MoveStep::Released,
+                    None => matches!(next.step, MoveStep::Released | MoveStep::TakenOver),
                     Some(MoveKind::Archive) => next.step == MoveStep::Done,
                     Some(MoveKind::Restore) => false,
                 };
