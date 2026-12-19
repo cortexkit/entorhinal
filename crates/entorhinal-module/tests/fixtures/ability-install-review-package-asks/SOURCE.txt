@@ -1,0 +1,1 @@
+Copy of cortexkit/cerebellum's ability-install-review-v1 sample folder at commit 7f019b979 (train/package-asks). The adjacent README.md, SHA256SUMS, request and reply samples are byte-identical to the regenerated Install check 1.1.0 folder. Both replies carry top-level package_asks and no facts field.

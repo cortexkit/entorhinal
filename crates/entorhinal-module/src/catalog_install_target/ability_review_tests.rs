@@ -16,14 +16,19 @@ const CHECK_V2: &str =
     include_str!("../../tests/fixtures/ability-install-review-v1/check-widened.request.json");
 const REPLY_V2: &str =
     include_str!("../../tests/fixtures/ability-install-review-v1/check-widened.reply.json");
+const CHECK_V1_WITH_ASKS: &str =
+    include_str!("../../tests/fixtures/ability-install-review-package-asks/check.request.json");
 const REPLY_V1_WITH_ASKS: &str =
     include_str!("../../tests/fixtures/ability-install-review-package-asks/check.reply.json");
+const CHECK_V2_WITH_ASKS: &str = include_str!(
+    "../../tests/fixtures/ability-install-review-package-asks/check-widened.request.json"
+);
 const REPLY_V2_WITH_ASKS: &str = include_str!(
     "../../tests/fixtures/ability-install-review-package-asks/check-widened.reply.json"
 );
 
 struct RecordedAbility {
-    reply: Mutex<&'static str>,
+    reply: Mutex<String>,
     checks: Mutex<Vec<Value>>,
 }
 
@@ -206,14 +211,14 @@ async fn replay_ability_review(
     version: &str,
     sites: &[&str],
     request: &str,
-    reply: &'static str,
+    reply: &str,
     recording: &str,
 ) -> Replay {
     let mut f = Fixture::new().await;
     configure_first_party(&mut f);
     f.tools.handler.install_platform_override = Some("macos");
     let consumer = Arc::new(RecordedAbility {
-        reply: Mutex::new(reply),
+        reply: Mutex::new(reply.to_owned()),
         checks: Mutex::default(),
     });
     f.tools.handler.catalog_agent.consumers = Arc::new(AbilityDiscovery(consumer.clone()));
@@ -305,17 +310,28 @@ async fn assert_package_asks_replay(
     version: &str,
     sites: &[&str],
     request: &str,
-    old: &'static str,
-    new: &'static str,
+    new: &str,
 ) {
-    let reply: Value = serde_json::from_str(new).unwrap();
+    let mut reply: Value = serde_json::from_str(new).unwrap();
+    assert!(reply["result"].get("facts").is_none());
+    let package_asks = reply["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("package_asks");
     assert_eq!(
-        reply["result"]["package_asks"],
-        json!([{"package":NAME,"version":version,"asks":true}]),
+        package_asks,
+        Some(json!([{"package":NAME,"version":version,"asks":true}])),
         "{file} must exercise the first-install asks decision"
     );
-    let baseline =
-        replay_ability_review(version, sites, request, old, &format!("old {file}")).await;
+    let without_asks = format!("{}\n", serde_json::to_string(&reply).unwrap());
+    let baseline = replay_ability_review(
+        version,
+        sites,
+        request,
+        &without_asks,
+        &format!("without-asks {file}"),
+    )
+    .await;
     let replayed =
         replay_ability_review(version, sites, request, new, &format!("new {file}")).await;
     assert_eq!(replayed.v2_digest, baseline.v2_digest, "{file}: v2 digest");
@@ -334,10 +350,9 @@ async fn assert_package_asks_replay(
 async fn catalog_install_target_ability_review_package_asks_initial() {
     assert_package_asks_replay(
         "check.reply.json",
-        "1.0.0",
+        "1.1.0",
         &["https://example.com"],
-        CHECK_V1,
-        REPLY_V1,
+        CHECK_V1_WITH_ASKS,
         REPLY_V1_WITH_ASKS,
     )
     .await;
@@ -347,10 +362,9 @@ async fn catalog_install_target_ability_review_package_asks_initial() {
 async fn catalog_install_target_ability_review_package_asks_widened() {
     assert_package_asks_replay(
         "check-widened.reply.json",
-        "1.0.1",
+        "1.1.1",
         &["https://example.com", "https://example.org"],
-        CHECK_V2,
-        REPLY_V2,
+        CHECK_V2_WITH_ASKS,
         REPLY_V2_WITH_ASKS,
     )
     .await;
@@ -364,7 +378,7 @@ async fn catalog_install_target_ability_review_served_vectors() {
     let confirm = Arc::new(AppConfirmation::default());
     f.tools.handler.operator_confirmer = confirm.clone();
     let consumer = Arc::new(RecordedAbility {
-        reply: Mutex::new(REPLY_V1),
+        reply: Mutex::new(REPLY_V1.to_owned()),
         checks: Mutex::default(),
     });
     f.tools.handler.catalog_agent.consumers = Arc::new(AbilityDiscovery(consumer.clone()));
@@ -412,7 +426,7 @@ async fn catalog_install_target_ability_review_served_vectors() {
         &["https://example.com", "https://example.org"],
     );
     list_versions(&f.registry, &[v1, v2.clone()]);
-    *consumer.reply.lock().unwrap() = REPLY_V2;
+    *consumer.reply.lock().unwrap() = REPLY_V2.to_owned();
     let mut approval = input;
     approval["approve"] = json!({"review_digest":floating["review_digest"]});
     let changed = call(

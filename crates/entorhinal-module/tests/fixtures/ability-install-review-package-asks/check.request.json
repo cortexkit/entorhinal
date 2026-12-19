@@ -1,0 +1,1 @@
+{"method":"catalog_consumer.check","params":{"packages":[{"archive_sha256":"9e69d9e7588a55683ce99a31b63503f261e0863e3092de1a3d3c1c34186268cd","kind":"ability","manifest_sha256":"743317f022fcee31cfbb6189393186b687f1bd3f24c6666ea1512b1ba44219b9","name":"@cortexkit/ability-install-check","root":true,"version":"1.1.0"}],"plan_id":"plan:fixture"}}
