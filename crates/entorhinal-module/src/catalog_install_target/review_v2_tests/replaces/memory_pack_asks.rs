@@ -44,6 +44,10 @@ fn assert_consumer_closure(case: &str, active: &Value, request: &Value) {
 }
 
 fn assert_request(case: &str, mut recorded: Value, checked: &Value) {
+    // Magic Context recorded these requests before Entorhinal listed the
+    // optional reply features it accepts.
+    assert!(recorded["params"].get("accepts").is_none(), "{case}");
+    recorded["params"]["accepts"] = json!(["picks.note"]);
     // The signed registry fixture has different archives than Magic Context's
     // in-memory packages. Entorhinal also sends the full held package entry.
     let package = &mut recorded["params"]["packages"][0];

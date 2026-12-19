@@ -20,6 +20,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const REVIEW: &str = "compact/v2";
+/// Optional reply features this build accepts, sent sorted as the check
+/// request's `accepts`. A consumer adds such a member to its reply only when
+/// the request lists it, because older builds refuse it: `picks.note` is the
+/// optional `note` on `card_picks.sections[]`.
+pub(crate) const ACCEPTS: &[&str] = &["picks.note"];
 /// Each consumer's whole reply, in canonical JSON.
 pub(crate) const MAX_CONSUMER_REPLY: usize = 1_048_576;
 pub(crate) const MAX_SCRIPT_BYTES: u64 = 1_048_576;
@@ -126,7 +131,7 @@ async fn request<'a>(
             row["replaces"] = wire_package(held);
         }
     }
-    let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW});
+    let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW,"accepts":ACCEPTS});
     if let Some(connect_ref) = connect_ref {
         params["connect_ref"] = json!(connect_ref);
     }
@@ -926,6 +931,7 @@ mod tests {
         async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
             assert_eq!(method, "catalog_consumer.check");
             assert_eq!(params["review"], "compact/v2");
+            assert_eq!(params["accepts"], json!(["picks.note"]));
             let reply: Value = serde_json::from_str(self.0).unwrap();
             if let Some(error) = reply.get("error") {
                 // The transport decodes error envelopes before returning to the consumer.

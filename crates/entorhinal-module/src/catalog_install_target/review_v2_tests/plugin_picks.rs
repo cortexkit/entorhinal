@@ -856,6 +856,8 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     let answer = check.clone();
     modules.answer("plexus", move |params| {
         assert_eq!(params["review"], "compact/v2");
+        // Service Connections adds `note` only when the request accepts it.
+        assert_eq!(params["accepts"], json!(["picks.note"]));
         assert_eq!(params["packages"][0]["name"], LINEAR);
         assert_eq!(params["packages"][0]["version"], UPDATE);
         answer.clone()
@@ -870,6 +872,19 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     let review = recorder
         .prepare("prepare", section_change("update", LINEAR, UPDATE))
         .await;
+    // The check request sent to Service Connections for this prepare and its
+    // synthetic reply, published on their own for the consumer side.
+    let request = modules.checks("plexus").pop().unwrap();
+    let consumer = json!({
+        "case":format!("{PREFIX}-plexus-check"),
+        "request_bytes":json!({"method":"catalog_consumer.check","params":request}).to_string(),
+        "outcome":"response",
+        "reply_bytes":json!({"result":check}).to_string(),
+    });
+    publish(
+        "plugin-update-picks-note-consumer.json",
+        vec![format!("  {consumer}")],
+    );
     let mut picks = check["card_picks"].clone();
     picks["sections"][0]["package"] = json!(LINEAR);
     picks["sections"][0]["version"] = json!(UPDATE);

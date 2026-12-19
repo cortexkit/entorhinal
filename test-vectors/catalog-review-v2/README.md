@@ -216,6 +216,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   unchanged in `picks.sections[]`, and the review digest covers it. Apply
   selects one Fonso, and `reserved:plexus` reads the selection and picks
   digest through `catalog.card_status`.
+- `plugin-update-picks-note-consumer.json` (synthetic reply): the
+  `catalog_consumer.check` exchange with Service Connections (`plexus`) behind
+  the prepare in `plugin-update-picks-note.json`. `request_bytes` is the exact
+  request this build sends; `reply_bytes` is the synthetic reply with the pick
+  section `note`, not a Service Connections recording. Every compact/v2 check
+  request carries `accepts: ["picks.note"]`, the sorted list of optional reply
+  members this build accepts. A consumer adds a pick section `note` only when
+  the request lists `picks.note`, because older builds refuse it.
+  `connect_ref` is masked as in the other samples.
 - `plugin-update-replaces-mismatch.json` and
   `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
   where Service Connections refuses the `replaces` pin with its tagged v2.5

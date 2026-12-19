@@ -312,6 +312,8 @@ async fn catalog_consumer_replaces_v1_legacy_target_update() {
     result(f.op(Principal::Direct, SET, params.clone()).await);
     let recorded = modules.checks("plexus").pop().unwrap();
     assert!(recorded.get("review").is_none());
+    // Consent-card consumers refuse a pick `note`, so this request accepts none.
+    assert!(recorded.get("accepts").is_none());
     assert_eq!(recorded["packages"][0]["replaces"], initial);
     for (index, (reason, code)) in [
         ("replaces_mismatch", "consumer_refused"),
