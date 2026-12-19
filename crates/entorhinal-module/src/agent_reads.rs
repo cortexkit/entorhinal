@@ -2103,7 +2103,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             avatar["description"],
-            "Set a Fonso's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt."
+            "Set a Fonso's avatar. The executive and trusted Alfonso Desktop skip Verify it's you; the terminal and Fonso shells ask for it."
         );
         assert_eq!(
             manifest["capabilities"]["provides"],
