@@ -728,6 +728,23 @@ When preparing a locked generation, Entorhinal also skips local capability and
 platform eligibility checks for those packages. Exact identities, dependencies,
 statuses and signatures are still verified. Install planning rules are unchanged.
 
+A consumer's generation check can leave out a package that needs a module
+turned off in the daemon's settings on this computer (`module_off`, with
+`module` naming it; see `skipped` under `catalog_consumer.check` below).
+Entorhinal leaves that package out of the generation, along with dependencies
+reached only through it (`dependent_skipped`). Everything else still installs.
+`catalog.install_status` lists the skip as
+`{name, version, reason: "module_off", module}`, and `catalog.installed`
+reports the package with `here: "skipped"`, as for `no_consumer`. Nothing beyond
+the generation is stored. While the generation stands, it is kept until the
+daemon catalog no longer shows that module as turned off: the module is
+listed, and its settings don't turn it off. The next pass then prepares a new
+generation and checks the package again. Install reviews treat a package that
+the newest generation for the current selection skipped this way like a
+`no_consumer` skip: it is not checked and the review is incomplete. Review
+checks never ask consumers to skip a package, so a review of a package that
+no generation has skipped yet still sends it to the consumer check.
+
 A module absent from `catalog.list` does not count as installed for this
 purpose. A `disabled` row normally permits a skip, but the daemon also reports
 a runtime stop as `disabled`. If the module had packages in the active install
@@ -1404,6 +1421,24 @@ original route refusal code and detail.
    `consumer_contract_violation` naming the module.
    Keep the reference and connection status out of `card_section`, `card_facts`,
    `card_picks`, and `flows`; those fields describe what the person approves.
+   The computer-wide install generation's check (not review checks) also
+   carries `skip_codes: ["module_off"]`. A consumer may then answer
+   `ok: true` with a top-level
+   `skipped: [{package, version, code: "module_off", module}]` for packages
+   that need a module turned off on this computer, instead of refusing the
+   whole set. Each entry has exactly those four members. It must name a
+   package and version sent to that consumer, at most once, and the package
+   must be newly added here: no version of it may be in this computer's
+   active install generation. Leaving out an installed flow, present or
+   updated, would make its consumer remove it with its state and approvals,
+   so a turned-off module's installed flows stay installed and can't run.
+   `code` must be
+   one of the request's `skip_codes`, and `module` a non-empty module ID of at
+   most 128 bytes with no control characters. Any other entry, or a
+   non-array `skipped`, refuses with `consumer_contract_violation` naming the
+   module and `field: "skipped"`. An empty array is the same as no `skipped`.
+   A request without `skip_codes` accepts no entries. See the
+   [request and reply samples](../test-vectors/catalog-consumer-skipped-v1/).
 - `catalog.read_blob {sha256, offset, length}` is available only to a daemon-stamped
   module that declares a catalog-consumer kind capability. It returns
   `{bytes, offset, total}`, where `bytes` is standard base64; requested `length` is

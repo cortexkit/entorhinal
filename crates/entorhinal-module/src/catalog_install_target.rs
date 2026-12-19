@@ -2,7 +2,7 @@
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
 use crate::catalog_app_install::{operator_request, review_changed, Approve};
 use crate::catalog_consumer::{
-    self, Consumer, ConsumerDiscovery, InstalledCatalog, Replacements, ReviewChecks,
+    self, Consumer, ConsumerDiscovery, InstalledCatalog, ModuleOff, Replacements, ReviewChecks,
 };
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
@@ -768,24 +768,34 @@ fn requirements(
         .collect()
 }
 
+/// Packages of the selection that this computer leaves out of its install
+/// generation. `module_off` names packages a consumer check left out because
+/// they need a module that is turned off here, with that module's id.
 fn skipped_packages(
     selection: &InstallSelection,
     requires: &BTreeMap<String, Vec<String>>,
     catalog: &InstalledCatalog,
+    module_off: &catalog_consumer::ModuleOff,
 ) -> BTreeMap<String, SkippedInstallPackage> {
     let kinds = catalog.kinds();
     let mut skipped: BTreeMap<_, _> = selection
         .closure
         .iter()
-        .filter(|pin| pin.kind != Kind::Skill && !kinds.contains(&pin.kind))
-        .map(|pin| {
-            (
+        .filter_map(|pin| {
+            let reason = if pin.kind != Kind::Skill && !kinds.contains(&pin.kind) {
+                InstallSkipReason::NoConsumer
+            } else {
+                InstallSkipReason::ModuleOff {
+                    module: module_off.get(&pin.name)?.clone(),
+                }
+            };
+            Some((
                 pin.name.clone(),
                 SkippedInstallPackage {
                     version: pin.version.clone(),
-                    reason: InstallSkipReason::NoConsumer,
+                    reason,
                 },
-            )
+            ))
         })
         .collect();
     // A dependency is used only if an applicable root reaches it without
@@ -1259,6 +1269,44 @@ impl Work {
         Ok((self.caps().await?, self.platform))
     }
 
+    /// Packages of `next` that this computer's newest install generation for
+    /// the `held` selection left out because a consumer check said they need
+    /// a turned-off module. Reviews show them like packages no consumer here
+    /// can use. Review checks never ask consumers to skip packages, so a
+    /// package with no recorded skip is still checked.
+    pub(super) async fn recorded_module_off(
+        &self,
+        held: &InstallSelection,
+        next: &InstallSelection,
+    ) -> Result<ModuleOff, HandlerError> {
+        let digest = held
+            .digest()
+            .map_err(entorhinal_core::RegistryError::from)?;
+        let incarnation = held.incarnation_digest();
+        let generations = self
+            .db(|store| Ok(store.catalog_install_generations()?))
+            .await?;
+        let mut matching = generations.iter().rev().filter(|(generation, facts)| {
+            generation.pin_digest == digest
+                && facts.incarnation_digest.as_deref() == Some(&incarnation)
+        });
+        let newest = matching
+            .clone()
+            .find(|(generation, _)| generation.state == "ready")
+            .or_else(|| matching.next());
+        Ok(newest
+            .into_iter()
+            .flat_map(|(_, facts)| &facts.skipped)
+            .filter_map(|(name, package)| {
+                let module = package.reason.module()?;
+                next.closure
+                    .iter()
+                    .any(|pin| pin.name == *name && pin.version == package.version)
+                    .then(|| (name.clone(), module.to_owned()))
+            })
+            .collect())
+    }
+
     async fn caps(&self) -> Result<Vec<String>, HandlerError> {
         let catalog =
             self.daemon.catalog_list().await.map_err(|_| {
@@ -1369,7 +1417,8 @@ impl Work {
             };
             if let Some(catalog) = catalog {
                 flow_consumer = catalog.kinds().contains(&Kind::Flow);
-                let skipped = skipped_packages(&selection, &requires, &catalog);
+                let module_off = self.recorded_module_off(&old, &selection).await?;
+                let skipped = skipped_packages(&selection, &requires, &catalog, &module_off);
                 let applicable = packages
                     .iter()
                     .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
@@ -1451,7 +1500,9 @@ impl Work {
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
         let review_detail = if let Some(subject) = change.review_subject().filter(|_| !v2) {
-            let ReviewChecks { mut checks, flows } = if share_checks {
+            let ReviewChecks {
+                mut checks, flows, ..
+            } = if share_checks {
                 whole_check
             } else if added.is_empty() && present_flows.is_empty() {
                 ReviewChecks::default()
@@ -1872,10 +1923,25 @@ impl Work {
                 .find(|(g, _)| g.state == "ready")
                 .or_else(|| recent.first())
                 .is_some_and(|(g, facts)| {
+                    // A module_off skip came from a consumer check, so carry it
+                    // over until the daemon stops listing that module as
+                    // turned off. Then rebuild, so the consumers check the
+                    // package again.
+                    let module_off: ModuleOff = facts
+                        .skipped
+                        .iter()
+                        .filter_map(|(name, package)| {
+                            Some((name.clone(), package.reason.module()?.to_owned()))
+                        })
+                        .collect();
                     g.pin_digest == digest
                         && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
                         && facts.connect_refs == selection.connect_refs
-                        && skipped_packages(&selection, &facts.requires, &catalog) == facts.skipped
+                        && !module_off
+                            .values()
+                            .any(|module| catalog.lists_enabled(module))
+                        && skipped_packages(&selection, &facts.requires, &catalog, &module_off)
+                            == facts.skipped
                 })
             {
                 return Ok(false);
@@ -1964,7 +2030,7 @@ impl Work {
             .await?;
         let roots = Self::locked_roots(&selection);
         let (candidates, requires) = self.verify_locked_selection(&selection).await?;
-        let skipped = skipped_packages(&selection, &requires, &catalog);
+        let skipped = skipped_packages(&selection, &requires, &catalog, &ModuleOff::new());
         let mut packages = prepared_packages(&selection, &candidates);
         packages.retain(|package| !skipped.contains_key(&package.pin.name));
         let consumers = catalog.discover(self.daemon.as_ref(), &packages).await?;
@@ -2020,12 +2086,36 @@ impl Work {
             package.trust = "trusted".into();
         }
         let generation = generation()?;
+        let mut skipped = skipped;
         let (checks, consumers) = if packages.is_empty() {
             (vec![], BTreeSet::new())
         } else {
-            // The computer-wide target belongs to no Alfonso, so consumers
-            // receive no agent_id.
-            let checks = catalog_consumer::check(&consumers, &generation, None, &packages).await?;
+            let active: BTreeSet<String> = self
+                .db(|store| Ok(store.catalog_install_generations()?))
+                .await?
+                .into_iter()
+                .filter(|(generation, _)| {
+                    matches!(generation.state.as_str(), "active" | "degraded")
+                })
+                .flat_map(|(generation, _)| generation.closure)
+                .map(|pin| pin.name)
+                .collect();
+            let (mut checks, module_off) =
+                catalog_consumer::check_install_target(&consumers, &generation, &packages, &active)
+                    .await?;
+            if !module_off.is_empty() {
+                // Leave out what a consumer skipped for a turned-off module,
+                // and every package reached only through those. A consumer
+                // left with no packages of a kind no longer checks that kind.
+                skipped = skipped_packages(&selection, &requires, &catalog, &module_off);
+                packages.retain(|package| !skipped.contains_key(&package.pin.name));
+                for check in &mut checks {
+                    check
+                        .kinds
+                        .retain(|kind| packages.iter().any(|p| p.pin.kind == *kind));
+                }
+                checks.retain(|check| !check.kinds.is_empty());
+            }
             let prefetched = catalog_consumer::prefetch_consumers(
                 self.daemon.as_ref(),
                 &generation,
@@ -2239,9 +2329,13 @@ impl ProjectsHandler {
         let mut active = Value::Null;
         let mut ready = Vec::new();
         for (generation, facts) in snapshot.generations {
-            let skipped: Vec<_> = facts.skipped.iter().map(|(name, package)|
-                json!({"name":name,"version":package.version,"reason":package.reason})
-            ).collect();
+            let skipped: Vec<_> = facts.skipped.iter().map(|(name, package)| {
+                let mut row = json!({"name":name,"version":package.version,"reason":package.reason.code()});
+                if let Some(module) = package.reason.module() {
+                    row["module"] = json!(module);
+                }
+                row
+            }).collect();
             let summary = json!({"generation_id":generation.generation_id,"state":generation.state,"skipped":skipped});
             if matches!(generation.state.as_str(), "active" | "degraded") {
                 active = summary;

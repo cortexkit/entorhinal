@@ -732,7 +732,12 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             catalog_installed::preserve_before_pending_error(record);
         }
     }
-    if directory != "catalog-auto-updates-v1" && !current {
+    if !current
+        && !matches!(
+            directory,
+            "catalog-auto-updates-v1" | "catalog-consumer-skipped-v1"
+        )
+    {
         for record in &mut records {
             catalog_installed::preserve_before_automatic_updates(record);
         }
