@@ -1978,6 +1978,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             sequence,
             code = error.code,
             cause = error.message,
+            detail = error.cause(),
             "hub identity-log tail stopped and needs a module restart to resume syncing shared records"
         );
     }
@@ -1996,7 +1997,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             Ordering::Relaxed,
         );
         if wait == KEY_RETRY_MIN {
-            tracing::warn!(target: "identity_log", code = error.code, cause = error.message, retry_ms = wait.as_millis() as u64, "hub identity-log tail could not read a fleet-record key; retrying");
+            tracing::warn!(target: "identity_log", code = error.code, cause = error.message, detail = error.cause(), retry_ms = wait.as_millis() as u64, "hub identity-log tail could not read a fleet-record key; retrying");
         } else {
             tracing::debug!(target: "identity_log", code = error.code, retry_ms = wait.as_millis() as u64, "hub identity-log tail still cannot read a fleet-record key");
         }

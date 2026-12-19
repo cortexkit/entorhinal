@@ -4,7 +4,7 @@ use crate::{
     HandlerError, ProjectsHandler, RouteKey,
 };
 use cortexkit_claustrum_client::{
-    ClaustrumCredentialResolver, CredentialPublicKey, CredentialResolver, CredentialResolverError,
+    CredentialPublicKey, CredentialResolver, CredentialResolverError,
 };
 use entorhinal_catalog as catalog;
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,9 @@ impl SigningVault<'_> {
 #[derive(Default)]
 pub(crate) struct Publisher {
     serial: tokio::sync::Mutex<()>,
+    /// The vault resolver, connected on first use and then shared by every
+    /// publish. A failed connection is not kept, so the next publish retries.
+    resolver: tokio::sync::OnceCell<Arc<dyn CredentialResolver>>,
     #[cfg(test)]
     vault: Option<Arc<dyn CredentialResolver>>,
     #[cfg(test)]
@@ -366,7 +369,7 @@ impl ProjectsHandler {
         .await??;
         let vault = match vault {
             Some(vault) => vault,
-            None => self.catalog_publish.signing_vault(&credential)?,
+            None => self.catalog_publish.signing_vault(&credential).await?,
         };
         let path = storage::path(
             &folder,
@@ -399,12 +402,12 @@ struct Destination {
 }
 
 impl Publisher {
-    fn signing_vault<'a>(
+    async fn signing_vault<'a>(
         &self,
         credential: &'a SigningCredential<'a>,
     ) -> Result<SigningVault<'a>, HandlerError> {
         Ok(SigningVault {
-            resolver: self.resolver()?,
+            resolver: self.resolver().await?,
             credential,
             public: None,
         })
@@ -417,7 +420,7 @@ impl Publisher {
         if matches!(credential, SigningCredential::CortexKit) {
             return Ok(None);
         }
-        let mut vault = self.signing_vault(credential)?;
+        let mut vault = self.signing_vault(credential).await?;
         vault.public = Some(vault.read_public_key().await?);
         Ok(Some(vault))
     }
@@ -535,17 +538,33 @@ impl Destination {
     }
 }
 impl Publisher {
-    fn resolver(&self) -> Result<Arc<dyn CredentialResolver>, HandlerError> {
+    async fn resolver(&self) -> Result<Arc<dyn CredentialResolver>, HandlerError> {
         #[cfg(test)]
         if let Some(vault) = &self.vault {
             return Ok(vault.clone());
         }
-        let connection = crate::log_client::subc_connection_file(std::env::args_os().skip(1))
-            .ok_or_else(|| error("not_found", "supervised vault connection unavailable"))?;
-        Ok(Arc::new(ClaustrumCredentialResolver::new(
-            connection,
-            crate::MODULE_ID,
-        )))
+        self.resolver
+            .get_or_try_init(|| async {
+                let connection =
+                    crate::log_client::subc_connection_file(std::env::args_os().skip(1))
+                        .ok_or_else(|| {
+                            error("not_found", "supervised vault connection unavailable")
+                        })?;
+                let connector = crate::log_client::SubcConnector::from_args([
+                    "--subc".into(),
+                    connection.into_os_string(),
+                ]);
+                match crate::fleet_record::vault::module_resolver(&connector).await {
+                    Ok(resolver) => Ok(Arc::new(resolver) as Arc<dyn CredentialResolver>),
+                    Err(e) => {
+                        let mut result = error(e.code(), e.to_string());
+                        result.detail = Some(json!({"retryable": e.retryable()}));
+                        Err(result)
+                    }
+                }
+            })
+            .await
+            .cloned()
     }
 }
 async fn prepare(

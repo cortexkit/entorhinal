@@ -213,12 +213,20 @@ impl PreparedRecord {
 
 const PUBLIC_KEY_UNAVAILABLE: &str = "fleet record public key unavailable";
 
-/// Wrap a failed vault read of a fleet-record public key. The vault's error
-/// code is kept for callers. The fixed message records where the error came
-/// from, so `public_key_read_failed` can tell a failed key read apart from a
-/// failed signature check.
-pub(super) fn public_key_unavailable(code: &str) -> HandlerError {
-    HandlerError::new(code, PUBLIC_KEY_UNAVAILABLE)
+/// Wrap a failed vault read of a fleet-record public key.
+///
+/// The vault's error code is kept for callers. The fixed message records where
+/// the error came from, so `public_key_read_failed` can tell a failed key read
+/// apart from a failed signature check. The vault client's own message goes
+/// into `detail.cause`: it tells a launch-nonce failure apart from a failed
+/// handshake or a vault that needs reauthentication, and the switch gate and
+/// identity-log tail warnings print it.
+pub(super) fn public_key_unavailable(
+    error: &cortexkit_claustrum_client::CredentialResolverError,
+) -> HandlerError {
+    let mut wrapped = HandlerError::new(error.code(), PUBLIC_KEY_UNAVAILABLE);
+    wrapped.detail = Some(serde_json::json!({ "cause": error.to_string() }));
+    wrapped
 }
 
 /// Whether `error` is a failed vault read of a fleet-record public key, made
@@ -246,7 +254,7 @@ pub(super) async fn prepare(
         let public = signer
             .public_key(CREDENTIAL_ID)
             .await
-            .map_err(|error| public_key_unavailable(error.code()))?;
+            .map_err(|error| public_key_unavailable(&error))?;
         if public.algorithm != PublicKeyAlgorithm::Ed25519
             || !is_hex(&public.key_id, 16)
             || !is_hex(&public.public_key_hex, 64)

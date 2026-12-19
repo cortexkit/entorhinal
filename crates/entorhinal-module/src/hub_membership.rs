@@ -352,7 +352,7 @@ impl AnchorSource {
             self.signer
                 .public_key(fleet_record::CREDENTIAL_ID)
                 .await
-                .map_err(|error| fleet_record::public_key_unavailable(error.code()))
+                .map_err(|error| fleet_record::public_key_unavailable(&error))
         })?;
         if public.algorithm != PublicKeyAlgorithm::Ed25519 {
             return Err(invalid("fleet anchor is not Ed25519"));

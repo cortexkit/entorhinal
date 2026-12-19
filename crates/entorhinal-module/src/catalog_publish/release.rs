@@ -544,8 +544,12 @@ impl ProjectsHandler {
                 };
                 let prepared = match cached {
                     Ok(cached) => {
+                        if vault.is_none() {
+                            vault = Some(self.catalog_publish.signing_vault(&credential).await);
+                        }
                         match vault
-                            .get_or_insert_with(|| self.catalog_publish.signing_vault(&credential))
+                            .as_ref()
+                            .expect("the signing vault was set just above")
                         {
                             Ok(vault) => {
                                 prepare(vault, path, cached, &package.checked, &self.catalog_sql)

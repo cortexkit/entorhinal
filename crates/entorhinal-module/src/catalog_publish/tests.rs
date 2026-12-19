@@ -11,7 +11,8 @@ use base64::{
     Engine,
 };
 use cortexkit_claustrum_client::{
-    CredentialErrorClass, CredentialGetTarget, CredentialResolverFuture,
+    ClaustrumCredentialResolver, CredentialErrorClass, CredentialGetTarget,
+    CredentialResolverFuture,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use std::sync::{
@@ -622,6 +623,7 @@ async fn publish_vectors_exact_vault_bytes() {
         .handler
         .catalog_publish
         .signing_vault(&credential)
+        .await
         .unwrap();
     for row in v["valid"].as_array().unwrap() {
         let package = row["package"].as_str().unwrap();

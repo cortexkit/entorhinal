@@ -235,15 +235,57 @@ impl Worker {
     }
 }
 
-fn log_switch_result<T>(last: &mut Option<(String, String)>, result: &Result<T, HandlerError>) {
-    let current = result
-        .as_ref()
-        .err()
-        .map(|error| (error.code.clone(), error.message.clone()));
+/// Warn when the switch gate's error changes, so a gate retrying the same
+/// failure logs it once rather than on every attempt.
+fn log_switch_result<T>(last: &mut Option<String>, result: &Result<T, HandlerError>) {
+    let current = result.as_ref().err().map(switch_gate_line);
     if current != *last {
-        if let Some((code, message)) = &current {
-            tracing::warn!(target: "identity_log", "switch gate: {code}: {message}");
+        if let Some(line) = &current {
+            tracing::warn!(target: "identity_log", "{line}");
         }
         *last = current;
+    }
+}
+
+/// The switch gate's warning for `error`, with its underlying cause when it
+/// carries one (such as the vault client's reason a key read failed).
+fn switch_gate_line(error: &HandlerError) -> String {
+    match error.cause() {
+        Some(cause) => format!("switch gate: {}: {}: {cause}", error.code, error.message),
+        None => format!("switch gate: {}: {}", error.code, error.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortexkit_claustrum_client::{CredentialErrorClass, CredentialResolverError};
+
+    #[test]
+    fn switch_gate_warning_names_the_vault_reason_a_key_read_failed() {
+        let vault = CredentialResolverError::new(
+            CredentialErrorClass::AuthRequired,
+            "credential consumer could not read the launch nonce for the reserved principal",
+        );
+        let error = crate::fleet_record::public_key_unavailable(&vault);
+        assert_eq!(error.code, vault.code());
+        assert_eq!(error.message, "fleet record public key unavailable");
+        assert_eq!(
+            switch_gate_line(&error),
+            format!(
+                "switch gate: {}: fleet record public key unavailable: {vault}",
+                vault.code()
+            )
+        );
+        assert!(switch_gate_line(&error).contains("could not read the launch nonce"));
+    }
+
+    #[test]
+    fn switch_gate_warning_without_a_cause_is_code_and_message() {
+        let error = HandlerError::new("hub_switch_waiting", "waiting for the hub");
+        assert_eq!(
+            switch_gate_line(&error),
+            "switch gate: hub_switch_waiting: waiting for the hub"
+        );
     }
 }

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use cortexkit_claustrum_client::{ClaustrumCredentialResolver, CredentialResolverError};
 use entorhinal_catalog::MAX_SAFE_INTEGER;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -9,6 +10,31 @@ use subc_client_rs::{CallOptions, SubcConsumer};
 use subc_protocol::{BindIdentity, RouteTarget};
 
 use super::{HandlerError, SealedBody, VAULT_LIMIT};
+
+/// A vault resolver for this module's own credentials (its signing keys), over
+/// the shared `SubcConsumer` of `connector`.
+///
+/// That consumer authenticates the way every other outgoing connection of the
+/// module does. Under a daemon that hands the module a registration channel,
+/// the SDK binds it with a self-claim minted on that channel, so no launch
+/// nonce is read. Use this rather than `ClaustrumCredentialResolver::new`: that
+/// resolver opens its own connection and reads the launch nonce on its first
+/// call. On Windows the daemon serves the nonce only for a short time after
+/// spawn, and the process caches a failed read, so a first vault call made
+/// minutes after start would leave every later vault call refused.
+pub(crate) async fn module_resolver(
+    connector: &crate::log_client::SubcConnector,
+) -> Result<ClaustrumCredentialResolver, CredentialResolverError> {
+    connector
+        .consumer()
+        .await
+        .map(ClaustrumCredentialResolver::with_consumer)
+        .map_err(|error| {
+            CredentialResolverError::transport(format!(
+                "could not connect to the daemon for vault calls: {error:?}"
+            ))
+        })
+}
 
 #[async_trait]
 pub(crate) trait EpochVault: Send + Sync {
@@ -390,3 +416,6 @@ enum RefusalClass {
 struct Opened {
     plaintext: String,
 }
+
+#[cfg(test)]
+mod resolver_tests;
