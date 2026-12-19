@@ -240,9 +240,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   [recorded plugin replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/):
   a reviewed connector with zero writes, a `from_server` connector with a
   resource-scoped connection need, and an update that changes the connector
-  URL. Browser and Computer Use (`cerebellum`) answers with `card_section`
-  text for an ability, as does Magic Context (`magic-context`) for a project
-  memory pack. The assembled sections carry `text` and `packages`, not a
+  URL. Browser and Computer Use (`cerebellum`) replays its
+  [recorded Install check 1.1.0 reply](../../crates/entorhinal-module/tests/fixtures/ability-install-review-package-asks/check.reply.json)
+  (Cerebellum tag `ability-install-review-v2`, commit `7f019b979`) byte for
+  byte, including `card_facts` and `package_asks`; its `card_section` text
+  becomes the ability section. Magic Context (`magic-context`) answers with
+  `card_section` text for a project memory pack. The assembled sections carry `text` and `packages`, not a
   `facts` array. An Automations flow install and update offer calendar and
   destination picks, including their package versions, bounds and options.
   The install is applied with selections on each route.

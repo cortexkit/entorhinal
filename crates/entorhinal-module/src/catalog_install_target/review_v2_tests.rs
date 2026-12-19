@@ -3506,8 +3506,13 @@ const SERVER_REPLY: &str =
     include_str!("../../tests/fixtures/plugin-review-v2/from-server-resource.json");
 const LINEAR_REPLY: &str = include_str!("../../tests/fixtures/plugin-review-v2/old-mode.json");
 const UPDATE_REPLY: &str = include_str!("../../tests/fixtures/plugin-review-v2/update-url.json");
+// Browser and Computer Use's own Install check 1.1.0 exchange. The stand-in
+// consumer answers with the recorded reply bytes unchanged.
+const ABILITY_VERSION: &str = "1.1.0";
+const ABILITY_REQUEST: &str =
+    include_str!("../../tests/fixtures/ability-install-review-package-asks/check.request.json");
 const ABILITY_REPLY: &str =
-    include_str!("../../tests/fixtures/ability-install-review-v1/check.reply.json");
+    include_str!("../../tests/fixtures/ability-install-review-package-asks/check.reply.json");
 const PACK_TEXT: &str =
     "Adds a project memory pack for Magic Context to use when a project selects it.";
 
@@ -3641,7 +3646,7 @@ fn serve_sections(f: &mut Fixture, modules: &Modules) {
         &[section_package(
             registry,
             ABILITY,
-            "1.0.0",
+            ABILITY_VERSION,
             "ability",
             "Install check",
             json!({
@@ -3682,7 +3687,22 @@ fn serve_sections(f: &mut Fixture, modules: &Modules) {
         };
         recorded_reply(recording)
     });
-    modules.answer("cerebellum", |_| recorded_reply(ABILITY_REPLY));
+    let recorded: Value = serde_json::from_str(ABILITY_REQUEST).unwrap();
+    let recorded = recorded["params"]["packages"][0].clone();
+    modules.answer_bytes("cerebellum", move |params| {
+        // The served archive is synthetic, so its digests differ from the
+        // recording; the package identity must still be the recorded one.
+        let package = &params["packages"][0];
+        for field in ["name", "version", "kind", "root"] {
+            assert_eq!(package[field], recorded[field], "Cerebellum check {field}");
+        }
+        // The recording ends in a newline that is not part of the frame.
+        ABILITY_REPLY
+            .strip_suffix('\n')
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    });
     modules.answer(
         "magic-context",
         |_| json!({"ok":true,"card_section":PACK_TEXT}),
@@ -3777,10 +3797,11 @@ async fn record_plugin_sections(recorder: &mut SectionRecorder<'_>) {
 
 async fn record_text_sections(recorder: &mut SectionRecorder<'_>) {
     let ability_text = recorded_reply(ABILITY_REPLY)["card_section"].clone();
-    for (case, package, module, label, text) in [
+    for (case, package, version, module, label, text) in [
         (
             "ability",
             ABILITY,
+            ABILITY_VERSION,
             "cerebellum",
             "Abilities (Browser and Computer Use)",
             ability_text,
@@ -3788,16 +3809,19 @@ async fn record_text_sections(recorder: &mut SectionRecorder<'_>) {
         (
             "memory-pack",
             PACK,
+            "1.0.0",
             "magic-context",
             "Memory profiles (Magic Context)",
             json!(PACK_TEXT),
         ),
     ] {
-        let review = recorder.prepare(case, add(package)).await;
+        let review = recorder
+            .prepare(case, section_change("add", package, version))
+            .await;
         assert_eq!(
             review["sections"],
             json!([{
-                "module_id":module,"label":label,"text":text,"packages":[{"package":package,"version":"1.0.0"}],
+                "module_id":module,"label":label,"text":text,"packages":[{"package":package,"version":version}],
             }])
         );
     }
