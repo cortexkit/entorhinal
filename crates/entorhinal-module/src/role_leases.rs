@@ -2,7 +2,7 @@
 //! in the computer's monotonic clock domain; reception never extends it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -18,8 +18,12 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{encode_result, watches::WatchTransport, HandlerError, ProjectsHandler, RouteKey};
+use crate::{
+    encode_result, participant_discovery::ParticipantDiscovery, watches::WatchTransport,
+    HandlerError, ProjectsHandler, RouteKey,
+};
 
+pub(crate) mod declarations;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -37,6 +41,16 @@ const LINK_MS: u64 = 25_000;
 const ACT_MS: u64 = 45_000;
 const RETRY_MS: u64 = 1_000;
 pub(super) const MAX_ROLE_BYTES: usize = 128;
+/// How long one `catalog.list` read for role declarations may take.
+const DECLARATION_READ: Duration = Duration::from_secs(5);
+/// How long opening a watch waits for a fresh read before it decides with the
+/// declarations it already has.
+const DECLARATION_OPEN_WAIT: Duration = Duration::from_secs(2);
+/// How often declarations are read again when the daemon's catalog change
+/// signal isn't available.
+const DECLARATION_TTL: Duration = Duration::from_secs(10);
+/// The wait before reading again after a failed read.
+const DECLARATION_RETRY: Duration = Duration::from_secs(5);
 
 pub(super) fn valid_role(role: &str) -> bool {
     role.len() <= MAX_ROLE_BYTES
@@ -46,14 +60,6 @@ pub(super) fn valid_role(role: &str) -> bool {
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
                 })
         })
-}
-
-fn consumer(role: &str) -> Option<&'static str> {
-    match role {
-        "connector_home" => Some("plexus"),
-        role if role.starts_with("dreamer.") => Some("magic-context"),
-        _ => None,
-    }
 }
 
 // A suspended holder must not extend its acting window while other computers run.
@@ -98,6 +104,10 @@ struct Notice {
 
 struct Client {
     route: RouteKey,
+    /// The module that opened the watch, as the daemon authenticated it.
+    module: Option<String>,
+    /// Woken when the module's role declaration stops covering the role.
+    withdrawn: Notify,
     watch_open: Arc<AtomicBool>,
     awaiting: Mutex<Option<(u64, u64)>>,
     acked: Notify,
@@ -112,6 +122,13 @@ pub(super) struct Leases {
     held: AtomicU64,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     backend: watch::Sender<Option<Arc<dyn Backend>>>,
+    declarations: Mutex<declarations::Declarations>,
+    /// Where declarations are read from; `None` until the reader starts.
+    declaration_source: Mutex<Option<Arc<dyn ParticipantDiscovery>>>,
+    /// One `catalog.list` read at a time.
+    declaration_reads: tokio::sync::Mutex<()>,
+    /// Lines already logged by `info_once` and `warn_once`.
+    logged: Mutex<BTreeSet<String>>,
     #[cfg(test)]
     log_lines: Mutex<Vec<String>>,
     #[cfg(test)]
@@ -130,6 +147,10 @@ impl Default for Leases {
             held: AtomicU64::default(),
             clock: Arc::new(monotonic_ms),
             backend: watch::channel(None).0,
+            declarations: Mutex::default(),
+            declaration_source: Mutex::default(),
+            declaration_reads: tokio::sync::Mutex::new(()),
+            logged: Mutex::default(),
             #[cfg(test)]
             log_lines: Mutex::default(),
             #[cfg(test)]
@@ -162,6 +183,8 @@ pub(super) enum WatchEnd {
     AckTimeout(u64),
     SendFailed(String),
     ViewsClosed,
+    /// The module's role declaration no longer covers the role.
+    DeclarationWithdrawn,
 }
 
 impl Registration<'_> {
@@ -185,6 +208,7 @@ impl Drop for Registration<'_> {
             WatchEnd::AckTimeout(seq) => ("ack_timeout", Some(*seq), ""),
             WatchEnd::SendFailed(error) => ("send_failed", None, error.as_str()),
             WatchEnd::ViewsClosed => ("views_closed", None, ""),
+            WatchEnd::DeclarationWithdrawn => ("declaration_withdrawn", None, ""),
         };
         let line = format!("watch_end role={:?} channel={} epoch={} open_ms={} last_seq={:?} holding={} reason={} unacked_seq={:?} error={:?}",
             self.role, self.route.0, self.route.1, self.opened.elapsed().as_millis(), self.last_seq, self.holding, reason, unacked_seq, error);
@@ -228,6 +252,159 @@ impl Leases {
         tracing::warn!(target: "role_lease", "{line}");
     }
 
+    fn info_once(&self, line: String) {
+        if self.logged.lock().unwrap().insert(line.clone()) {
+            self.info(&line);
+        }
+    }
+
+    fn warn_once(&self, line: String) {
+        if self.logged.lock().unwrap().insert(line.clone()) {
+            self.warn(&line);
+        }
+    }
+
+    /// Whether `module` may lease `role`, by the role declarations from the
+    /// last good catalog read. Never waits for a read.
+    fn admit(&self, module: &str, role: &str) -> Result<(), HandlerError> {
+        let admission = self.declarations.lock().unwrap().admit(module, role);
+        match admission {
+            declarations::Admission::Declared | declarations::Admission::BuiltIn => Ok(()),
+            declarations::Admission::Forbidden => Err(HandlerError::new(
+                "caller_forbidden",
+                "only the module assigned to this role may open or control its lease",
+            )),
+            declarations::Admission::Conflict(modules) => {
+                self.warn_once(format!(
+                    "role_declaration_conflict role={role:?} modules={modules:?}"
+                ));
+                let mut error = HandlerError::new(
+                    "caller_forbidden",
+                    "more than one module claims this role, so a declaration can't lease it",
+                );
+                error.detail = Some(json!({
+                    "reason": "role_declaration_conflict",
+                    "role": role,
+                    "modules": modules,
+                }));
+                Err(error)
+            }
+        }
+    }
+
+    /// Installs one catalog read, then ends every open watch whose module the
+    /// new declarations no longer admit for its role. The watch ends like any
+    /// other closed watch, so its lease lapses and another computer's
+    /// candidate can take the role.
+    pub(super) fn apply_catalog(&self, catalog: &subc_client_rs::CatalogList) {
+        let notes = self.declarations.lock().unwrap().apply(catalog);
+        for note in notes {
+            match note {
+                declarations::Note::Info(line) => self.info_once(line),
+                declarations::Note::Warn(line) => self.warn_once(line),
+            }
+        }
+        // Read the clients only after the new declarations are in place. A
+        // watch registered after this snapshot checks them itself.
+        let open: Vec<(String, Arc<Client>)> = self
+            .clients
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(role, client)| (role.clone(), client.clone()))
+            .collect();
+        for (role, client) in open {
+            let Some(module) = &client.module else {
+                continue;
+            };
+            if self.admit(module, &role).is_err() {
+                self.warn(&format!(
+                    "declaration_withdrawn role={role:?} module={module:?} channel={} epoch={}",
+                    client.route.0, client.route.1
+                ));
+                client.withdrawn.notify_one();
+            }
+        }
+    }
+
+    /// Reads `catalog.list` once and installs it. False when no reader is
+    /// attached or the read failed; the last good declarations stay in use.
+    pub(super) async fn refresh_declarations(&self) -> bool {
+        let Some(source) = self.declaration_source.lock().unwrap().clone() else {
+            return false;
+        };
+        let _one_read = self.declaration_reads.lock().await;
+        match tokio::time::timeout(DECLARATION_READ, source.installed_catalog()).await {
+            Ok(Ok(catalog)) => {
+                self.apply_catalog(&catalog);
+                true
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(target: "role_lease", ?error, "role declaration read failed");
+                false
+            }
+            Err(_) => {
+                tracing::debug!(target: "role_lease", "role declaration read timed out");
+                false
+            }
+        }
+    }
+
+    fn reads_declarations(&self) -> bool {
+        self.declaration_source.lock().unwrap().is_some()
+    }
+
+    /// Starts keeping declarations current: one read now, another after each
+    /// daemon catalog change, or every `DECLARATION_TTL` without that signal.
+    /// A second call does nothing.
+    pub(super) fn read_declarations(
+        self: &Arc<Self>,
+        source: Arc<dyn ParticipantDiscovery>,
+        mut changes: Option<watch::Receiver<Option<u64>>>,
+    ) {
+        {
+            let mut slot = self.declaration_source.lock().unwrap();
+            if slot.is_some() {
+                return;
+            }
+            *slot = Some(source);
+        }
+        let leases = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(strong) = leases.upgrade() else {
+                    return;
+                };
+                let read = strong.refresh_declarations().await;
+                drop(strong);
+                let delay = match (read, changes.is_some()) {
+                    (false, _) => Some(DECLARATION_RETRY),
+                    (true, false) => Some(DECLARATION_TTL),
+                    (true, true) => None,
+                };
+                tokio::select! {
+                    changed = async {
+                        match changes.as_mut() {
+                            Some(changes) => changes.changed().await.is_ok(),
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if !changed {
+                            // The signal is gone: fall back to the timer.
+                            changes = None;
+                        }
+                    }
+                    () = async {
+                        match delay {
+                            Some(delay) => tokio::time::sleep(delay).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
+            }
+        });
+    }
+
     pub(super) fn held(&self) -> u64 {
         self.held.load(Ordering::Relaxed)
     }
@@ -254,7 +431,7 @@ impl Leases {
     #[cfg(test)]
     pub(crate) fn baseline_lease(&self, role: &str, gen: i64) -> impl Drop + '_ {
         let (client, mut registration) = self
-            .register(role.into(), (73, 4), mpsc::channel(1).0, Arc::default())
+            .register(role.into(), (73, 4), None, mpsc::channel(1).0, Arc::default())
             .unwrap();
         *client.view.lock().unwrap() = View {
             gen,
@@ -268,6 +445,11 @@ impl Leases {
     }
 
     #[cfg(test)]
+    pub(super) fn declarations_loaded(&self) -> bool {
+        self.declarations.lock().unwrap().loaded()
+    }
+
+    #[cfg(test)]
     pub(super) fn sample_before_local_refresh(&mut self, hook: impl Fn() + Send + Sync + 'static) {
         self.before_local_refresh = Some(Arc::new(hook));
     }
@@ -276,6 +458,7 @@ impl Leases {
         &self,
         role: String,
         route: RouteKey,
+        module: Option<String>,
         control: mpsc::Sender<Control>,
         end: Arc<Mutex<WatchEnd>>,
     ) -> Result<(Arc<Client>, Registration<'_>), HandlerError> {
@@ -284,6 +467,8 @@ impl Leases {
         let watch_open = Arc::new(AtomicBool::new(true));
         let client = Arc::new(Client {
             route,
+            module,
+            withdrawn: Notify::new(),
             watch_open: watch_open.clone(),
             awaiting: Mutex::default(),
             acked: Notify::new(),
@@ -1318,20 +1503,66 @@ impl ProjectsHandler {
         }
     }
 
+    /// The module a route speaks for, when it may hold role leases at all:
+    /// only an unscoped local route bound to a reserved module principal.
+    fn lease_module(&self, key: RouteKey) -> Option<String> {
+        let admission = self.admission_for(key);
+        match admission.principal {
+            Some(Principal::Reserved { module_id }) if admission.is_unscoped_local() => {
+                Some(module_id)
+            }
+            _ => None,
+        }
+    }
+
     fn admit_lease_role(&self, role: &str, key: RouteKey) -> Result<(), HandlerError> {
         if !valid_role(role) {
             return Err(HandlerError::new("invalid_request", "invalid role name"));
         }
-        let admission = self.admission_for(key);
-        if admission.is_unscoped_local()
-            && matches!(admission.principal, Some(Principal::Reserved { module_id }) if consumer(role) == Some(module_id.as_str()))
-        {
-            return Ok(());
+        match self.lease_module(key) {
+            Some(module) => self.role_leases.admit(&module, role),
+            None => Err(HandlerError::new(
+                "caller_forbidden",
+                "only the module assigned to this role may open or control its lease",
+            )),
         }
-        Err(HandlerError::new(
-            "caller_forbidden",
-            "only the module assigned to this role may open or control its lease",
-        ))
+    }
+
+    /// Starts reading role declarations from the daemon's `catalog.list`
+    /// through the module's own daemon connection, refreshed on the daemon's
+    /// catalog change signal.
+    pub(crate) fn start_role_declarations(&self) {
+        self.role_leases.read_declarations(
+            self.participant_discovery.clone(),
+            self.provider_resolver.catalog_changes(),
+        );
+    }
+
+    /// Admits a new `role.lease` watch. A module refused by the declarations
+    /// on hand gets one fresh catalog read first, bounded by
+    /// `DECLARATION_OPEN_WAIT`, so a module that has just started or just
+    /// changed its declaration isn't refused by an older read. Acks, releases
+    /// and yields never wait for a read.
+    pub(super) async fn open_role_lease_watch(
+        &self,
+        params: Value,
+        key: RouteKey,
+    ) -> Result<String, HandlerError> {
+        match self.admit_role_lease_watch(params.clone(), key) {
+            Err(error)
+                if error.code == "caller_forbidden"
+                    && self.role_leases.reads_declarations()
+                    && self.lease_module(key).is_some() =>
+            {
+                let _ = tokio::time::timeout(
+                    DECLARATION_OPEN_WAIT,
+                    self.role_leases.refresh_declarations(),
+                )
+                .await;
+                self.admit_role_lease_watch(params, key)
+            }
+            result => result,
+        }
     }
 
     pub(super) fn admit_role_lease_watch(
@@ -1492,7 +1723,20 @@ impl ProjectsHandler {
         end: Arc<Mutex<WatchEnd>>,
     ) -> Result<(), HandlerError> {
         let (release, releases) = mpsc::channel(1);
-        let (client, registration) = self.role_leases.register(role.clone(), key, release, end)?;
+        let module = self.lease_module(key);
+        let (client, registration) =
+            self.role_leases
+                .register(role.clone(), key, module, release, end.clone())?;
+        // Declarations read between this watch's admission and its
+        // registration were checked against the open watches before this one
+        // was listed, so check them here. Before the first read nothing can
+        // have changed since admission.
+        if self.role_leases.declarations.lock().unwrap().loaded() {
+            if let Err(error) = self.admit_lease_role(&role, key) {
+                *end.lock().unwrap() = WatchEnd::DeclarationWithdrawn;
+                return Err(error);
+            }
+        }
         let mut local_gen = None;
         let initial = if self.role_leases.backend.borrow().is_some() {
             View::default()
@@ -1515,6 +1759,11 @@ impl ProjectsHandler {
         }
         tokio::select! {
             biased;
+            () = async {
+                client.withdrawn.notified().await;
+                // Record the reason before the registration below is dropped.
+                *end.lock().unwrap() = WatchEnd::DeclarationWithdrawn;
+            } => Ok(()),
             result = self.role_leases.notices(transport, &client, registration, views) => result,
             result = self.role_leases.drive(self, &role, &client, releases, source, local_gen) => result,
         }

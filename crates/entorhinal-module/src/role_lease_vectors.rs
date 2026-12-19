@@ -435,3 +435,107 @@ async fn served_role_lease_v1_yield_records_match_published_files() {
         crate::tests::stop_store_tasks(&handler).await;
     }
 }
+
+/// Role declarations: which module may lease which role, read from the
+/// daemon's `catalog.list` entries.
+#[tokio::test(start_paused = true)]
+async fn served_role_lease_declarations_v1_records_match_published_files() {
+    const GITHUB: &str = "watch.github";
+    const GMAIL: &str = "watch.gmail";
+    let entry = |module: &str, first_party: bool, roles: &[&str]| {
+        json!({
+            "module_id": module, "state": "running", "roles": [], "control_ops": [],
+            "first_party": first_party,
+            "role_declarations": {"role-lease/v1": {"roles": roles}},
+        })
+    };
+    let daemon = crate::fake_daemon::FakeDaemon::new(crate::fake_daemon::DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![
+            entry("service-connections", true, &["watch.*"]),
+            entry("mail-bridge", true, &[GMAIL]),
+            entry("acme-sync", false, &[GITHUB]),
+        ],
+    ));
+    let mut fixture = Fixture::new("served-role-lease-declarations").await;
+    fixture.handler.participant_discovery = Arc::new(daemon.clone());
+    fixture.handler.provider_resolver = Arc::new(daemon.clone());
+    let leases = Arc::get_mut(&mut fixture.handler.role_leases).unwrap();
+    leases.sample_clock(|| 100_000);
+    let (_github, view) = watch::channel(View {
+        gen: 3,
+        until_ms: Some(145_000),
+        handback: false,
+    });
+    leases.sample_view(GITHUB, view);
+    let handler = Arc::new(std::mem::replace(
+        &mut fixture.handler,
+        ProjectsHandler::with_runtime(INCARNATION.into(), || 700),
+    ));
+    handler.start_role_declarations();
+    while !handler.role_leases.declarations_loaded() {
+        tokio::task::yield_now().await;
+    }
+    let served = handler.clone();
+    let mut module = ModuleHarness::start(move |_| ServedHandler(served), []).await;
+    let connections = bind(&mut module, 1831, reserved("service-connections"), None).await;
+    let mail = bind(&mut module, 1832, reserved("mail-bridge"), None).await;
+    let acme = bind(&mut module, 1833, reserved("acme-sync"), None).await;
+    let principal = |module: &str| json!({"kind":"reserved","moduleId":module});
+
+    let catalog = crate::participant_discovery::ParticipantDiscovery::catalog_list(&daemon)
+        .await
+        .unwrap();
+    published_file(
+        "role-lease-declarations-v1",
+        "catalog.json",
+        catalog
+            .modules
+            .iter()
+            .map(|entry| format!("  {}", serde_json::to_string(entry).unwrap()))
+            .collect(),
+    );
+
+    let params = json!({"role":GITHUB});
+    let corr = module
+        .send_request(connections, request(WATCH, params.clone()))
+        .await;
+    let first = frame(&mut module, corr, FrameType::StreamData).await;
+    let notice: Value = serde_json::from_slice(&first.body).unwrap();
+    assert_eq!(notice["holding"], true);
+    let ack = json!({"role":GITHUB,"seq":notice["seq"]});
+    let id = module
+        .send_request(connections, request(ACK, ack.clone()))
+        .await;
+    let acked = frame(&mut module, id, FrameType::Response).await;
+    module.cancel_request(connections, corr).await;
+    frame(&mut module, corr, FrameType::StreamEnd).await;
+    let connections_principal = principal("service-connections");
+    published_file(
+        "role-lease-declarations-v1",
+        "admitted.json",
+        vec![
+            output(WATCH, &params, &connections_principal, &[first]),
+            output(ACK, &ack, &connections_principal, &[acked]),
+        ],
+    );
+
+    let mut refusals = Vec::new();
+    for (route, module_id, role) in [
+        (acme, "acme-sync", GITHUB),
+        (mail, "mail-bridge", GMAIL),
+        (connections, "service-connections", GMAIL),
+    ] {
+        let params = json!({"role":role});
+        let corr = module
+            .send_request(route, request(WATCH, params.clone()))
+            .await;
+        let refused = frame(&mut module, corr, FrameType::Error).await;
+        refusals.push(output(WATCH, &params, &principal(module_id), &[refused]));
+    }
+    published_file("role-lease-declarations-v1", "refusals.json", refusals);
+
+    module.shutdown().await;
+    crate::tests::stop_store_tasks(&handler).await;
+}

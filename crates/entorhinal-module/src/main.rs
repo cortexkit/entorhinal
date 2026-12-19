@@ -1757,13 +1757,15 @@ impl ModuleHandler for ProjectsHandler {
         self.move_wake.notify_waiters();
         self.start_session_upkeep();
         self.start_project_folder_recovery();
-        // Tests that exercise the buses start their workers with fixture transports.
+        // Tests that exercise the buses or role declarations start their
+        // workers with fixture transports.
         #[cfg(not(test))]
         {
             self.start_folder_presence();
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();
+            self.start_role_declarations();
         }
     }
 

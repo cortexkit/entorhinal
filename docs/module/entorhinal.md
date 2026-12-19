@@ -234,7 +234,15 @@ records as they were.
   `ck agents lid-close-moves on`. It is off by default.
 - **Roles.** Some jobs run on only one of your computers at a time.
   `ck roles read <role>` shows which computer holds a role, and `ck roles take`
-  moves it to this one after you verify it's you.
+  moves it to this one after you verify it's you. Each CortexKit module lists
+  the jobs it runs this way in its manifest, under `role-lease/v1`, and may hold
+  only those. A third-party module's list is ignored, and a job two modules
+  both list goes to neither until one of them drops it. If a module stops
+  listing a job while it holds it, this computer lets the job go, so another
+  computer can take it. Plexus
+  and Magic Context keep their built-in jobs (`connector_home` and
+  `dreamer.*`) until they list their own. The
+  [module surface](../module-surface.md) describes the declaration.
 - **Memory packs.** A project can record a memory pack, a package from a
   trusted publisher that gives Context and Memory Manager a memory profile for
   the project. It can also record a memory domain, a package-style name
