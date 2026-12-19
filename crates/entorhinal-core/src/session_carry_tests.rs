@@ -506,7 +506,11 @@ fn finished_metadata_keeps_original_holder_across_three_machines_and_clears_at_h
 #[test]
 fn finished_collision_skips_metadata_and_keeps_local_binding_and_history_identical() {
     let f = Fixture::new();
-    let local = binding("s1", Some("broca"), vec![entry("no", 10)]);
+    // The local owner of the host key has ended: activation ends any open
+    // head binding the move does not carry as live, which would hide whether
+    // the collision itself left the row untouched.
+    let mut local = binding("s1", Some("broca"), vec![entry("no", 10)]);
+    local.ended_at_ms = Some(15);
     f.bind(AGENT, &local);
     let before = serde_json::to_vec(&f.rows()).unwrap();
     let mut remote = local.clone();
@@ -532,4 +536,294 @@ fn finished_collision_skips_metadata_and_keeps_local_binding_and_history_identic
         .session_bindings_for_refs(&[("broca-session", "remote-finished")])
         .unwrap()[0]
         .is_none());
+}
+
+/// Collect every session-watch batch the store announces after a commit.
+fn listen(f: &Fixture) -> std::sync::mpsc::Receiver<crate::SessionChanges> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    f.store
+        .set_session_change_listener(std::sync::Arc::new(move |changes| {
+            sender.send(changes).unwrap();
+        }));
+    receiver
+}
+
+fn key(session: &str) -> crate::SessionChangeKey {
+    crate::SessionChangeKey {
+        agent_id: AGENT.into(),
+        harness: "broca".into(),
+        session_id: session.into(),
+    }
+}
+
+/// The agent's head bindings still open on this computer, by host session.
+fn open_heads(f: &Fixture) -> Vec<String> {
+    f.rows()
+        .into_iter()
+        .filter(|row| row.ended_at_ms.is_none())
+        .filter_map(|row| row.session_id)
+        .collect()
+}
+
+/// Write the source's terminal checkpoint the way the move driver saves it.
+fn finish_source(f: &Fixture, cut: &str, step: MoveStep, now_ms: i64) {
+    let mut row = f
+        .store
+        .read(|conn| crate::move_store::load_move(conn, cut))
+        .unwrap();
+    row.step = step;
+    row.updated_at_ms = now_ms;
+    f.store.checkpoint_agent_move(&row, true).unwrap();
+}
+
+/// Activate a receiver checkpoint for `cut` carrying `rows`, the way the
+/// receiver driver does after import.
+fn receive(
+    f: &Fixture,
+    cut: &str,
+    kind: Option<crate::move_store::MoveKind>,
+    refs: &[MoveRef],
+    rows: &[CarriedBinding],
+) -> CarriedInstall {
+    let mut row = agent_move(cut, MoveSide::Receiver, MoveStep::Activating, refs);
+    row.kind = kind;
+    f.store.insert_agent_move(&row).unwrap();
+    row.step = MoveStep::Activated;
+    row.activated_at_ms = Some(5000);
+    let (mut row, outcome) = f
+        .store
+        .activate_agent_move_carrying(&row, refs, rows)
+        .unwrap();
+    // Finish the receiver row too, so the Fonso can move again.
+    row.step = MoveStep::Done;
+    f.store.checkpoint_agent_move(&row, true).unwrap();
+    outcome
+}
+
+#[test]
+fn source_release_ends_the_heads_that_left_and_notifies_session_watches() {
+    let f = Fixture::new();
+    let head = binding("head", Some("broca"), vec![]);
+    let mut finished = binding("finished", Some("broca"), vec![]);
+    finished.ended_at_ms = Some(90);
+    let delegated = binding("delegated", Some("broca"), vec![]);
+    for row in [&head, &finished, &delegated] {
+        f.bind(AGENT, row);
+    }
+    f.store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "UPDATE session_binding SET role='delegated' WHERE session_id='delegated'",
+                [],
+            )
+        })
+        .unwrap();
+    let refs = vec![move_ref(&head)];
+    let changes = listen(&f);
+
+    // An aborted move leaves the Fonso here: its heads stay open.
+    f.store
+        .insert_agent_move(&agent_move(
+            "aborted",
+            MoveSide::Source,
+            MoveStep::Preparing,
+            &refs,
+        ))
+        .unwrap();
+    finish_source(&f, "aborted", MoveStep::Aborted, 6000);
+    assert_eq!(open_heads(&f), ["head"]);
+    assert!(changes.try_recv().is_err());
+
+    f.store
+        .insert_agent_move(&agent_move(
+            "cut",
+            MoveSide::Source,
+            MoveStep::Releasing,
+            &refs,
+        ))
+        .unwrap();
+    finish_source(&f, "cut", MoveStep::Released, 7000);
+    let rows = f.rows();
+    let ended = |session: &str| {
+        rows.iter()
+            .find(|row| row.session_id.as_deref() == Some(session))
+            .unwrap()
+            .ended_at_ms
+    };
+    assert_eq!(ended("head"), Some(7000));
+    // An earlier end time is kept, and delegated work stays on this computer.
+    assert_eq!(ended("finished"), Some(90));
+    assert!(f
+        .store
+        .session_binding_for_runner("broca", "delegated")
+        .unwrap()
+        .unwrap()
+        .ended_at_ms
+        .is_none());
+    let batch = changes.try_recv().unwrap();
+    assert_eq!(batch.keys, vec![key("head")]);
+    assert_eq!(batch.resync_agent, None);
+
+    // Saving the released checkpoint again writes and announces nothing.
+    finish_source(&f, "cut", MoveStep::Released, 8000);
+    assert_eq!(ended("head"), Some(7000));
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn source_taken_over_ends_the_heads_that_left_like_a_release() {
+    let f = Fixture::new();
+    let head = binding("head", Some("broca"), vec![]);
+    f.bind(AGENT, &head);
+    let changes = listen(&f);
+    f.store
+        .insert_agent_move(&agent_move(
+            "cut",
+            MoveSide::Source,
+            MoveStep::Releasing,
+            &[move_ref(&head)],
+        ))
+        .unwrap();
+    finish_source(&f, "cut", MoveStep::TakenOver, 7000);
+    assert!(open_heads(&f).is_empty());
+    assert_eq!(f.rows()[0].ended_at_ms, Some(7000));
+    assert_eq!(changes.try_recv().unwrap().keys, vec![key("head")]);
+}
+
+#[test]
+fn source_release_of_a_placeholder_head_asks_session_watches_to_resync() {
+    let f = Fixture::new();
+    let mut placeholder = binding("bare", None, vec![]);
+    placeholder.harness = None;
+    placeholder.session_id = None;
+    f.bind(AGENT, &placeholder);
+    let changes = listen(&f);
+    f.store
+        .insert_agent_move(&agent_move(
+            "cut",
+            MoveSide::Source,
+            MoveStep::Releasing,
+            &[move_ref(&placeholder)],
+        ))
+        .unwrap();
+    finish_source(&f, "cut", MoveStep::Released, 7000);
+    assert_eq!(f.rows()[0].ended_at_ms, Some(7000));
+    let batch = changes.try_recv().unwrap();
+    assert!(batch.keys.is_empty());
+    assert_eq!(batch.resync_agent.as_deref(), Some(AGENT));
+}
+
+#[test]
+fn move_back_ends_heads_left_open_here_and_keeps_only_the_carried_live_head_open() {
+    let f = Fixture::new();
+    // Left open by an earlier move away: one the returning move carries as
+    // finished, one it does not carry at all.
+    let old = binding("old", Some("broca"), vec![]);
+    let stray = binding("stray", Some("broca"), vec![]);
+    for row in [&old, &stray] {
+        f.bind(AGENT, row);
+    }
+    let new = binding("new", Some("broca"), vec![entry("yes", 100)]);
+    let mut old_there = old.clone();
+    old_there.ended_at_ms = Some(4000);
+    old_there.held_on = Some("other-machine".into());
+    let changes = listen(&f);
+    let outcome = receive(
+        &f,
+        "back",
+        None,
+        &[move_ref(&new)],
+        &[new.clone(), old_there],
+    );
+    assert_eq!(outcome.installed, 1);
+    assert_eq!(outcome.kept, 1);
+    assert_eq!(open_heads(&f), ["new"]);
+    let old_here = f
+        .store
+        .session_binding_for_runner("broca", "old")
+        .unwrap()
+        .unwrap();
+    assert_eq!(old_here.ended_at_ms, Some(4000));
+    assert_eq!(old_here.held_on.as_deref(), Some("other-machine"));
+    let stray_here = f
+        .store
+        .session_binding_for_runner("broca", "stray")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stray_here.ended_at_ms, Some(5000));
+    assert_eq!(stray_here.held_on, None);
+    let batch = changes.try_recv().unwrap();
+    assert_eq!(batch.keys, vec![key("new"), key("old"), key("stray")]);
+    assert_eq!(batch.resync_agent, None);
+}
+
+#[test]
+fn round_trip_ends_the_head_on_each_source_and_reopens_it_where_it_returns() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    for (f, id) in [(&a, "a"), (&b, "b")] {
+        f.store
+            .db
+            .with_conn_fenced(|tx| tx.execute("UPDATE store_origin SET machine_id=?1", [id]))
+            .unwrap();
+    }
+    let head = binding("head", Some("broca"), vec![entry("yes", 100)]);
+    a.bind(AGENT, &head);
+    let refs = vec![move_ref(&head)];
+    let hop = |source: &Fixture, receiver: &Fixture, cut: &str, released_at: i64| {
+        source
+            .store
+            .insert_agent_move(&agent_move(
+                cut,
+                MoveSide::Source,
+                MoveStep::Preparing,
+                &refs,
+            ))
+            .unwrap();
+        let rows = source.store.export_session_bindings(cut, AGENT).unwrap();
+        let outcome = receive(receiver, cut, None, &refs, &rows);
+        finish_source(source, cut, MoveStep::Released, released_at);
+        outcome
+    };
+
+    hop(&a, &b, "ab", 6000);
+    assert!(open_heads(&a).is_empty());
+    assert_eq!(open_heads(&b), ["head"]);
+
+    let changes = listen(&a);
+    let outcome = hop(&b, &a, "ba", 7000);
+    assert_eq!(outcome.kept, 1);
+    assert_eq!(open_heads(&a), ["head"]);
+    assert!(open_heads(&b).is_empty());
+    // A's own row and history come back open, not a copy of B's.
+    assert_eq!(a.rows(), vec![head]);
+    assert_eq!(changes.try_recv().unwrap().keys, vec![key("head")]);
+}
+
+#[test]
+fn archive_ends_the_heads_and_restoring_it_reopens_them() {
+    use crate::move_store::MoveKind;
+    let f = Fixture::new();
+    let head = binding("head", Some("broca"), vec![]);
+    f.bind(AGENT, &head);
+    let refs = vec![move_ref(&head)];
+    let mut archive = agent_move("archive", MoveSide::Source, MoveStep::LocationMoved, &refs);
+    archive.kind = Some(MoveKind::Archive);
+    f.store.insert_agent_move(&archive).unwrap();
+    finish_source(&f, "archive", MoveStep::Done, 6000);
+    assert!(open_heads(&f).is_empty());
+    assert_eq!(f.rows()[0].ended_at_ms, Some(6000));
+
+    let changes = listen(&f);
+    let outcome = receive(
+        &f,
+        "restore",
+        Some(MoveKind::Restore),
+        &refs,
+        std::slice::from_ref(&head),
+    );
+    assert_eq!(outcome.kept, 1);
+    assert_eq!(f.rows(), vec![head]);
+    assert_eq!(changes.try_recv().unwrap().keys, vec![key("head")]);
 }

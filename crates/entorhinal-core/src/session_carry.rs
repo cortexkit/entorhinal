@@ -248,11 +248,107 @@ impl RegistryStore {
     }
 }
 
+/// Stamp an end time on the head bindings a finished move or archive took off
+/// this computer, in the transaction that records the source's terminal step.
+/// `plan` is the move's stored plan, whose binding refs are the head sessions
+/// that were live when the move froze the Fonso and now continue on the
+/// receiver (or nowhere, for an archive). This computer can no longer serve
+/// them, so its open-only session lists must stop naming them. A binding that
+/// has already ended keeps its first end time. Returns whether a binding with
+/// no host session changed, which a key cannot describe to session watches.
+pub(crate) fn end_moved_away_bindings(
+    tx: &Transaction<'_>,
+    agent_id: &str,
+    plan: &Value,
+    ended_at_ms: i64,
+    changed: &mut Vec<crate::SessionChangeKey>,
+) -> rusqlite::Result<bool> {
+    let mut resync = false;
+    for r in plan_binding_refs(plan) {
+        let ended = tx.execute(
+            "UPDATE session_binding SET ended_at_ms=?4
+             WHERE ref_kind=?1 AND ref=?2 AND agent_id=?3 AND role='head'
+               AND ended_at_ms IS NULL",
+            params![r.ref_kind, r.reference, agent_id, ended_at_ms],
+        )?;
+        if ended != 0 {
+            note_change(tx, &r, changed, &mut resync)?;
+        }
+    }
+    Ok(resync)
+}
+
+/// Queue a session-watch key for a changed binding, or ask for a resync when
+/// the binding has no host session to name.
+fn note_change(
+    tx: &Transaction<'_>,
+    r: &MoveRef,
+    changed: &mut Vec<crate::SessionChangeKey>,
+    resync: &mut bool,
+) -> rusqlite::Result<()> {
+    match crate::session_notify::key_for_ref(tx, &r.ref_kind, &r.reference)? {
+        Some(key) => changed.push(key),
+        None => *resync = true,
+    }
+    Ok(())
+}
+
+/// End the agent's head bindings left open on this computer that the incoming
+/// move does not carry as live. They were left behind when the Fonso moved away
+/// earlier, so they no longer run anywhere it can reach. A carried copy of the
+/// same ref supplies the end time and data holder recorded on the source;
+/// otherwise the binding ends at activation.
+fn end_left_behind_bindings(
+    tx: &Transaction<'_>,
+    agent_id: &str,
+    activated_at_ms: Option<i64>,
+    live: &BTreeSet<(&str, &str)>,
+    carried: &BTreeMap<(&str, &str), &CarriedBinding>,
+    origin: Option<&str>,
+    changed: &mut Vec<crate::SessionChangeKey>,
+) -> rusqlite::Result<bool> {
+    let open: Vec<MoveRef> = tx
+        .prepare(
+            "SELECT ref_kind, ref FROM session_binding
+             WHERE agent_id=?1 AND role='head' AND ended_at_ms IS NULL",
+        )?
+        .query_map([agent_id], |row| {
+            Ok(MoveRef {
+                ref_kind: row.get(0)?,
+                reference: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut resync = false;
+    for r in open {
+        let key = (r.ref_kind.as_str(), r.reference.as_str());
+        if live.contains(&key) {
+            continue;
+        }
+        let copy = carried.get(&key).filter(|row| row.ended_at_ms.is_some());
+        let Some(ended_at_ms) = copy.and_then(|row| row.ended_at_ms).or(activated_at_ms) else {
+            continue;
+        };
+        let held_on = copy
+            .and_then(|row| row.held_on.as_deref())
+            .filter(|holder| Some(*holder) != origin);
+        tx.execute(
+            "UPDATE session_binding SET ended_at_ms=?3, held_on=?4
+             WHERE ref_kind=?1 AND ref=?2 AND ended_at_ms IS NULL",
+            params![r.ref_kind, r.reference, ended_at_ms, held_on],
+        )?;
+        note_change(tx, &r, changed, &mut resync)?;
+    }
+    Ok(resync)
+}
+
 /// Write the moved-in bindings inside the activation transaction. `refs` are
 /// the move's binding refs; `carried` are the rows the source sent, already
 /// checked when the stream was imported. Finished metadata outside `refs`
 /// is installed too, but never creates a placeholder. A live ref with no
 /// carried row gets a placeholder, as a move that carries nothing always did.
+/// Afterwards the agent's open head bindings here are exactly `refs`: a local
+/// row of a live ref is reopened, and every other open head row is ended.
 pub(crate) fn install_moved_bindings(
     tx: &Transaction<'_>,
     agent_id: &str,
@@ -277,6 +373,19 @@ pub(crate) fn install_moved_bindings(
     let origin: Option<String> = tx
         .query_row("SELECT machine_id FROM store_origin", [], |r| r.get(0))
         .optional()?;
+    let live: BTreeSet<(&str, &str)> = refs
+        .iter()
+        .map(|r| (r.ref_kind.as_str(), r.reference.as_str()))
+        .collect();
+    resync |= end_left_behind_bindings(
+        tx,
+        agent_id,
+        activated_at_ms,
+        &live,
+        &carried,
+        origin.as_deref(),
+        changed,
+    )?;
     for r in refs.iter().chain(metadata_refs.iter()) {
         if !seen.insert((r.ref_kind.as_str(), r.reference.as_str())) {
             continue;
@@ -284,23 +393,37 @@ pub(crate) fn install_moved_bindings(
         let row = carried
             .get(&(r.ref_kind.as_str(), r.reference.as_str()))
             .copied();
-        // A binding this machine already has keeps its own row and history
-        // untouched; the carried copy is skipped without comparing the two.
-        // That copy was opened or moved in here before, and this machine's host
-        // may have registered or ended it since, so replacing it could undo
-        // local changes. Placeholders always followed the same rule through
-        // `ON CONFLICT DO NOTHING`.
-        let local = tx
+        // A binding this machine already has keeps its own row and history;
+        // the carried copy is skipped without comparing the two. That copy
+        // was opened or moved in here before, and this machine's host may have
+        // registered or ended it since, so replacing it could undo local
+        // changes. Placeholders always followed the same rule through
+        // `ON CONFLICT DO NOTHING`. One exception: a live ref was still open
+        // on the source when the move froze the Fonso, which is newer than
+        // any end this machine recorded after the Fonso left, including the
+        // end stamped when it moved away. Such a row is reopened, and loses any
+        // other holder because the session's data arrives with this move.
+        let local_ended: Option<Option<i64>> = tx
             .query_row(
-                "SELECT 1 FROM session_binding WHERE ref_kind=?1 AND ref=?2",
+                "SELECT ended_at_ms FROM session_binding WHERE ref_kind=?1 AND ref=?2",
                 params![r.ref_kind, r.reference],
-                |_| Ok(()),
+                |row| row.get(0),
             )
-            .optional()?
-            .is_some();
-        if local {
+            .optional()?;
+        if let Some(local_ended) = local_ended {
             if row.is_some() {
                 outcome.kept += 1;
+            }
+            if local_ended.is_some() && live.contains(&(r.ref_kind.as_str(), r.reference.as_str()))
+            {
+                let revision = crate::session_lifecycle::next_registration_revision(tx)?;
+                tx.execute(
+                    "UPDATE session_binding
+                     SET ended_at_ms=NULL, held_on=NULL, registration_revision=?3
+                     WHERE ref_kind=?1 AND ref=?2",
+                    params![r.ref_kind, r.reference, revision],
+                )?;
+                note_change(tx, r, changed, &mut resync)?;
             }
             continue;
         }
