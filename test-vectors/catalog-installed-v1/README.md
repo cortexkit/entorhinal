@@ -103,8 +103,9 @@ even when `pending_error` is present, for example just after Entorhinal
 restarts, until the next attempt names it. The computer retries by itself every
 15 seconds and whenever the selected packages, its modules or the module list
 change, so `pending_error` clears without anyone acting once the cause is gone.
-Every `catalog.installed_watch` frame carries the same member, and the watch
-sends a frame when it appears or clears. The first record is a read while a
+`catalog.installed_watch` frames don't carry the member: the watch sends a
+frame when it appears or clears, and the reader re-reads `catalog.installed`
+to get it. The first record is a read while a
 flow update waits and `basal` doesn't answer its check; the second is the next
 read after a successful build, where the update waits for `basal` to take it.
 The watch record shows the frame before the failure, the frame when it
@@ -126,8 +127,7 @@ What each code means for the person:
 A module that should check packages but doesn't offer that check
 (`role_not_provided`), and a module that couldn't read the package files during
 its check (`catalog_unavailable`), both show up as `consumer_unavailable`, with
-that module in `module_id`. Other codes are possible; treat an unknown code as
-"not ready yet".
+that module in `module_id`. Other codes are possible; show an unknown code as it is.
 
 The older fixtures use fixed identities and write the local lock, generation,
 use index and manifest blobs directly. The approval fixture uses signed releases

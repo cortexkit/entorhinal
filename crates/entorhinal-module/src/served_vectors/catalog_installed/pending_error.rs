@@ -25,8 +25,9 @@ async fn install_status(f: &Fixture) -> Value {
 }
 
 /// A package update waits while the install worker's build fails on a module
-/// that uses it, then the next build succeeds. Reads and watch frames carry
-/// `pending_error` only while the failure stands.
+/// that uses it, then the next build succeeds. Reads carry `pending_error`
+/// only while the failure stands, and the watch sends a frame when it appears
+/// and when it clears.
 pub(super) async fn record_pending_error() {
     let f = Fixture::new("catalog-installed-pending-error").await;
     let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
@@ -110,18 +111,16 @@ pub(super) async fn record_pending_error() {
         .await
         .expect("catalog.installed_watch must notice the install failure");
     assert!(matches!(outcome, HandlerOutcome::Streamed));
-    let error = json!({"code":CODE,"module_id":MODULE});
+    // Frames stay bare resync notices: one when the failure appears and one
+    // when it clears, each telling the reader to read catalog.installed again.
     let frames = notices
         .into_iter()
         .enumerate()
         .map(|(seq, bytes)| {
             let notice = String::from_utf8(bytes).unwrap();
-            let mut expected = json!({
+            let expected = json!({
                 "kind":"resync","cursor":{"incarnation":INCARNATION,"seq":seq}
             });
-            if seq == 1 {
-                expected["pending_error"] = error.clone();
-            }
             assert_eq!(serde_json::from_str::<Value>(&notice).unwrap(), expected);
             format!("{{\"type\":\"StreamData\",\"body\":{notice}}}")
         })

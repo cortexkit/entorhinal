@@ -45,10 +45,6 @@ pub struct PendingError {
 }
 
 impl CatalogInstalled {
-    pub fn pending_error(&self) -> Option<&PendingError> {
-        self.pending_error.as_ref()
-    }
-
     /// Name the module behind the failure, only when `code` is the code this
     /// inventory was read with. A module recorded for another code is stale
     /// and is left out.
