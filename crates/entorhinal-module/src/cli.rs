@@ -5422,7 +5422,7 @@ mod agent_tests {
             .display(),
             (
                 EXIT_REFUSED,
-                "operator_presence_unavailable: Verify it's you got no answer or couldn't be shown."
+                "operator_presence_unavailable: Not changed. Verifying it's you didn't complete."
                     .into(),
             )
         );

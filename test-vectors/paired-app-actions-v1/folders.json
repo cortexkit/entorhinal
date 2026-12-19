@@ -26,7 +26,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "You declined Verify it's you for this change."
+      "message": "Not changed. You declined Verify it's you."
     },
     "request": {
       "projectId": "pj-paired",
@@ -87,7 +87,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "You declined Verify it's you for this change."
+      "message": "Not changed. You declined Verify it's you."
     },
     "request": {
       "projectId": "pj-paired",

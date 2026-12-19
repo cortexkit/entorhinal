@@ -126,7 +126,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"You declined Verify it's you for this change.\"}",
+    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"Not changed. You declined Verify it's you.\"}",
     "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-retry-declined\"}}"
   },
   {

@@ -1894,11 +1894,11 @@ mod tests {
             async fn every_scripted_refusal_maps_to_its_code_and_writes_nothing() {
                 let declined = (
                     "operator_declined",
-                    "You declined Verify it's you for this change.",
+                    "Not changed. You declined Verify it's you.",
                 );
                 let unavailable = (
                     "operator_presence_unavailable",
-                    "Verify it's you got no answer or couldn't be shown.",
+                    "Not changed. Verifying it's you didn't complete.",
                 );
                 let refused = |refusal| OperatorAnswer::Refused {
                     refusal,

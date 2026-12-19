@@ -41,7 +41,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "You declined Verify it's you for this change."
+      "message": "Not changed. You declined Verify it's you."
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -62,7 +62,7 @@
       "detail": {
         "reason": "timeout"
       },
-      "message": "Verify it's you got no answer or couldn't be shown."
+      "message": "Not changed. Verifying it's you didn't complete."
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -170,7 +170,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "You declined Verify it's you for this change."
+      "message": "Not changed. You declined Verify it's you."
     },
     "request": {
       "cut_id": "22222222222222222222222222222222",

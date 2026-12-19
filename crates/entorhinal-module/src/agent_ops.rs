@@ -46,9 +46,9 @@ pub(super) enum OperatorConfirmError {
 }
 
 pub(super) const CONFIRMATION_UNAVAILABLE_MESSAGE: &str =
-    "Verify it's you got no answer or couldn't be shown.";
+    "Not changed. Verifying it's you didn't complete.";
 
-pub(super) const OPERATOR_DECLINED_MESSAGE: &str = "You declined Verify it's you for this change.";
+pub(super) const OPERATOR_DECLINED_MESSAGE: &str = "Not changed. You declined Verify it's you.";
 
 #[async_trait]
 pub(super) trait OperatorConfirmer: Send + Sync {

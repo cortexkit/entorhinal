@@ -9,7 +9,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "You declined Verify it's you for this change."
+      "message": "Not changed. You declined Verify it's you."
     },
     "request": {
       "name": "A Project",
@@ -30,7 +30,7 @@
       "detail": {
         "reason": "no_key"
       },
-      "message": "Verify it's you got no answer or couldn't be shown."
+      "message": "Not changed. Verifying it's you didn't complete."
     },
     "request": {
       "name": "A Project",
