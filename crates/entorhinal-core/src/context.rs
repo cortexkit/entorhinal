@@ -5,7 +5,7 @@ use crate::{
     agent,
     catalog_agent::CatalogPin,
     catalog_install_target::{self, InstallGenerationFacts},
-    catalog_installed::publisher,
+    catalog_installed::Certified,
     claim_cache::agent_where_in,
     project_pack::{self, Dependency, PackIdentity, StoredPack},
     RegistryError, RegistryStore,
@@ -204,6 +204,8 @@ impl RegistryStore {
         // published inside its compromise window), so readers needn't redo it.
         // No status record yet reads as null rather than a guessed state.
         let mut pins = Vec::with_capacity(held_pins.len());
+        // Read only when a held pin needs a publisher label, then reuse it.
+        let mut certified = None;
         for held in held_pins {
             if held.source.github().is_some() {
                 continue;
@@ -217,11 +219,12 @@ impl RegistryStore {
             }
             pin["status"] = package_status(conn, &identity)?;
             if kind == "memory-profile" || kind == "persona" {
-                pin["publisher"] = json!(publisher(
-                    conn,
-                    &identity,
-                    kind.as_str().expect("kind serializes as string")
-                )?);
+                if certified.is_none() {
+                    certified = Some(Certified::read(conn)?);
+                }
+                let certified = certified.as_ref().expect("certified set read above");
+                pin["publisher"] = json!(certified
+                    .publisher(&identity, kind.as_str().expect("kind serializes as string")));
             }
             if kind == "flow" && !pin["status"].is_null() {
                 if let Some(since) =
@@ -297,7 +300,8 @@ fn add_project_pack(
         return Ok(None);
     };
     let mut pack = json!(identity);
-    pack["publisher"] = json!(publisher(conn, &identity, "memory-profile")?);
+    let certified = Certified::read(conn)?;
+    pack["publisher"] = json!(certified.publisher(&identity, "memory-profile"));
     let mut entry = json!({
         "project_id":project_id,"state":"set","pack":pack,
         "status":package_status(conn, &identity)?,
@@ -308,17 +312,16 @@ fn add_project_pack(
             .map(|dependency| {
                 let mut row = json!(dependency.identity);
                 let kind = json!(dependency.kind);
-                row["publisher"] = json!(publisher(
-                    conn,
+                row["publisher"] = json!(certified.publisher(
                     &dependency.identity,
                     kind.as_str().expect("kind serializes as string")
-                )?);
+                ));
                 if let Some(role) = dependency.role {
                     row["role"] = json!(role);
                 }
-                Ok(row)
+                row
             })
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         entry["dependencies"] = json!(rows);
     }
     reply["project_pack"] = entry;

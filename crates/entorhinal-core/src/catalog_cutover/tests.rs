@@ -150,7 +150,7 @@ fn catalog_cutover_migrates_v50_and_replays_legacy_entries_and_snapshots() {
         assert_eq!(tables, 0);
         let generations = conn.prepare("SELECT generation_id FROM catalog_generation ORDER BY generation_id")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(generations, ["install"]);
-        let publisher = crate::catalog_installed::publisher(conn, &pack, "memory-profile")?;
+        let publisher = crate::catalog_installed::Certified::read(conn)?.publisher(&pack, "memory-profile");
         assert_eq!(json!(publisher), json!({"scope":"@cortexkit","first_party":true}));
         let refusal: String = conn.query_row("SELECT json_extract(outcome_json,'$.error.code') FROM consent_request WHERE state='refused'", [], |r| r.get(0))?;
         assert_eq!(refusal, "operation_retired");

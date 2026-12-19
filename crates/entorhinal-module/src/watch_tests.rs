@@ -731,6 +731,48 @@ async fn identity_watches_share_one_fleet_build_per_generation() {
     }
 }
 
+/// Every write wakes the inventory watch through several signals, and a busy
+/// fleet writes several times a second. A burst of wakes must cost one
+/// inventory rebuild after it settles, not one per wake.
+#[tokio::test]
+async fn catalog_installed_watch_rebuilds_once_per_burst_of_wakes() {
+    let f = Fixture::new("watch-installed-burst").await;
+    let builds = || {
+        f.handler
+            .watches
+            .installed_builds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let (sink, mut receiver) = Sink::new();
+    let body = request(crate::watches::CATALOG_INSTALLED, json!({}));
+    let watch = f.handler.serve_watch(&sink, &body, READER);
+    let client = async {
+        let initial: Value = serde_json::from_slice(&receiver.recv().await.unwrap()).unwrap();
+        assert_eq!(initial["kind"], "resync");
+        assert_eq!(builds(), 1);
+        // Yielding between wakes lets the watch run, so without a debounce
+        // each wake that lands while it is idle starts another rebuild.
+        for _ in 0..20 {
+            f.handler.commits.notify_waiters();
+            f.handler.watches.installed_changed.notify_waiters();
+            tokio::task::yield_now().await;
+        }
+        while builds() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Leave room for any further rebuild the burst might still cause.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(builds(), 2, "one burst costs one rebuild");
+        sink.cancel.send_replace(true);
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(watch, client)
+    })
+    .await
+    .expect("the inventory watch must rebuild after the burst");
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+}
+
 struct ServedHandler(Arc<ProjectsHandler>);
 
 #[async_trait]

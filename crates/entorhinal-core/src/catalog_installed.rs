@@ -1,13 +1,13 @@
 //! Fleet package inventory and this computer's committed generation state.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
     time::Instant,
 };
 
 use entorhinal_catalog::{archive::MANIFEST_MAX, record};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -184,43 +184,92 @@ impl Publisher {
 
 // Install generations and local project-pack verification both supply evidence
 // for an exact package, not all versions or contents signed by the same key.
-const CERTIFIED: &str = "certified(name, version, kind, manifest_sha256, archive_sha256,
-                                 publisher_fingerprint) AS (
-     SELECT json_extract(p.value, '$.name'), json_extract(p.value, '$.version'),
-            json_extract(p.value, '$.kind'), json_extract(p.value, '$.manifest_sha256'),
-            json_extract(p.value, '$.archive_sha256'), json_extract(f.value, '$.fingerprint')
-       FROM catalog_generation g, json_each(g.publisher_facts) f, json_each(g.closure) p
+//
+// Each install generation's facts and closure are expanded once (`facts`,
+// `pins`) and then joined, so the JSON work grows with the number of facts
+// plus pins, not their product. Only generations with a first-party fact
+// expand their closure. The `=` joins never match NULL, as before.
+const CERTIFIED: &str = "facts(generation, name, fingerprint) AS MATERIALIZED (
+     SELECT g.rowid, json_extract(f.value, '$.name'), json_extract(f.value, '$.fingerprint')
+       FROM catalog_generation g, json_each(g.publisher_facts) f
       WHERE g.target = 'install' AND json_type(f.value, '$.first_party') = 'true'
-        AND json_extract(f.value, '$.name') = json_extract(p.value, '$.name')
-        AND json_extract(f.value, '$.fingerprint') = json_extract(p.value, '$.publisher_fingerprint')
+),
+pins(generation, name, version, kind, manifest_sha256, archive_sha256,
+     publisher_fingerprint) AS MATERIALIZED (
+     SELECT g.rowid, json_extract(p.value, '$.name'), json_extract(p.value, '$.version'),
+            json_extract(p.value, '$.kind'), json_extract(p.value, '$.manifest_sha256'),
+            json_extract(p.value, '$.archive_sha256'),
+            json_extract(p.value, '$.publisher_fingerprint')
+       FROM catalog_generation g, json_each(g.closure) p
+      WHERE g.target = 'install' AND g.rowid IN (SELECT generation FROM facts)
+),
+certified(name, version, kind, manifest_sha256, archive_sha256,
+          publisher_fingerprint) AS (
+     SELECT p.name, p.version, p.kind, p.manifest_sha256, p.archive_sha256, f.fingerprint
+       FROM pins p JOIN facts f
+         ON f.generation = p.generation AND f.name = p.name
+        AND f.fingerprint = p.publisher_fingerprint
      UNION ALL
      SELECT name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint
        FROM project_pack_certification
 )";
 
-pub(crate) fn publisher(
-    conn: &Connection,
-    id: &PackIdentity,
-    kind: &str,
-) -> rusqlite::Result<Publisher> {
-    let certified = conn
-        .prepare_cached(&format!(
+/// name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint
+type CertifiedIdentity = (String, String, String, String, String, String);
+
+/// Every exact package identity with first-party evidence on this computer,
+/// read in one query so a caller that labels many packages expands the
+/// install generations' JSON once rather than once per package.
+pub(crate) struct Certified(HashSet<CertifiedIdentity>);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read the certified set, so tests can prove
+    /// one inventory read expands the install generations once.
+    pub(crate) static CERTIFIED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Certified {
+    pub(crate) fn read(conn: &Connection) -> rusqlite::Result<Self> {
+        #[cfg(test)]
+        CERTIFIED_READS.with(|reads| reads.set(reads.get() + 1));
+        let mut statement = conn.prepare_cached(&format!(
             "WITH {CERTIFIED}
-         SELECT EXISTS(SELECT 1 FROM certified WHERE name=?1 AND version=?2 AND kind=?3
-                       AND manifest_sha256=?4 AND archive_sha256=?5 AND publisher_fingerprint=?6)"
-        ))?
-        .query_row(
-            params![
-                id.name,
-                id.version,
-                kind,
-                id.manifest_sha256,
-                id.archive_sha256,
-                id.publisher_fingerprint
-            ],
-            |r| r.get(0),
-        )?;
-    Ok(Publisher::new(&id.name, certified))
+             SELECT name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint
+               FROM certified"
+        ))?;
+        let mut rows = statement.query([])?;
+        let mut set = HashSet::new();
+        while let Some(row) = rows.next()? {
+            // Packages are looked up by text identity. A NULL or non-text
+            // value (say, a number in a JSON fact) never equalled a text
+            // identity in SQL either, so such rows certify nothing.
+            let text = |index| -> rusqlite::Result<Option<String>> {
+                Ok(match row.get_ref(index)? {
+                    ValueRef::Text(text) => std::str::from_utf8(text).ok().map(str::to_owned),
+                    _ => None,
+                })
+            };
+            if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) =
+                (text(0)?, text(1)?, text(2)?, text(3)?, text(4)?, text(5)?)
+            {
+                set.insert((a, b, c, d, e, f));
+            }
+        }
+        Ok(Self(set))
+    }
+
+    pub(crate) fn publisher(&self, id: &PackIdentity, kind: &str) -> Publisher {
+        let certified = self.0.contains(&(
+            id.name.clone(),
+            id.version.clone(),
+            kind.to_owned(),
+            id.manifest_sha256.clone(),
+            id.archive_sha256.clone(),
+            id.publisher_fingerprint.clone(),
+        ));
+        Publisher::new(&id.name, certified)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -475,6 +524,7 @@ fn read_installed(
     let roots: BTreeSet<_> = selection.pins.iter().map(|pin| pin.name.as_str()).collect();
     let generations = Generation::read(conn)?;
     let readiness = Readiness::read(conn, &selection, &generations)?;
+    let certified_set = Certified::read(conn)?;
     let mut rows = BTreeMap::new();
     if let Some(active) = readiness.active {
         for pin in &active.closure {
@@ -489,9 +539,8 @@ fn read_installed(
         .map(|((_, _, kind), (pin, pinned))| {
             let (here, waiting_for) = readiness.here(pin);
             let source = pin.source.catalog();
-            let publisher = source
-                .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
-                .transpose()?;
+            let publisher =
+                source.map(|_| certified_set.publisher(&PackIdentity::from_pin(pin), kind));
             // A selected CortexKit release must verify against the pinned
             // root even before this computer has staged a generation for it.
             let certified = selected_requires_root(pin)
@@ -545,3 +594,6 @@ fn read_installed(
             }),
     })
 }
+
+#[cfg(test)]
+mod tests;

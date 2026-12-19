@@ -62,6 +62,9 @@ pub(crate) struct Watches {
     fleet: tokio::sync::Mutex<Option<Arc<SharedFleet>>>,
     #[cfg(test)]
     pub(crate) fleet_builds: std::sync::atomic::AtomicUsize,
+    /// Inventory snapshots built by `catalog.installed` watches.
+    #[cfg(test)]
+    pub(crate) installed_builds: std::sync::atomic::AtomicUsize,
 }
 
 /// One fleet reply and its rows by agent id, built once for a journal
@@ -97,6 +100,8 @@ impl Default for Watches {
             fleet: tokio::sync::Mutex::new(None),
             #[cfg(test)]
             fleet_builds: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            installed_builds: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -720,6 +725,10 @@ impl ProjectsHandler {
             commits.as_mut().enable();
             installed.as_mut().enable();
             membership.as_mut().enable();
+            #[cfg(test)]
+            self.watches
+                .installed_builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let current = self
                 .catalog_installed_snapshot(tokio::time::Instant::now())
                 .await?;
@@ -733,6 +742,15 @@ impl ProjectsHandler {
             #[cfg(test)]
             self.health.watch_waiting.notify_waiters();
             tokio::select! { _ = commits => {}, _ = installed => {}, _ = membership => {} }
+            // One write wakes several of these signals, and a busy fleet
+            // writes several times a second. Rebuild once per burst, as the
+            // other watches do; the next snapshot covers every change since.
+            debounce_any(&[
+                &self.commits,
+                &self.watches.installed_changed,
+                &self.watches.changed,
+            ])
+            .await;
         }
     }
 
@@ -923,14 +941,21 @@ fn identity_changes(fleet: &Value, agents: Vec<Value>, removed: Vec<Value>) -> V
 }
 
 async fn debounce(wake: &Notify) {
+    debounce_any(&[wake]).await;
+}
+
+/// Wait until none of `wakes` has fired for `QUIET`, or for at most `CEILING`.
+async fn debounce_any(wakes: &[&Notify]) {
     let ceiling = tokio::time::sleep(CEILING);
     tokio::pin!(ceiling);
     loop {
+        let woken =
+            futures_util::future::select_all(wakes.iter().map(|wake| Box::pin(wake.notified())));
         tokio::select! {
             biased;
             _ = &mut ceiling => return,
             _ = tokio::time::sleep(QUIET) => return,
-            _ = wake.notified() => {}
+            _ = woken => {}
         }
     }
 }

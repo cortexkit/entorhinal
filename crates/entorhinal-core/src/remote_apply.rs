@@ -614,6 +614,11 @@ pub(crate) fn preview_entry(
     Ok(outcome)
 }
 
+/// This machine's own journal row for a log entry, written since the last
+/// store adoption. The `registry_journal_entry_id` and `registry_journal_adopt`
+/// indexes serve it; a plan test keeps it so.
+pub(crate) const OWN_ENTRY_SQL: &str = "SELECT seq FROM registry_journal WHERE entry_id=?1 AND origin='here' AND seq > COALESCE((SELECT MAX(seq) FROM registry_journal WHERE op='store.adopt'),0)";
+
 fn apply(
     tx: &Transaction<'_>,
     entry: &RemoteEntry,
@@ -798,11 +803,7 @@ fn apply(
         return Err(invalid("entry is not the next log position"));
     }
     let own: Option<i64> = tx
-        .query_row(
-            "SELECT seq FROM registry_journal WHERE entry_id=?1 AND origin='here' AND seq > COALESCE((SELECT MAX(seq) FROM registry_journal WHERE op='store.adopt'),0)",
-            [&entry.entry_id],
-            |r| r.get(0),
-        )
+        .query_row(OWN_ENTRY_SQL, [&entry.entry_id], |r| r.get(0))
         .optional()?;
     let seq = if let Some(seq) = own {
         seq
@@ -1082,11 +1083,37 @@ fn apply(
     // Foreign-key checks are deferred while rows are installed, so a violation
     // would otherwise surface only at commit, as a generic SQLite error. Check
     // now, so a received entry that leaves dangling references is refused with
-    // the same `apply_failed` error as any other invalid entry.
-    if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+    // the same `apply_failed` error as any other invalid entry. SQLite counts
+    // the transaction's unresolved violations, which is exactly what the
+    // commit refuses on, so reading that count costs nothing per stored row.
+    if deferred_foreign_key_violations(tx)? > 0 {
         return Err(invalid("shared after-image violates a foreign key"));
     }
     Ok(seq)
+}
+
+/// The open transaction's unresolved foreign-key violations: the count SQLite
+/// checks when it commits. Zero means the commit cannot fail on a foreign key.
+/// rusqlite has no safe wrapper for `sqlite3_db_status`.
+#[allow(unsafe_code)]
+fn deferred_foreign_key_violations(conn: &rusqlite::Connection) -> rusqlite::Result<i32> {
+    use rusqlite::ffi;
+    let (mut current, mut highwater) = (0, 0);
+    // SAFETY: `conn` is borrowed for the whole call, so its handle stays open,
+    // and SQLite only writes the two counters into these locals.
+    let code = unsafe {
+        ffi::sqlite3_db_status(
+            conn.handle(),
+            ffi::SQLITE_DBSTATUS_DEFERRED_FKS,
+            &mut current,
+            &mut highwater,
+            0,
+        )
+    };
+    if code != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+    }
+    Ok(current)
 }
 
 use rusqlite::OptionalExtension;
@@ -2146,6 +2173,105 @@ mod tests {
         f.store.apply_remote_entry(&valid, None).unwrap();
         assert_eq!(f.store.generation().unwrap(), 2);
         check_rebuild(&f);
+    }
+
+    /// Foreign keys are deferred while an entry's rows are installed. An entry
+    /// that leaves a row pointing at a missing parent is still refused before
+    /// commit with `apply_failed`, and keeps nothing.
+    #[test]
+    fn remote_entry_leaving_a_dangling_reference_is_refused() {
+        let f = Fixture::new("remote-dangling");
+        let before = image(&f);
+        let entry = envelope(
+            1,
+            &json!({"op":"project.shared","tables":{"project_root_key":{"upsert":[{"project_id":"pj-missing","kind":"label","root_key":"dangling","created_at":0}],"delete":[]}}}),
+            false,
+        );
+        let error = f.store.apply_remote_entry(&entry, None).unwrap_err();
+        assert!(error.to_string().starts_with("apply_failed"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("shared after-image violates a foreign key"),
+            "{error}"
+        );
+        assert_eq!(before, image(&f), "refused entry applied partially");
+    }
+
+    /// The foreign-key check covers what the entry's own writes left
+    /// unresolved, not every row in the store: a dangling row committed
+    /// earlier (here with enforcement off) neither costs a scan nor fences
+    /// every later entry.
+    #[test]
+    fn remote_apply_checks_only_the_entrys_own_foreign_key_violations() {
+        let f = Fixture::new("remote-old-dangling");
+        let cortexkit_store::StorageBackend::Sqlite { path } = &f.store.descriptor.backend else {
+            panic!("fixture stores are SQLite");
+        };
+        // A separate connection outside any transaction can turn enforcement off.
+        let raw = rusqlite::Connection::open(path).unwrap();
+        raw.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        raw.execute(
+            "INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES('pj-gone','label','old',0)",
+            [],
+        )
+        .unwrap();
+        let stale: bool = raw
+            .prepare("PRAGMA foreign_key_check(project_root_key)")
+            .unwrap()
+            .exists([])
+            .unwrap();
+        assert!(stale, "the fixture row must dangle");
+        drop(raw);
+        f.store
+            .apply_remote_entry(&envelope(1, &empty_project(), false), None)
+            .unwrap();
+    }
+
+    /// Every applied entry and every inventory read look the journal up by
+    /// entry ID, log position or the last store adoption. Without these
+    /// partial indexes each lookup scans the whole journal.
+    #[test]
+    fn journal_lookups_use_the_partial_journal_indexes() {
+        let f = Fixture::new("journal-lookup-plans");
+        let plan = |sql: &str, param: &dyn rusqlite::ToSql| {
+            f.store
+                .read(|conn| {
+                    let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let rows = statement
+                        .query_map([param], |r| r.get::<_, String>(3))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(rows.join("\n"))
+                })
+                .unwrap()
+        };
+        for (sql, param, indexes) in [
+            (
+                OWN_ENTRY_SQL,
+                &"entry" as &dyn rusqlite::ToSql,
+                &["registry_journal_entry_id", "registry_journal_adopt"][..],
+            ),
+            (
+                crate::hub_store::JOURNAL_LOG_POSITION_SQL,
+                &"entry",
+                &["registry_journal_entry_id"][..],
+            ),
+            (
+                crate::hub_store::FLEET_IDENTITY_SQL,
+                &0_i64,
+                &["registry_journal_log_position"][..],
+            ),
+        ] {
+            let plan = plan(sql, param);
+            for index in indexes {
+                assert!(
+                    plan.contains(&format!("USING INDEX {index} "))
+                        || plan.contains(&format!("USING COVERING INDEX {index} ")),
+                    "{sql}\n{plan}"
+                );
+            }
+            assert!(!plan.contains("SCAN registry_journal"), "{sql}\n{plan}");
+        }
     }
 
     #[test]

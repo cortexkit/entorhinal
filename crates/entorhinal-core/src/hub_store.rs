@@ -266,6 +266,14 @@ pub(crate) fn retain_hub_log_entry(
     Ok(())
 }
 
+/// Served by the `registry_journal_log_position` index; a plan test keeps it so.
+pub(crate) const FLEET_IDENTITY_SQL: &str =
+    "SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=?1+1";
+
+/// Served by the `registry_journal_entry_id` index; a plan test keeps it so.
+pub(crate) const JOURNAL_LOG_POSITION_SQL: &str =
+    "SELECT log_position FROM registry_journal WHERE entry_id=?1 AND log_position IS NOT NULL";
+
 /// Read the same first entry ID used to name the fleet on the wire, from the
 /// verified journal. The hub's first position is after any migrated prefix.
 pub(crate) fn fleet_identity(conn: &Connection) -> rusqlite::Result<Option<String>> {
@@ -274,14 +282,8 @@ pub(crate) fn fleet_identity(conn: &Connection) -> rusqlite::Result<Option<Strin
         [],
         |r| r.get(0),
     )?;
-    base.map(|base| {
-        conn.query_row(
-            "SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=?1+1",
-            [base],
-            |r| r.get(0),
-        )
-    })
-    .transpose()
+    base.map(|base| conn.query_row(FLEET_IDENTITY_SQL, [base], |r| r.get(0)))
+        .transpose()
 }
 
 impl RegistryStore {
@@ -993,12 +995,8 @@ impl RegistryStore {
 
     pub fn journal_log_position(&self, entry_id: &str) -> Result<Option<i64>, RegistryError> {
         self.read(|conn| {
-            conn.query_row(
-                "SELECT log_position FROM registry_journal WHERE entry_id=?1 AND log_position IS NOT NULL",
-                [entry_id],
-                |row| row.get(0),
-            )
-            .optional()
+            conn.query_row(JOURNAL_LOG_POSITION_SQL, [entry_id], |row| row.get(0))
+                .optional()
         })
     }
 

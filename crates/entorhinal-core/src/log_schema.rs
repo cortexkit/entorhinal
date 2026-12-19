@@ -20,6 +20,22 @@ pub(crate) fn log_enabled(conn: &rusqlite::Connection) -> rusqlite::Result<bool>
     )
 }
 
+/// Migration 69 indexes the journal columns that hub entries are looked up
+/// by. Without them, applying each received entry scans the whole journal
+/// for its own row and for the last store adoption, and every inventory read
+/// scans it for the fleet's first entry; the journal grows with every write.
+/// The indexes are partial so local-only rows, which have neither column set,
+/// cost nothing. SQLite uses a partial index only when the query implies its
+/// condition: `entry_id=?` and `log_position=?` do, and the adoption lookup
+/// must test `op='store.adopt'` literally.
+pub(crate) const V69_JOURNAL_LOOKUP_INDEXES: &str = r#"
+CREATE INDEX registry_journal_entry_id ON registry_journal(entry_id)
+    WHERE entry_id IS NOT NULL;
+CREATE INDEX registry_journal_log_position ON registry_journal(log_position)
+    WHERE log_position IS NOT NULL;
+CREATE INDEX registry_journal_adopt ON registry_journal(op) WHERE op='store.adopt';
+"#;
+
 /// Migration 7 adds the schema for the optional identity log without turning it
 /// on: existing journal rows are tagged local and keep their bytes, the log
 /// starts `disabled`, and no root key is assigned. Keys are chosen only when an
