@@ -2317,7 +2317,8 @@ mod tests {
         let mut away = row("away", MoveSide::Source, MoveStep::Released, 3);
         away.plan = json!({"_source":{"enforced":{"data":false}}});
         f.store.insert_agent_move(&away).unwrap();
-        let where_ = || serde_json::to_value(f.store.agent_where("agent_00000001").unwrap()).unwrap();
+        let where_ =
+            || serde_json::to_value(f.store.agent_where("agent_00000001").unwrap()).unwrap();
         let now = where_();
         for key in ["moving", "moveErrors", "moveDiagnostics"] {
             assert!(now.get(key).is_none(), "{key}: {now}");
