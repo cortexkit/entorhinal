@@ -521,9 +521,18 @@ pub(crate) fn where_moves(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut diagnostics = Vec::new();
-    for row in rows {
+    // Rows come oldest first, so the last one is the Fonso's most recent move.
+    let latest = rows.len().saturating_sub(1);
+    for (index, row) in rows.into_iter().enumerate() {
         let notices = row.notices();
-        if !row.step.is_terminal() {
+        let open = !row.step.is_terminal();
+        // Errors, holds and participant diagnostics describe a move in
+        // progress; a refusal recorded while a finished move was retrying is
+        // no longer a problem. A finished move's outcome (why it diverged, a
+        // release that could not block writes) stays true, but only the most
+        // recent move describes where the Fonso is now.
+        let current_outcome = index == latest;
+        if open {
             let mut value = serde_json::json!({"cut_id":row.cut_id,"side":row.side,"step":row.step,"peer":row.peer,"peer_name":crate::claim_cache::holder_name(conn, Some(&row.peer))?});
             if row.reason.as_deref() == Some("diverged") {
                 if let Some(detail) = &row.detail {
@@ -547,24 +556,29 @@ pub(crate) fn where_moves(
                 );
             moving = Some(value);
         }
-        for code in row.error_codes() {
-            errors.push(serde_json::json!({"cut_id":row.cut_id,"code":code}));
+        if open {
+            for code in row.error_codes() {
+                errors.push(serde_json::json!({"cut_id":row.cut_id,"code":code}));
+            }
         }
-        if row.reason.as_deref() == Some("diverged") {
+        if (open || current_outcome) && row.reason.as_deref() == Some("diverged") {
             if let Some(detail) = &row.detail {
                 let mut item = detail.clone();
                 item["cut_id"] = serde_json::json!(row.cut_id);
                 diagnostics.push(item);
             }
         }
-        if let Some(items) = notices["warnings"].as_array() {
+        if let Some(items) = notices["warnings"]
+            .as_array()
+            .filter(|_| open || current_outcome)
+        {
             for item in items {
                 let mut item = item.clone();
                 item["cut_id"] = serde_json::json!(row.cut_id);
                 warnings.push(item);
             }
         }
-        if let Some(items) = notices["diagnostics"].as_array() {
+        if let Some(items) = notices["diagnostics"].as_array().filter(|_| open) {
             for item in items {
                 let mut item = item.clone();
                 item["cut_id"] = serde_json::json!(row.cut_id);
@@ -2149,9 +2163,11 @@ mod tests {
             serde_json::to_string(&f.store.move_status_view("cut").unwrap().unwrap()).unwrap(),
             r#"{"abort_requested":null,"activated_at_ms":99,"agent_id":"agent_00000001","attempts":7,"created_at_ms":1,"cut_accept":{"code":"cut_not_published","state":"refused"},"cut_id":"cut","detail":null,"hold":null,"peer":"peer-author","peer_name":"Studio","reason":null,"record_version":3,"request_key":"key-cut","seal_sent":true,"side":"receiver","step":"done","updated_at_ms":2}"#
         );
+        // The refused accept stays in the finished move's status, but `where`
+        // serves move errors only while a move is open.
         assert_eq!(
             serde_json::to_string(&f.store.agent_where("agent_00000001").unwrap()).unwrap(),
-            r#"{"known":false,"status":"unclaimed","holder":null,"holder_name":null,"epoch":0,"cut_id":null,"read_at_ms":null,"stale":true,"moveErrors":[{"code":"cut_not_published","cut_id":"cut"}]}"#
+            r#"{"known":false,"status":"unclaimed","holder":null,"holder_name":null,"epoch":0,"cut_id":null,"read_at_ms":null,"stale":true}"#
         );
         assert_eq!(
             f.store.moves_view().unwrap()[0],
@@ -2264,6 +2280,73 @@ mod tests {
             json!({"cut_id":"cut","module_id":"data","code":"unexpected_refusal"})
         );
         assert_eq!(row.error_codes(), vec!["unexpected_refusal"]);
+    }
+
+    #[test]
+    fn where_serves_errors_only_for_open_moves_and_outcomes_only_for_the_latest_move() {
+        let f = Fixture::new();
+        view_agent(&f);
+        let row = |cut: &str, side, step, created_at_ms| {
+            let mut row = view_row();
+            row.cut_id = cut.into();
+            row.request_key = Some(format!("key-{cut}"));
+            row.side = side;
+            row.step = step;
+            row.hold = None;
+            row.created_at_ms = created_at_ms;
+            row
+        };
+        let unenforced = |cut: &str| {
+            json!([{"cut_id":cut,"module_id":"data","code":"release_not_enforced",
+                    "message":"The old machine cannot block writes for data; anything typed there becomes a fork"}])
+        };
+        // An old move that diverged and aborted, and could not enforce release.
+        let mut diverged = row("diverged", MoveSide::Source, MoveStep::Aborted, 1);
+        diverged.reason = Some("diverged".into());
+        diverged.detail = Some(json!({"module_id":"data","code":"local_advanced"}));
+        diverged.plan = json!({"_source":{"enforced":{"data":false}}});
+        f.store.insert_agent_move(&diverged).unwrap();
+        // A move here that finished after retrying an activation refusal: the
+        // refusal, its hold and the pending cut accept are left on the row.
+        let mut busy = row("busy", MoveSide::Receiver, MoveStep::Done, 2);
+        busy.plan = json!({"_receiver":{"errors":[{"module_id":"data","op":"agent_data.activate","code":"busy"}]}});
+        busy.hold = Some(json!({"code":"busy","module_id":"data","move_error":true}));
+        busy.cut_accept = Some(json!({"state":"pending","attempts":0,"retry_at_ms":0}));
+        f.store.insert_agent_move(&busy).unwrap();
+        // The latest move took the Fonso away again without enforced release.
+        let mut away = row("away", MoveSide::Source, MoveStep::Released, 3);
+        away.plan = json!({"_source":{"enforced":{"data":false}}});
+        f.store.insert_agent_move(&away).unwrap();
+        let where_ = || serde_json::to_value(f.store.agent_where("agent_00000001").unwrap()).unwrap();
+        let now = where_();
+        for key in ["moving", "moveErrors", "moveDiagnostics"] {
+            assert!(now.get(key).is_none(), "{key}: {now}");
+        }
+        assert_eq!(now["moveWarnings"], unenforced("away"));
+
+        // While a newer move is open its holds are errors, and it is the
+        // latest move, so the earlier move's warning is no longer served.
+        let mut back = row("back", MoveSide::Receiver, MoveStep::PickedUp, 4);
+        back.hold = Some(json!({"code":"busy","module_id":"data","move_error":true}));
+        f.store.insert_agent_move(&back).unwrap();
+        let now = where_();
+        assert_eq!(now["moving"]["cut_id"], "back");
+        assert_eq!(now["moveErrors"], json!([{"cut_id":"back","code":"busy"}]));
+        assert!(now.get("moveWarnings").is_none(), "{now}");
+
+        // Once that move aborts as diverged, its errors go and its reason stays.
+        back.step = MoveStep::Aborted;
+        back.reason = Some("diverged".into());
+        back.detail = Some(json!({"module_id":"data","code":"local_advanced"}));
+        f.store.update_agent_move(&back).unwrap();
+        let now = where_();
+        for key in ["moving", "moveErrors", "moveWarnings"] {
+            assert!(now.get(key).is_none(), "{key}: {now}");
+        }
+        assert_eq!(
+            now["moveDiagnostics"],
+            json!([{"cut_id":"back","module_id":"data","code":"local_advanced"}])
+        );
     }
 
     #[test]

@@ -82,7 +82,9 @@ async fn where_derived_move_progress_resyncs() {
     let after = read();
     assert!(after.moving.is_none());
     assert!(!after.move_diagnostics.is_empty());
-    assert!(!after.move_errors.is_empty());
+    // A finished move serves no errors; its diverged reason and release
+    // warning stay because it is the Fonso's latest move.
+    assert!(after.move_errors.is_empty());
     assert!(!after.move_warnings.is_empty());
     assert_eq!(after.holder, before.holder);
     assert_eq!(after.epoch, before.epoch);

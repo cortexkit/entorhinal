@@ -87,7 +87,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":480700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":480700}]}}",
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":480700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":480700}]}}",
     "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
   },
   {
