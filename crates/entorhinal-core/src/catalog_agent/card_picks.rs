@@ -58,8 +58,10 @@ fn token(text: &str) -> bool {
         })
 }
 
+/// Pick labels and notes follow the catalog display-text rule. Their byte
+/// limit is checked separately so that long text is refused as too large.
 fn label(text: &str) -> bool {
-    !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
+    entorhinal_catalog::defaults::is_display_text(text, usize::MAX)
 }
 
 fn too_long(value: &Value) -> bool {
@@ -314,6 +316,10 @@ mod tests {
             "",
             " Keep access",
             "Keep access ",
+            // Line separator and right-to-left override, as in catalog
+            // display text.
+            "Keep\u{2028}access",
+            "Keep\u{202E}access",
         ] {
             let (code, detail) = label_refusal(text);
             assert_eq!(code, invalid.0, "{text:?}");

@@ -69,7 +69,7 @@ fn invalid(field: &str) -> Refusal {
 // Match the catalog reference for defaults display text and persona option
 // titles: reject controls, line separators and bidirectional formatting
 // characters anywhere, and ECMAScript trim whitespace at the edges.
-pub(crate) fn is_display_text(text: &str, max_bytes: usize) -> bool {
+pub fn is_display_text(text: &str, max_bytes: usize) -> bool {
     let trim_whitespace = |ch| {
         matches!(ch,
             '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'

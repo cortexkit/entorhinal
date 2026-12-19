@@ -1540,7 +1540,9 @@ as `{sections:[{key, kind, label, provider_module?, reads?, min, max, options:[{
 `reads` is an opaque token, not display text. A fixed notice destination does not
 need a picker section. A card can hold 1–16 sections and 1–500 options per section,
 with at most 500 options across the card. Labels are plain text (up to 200 UTF-8
-bytes) and serialized picks take at most 256 KiB. Going over a size bound refuses
+bytes) with no control characters, line or paragraph separators, bidirectional
+formatting characters, or surrounding whitespace, the rule for catalog display
+text; serialized picks take at most 256 KiB. Going over a size bound refuses
 the plan as `card_picks_too_large` with `detail.field: "card_picks"`.
 
 In a `review: "compact/v2"` check reply a section may also carry `note`: optional
