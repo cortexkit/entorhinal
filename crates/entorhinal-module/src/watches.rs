@@ -291,7 +291,7 @@ impl ProjectsHandler {
                 ));
             }
             if request.method == crate::role_leases::WATCH {
-                let role = self.admit_role_lease_watch(request.params, key)?;
+                let role = self.open_role_lease_watch(request.params, key).await?;
                 let mut draining = self.draining.subscribe();
                 let end =
                     std::sync::Arc::new(std::sync::Mutex::new(crate::role_leases::WatchEnd::Other));

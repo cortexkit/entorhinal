@@ -3,6 +3,8 @@ use std::sync::atomic::AtomicBool;
 use subc_client_rs::test_support::{Frame, FrameType};
 use tokio::{sync::Barrier, task::JoinHandle};
 
+mod declared;
+
 const ROLE: &str = "connector_home";
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

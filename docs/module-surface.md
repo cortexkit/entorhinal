@@ -1100,6 +1100,43 @@ the removal or its own timer for the previous lease expires. A computer missing
 only from the local roster does not count as removed. Operator takes remain
 available; Fonso residence still requires a move or a forced take.
 
+A module may open a `role.lease` watch, and ack, release or yield it, only for
+roles it declares, on an unscoped route bound to its own reserved principal.
+It declares them in its manifest's `role_declarations` under the capability
+name `role-lease/v1`: `{"roles": [<pattern>, ...]}`, at most 64 patterns.
+A pattern is an exact role name (the grammar above) or `<prefix>.*`, which
+matches every role starting with `<prefix>.` but not `<prefix>` itself. Other
+members of the object are ignored. A malformed declaration counts as no
+declaration and is logged once at WARN naming the module. The daemon serves
+the object unchanged in the module's `catalog.list` entry, and a module can
+replace it while running with `catalog.update_role_declarations`.
+
+- Only an entry marked `first_party` counts. A third-party module's
+  declaration is ignored (logged once): it admits nothing and blocks no one.
+- A role name that declarations of two modules both match, exactly or by
+  prefix, is refused for both: `caller_forbidden` with
+  `detail: {reason: "role_declaration_conflict", role, modules: [...]}`.
+  A stopped or restarting module keeps the names it last declared, so
+  another module can't claim them while it updates.
+- Entorhinal reads `catalog.list` over its own daemon connection and reads
+  it again after each catalog change. A refused `role.lease` gets one fresh
+  read, up to 2 s, before the refusal is final; acks, releases and yields use
+  the last good read and never wait.
+- If a module's new declaration stops covering a role it holds a watch for,
+  that watch ends (`StreamEnd`), as after a missed ack. Its lease lapses, so
+  another computer's candidate can take the role. Its later calls for the
+  role return `caller_forbidden`.
+- Until they declare, `reserved:plexus` keeps `connector_home` and
+  `reserved:magic-context` keeps `dreamer.*`, and another module's
+  declaration of those names is refused as a conflict. Once one of them
+  declares anything under `role-lease/v1`, only its declaration counts. This
+  fallback will be removed once both modules declare their roles.
+
+`role.read` and `ck roles` accept any valid role name, declared or not.
+Samples: [catalog entries](../test-vectors/role-lease-declarations-v1/catalog.json),
+[an admitted declared role](../test-vectors/role-lease-declarations-v1/admitted.json)
+and [a third-party and two conflict refusals](../test-vectors/role-lease-declarations-v1/refusals.json).
+
 `agent.session_residence` is intended for restoring a session from backup before
 making it writable. Its precedence is:
 

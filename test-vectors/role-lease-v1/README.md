@@ -57,10 +57,14 @@ body is shown as `null`.
 
 A name has at most 128 ASCII bytes. Nonempty parts separated by `.` may contain
 only lowercase letters, digits, `_` and `-`. Entorhinal prepends `role.` to form
-the hub KV key. The closed admission table is `connector_home` for
-`reserved:plexus` and `dreamer.<rest>` for `reserved:magic-context`; these
-include `dreamer.<project id>` (including `pj-` ids), `dreamer.<workspace id>`
-and `dreamer.global`. Other principals or roles fail with `caller_forbidden`;
+the hub KV key. A first-party module may lease the roles it declares under
+`role-lease/v1` in its manifest's `role_declarations`; see
+[role-lease-declarations-v1](../role-lease-declarations-v1/README.md). The
+samples here predate declarations and use the built-in fallback for modules
+that declare nothing: `connector_home` for `reserved:plexus` and
+`dreamer.<rest>` for `reserved:magic-context`; these include
+`dreamer.<project id>` (including `pj-` ids), `dreamer.<workspace id>` and
+`dreamer.global`. Other principals or roles fail with `caller_forbidden`;
 Direct and flow-scoped routes are never candidates.
 
 ## Acting window
