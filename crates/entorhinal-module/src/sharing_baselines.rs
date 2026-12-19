@@ -1270,6 +1270,31 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ],
     ]);
     add_v67_auto_update_tables(&mut expected_schema);
+    // Migration 69 indexes the journal columns hub entries are looked up by.
+    expected_schema.extend(
+        [
+            (
+                "registry_journal_entry_id",
+                "CREATE INDEX registry_journal_entry_id ON registry_journal(entry_id)\n    WHERE entry_id IS NOT NULL",
+            ),
+            (
+                "registry_journal_log_position",
+                "CREATE INDEX registry_journal_log_position ON registry_journal(log_position)\n    WHERE log_position IS NOT NULL",
+            ),
+            (
+                "registry_journal_adopt",
+                "CREATE INDEX registry_journal_adopt ON registry_journal(op) WHERE op='store.adopt'",
+            ),
+        ]
+        .map(|(name, sql)| {
+            vec![
+                json!("index"),
+                json!(name),
+                json!("registry_journal"),
+                json!(sql),
+            ]
+        }),
+    );
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1534,7 +1559,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=68).collect::<Vec<_>>(),
+                (28..=i64::from(entorhinal_core::SCHEMA_VERSION)).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }

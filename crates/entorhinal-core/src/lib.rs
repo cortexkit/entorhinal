@@ -314,7 +314,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 68] = [
+const MIGRATIONS: [Migration; 69] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -586,6 +586,10 @@ const MIGRATIONS: [Migration; 68] = [
     Migration {
         version: 68,
         statements: agent_waiting::V68_AGENT_WAITING_IMPORT,
+    },
+    Migration {
+        version: 69,
+        statements: log_schema::V69_JOURNAL_LOOKUP_INDEXES,
     },
 ];
 
