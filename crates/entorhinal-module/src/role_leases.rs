@@ -49,7 +49,8 @@ const DECLARATION_OPEN_WAIT: Duration = Duration::from_secs(2);
 /// How often declarations are read again when the daemon's catalog change
 /// signal isn't available.
 const DECLARATION_TTL: Duration = Duration::from_secs(10);
-/// The wait before reading again after a failed read.
+/// The wait before reading again after a failed read; it doubles after each
+/// further failure.
 const DECLARATION_RETRY: Duration = Duration::from_secs(5);
 
 pub(super) fn valid_role(role: &str) -> bool {
@@ -371,14 +372,18 @@ impl Leases {
         }
         let leases = Arc::downgrade(self);
         tokio::spawn(async move {
+            let mut failures: u32 = 0;
             loop {
                 let Some(strong) = leases.upgrade() else {
                     return;
                 };
                 let read = strong.refresh_declarations().await;
                 drop(strong);
+                failures = if read { 0 } else { (failures + 1).min(4) };
                 let delay = match (read, changes.is_some()) {
-                    (false, _) => Some(DECLARATION_RETRY),
+                    // Double the wait after each failure in a row, up to 40 s,
+                    // so a daemon outage isn't polled hard.
+                    (false, _) => Some(DECLARATION_RETRY * (1 << (failures - 1))),
                     (true, false) => Some(DECLARATION_TTL),
                     (true, true) => None,
                 };
