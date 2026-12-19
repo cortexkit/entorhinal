@@ -745,6 +745,31 @@ the newest generation for the current selection skipped this way like a
 checks never ask consumers to skip a package, so a review of a package that
 no generation has skipped yet still sends it to the consumer check.
 
+A package whose locked release needs capability tokens
+(`requires.capabilities`, `cap/<area>[.<verb>]@<major>`) that no module on
+this computer provides is left out the same way (`capability_missing`, with
+`tokens` listing the missing tokens, sorted), along with dependencies reached
+only through it. Everything else still installs. A token counts as provided
+when a running module declares `cap-<area>-<verb>/v<major>`. A token that an
+enabled module declares while it is starting or updating is on its way: the
+build then waits (it is refused and retried) instead of leaving the package
+out. A package with any version in this computer's active generation is never
+left out this way, since its consumer would then remove an installed package
+with its state; its build is refused and retried until the token is back.
+The shared lock fixes the release, so this computer never falls back to
+another version: the computer that planned the selection already chose the
+newest release its own modules can use. `catalog.install_status` lists the
+skip as `{name, version, reason: "capability_missing", tokens}`, and
+`catalog.installed` reports `here: "skipped"`. While the generation stands, it
+is kept until a module here declares one of the tokens; the next pass then
+prepares a new generation, which includes the package once the token is
+provided. An edit to the install set made on this computer keeps such a
+skipped release at its locked version without needing its tokens; a release
+the edit newly asks for still needs them. Install reviews treat the skip like
+`no_consumer`, as for `module_off`. A generation stores the skip as
+`no_consumer` plus `tokens`, so an older build reads it as a `no_consumer`
+skip after a rollback.
+
 A module absent from `catalog.list` does not count as installed for this
 purpose. A `disabled` row normally permits a skip, but the daemon also reports
 a runtime stop as `disabled`. If the module had packages in the active install

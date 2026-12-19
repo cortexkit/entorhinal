@@ -78,7 +78,7 @@ async fn receiver() -> (Fixture, Arc<FakeConsumer>) {
     (receiver, ability)
 }
 
-fn closure_names(generation: &Value) -> Vec<&str> {
+pub(super) fn closure_names(generation: &Value) -> Vec<&str> {
     generation["closure"]
         .as_array()
         .unwrap()
@@ -214,10 +214,13 @@ async fn catalog_install_target_module_off_skips_flow_until_module_is_on() {
     // Reviews treat the recorded skip like a package no consumer here uses.
     let selection = f.store().catalog_install_selection().unwrap();
     assert_eq!(
-        work.recorded_module_off(&selection, &selection)
-            .await
-            .unwrap(),
-        catalog_consumer::ModuleOff::from([(FLOW_NAME.into(), PLEXUS.into())])
+        work.recorded_skips(&selection, &selection).await.unwrap(),
+        BTreeMap::from([(
+            FLOW_NAME.to_owned(),
+            entorhinal_core::catalog_install_target::InstallSkipReason::ModuleOff {
+                module: PLEXUS.into()
+            }
+        )])
     );
 
     // While Service Connections stays off, the recorded skip stands and no
@@ -262,7 +265,7 @@ async fn catalog_install_target_module_off_skips_flow_until_module_is_on() {
     let ready = result(f.op(writer, GENERATION, json!({})).await);
     assert_eq!(closure_names(&ready["ready"][0]), [FLOW_NAME]);
     assert!(work
-        .recorded_module_off(&selection, &selection)
+        .recorded_skips(&selection, &selection)
         .await
         .unwrap()
         .is_empty());
@@ -463,6 +466,18 @@ const FLOW_WITH_SKILL: &str = "@example/flow-with-skill";
 /// Serves a signed flow, cloned from the hello-flow vector package, that
 /// requires the vector skill.
 fn serve_flow_requiring_skill(registry: &FakeRegistry) {
+    serve_flow_variant(registry, FLOW_WITH_SKILL, &[], json!({NAME:"=1.0.0"}));
+}
+
+/// Serves a signed flow named `name`, cloned from the hello-flow vector
+/// package, whose manifest requires `packages` and, when not empty,
+/// `capabilities`.
+pub(super) fn serve_flow_variant(
+    registry: &FakeRegistry,
+    name: &str,
+    capabilities: &[&str],
+    packages: Value,
+) {
     use base64::Engine as _;
     use entorhinal_catalog::archive;
     let records = vectors("record");
@@ -473,16 +488,15 @@ fn serve_flow_requiring_skill(registry: &FakeRegistry) {
     let parsed = archive::read(&template).unwrap();
     let mut flow_doc: Value =
         serde_json::from_str(std::str::from_utf8(parsed["flow.json"]).unwrap()).unwrap();
-    flow_doc["id"] = json!(
-        entorhinal_catalog::names::map_name(FLOW_WITH_SKILL)
-            .unwrap()
-            .id
-    );
+    flow_doc["id"] = json!(entorhinal_catalog::names::map_name(name).unwrap().id);
     let flow_bytes = flow_doc.to_string().into_bytes();
     let mut manifest: Value =
         serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
-    manifest["name"] = json!(FLOW_WITH_SKILL);
-    manifest["requires"]["packages"] = json!({NAME:"=1.0.0"});
+    manifest["name"] = json!(name);
+    manifest["requires"]["packages"] = packages;
+    if !capabilities.is_empty() {
+        manifest["requires"]["capabilities"] = json!(capabilities);
+    }
     for file in manifest["files"].as_array_mut().unwrap() {
         if file["path"] == "flow.json" {
             file["sha256"] = json!(entorhinal_catalog::sha256_hex(&flow_bytes));
@@ -513,15 +527,15 @@ fn serve_flow_requiring_skill(registry: &FakeRegistry) {
     record["archive_sha256"] = json!(archive_digest);
     record["archive_bytes"] = json!(archive.len());
     record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
-    record["name"] = json!(FLOW_WITH_SKILL);
+    record["name"] = json!(name);
     record["flow_version"] = flow_doc["version"].clone();
     let signed_record = signed(record.clone(), &records["keys"]["trusted"]);
     let mut status = vectors("status")["records"][0]["record"].clone();
-    status["name"] = json!(FLOW_WITH_SKILL);
+    status["name"] = json!(name);
     status["archive_sha256"] = json!(archive_digest);
     let status = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
-    let url = format!("/v1/packages/{}", &FLOW_WITH_SKILL[1..]);
-    registry.serve(&url, Reply::bytes(json!({"name":FLOW_WITH_SKILL,"versions":[{
+    let url = format!("/v1/packages/{}", &name[1..]);
+    registry.serve(&url, Reply::bytes(json!({"name":name,"versions":[{
         "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":status,
     }]}).to_string()));
     registry.serve(&format!("{url}/1.0.0/ck.json"), Reply::bytes(manifest));
@@ -531,7 +545,7 @@ fn serve_flow_requiring_skill(registry: &FakeRegistry) {
     );
 }
 
-fn check_requests(consumer: &FakeConsumer) -> Vec<Value> {
+pub(super) fn check_requests(consumer: &FakeConsumer) -> Vec<Value> {
     let calls = consumer.calls.lock().unwrap();
     calls
         .iter()

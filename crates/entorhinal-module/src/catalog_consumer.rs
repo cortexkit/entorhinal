@@ -221,6 +221,20 @@ impl InstalledCatalog {
         self.enabled.iter().flat_map(declared_kinds).collect()
     }
 
+    /// Capability tokens (`cap/<area>[.<verb>]@<major>`) that listed modules
+    /// not turned off declare, whether or not they are running yet. A token
+    /// declared only by a module that is starting or updating is on its way,
+    /// so packages needing it wait instead of being left out. Malformed
+    /// declarations confer nothing.
+    pub(super) fn capability_tokens(&self) -> BTreeSet<String> {
+        self.enabled
+            .iter()
+            .flat_map(declared_capabilities)
+            .filter(|name| name.starts_with("cap-"))
+            .filter_map(|name| entorhinal_catalog::resolver::manifest_to_capability(name).ok())
+            .collect()
+    }
+
     pub(super) fn require_known_kinds(&self) -> Result<(), HandlerError> {
         // The daemon can list a non-running module without its declarations.
         // Missing declarations are not evidence that the module consumes nothing.
