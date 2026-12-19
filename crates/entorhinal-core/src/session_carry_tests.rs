@@ -672,6 +672,26 @@ fn source_release_ends_the_heads_that_left_and_notifies_session_watches() {
 }
 
 #[test]
+fn source_taken_over_ends_the_heads_that_left_like_a_release() {
+    let f = Fixture::new();
+    let head = binding("head", Some("broca"), vec![]);
+    f.bind(AGENT, &head);
+    let changes = listen(&f);
+    f.store
+        .insert_agent_move(&agent_move(
+            "cut",
+            MoveSide::Source,
+            MoveStep::Releasing,
+            &[move_ref(&head)],
+        ))
+        .unwrap();
+    finish_source(&f, "cut", MoveStep::TakenOver, 7000);
+    assert!(open_heads(&f).is_empty());
+    assert_eq!(f.rows()[0].ended_at_ms, Some(7000));
+    assert_eq!(changes.try_recv().unwrap().keys, vec![key("head")]);
+}
+
+#[test]
 fn source_release_of_a_placeholder_head_asks_session_watches_to_resync() {
     let f = Fixture::new();
     let mut placeholder = binding("bare", None, vec![]);

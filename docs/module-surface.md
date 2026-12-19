@@ -1167,7 +1167,7 @@ session in the authoritative bus mirror, never from missing keys or an
 unavailable watch. The mirror requires a live watch, a finished initial replay
 and a valid `_reconciled` marker. A Fonso leaving this computer also ends its
 head bindings: the source of a move ends the live head refs it carried when it
-records `released` (an archive's source when it records `done`), stamped with
+records `released` or `taken_over` (an archive's source when it records `done`), stamped with
 that checkpoint's time, and a receiver's activation ends any other open head
 binding of the Fonso that the move does not carry as live (see
 [session binding moves](agent-move-contract.md#11-session-bindings)). Each such
