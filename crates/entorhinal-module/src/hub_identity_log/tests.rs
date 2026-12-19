@@ -901,3 +901,209 @@ async fn hub_membership_never_serves_local_role_generation_after_activation() {
         assert!(role["holder"].is_null());
     }
 }
+
+/// Signs and serves keys like the wrapped resolver, but fails the next `fail`
+/// public-key reads with `credential_auth_required`, which the vault client
+/// also reports when its own route call times out.
+struct FlakyKey {
+    inner: ClaustrumCredentialResolver,
+    fail: Mutex<usize>,
+    reads: Mutex<Vec<Instant>>,
+}
+
+impl CredentialResolver for FlakyKey {
+    fn resolve<'a>(
+        &'a self,
+        raw_handle: &'a str,
+        min_ttl_ms: Option<u64>,
+        force_refresh: bool,
+    ) -> cortexkit_claustrum_client::CredentialResolverFuture<
+        'a,
+        Result<
+            cortexkit_claustrum_client::ResolvedCredential,
+            cortexkit_claustrum_client::CredentialResolverError,
+        >,
+    > {
+        self.inner.resolve(raw_handle, min_ttl_ms, force_refresh)
+    }
+
+    fn get_scoped<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> cortexkit_claustrum_client::CredentialResolverFuture<
+        'a,
+        Result<
+            cortexkit_claustrum_client::ResolvedCredential,
+            cortexkit_claustrum_client::CredentialResolverError,
+        >,
+    > {
+        self.inner.get_scoped(credential_id)
+    }
+
+    fn sign<'a>(
+        &'a self,
+        credential_id: &'a str,
+        payload: &'a [u8],
+    ) -> cortexkit_claustrum_client::CredentialResolverFuture<
+        'a,
+        Result<
+            cortexkit_claustrum_client::CredentialSignature,
+            cortexkit_claustrum_client::CredentialResolverError,
+        >,
+    > {
+        self.inner.sign(credential_id, payload)
+    }
+
+    fn public_key<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> cortexkit_claustrum_client::CredentialResolverFuture<
+        'a,
+        Result<
+            cortexkit_claustrum_client::CredentialPublicKey,
+            cortexkit_claustrum_client::CredentialResolverError,
+        >,
+    > {
+        self.reads.lock().unwrap().push(Instant::now());
+        let failing = {
+            let mut fail = self.fail.lock().unwrap();
+            let failing = *fail > 0;
+            *fail = fail.saturating_sub(1);
+            failing
+        };
+        if failing {
+            return Box::pin(async {
+                Err(cortexkit_claustrum_client::CredentialResolverError::new(
+                    cortexkit_claustrum_client::CredentialErrorClass::AuthRequired,
+                    "route authentication timed out",
+                ))
+            });
+        }
+        self.inner.public_key(credential_id)
+    }
+}
+
+/// A tail for computer A that has applied the hub snapshot at sequence 1 and
+/// reads its own fleet-record key through a `FlakyKey`. Its key publication
+/// blocks in the transport while the returned channel ends stay alive.
+async fn flaky_tail() -> (
+    Scratch,
+    Tail<Positions, TestKeys>,
+    Arc<FlakyKey>,
+    (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    ),
+) {
+    let (scratch, mut tail) = tail_with(0, A, vec![anchor(B, &TestKeys::new())]);
+    let keys = Arc::new(FlakyKey {
+        inner: ClaustrumCredentialResolver::with_target(Arc::new(TestKeys::new()), 0),
+        fail: Default::default(),
+        reads: Mutex::default(),
+    });
+    Arc::get_mut(&mut tail.link).unwrap().signer = keys.clone();
+    tail.membership = Arc::new(Membership::new(
+        tail.link.transport.clone(),
+        tail.sql.clone(),
+        AnchorSource {
+            own_box: A.into(),
+            peers: tail.link.peers.clone(),
+            signer: keys.clone(),
+        },
+    ));
+    tail.membership
+        .discover(0, Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    let snapshot = signed(&tail, 1, 1, A, part(1, 1)).await;
+    put(&tail, &snapshot);
+    assert!(tail.apply(snapshot).await.unwrap());
+    let (started, publishing) = tokio::sync::oneshot::channel();
+    let (release, withheld) = tokio::sync::oneshot::channel();
+    *tail.link.transport.publish.lock().unwrap() = Some((started, withheld));
+    (scratch, tail, keys, (release, publishing))
+}
+
+/// A feed that delivers `entry` after every (re)connect.
+fn feed_of(health: Arc<HealthGauges>, entry: LogDelivery) -> Feed<LogDelivery> {
+    use futures_util::stream;
+    crate::hub_transport::test_tail_feed(health, 1, move |cursor| {
+        assert_eq!(cursor, 1);
+        stream::iter([Some(LogDelivery {
+            sequence: entry.sequence,
+            bytes: entry.bytes.clone(),
+        })])
+        .chain(stream::pending())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_reader_regression_tail_retries_a_failed_own_key_read_with_backoff() {
+    let (_scratch, tail, keys, _publication) = flaky_tail().await;
+    let next = signed(&tail, 2, 2, B, member(B)).await;
+    put(&tail, &next);
+    let health = tail.health.clone();
+    let store = tail.sql.test_store();
+    // The reconnect re-reads this computer's key; the vault refuses twice.
+    keys.reads.lock().unwrap().clear();
+    *keys.fail.lock().unwrap() = 2;
+    let task = tokio::spawn(tail.run(feed_of(health.clone(), next)));
+    wait_until(|| keys.reads.lock().unwrap().len() == 1).await;
+    wait_until(|| health.log_state.load(Ordering::Relaxed) == KEY_READ_RETRYING).await;
+    assert!(!task.is_finished(), "a failed key read stopped the tail");
+    assert_ne!(health.hub_membership.load(Ordering::Acquire), 2);
+
+    wait_until(|| store.identity_log_status().unwrap().last_applied_position == 2).await;
+    wait_until(|| health.hub_membership.load(Ordering::Acquire) == 2).await;
+    assert_eq!(health.log_state.load(Ordering::Relaxed), 0);
+    let reads = keys.reads.lock().unwrap().clone();
+    assert!(reads.len() >= 3, "{reads:?}");
+    // Each consecutive failure doubles the wait before the next read.
+    let first = reads[1] - reads[0];
+    let second = reads[2] - reads[1];
+    assert!(
+        first >= KEY_RETRY_MIN && first < KEY_RETRY_MIN * 2,
+        "{first:?}"
+    );
+    assert!(
+        second >= KEY_RETRY_MIN * 2 && second < KEY_RETRY_MIN * 3,
+        "{second:?}"
+    );
+    assert!(!task.is_finished());
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_reader_regression_tail_still_stops_on_a_bad_signature() {
+    let (_scratch, tail, keys, _publication) = flaky_tail().await;
+    let next = signed(&tail, 2, 2, B, member(B)).await;
+    let mut envelope: Value = serde_json::from_slice(&next.bytes).unwrap();
+    // A well-formed signature over different bytes.
+    let other = signed(&tail, 2, 3, B, member(B)).await;
+    let other: Value = serde_json::from_slice(&other.bytes).unwrap();
+    assert_ne!(envelope["sig"], other["sig"]);
+    envelope["sig"] = other["sig"].clone();
+    let forged = LogDelivery {
+        sequence: 2,
+        bytes: serde_json::to_vec(&envelope).unwrap(),
+    };
+    put(&tail, &forged);
+    let health = tail.health.clone();
+    let store = tail.sql.test_store();
+    // A key read fails first; the tail retries it, then still refuses the
+    // forged entry.
+    keys.reads.lock().unwrap().clear();
+    *keys.fail.lock().unwrap() = 1;
+    let task = tokio::spawn(tail.run(feed_of(health.clone(), forged)));
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("a bad signature did not stop the tail")
+        .unwrap();
+    assert_eq!(health.log_state.load(Ordering::Relaxed), 5);
+    assert_eq!(keys.reads.lock().unwrap().len(), 2);
+    assert_eq!(
+        store.identity_log_status().unwrap().last_applied_position,
+        1
+    );
+}

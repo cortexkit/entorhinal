@@ -211,6 +211,24 @@ impl PreparedRecord {
     }
 }
 
+const PUBLIC_KEY_UNAVAILABLE: &str = "fleet record public key unavailable";
+
+/// Wrap a failed vault read of a fleet-record public key. The vault's error
+/// code is kept for callers. The fixed message records where the error came
+/// from, so `public_key_read_failed` can tell a failed key read apart from a
+/// failed signature check.
+pub(super) fn public_key_unavailable(code: &str) -> HandlerError {
+    HandlerError::new(code, PUBLIC_KEY_UNAVAILABLE)
+}
+
+/// Whether `error` is a failed vault read of a fleet-record public key, made
+/// by `public_key_unavailable`. Such a read can fail for a transient reason:
+/// the vault client reports its own route timeout as
+/// `credential_auth_required`.
+pub(super) fn public_key_read_failed(error: &HandlerError) -> bool {
+    error.message == PUBLIC_KEY_UNAVAILABLE
+}
+
 pub(super) async fn prepare(
     signer: &dyn CredentialResolver,
     vault: &dyn EpochVault,
@@ -225,9 +243,10 @@ pub(super) async fn prepare(
         return Err(invalid("fleet record body exceeds the plaintext limit"));
     }
     for _ in 0..2 {
-        let public = signer.public_key(CREDENTIAL_ID).await.map_err(|error| {
-            HandlerError::new(error.code(), "fleet record public key unavailable")
-        })?;
+        let public = signer
+            .public_key(CREDENTIAL_ID)
+            .await
+            .map_err(|error| public_key_unavailable(error.code()))?;
         if public.algorithm != PublicKeyAlgorithm::Ed25519
             || !is_hex(&public.key_id, 16)
             || !is_hex(&public.public_key_hex, 64)
