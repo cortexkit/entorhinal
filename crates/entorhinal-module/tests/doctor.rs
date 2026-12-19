@@ -476,6 +476,15 @@ fn doctor_v1_conformance() {
         let rule = results.iter().find(|rule| rule.name == expected).unwrap();
         assert_eq!(rule.outcome, Outcome::Passed, "{expected}");
     }
+    // These fix rules expect a refusal when the computer can't show an OS
+    // presence prompt. This module offers no fixes, so the loop below requires
+    // them, like every other fix rule, to be skipped.
+    for expected in ["fix.no_presence_prompt", "fix.full_recheck"] {
+        assert!(
+            results.iter().any(|rule| rule.name == expected),
+            "{expected}"
+        );
+    }
     for rule in results {
         if rule.name.starts_with("fix.") {
             assert!(

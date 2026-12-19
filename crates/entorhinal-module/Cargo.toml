@@ -37,7 +37,7 @@ cortexkit-role-agent-data = "0.5.1"
 cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
-cortexkit-doctor = "0.4.2"
+cortexkit-doctor = "0.6.0"
 rusqlite = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
@@ -62,7 +62,7 @@ windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Jo
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.2.0"
-cortexkit-doctor-conformance = "0.4.2"
+cortexkit-doctor-conformance = "0.6.0"
 cortexkit-bus-testkit = { workspace = true }
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"
