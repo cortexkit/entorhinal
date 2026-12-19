@@ -1938,7 +1938,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 .store(true, Ordering::Release);
         }
         self.commits.notify_waiters();
-        tracing::warn!(target: "identity_log", sequence, code = error.code, message = error.message, "hub identity-log tail stopped");
+        tracing::warn!(target: "identity_log", sequence, code = error.code, message = error.message, cause = error.cause(), "hub identity-log tail stopped");
     }
 
     async fn reconnect(&mut self) -> Result<(), HandlerError> {

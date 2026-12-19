@@ -2966,6 +2966,12 @@ impl HandlerError {
         }
     }
 
+    /// The underlying failure recorded in `detail.cause`, when the error wraps
+    /// one (for example the vault client's message behind a failed key read).
+    fn cause(&self) -> Option<&str> {
+        self.detail.as_ref()?.get("cause")?.as_str()
+    }
+
     fn into_outcome(self) -> HandlerOutcome {
         match self.detail {
             Some(detail) => HandlerOutcome::ErrorWithDetail {

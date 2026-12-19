@@ -211,6 +211,21 @@ impl PreparedRecord {
     }
 }
 
+/// Wrap a failed vault read of the fleet-record public key.
+///
+/// The vault's error code is kept for callers and the message stays fixed, so
+/// code that matches on either keeps working. The vault client's own message
+/// goes into `detail.cause`: it is what tells a launch-nonce failure apart from
+/// a failed handshake or a vault that needs reauthentication, and the switch
+/// gate and identity-log tail warnings print it.
+pub(super) fn public_key_unavailable(
+    error: &cortexkit_claustrum_client::CredentialResolverError,
+) -> HandlerError {
+    let mut wrapped = HandlerError::new(error.code(), "fleet record public key unavailable");
+    wrapped.detail = Some(serde_json::json!({ "cause": error.to_string() }));
+    wrapped
+}
+
 pub(super) async fn prepare(
     signer: &dyn CredentialResolver,
     vault: &dyn EpochVault,
@@ -225,9 +240,10 @@ pub(super) async fn prepare(
         return Err(invalid("fleet record body exceeds the plaintext limit"));
     }
     for _ in 0..2 {
-        let public = signer.public_key(CREDENTIAL_ID).await.map_err(|error| {
-            HandlerError::new(error.code(), "fleet record public key unavailable")
-        })?;
+        let public = signer
+            .public_key(CREDENTIAL_ID)
+            .await
+            .map_err(|error| public_key_unavailable(&error))?;
         if public.algorithm != PublicKeyAlgorithm::Ed25519
             || !is_hex(&public.key_id, 16)
             || !is_hex(&public.public_key_hex, 64)

@@ -107,6 +107,7 @@ impl ProjectsHandler {
         let vault = self
             .catalog_publish
             .resolver()
+            .await
             .map_err(|_| Unavailable::VaultUnavailable)?;
         let keys = vault_publishers(vault.as_ref()).await?;
         let (mut scopes, mut other) = (Vec::new(), Vec::new());

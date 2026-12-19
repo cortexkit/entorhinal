@@ -28,6 +28,8 @@ const ROTATED_SEED: u8 = 0x52;
 
 enum Call {
     PublicKey(u8),
+    /// A refused public key read, as the vault client reports one.
+    PublicKeyRefused(CredentialResolverError),
     Sign {
         seed: u8,
         reply_key_id: String,
@@ -86,8 +88,10 @@ impl CredentialGetTarget for VaultScript {
     fn credential_public_key<'a>(&'a self, id: &'a str) -> VaultFuture<'a> {
         Box::pin(async move {
             assert_eq!(id, "signing:fleet-record:1");
-            let Call::PublicKey(seed) = self.next() else {
-                panic!("unexpected public key read")
+            let seed = match self.next() {
+                Call::PublicKey(seed) => seed,
+                Call::PublicKeyRefused(error) => return Err(error),
+                _ => panic!("unexpected public key read"),
             };
             Ok(
                 json!({"algorithm":"ed25519", "key_id":key_id(seed), "public_key_hex":hex(signing_key(seed).verifying_key().as_bytes())}),
@@ -215,6 +219,33 @@ async fn fleet_record_matches_independent_envelope_samples() {
         );
         vault.done();
     }
+}
+
+#[tokio::test]
+async fn failed_public_key_read_keeps_the_vault_clients_reason() {
+    use cortexkit_claustrum_client::CredentialErrorClass;
+    let refusal = CredentialResolverError::new(
+        CredentialErrorClass::AuthRequired,
+        "credential consumer could not read the launch nonce for the reserved principal",
+    );
+    let vault = VaultScript::new([Call::PublicKeyRefused(refusal.clone())]);
+    let sample = &cases()["log"];
+    let error = prepare(
+        &vault.signer(),
+        &vault.epoch_vault(),
+        &header(sample),
+        &serde_json::from_str(text(sample, "plaintext_utf8")).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    vault.done();
+    assert_eq!(error.code, refusal.code());
+    assert_eq!(error.message, "fleet record public key unavailable");
+    assert_eq!(error.cause(), Some(refusal.to_string().as_str()));
+    assert!(error
+        .cause()
+        .unwrap()
+        .contains("could not read the launch nonce"));
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use entorhinal_core::enable_state::HubSnapshot;
 use subc_client_rs::CatalogList;
-use tokio::time::Instant;
+use tokio::time::{timeout_at, Instant};
 
 use crate::{
     fleet_record::UnverifiedRecord,
@@ -196,13 +196,14 @@ impl Switch {
             .probe
             .transport()
             .ok_or_else(|| HandlerError::new("hub_unavailable", "hub switch has no transport"))?;
-        let connection = crate::log_client::subc_connection_file(std::env::args_os().skip(1))
-            .ok_or_else(|| {
-                HandlerError::new(
-                    "credential_unavailable",
-                    "supervised vault connection unavailable",
-                )
-            })?;
+        // A module started without --subc has no supervised daemon connection to
+        // reach the vault through.
+        if crate::log_client::subc_connection_file(std::env::args_os().skip(1)).is_none() {
+            return Err(HandlerError::new(
+                "credential_unavailable",
+                "supervised vault connection unavailable",
+            ));
+        }
         let box_id = hub.box_id(deadline).await?;
         let vault = hub.fleet_vault(deadline).await?;
         runtime
@@ -211,10 +212,18 @@ impl Switch {
             .movement
             .join_keys
             .set(Arc::new(vault.join_keys()));
-        let signer = cortexkit_claustrum_client::ClaustrumCredentialResolver::new(
-            connection,
-            crate::MODULE_ID,
-        );
+        let signer = timeout_at(
+            deadline,
+            crate::fleet_record::vault::module_resolver(&peers.connector),
+        )
+        .await
+        .map_err(|_| {
+            HandlerError::new(
+                "credential_unavailable",
+                "deadline elapsed connecting to the vault",
+            )
+        })?
+        .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
         Ok(Arc::new(IdentityLog::new(
             runtime.sql.clone(),
             runtime.health.clone(),
