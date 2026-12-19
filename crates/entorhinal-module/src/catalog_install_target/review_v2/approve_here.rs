@@ -131,9 +131,9 @@ impl Work {
         let mut complete = catalog.is_some();
         let mut checked = Vec::new();
         if let Some(catalog) = catalog {
-            let module_off = self.recorded_module_off(&selection, &selection).await?;
+            let recorded = self.recorded_skips(&selection, &selection).await?;
             let skipped =
-                super::super::skipped_packages(&selection, &requires, &catalog, &module_off);
+                super::super::skipped_packages(&selection, &requires, &catalog, &recorded);
             let flow_consumer = catalog.kinds().contains(&Kind::Flow);
             for pkg in prepared {
                 let applicable = !skipped.contains_key(&pkg.pin.name);

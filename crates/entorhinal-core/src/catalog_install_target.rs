@@ -1186,7 +1186,7 @@ pub struct InstallGenerationFacts {
 
 /// Why a selected package is left out of this computer's install generation.
 /// Served as `reason` next to the package's version, plus `module` for
-/// `module_off`.
+/// `module_off` and `tokens` for `capability_missing`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallSkipReason {
     /// No running module on this computer consumes the package's kind.
@@ -1196,6 +1196,9 @@ pub enum InstallSkipReason {
     /// A consumer's check said the package needs `module`, which is turned
     /// off on this computer.
     ModuleOff { module: String },
+    /// The package's locked release needs capability tokens that no enabled
+    /// module on this computer declares. `tokens` lists those tokens, sorted.
+    CapabilityMissing { tokens: Vec<String> },
 }
 
 impl InstallSkipReason {
@@ -1204,6 +1207,7 @@ impl InstallSkipReason {
             Self::NoConsumer => "no_consumer",
             Self::DependentSkipped => "dependent_skipped",
             Self::ModuleOff { .. } => "module_off",
+            Self::CapabilityMissing { .. } => "capability_missing",
         }
     }
 
@@ -1211,7 +1215,15 @@ impl InstallSkipReason {
     pub fn module(&self) -> Option<&str> {
         match self {
             Self::ModuleOff { module } => Some(module),
-            Self::NoConsumer | Self::DependentSkipped => None,
+            Self::NoConsumer | Self::DependentSkipped | Self::CapabilityMissing { .. } => None,
+        }
+    }
+
+    /// The capability tokens named by a `capability_missing` skip.
+    pub fn tokens(&self) -> Option<&[String]> {
+        match self {
+            Self::CapabilityMissing { tokens } => Some(tokens),
+            Self::NoConsumer | Self::DependentSkipped | Self::ModuleOff { .. } => None,
         }
     }
 }
@@ -1226,14 +1238,17 @@ pub struct SkippedInstallPackage {
 /// How a skip is stored in a generation's facts. Builds from before
 /// `module_off` know only the two stored reasons and ignore unknown members,
 /// and they fail to read a generation with any other reason. So a
-/// `module_off` skip is stored as `no_consumer` plus `module`: after a
-/// rollback, an older build reads it as a package no consumer here uses.
+/// `module_off` skip is stored as `no_consumer` plus `module`, and a
+/// `capability_missing` skip as `no_consumer` plus `tokens`: after a
+/// rollback, an older build reads either as a package no consumer here uses.
 #[derive(Serialize, Deserialize)]
 struct StoredSkip {
     version: String,
     reason: StoredReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1245,10 +1260,13 @@ enum StoredReason {
 
 impl From<StoredSkip> for SkippedInstallPackage {
     fn from(stored: StoredSkip) -> Self {
-        let reason = match (stored.reason, stored.module) {
-            (StoredReason::NoConsumer, Some(module)) => InstallSkipReason::ModuleOff { module },
-            (StoredReason::NoConsumer, None) => InstallSkipReason::NoConsumer,
-            (StoredReason::DependentSkipped, _) => InstallSkipReason::DependentSkipped,
+        let reason = match (stored.reason, stored.module, stored.tokens) {
+            (StoredReason::NoConsumer, Some(module), _) => InstallSkipReason::ModuleOff { module },
+            (StoredReason::NoConsumer, None, Some(tokens)) => {
+                InstallSkipReason::CapabilityMissing { tokens }
+            }
+            (StoredReason::NoConsumer, None, None) => InstallSkipReason::NoConsumer,
+            (StoredReason::DependentSkipped, _, _) => InstallSkipReason::DependentSkipped,
         };
         Self {
             version: stored.version,
@@ -1259,22 +1277,28 @@ impl From<StoredSkip> for SkippedInstallPackage {
 
 impl From<SkippedInstallPackage> for StoredSkip {
     fn from(skip: SkippedInstallPackage) -> Self {
-        let (reason, module) = match skip.reason {
-            InstallSkipReason::NoConsumer => (StoredReason::NoConsumer, None),
-            InstallSkipReason::DependentSkipped => (StoredReason::DependentSkipped, None),
-            InstallSkipReason::ModuleOff { module } => (StoredReason::NoConsumer, Some(module)),
+        let (reason, module, tokens) = match skip.reason {
+            InstallSkipReason::NoConsumer => (StoredReason::NoConsumer, None, None),
+            InstallSkipReason::DependentSkipped => (StoredReason::DependentSkipped, None, None),
+            InstallSkipReason::ModuleOff { module } => {
+                (StoredReason::NoConsumer, Some(module), None)
+            }
+            InstallSkipReason::CapabilityMissing { tokens } => {
+                (StoredReason::NoConsumer, None, Some(tokens))
+            }
         };
         Self {
             version: skip.version,
             reason,
             module,
+            tokens,
         }
     }
 }
 
 #[cfg(test)]
 #[test]
-fn module_off_skip_is_stored_in_a_shape_older_builds_read() {
+fn local_skips_are_stored_in_a_shape_older_builds_read() {
     // The shape that builds from before module_off decode.
     #[derive(Debug, Deserialize, PartialEq)]
     #[serde(rename_all = "snake_case")]
@@ -1297,6 +1321,13 @@ fn module_off_skip_is_stored_in_a_shape_older_builds_read() {
                 module: "plexus".into(),
             },
             r#"{"version":"1.0.0","reason":"no_consumer","module":"plexus"}"#,
+            OldReason::NoConsumer,
+        ),
+        (
+            InstallSkipReason::CapabilityMissing {
+                tokens: vec!["cap/basal.cron@1".into(), "cap/shell@1".into()],
+            },
+            r#"{"version":"1.0.0","reason":"no_consumer","tokens":["cap/basal.cron@1","cap/shell@1"]}"#,
             OldReason::NoConsumer,
         ),
         (

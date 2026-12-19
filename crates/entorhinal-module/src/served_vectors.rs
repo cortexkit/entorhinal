@@ -735,7 +735,9 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
     if !current
         && !matches!(
             directory,
-            "catalog-auto-updates-v1" | "catalog-consumer-skipped-v1"
+            "catalog-auto-updates-v1"
+                | "catalog-consumer-skipped-v1"
+                | "catalog-capability-missing-v1"
         )
     {
         for record in &mut records {

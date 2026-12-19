@@ -9,6 +9,8 @@ use crate::served_vectors::published_file;
 
 #[path = "ability_review_tests.rs"]
 mod ability_review_tests;
+#[path = "capability_missing_tests.rs"]
+mod capability_missing_tests;
 #[path = "compact_flow_tests.rs"]
 pub(in crate::catalog_agent::tests) mod compact_flow_tests;
 #[path = "module_off_tests.rs"]
