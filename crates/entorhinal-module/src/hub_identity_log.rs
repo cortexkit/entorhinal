@@ -22,7 +22,9 @@ use tokio::{
 };
 
 use crate::{
-    fleet_record::{vault::EpochVault, UnverifiedRecord, VerifiedRecord, LOG_KEY},
+    fleet_record::{
+        public_key_read_failed, vault::EpochVault, UnverifiedRecord, VerifiedRecord, LOG_KEY,
+    },
     hub_epoch::EpochReader,
     hub_membership::{AnchorSource, Membership, PeerKeysRead, Sight},
     hub_transport::{Feed, FeedEvent, Hub, KvDelivery, LogDelivery, Session},
@@ -34,6 +36,14 @@ use crate::{
 };
 
 const READ_BUDGET: Duration = Duration::from_secs(25);
+/// The tail retries a failed fleet-record public key read after this wait,
+/// doubling it for each consecutive failure up to `KEY_RETRY_MAX`, so a vault
+/// that keeps refusing the read is not asked every second.
+const KEY_RETRY_MIN: Duration = Duration::from_secs(1);
+const KEY_RETRY_MAX: Duration = Duration::from_secs(30);
+/// `log_state` while the tail waits to retry a failed fleet-record key read.
+/// Health reports the hub sync as degraded; nothing is fenced.
+const KEY_READ_RETRYING: u64 = 7;
 
 mod install_hub;
 mod join;
@@ -1761,6 +1771,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut peer_retry = None;
         let mut blocked = false;
         let mut held = None;
+        let mut key_retry = KEY_RETRY_MIN;
         loop {
             if !self.sql.available() {
                 self.stop(self.sequence() + 1, hub_write::store_unavailable());
@@ -1780,12 +1791,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         match self.reconnect().await {
                             Ok(()) => {
                                 blocked = false;
-                                // Discovery just read the current roster.
+                                // Discovery just read the current roster and this
+                                // computer's own key.
                                 peer_retry = None;
+                                self.key_read_recovered(&mut key_retry);
                                 if let Some(epoch) = &self.epoch { epoch.membership_changed.notify_one(); }
                             }
                             Err(error) if error.code == "join_pending" => {
                                 blocked = true;
+                            }
+                            Err(error) if public_key_read_failed(&error) => {
+                                retry_at = Some(self.key_read_retry(&mut key_retry, &error));
                             }
                             Err(error) if self.retryable(&error) => {
                                 retry_at = Some(Instant::now() + Duration::from_secs(1));
@@ -1816,6 +1832,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 blocked = true;
                                 self.connected_head = None;
                                 self.commits.notify_waiters();
+                            }
+                            Err(error) if public_key_read_failed(&error) => {
+                                self.connected_head = None;
+                                self.snapshot = Snapshot::default();
+                                retry_at = Some(self.key_read_retry(&mut key_retry, &error));
                             }
                             Err(error) if self.retryable(&error) => {
                                 self.connected_head = None;
@@ -1866,8 +1887,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     }
                 } => {
                     anchor_change = self.membership.refresh_own(Instant::now() + READ_BUDGET).await;
-                    own_retry_at = anchor_change.as_ref().is_err_and(|error| self.retryable(error))
-                        .then(|| Instant::now() + Duration::from_secs(1));
+                    own_retry_at = match &anchor_change {
+                        // Before discovery there is no roster, and refresh_own
+                        // returns without reading the key.
+                        Ok(_) if self.membership.through().is_some() => {
+                            self.key_read_recovered(&mut key_retry);
+                            None
+                        }
+                        Ok(_) => None,
+                        Err(error) if public_key_read_failed(error) => {
+                            Some(self.key_read_retry(&mut key_retry, error))
+                        }
+                        Err(error) => self.retryable(error)
+                            .then(|| Instant::now() + Duration::from_secs(1)),
+                    };
                 }
             }
             match anchor_change {
@@ -1880,7 +1913,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         feed.replay();
                     }
                 }
-                Err(error) if !self.retryable(&error) => {
+                Err(error) if !self.retryable(&error) && !public_key_read_failed(&error) => {
                     self.stop(self.sequence() + 1, error);
                     return;
                 }
@@ -1938,7 +1971,50 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 .store(true, Ordering::Release);
         }
         self.commits.notify_waiters();
-        tracing::warn!(target: "identity_log", sequence, code = error.code, message = error.message, "hub identity-log tail stopped");
+        // Name the cause `cause`: a field named `message` replaces the event's
+        // own message, which would hide that the tail stopped.
+        tracing::warn!(
+            target: "identity_log",
+            sequence,
+            code = error.code,
+            cause = error.message,
+            "hub identity-log tail stopped and needs a module restart to resume syncing shared records"
+        );
+    }
+
+    /// Return when to retry after a failed fleet-record public key read, and
+    /// report the retry in health. The wait doubles with each consecutive
+    /// failure, up to `KEY_RETRY_MAX`.
+    fn key_read_retry(&self, delay: &mut Duration, error: &HandlerError) -> Instant {
+        let wait = *delay;
+        *delay = (wait * 2).min(KEY_RETRY_MAX);
+        // A held writer entry keeps its own state; it is degraded already.
+        let _ = self.health.log_state.compare_exchange(
+            0,
+            KEY_READ_RETRYING,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        if wait == KEY_RETRY_MIN {
+            tracing::warn!(target: "identity_log", code = error.code, cause = error.message, retry_ms = wait.as_millis() as u64, "hub identity-log tail could not read a fleet-record key; retrying");
+        } else {
+            tracing::debug!(target: "identity_log", code = error.code, retry_ms = wait.as_millis() as u64, "hub identity-log tail still cannot read a fleet-record key");
+        }
+        Instant::now() + wait
+    }
+
+    /// Reset the key-read backoff after a successful read of this computer's
+    /// key, and clear the retrying state from health.
+    fn key_read_recovered(&self, delay: &mut Duration) {
+        *delay = KEY_RETRY_MIN;
+        if self
+            .health
+            .log_state
+            .compare_exchange(KEY_READ_RETRYING, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            tracing::info!(target: "identity_log", "hub identity-log tail read its fleet-record key again");
+        }
     }
 
     async fn reconnect(&mut self) -> Result<(), HandlerError> {
