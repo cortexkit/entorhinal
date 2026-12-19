@@ -213,7 +213,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   pick section without one. The consumer reply is made in the test, not
   recorded: it is the
   [tagged keeps-access reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-keeps-access.json)
-  plus a `card_picks` section. That recording offers no picks, so the test
+  plus a `card_picks` section. That recording dates from when Service
+  Connections treated write actions as not asking by default; today it answers
+  this update (an asking write action removed) with `keeps_access: false` and
+  the revoking section, so the combination here is one today's build would not
+  send, though every shape in it is valid for readers. That recording offers
+  no picks, so the test
   takes the `alfonsos` section of the
   [tagged connector-added reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/update-connector-added.json),
   labels it `Give more Fonsos access to Linear?`, adds
