@@ -84,6 +84,27 @@ fn install_request_matches_published_pick_fields() {
     }
 }
 
+/// A review v2 pick section may carry a `note`; Cingulate's decoder refuses
+/// unknown section members, so the agent tool's card leaves it out while the
+/// digest still covers the consumer's picks.
+#[test]
+fn install_card_leaves_out_a_review_pick_note() {
+    let samples = samples();
+    let expected = &samples["request"]["params"];
+    let mut noted = card_picks(expected);
+    noted.card_picks["sections"][0]["note"] =
+        json!("Fonsos that already use it keep their access.");
+    let card = install_card(noted.clone());
+    assert_eq!(card["card_picks"], expected["card_picks"]);
+    assert_eq!(card["picks_digest"], json!(noted.picks_digest));
+    decoder::decode(card).unwrap();
+
+    // The oracle refuses the same card when the note is kept.
+    let mut kept = install_card(card_picks(expected));
+    kept["card_picks"] = noted.card_picks;
+    assert!(decoder::decode(kept).is_err());
+}
+
 #[test]
 fn decoder_accepts_published_pick_requests() {
     let samples = samples();

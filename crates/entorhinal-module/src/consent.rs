@@ -232,6 +232,18 @@ fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent:
         return;
     };
     card["card_picks"] = picks.card_picks.clone();
+    // Cingulate's card decoder refuses section members it does not know, and a
+    // review v2 section may carry an explanatory `note`. The label still asks
+    // the question, and `picks_digest` keeps covering the consumer's picks.
+    for section in card["card_picks"]["sections"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(section) = section.as_object_mut() {
+            section.remove("note");
+        }
+    }
     card["picks_digest"] = json!(picks.picks_digest);
     card["require_presence"] = json!(true);
     // The full checked plan is kept locally; the card needs only one copy of

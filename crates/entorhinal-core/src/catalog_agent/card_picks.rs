@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use entorhinal_catalog::{jcs, sha256_hex};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use crate::{agent::consent::RecordedSettlement, RegistryError};
@@ -33,6 +33,11 @@ struct Section {
     min: usize,
     max: usize,
     options: Vec<Pick>,
+    /// Checked on the raw value in `CardPicks::read`, so that every bad note
+    /// is refused with field `note`; declared here only so the strict reader
+    /// accepts the member.
+    #[serde(default, rename = "note")]
+    _note: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -74,13 +79,38 @@ fn object_shape(value: &Value) -> bool {
         })
 }
 
+fn violation(field: &str) -> RegistryError {
+    RegistryError::Domain {
+        code: "consumer_contract_violation".into(),
+        message: "consumer returned invalid card_picks".into(),
+        detail: Some(json!({"field":field})),
+    }
+}
+
+fn too_large(field: &str) -> RegistryError {
+    RegistryError::Domain {
+        code: "card_picks_too_large".into(),
+        message: "consumer card_picks exceed the install-card limits".into(),
+        detail: Some(json!({"field":field})),
+    }
+}
+
 impl CardPicks {
+    /// Reads the picks of a check that goes onto a Cingulate consent card.
+    /// Cingulate's card decoder accepts no section member beyond the ones in
+    /// `Section`, so a section `note` is refused here.
     pub fn from_check(value: &Value) -> Result<Self, RegistryError> {
-        let invalid = || RegistryError::Domain {
-            code: "consumer_contract_violation".into(),
-            message: "consumer returned invalid card_picks".into(),
-            detail: Some(json!({"field":"card_picks"})),
-        };
+        Self::read(value, false)
+    }
+
+    /// Reads the picks of an install review v2 check, whose sections may carry
+    /// a plain-text `note` held to the same rules as a section label.
+    pub fn from_review_check(value: &Value) -> Result<Self, RegistryError> {
+        Self::read(value, true)
+    }
+
+    fn read(value: &Value, notes: bool) -> Result<Self, RegistryError> {
+        let invalid = || violation("card_picks");
         let serialized = serde_json::to_vec(value).map_err(|_| invalid())?;
         let mut options = 0;
         if serialized.len() > 256 * 1024
@@ -96,11 +126,24 @@ impl CardPicks {
                     })
             })
         {
-            return Err(RegistryError::Domain {
-                code: "card_picks_too_large".into(),
-                message: "consumer card_picks exceed the install-card limits".into(),
-                detail: Some(json!({"field":"card_picks"})),
-            });
+            return Err(too_large("card_picks"));
+        }
+        for note in value["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section.get("note"))
+        {
+            // Same order as a label: the length limit is checked first.
+            if !notes {
+                return Err(violation("note"));
+            }
+            if too_long(note) {
+                return Err(too_large("note"));
+            }
+            if !note.as_str().is_some_and(label) {
+                return Err(violation("note"));
+            }
         }
         if !object_shape(value) {
             return Err(invalid());
@@ -206,5 +249,105 @@ impl CardPicks {
             return Err(invalid(extra));
         }
         Ok(selected_value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOTE: &str = "Fonsos that already use it keep their access.";
+
+    fn picks() -> Value {
+        json!({"sections":[{"key":"alfonsos","kind":"alfonso",
+            "label":"Give more Fonsos access to Linear?","min":0,"max":1,
+            "options":[{"id":"agent_0000000000000001","label":"Ada"}]}]})
+    }
+
+    fn with_note(note: Value) -> Value {
+        let mut value = picks();
+        value["sections"][0]["note"] = note;
+        value
+    }
+
+    fn refusal(result: Result<CardPicks, RegistryError>) -> (String, Option<Value>) {
+        match result {
+            Err(RegistryError::Domain { code, detail, .. }) => (code, detail),
+            other => panic!("expected a domain refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn review_pick_note_is_kept_unchanged_and_covered_by_the_picks_digest() {
+        let value = with_note(json!(NOTE));
+        let read = CardPicks::from_review_check(&value).unwrap();
+        assert_eq!(read.card_picks, value);
+        assert_eq!(
+            read.picks_digest,
+            sha256_hex(jcs::to_string(&value).unwrap().as_bytes())
+        );
+        let without = CardPicks::from_review_check(&picks()).unwrap();
+        assert_eq!(without.card_picks, picks());
+        assert_ne!(read.picks_digest, without.picks_digest);
+        // Stored review picks with a note still check the app's selections.
+        let selections = json!({"alfonsos":["agent_0000000000000001"]});
+        assert_eq!(
+            read.verify_selections(Some(&selections)).unwrap(),
+            &selections
+        );
+    }
+
+    #[test]
+    fn review_pick_note_is_refused_by_the_label_rules_with_field_note() {
+        let label_refusal = |label: &str| {
+            let mut value = picks();
+            value["sections"][0]["label"] = json!(label);
+            refusal(CardPicks::from_review_check(&value))
+        };
+        let invalid = (
+            "consumer_contract_violation".to_owned(),
+            Some(json!({"field":"note"})),
+        );
+        for text in [
+            "Keep\u{0007}access",
+            "Keep\naccess",
+            "",
+            " Keep access",
+            "Keep access ",
+        ] {
+            let (code, detail) = label_refusal(text);
+            assert_eq!(code, invalid.0, "{text:?}");
+            assert_eq!(detail, Some(json!({"field":"card_picks"})), "{text:?}");
+            let note = refusal(CardPicks::from_review_check(&with_note(json!(text))));
+            assert_eq!(note, invalid, "{text:?}");
+        }
+        for value in [Value::Null, json!(7), json!([NOTE])] {
+            let note = refusal(CardPicks::from_review_check(&with_note(value.clone())));
+            assert_eq!(note, invalid, "{value}");
+        }
+        let long = "é".repeat(101);
+        assert_eq!(label_refusal(&long).0, "card_picks_too_large");
+        assert_eq!(
+            refusal(CardPicks::from_review_check(&with_note(json!(long)))),
+            (
+                "card_picks_too_large".to_owned(),
+                Some(json!({"field":"note"}))
+            )
+        );
+        // Exactly 200 bytes is within the label limit.
+        let edge = "é".repeat(100);
+        CardPicks::from_review_check(&with_note(json!(edge))).unwrap();
+    }
+
+    #[test]
+    fn consent_card_picks_refuse_any_note() {
+        assert_eq!(
+            refusal(CardPicks::from_check(&with_note(json!(NOTE)))),
+            (
+                "consumer_contract_violation".to_owned(),
+                Some(json!({"field":"note"}))
+            )
+        );
+        CardPicks::from_check(&picks()).unwrap();
     }
 }

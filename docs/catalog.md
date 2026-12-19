@@ -1543,6 +1543,15 @@ with at most 500 options across the card. Labels are plain text (up to 200 UTF-8
 bytes) and serialized picks take at most 256 KiB. Going over a size bound refuses
 the plan as `card_picks_too_large` with `detail.field: "card_picks"`.
 
+In a `review: "compact/v2"` check reply a section may also carry `note`: optional
+plain text under the same rules as `label`. The review passes it unchanged in
+`picks.sections[]`, and both the review digest and `picks_digest` cover it. A
+bad note is refused as for a bad label (`consumer_contract_violation`, or
+`card_picks_too_large` when over 200 bytes) with `detail.field: "note"`. A check
+for a consent card refuses any `note` the same way, since Cingulate's card decoder
+accepts no other section members; when a review v2 check backs an agent's consent
+card, the card leaves the note out and keeps the same `picks_digest`.
+
 Entorhinal stores the picks unchanged with the checked plan and the pending card
 target. The outgoing `consent.request` params add `card_picks`, `picks_digest`
 (the lowercase SHA-256 of their RFC 8785 canonical JSON), and `require_presence: true`.

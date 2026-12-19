@@ -808,6 +808,102 @@ async fn catalog_review_v2_plugin_update_connector_added_vectors() {
     publish("plugin-update-connector-added.json", records);
 }
 
+/// Synthetic until Service Connections sends a pick-section `note`: the
+/// consumer reply is a copy of its recorded `update-connector-added.json`
+/// with the pick label reworded, a `note` added and `picks_digest` recomputed.
+/// The review passes the note through unchanged in `picks.sections[]`.
+#[tokio::test]
+async fn catalog_review_v2_plugin_update_picks_note_vectors() {
+    const PREFIX: &str = "phone-plugin-update-picks-note";
+    const NOTE: &str = "Fonsos that already use it keep their access.";
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    install_connectorless_linear(&f, &modules).await;
+
+    let mut check = recorded_reply(UPDATE_CONNECTOR_ADDED);
+    let section = &mut check["card_picks"]["sections"][0];
+    section["label"] = json!("Give more Fonsos access to Linear?");
+    section["note"] = json!(NOTE);
+    let digest_of = |check: &Value| {
+        let canonical = entorhinal_catalog::jcs::to_string(&check["card_picks"]).unwrap();
+        entorhinal_catalog::sha256_hex(canonical)
+    };
+    let digest = digest_of(&check);
+    check["picks_digest"] = json!(digest);
+
+    // A note with a control character is refused the way a label is, but
+    // names the note.
+    let mut bad = check.clone();
+    bad["card_picks"]["sections"][0]["note"] = json!("Fonsos keep\u{0007} access.");
+    bad["picks_digest"] = json!(digest_of(&bad));
+    let answer = bad.clone();
+    modules.answer("plexus", move |_| answer.clone());
+    let refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, UPDATE)).await);
+    assert_eq!(
+        refused,
+        json!({"code":"consumer_contract_violation",
+            "message":"consumer returned invalid card_picks","detail":{"field":"note"}})
+    );
+    let mut bad_label = check.clone();
+    bad_label["card_picks"]["sections"][0]["label"] = json!("Give more\u{0007} access?");
+    bad_label["picks_digest"] = json!(digest_of(&bad_label));
+    modules.answer("plexus", move |_| bad_label.clone());
+    let label_refused = refusal(app(&f, PREPARE, section_change("update", LINEAR, UPDATE)).await);
+    assert_eq!(label_refused["code"], refused["code"]);
+    assert_eq!(label_refused["message"], refused["message"]);
+    assert_eq!(label_refused["detail"], json!({"field":"card_picks"}));
+
+    let answer = check.clone();
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], LINEAR);
+        assert_eq!(params["packages"][0]["version"], UPDATE);
+        answer.clone()
+    });
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+        prefix: PREFIX,
+        records: &mut records,
+    };
+    let review = recorder
+        .prepare("prepare", section_change("update", LINEAR, UPDATE))
+        .await;
+    let mut picks = check["card_picks"].clone();
+    picks["sections"][0]["package"] = json!(LINEAR);
+    picks["sections"][0]["version"] = json!(UPDATE);
+    assert_eq!(review["picks"], picks);
+    assert_eq!(review["picks"]["sections"][0]["note"], NOTE);
+    let id = review["review_id"].as_str().unwrap();
+    let stored = f.store().catalog_review_v2(id).unwrap().unwrap();
+    assert_eq!(stored.internal["card_picks"], picks);
+
+    let selections = json!({"alfonsos":["agent_0000000000000001"]});
+    let mut args = apply(&review, PREFIX);
+    args["selections"] = selections.clone();
+    let applied = recorder.call("apply", APPLY_CHECKED, args).await;
+    assert_eq!(applied["state"], "applied");
+    assert_eq!(installed(&f), vec![(LINEAR.to_owned(), UPDATE.to_owned())]);
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let params = json!({"card_id":card});
+    let method = crate::catalog_card_status::METHOD;
+    let outcome = f
+        .op(crate::tests::reserved("plexus"), method, params.clone())
+        .await;
+    let status = record(
+        &format!("{PREFIX}-plexus-card-status"),
+        method,
+        &params,
+        outcome,
+        recorder.records,
+    );
+    assert_eq!(status["result"]["state"], "approved", "{status}");
+    assert_eq!(status["result"]["selections"], json!({"plexus":selections}));
+    assert_eq!(status["result"]["picks_digest"], digest);
+    publish("plugin-update-picks-note.json", records);
+}
+
 /// Service Connections refuses an update whose `replaces` pin disagrees with
 /// its install record, and asks for a retry when it cannot read the replaced
 /// package. The phone's prepare reports both as review refusals and leaves

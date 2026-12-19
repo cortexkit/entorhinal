@@ -126,7 +126,7 @@ pub(crate) fn check_selections(
     match review.internal.get("card_picks") {
         Some(picks) => {
             let picks = crate::catalog_consumer::review_v2::consumer_picks(picks);
-            CardPicks::from_check(&picks)?.verify_selections(selections)?;
+            CardPicks::from_review_check(&picks)?.verify_selections(selections)?;
         }
         None if selections.is_some() => {
             return Err(HandlerError::new(

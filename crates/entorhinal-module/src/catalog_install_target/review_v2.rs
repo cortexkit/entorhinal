@@ -387,6 +387,24 @@ fn agent_plugins_bundled_skills_are_bound_to_the_review_digest() {
     assert_ne!(before, digest(&body, &binding, &authority).unwrap());
 }
 
+#[cfg(test)]
+#[test]
+fn pick_section_note_is_bound_to_the_review_digest() {
+    let mut body = json!({"picks":{"sections":[{"key":"alfonsos","kind":"alfonso",
+        "label":"Give more Fonsos access to Linear?","min":0,"max":1,
+        "options":[{"id":"agent_0000000000000001","label":"Ada"}],
+        "package":"@cortexkit/plugin-linear","version":"2.0.0"}]}});
+    let binding = Binding::default();
+    let authority = json!({});
+    let without = digest(&body, &binding, &authority).unwrap();
+    let section = &mut body["picks"]["sections"][0];
+    section["note"] = json!("Fonsos that already use it keep their access.");
+    let noted = digest(&body, &binding, &authority).unwrap();
+    assert_ne!(without, noted);
+    body["picks"]["sections"][0]["note"] = json!("Fonsos keep their access.");
+    assert_ne!(noted, digest(&body, &binding, &authority).unwrap());
+}
+
 /// A stable key for hashing a review before its local source handles are issued.
 fn source_ref(package: &str, version: &str, member: &str) -> String {
     format!(

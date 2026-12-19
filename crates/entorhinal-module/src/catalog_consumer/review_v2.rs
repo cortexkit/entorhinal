@@ -384,7 +384,7 @@ fn validate(
         .transpose()?;
     let proof_picks = picks
         .as_ref()
-        .map(|picks| CardPicks::from_check(&consumer_picks(picks)))
+        .map(|picks| CardPicks::from_review_check(&consumer_picks(picks)))
         .transpose()?;
     let mut needs = Vec::new();
     let plugin_facts = matches!(&content, Content::Facts(_))

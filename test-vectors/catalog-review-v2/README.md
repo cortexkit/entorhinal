@@ -18,6 +18,7 @@ identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
+`plugin-update-picks-note.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
 `plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
 
@@ -204,6 +205,17 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   an optional `alfonsos` pick. Apply selects one Fonso, and `reserved:plexus`
   reads the approved fact, selection and picks digest through
   `catalog.card_status`.
+- `plugin-update-picks-note.json` (synthetic): the same Linear update with a
+  pick section `note`, a member Service Connections does not send yet. The
+  consumer reply is a copy of the tagged `update-connector-added.json` reply
+  made in the test, not a recording: its pick label reads
+  `Give more Fonsos access to Linear?`, the section adds
+  `note: "Fonsos that already use it keep their access."`, and `picks_digest`
+  is recomputed over the changed `card_picks`. A `note` is optional plain
+  text held to the rules of a section `label`; the review passes it through
+  unchanged in `picks.sections[]`, and the review digest covers it. Apply
+  selects one Fonso, and `reserved:plexus` reads the selection and picks
+  digest through `catalog.card_status`.
 - `plugin-update-replaces-mismatch.json` and
   `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
   where Service Connections refuses the `replaces` pin with its tagged v2.5
@@ -303,6 +315,7 @@ test route, not a paired device. No apply case invokes the terminal CLI.
 | `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json` | `phone-plugin-update-action-rows-apply`, `phone-plugin-update-action-rows-keeps-access-apply` | Phone |
 | `plugin-update-connector-added.json`, `plugin-update-connector-dropped.json` | `phone-plugin-update-connector-added-apply`, `phone-plugin-update-connector-dropped-apply` | Phone |
 | `plugin-update-keeps-access.json`, `plugin-update-url.json` | `phone-plugin-update-keeps-access-apply`, `phone-plugin-update-url-apply` | Phone |
+| `plugin-update-picks-note.json` | `phone-plugin-update-picks-note-apply` | Phone |
 | `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`, `plugin-update-tools-changed.json` | `phone-plugin-update-sign-in-added-apply`, `phone-plugin-update-sign-in-changed-apply`, `phone-plugin-update-tools-changed-apply` | Phone |
 | `refusals.json` | `apply-changed`, `apply-changed-again`, `apply-replaced`, `request-key-conflict`, `apply-replaced-first`, `apply-expired` | Local Desktop (Direct) |
 | `removal.json` | `apply-remove-retained-root`, `apply-remove-last-root` | Local Desktop (Direct) |

@@ -187,6 +187,21 @@ async fn catalog_proposal_checks_pick_bounds_and_refuses_unapproved_or_unsupport
 }
 
 #[tokio::test]
+async fn catalog_proposal_refuses_a_pick_note_for_the_consent_card() {
+    // Only install review v2 shows a section note; Cingulate's card decoder
+    // would refuse the unknown member, so the consent-card check refuses it.
+    let f = Fixture::flow().await;
+    let mut reply = card_picks_case("check_answer_with_picks")["reply"].clone();
+    reply["card_picks"]["sections"][0]["note"] =
+        json!("Fonsos that already use it keep their access.");
+    *f.consumers.consumer.check_reply.lock().unwrap() = reply;
+    let error = refusal(f.install_package(FLOW_NAME).await);
+    assert_eq!(error["code"], "consumer_contract_violation", "{error}");
+    assert_eq!(error["detail"]["field"], "note", "{error}");
+    assert_eq!(f.cingulate.card_count(), 0);
+}
+
+#[tokio::test]
 async fn catalog_target_prefetch_retries_refusals_and_requires_each_ack_without_network() {
     let f = Fixture::new().await;
     let consumer = fixture_consumers(&f.store()).consumer.clone();
