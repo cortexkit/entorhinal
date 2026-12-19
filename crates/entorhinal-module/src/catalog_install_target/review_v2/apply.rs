@@ -104,10 +104,15 @@ pub(crate) fn review_changed(review: &StoredReview) -> HandlerError {
 
 pub(super) fn check_complete(review: &StoredReview) -> Result<(), HandlerError> {
     if review.body["complete"] != true {
+        let mut detail = json!({"packages":super::package_refs(&review.body)});
+        // Reviews stored before the `incomplete` member was added have none.
+        if let Some(incomplete) = review.body.get("incomplete") {
+            detail["incomplete"] = incomplete.clone();
+        }
         return Err(HandlerError {
             code: "review_incomplete".into(),
             message: "not every package could be checked for approval".into(),
-            detail: Some(json!({"packages":super::package_refs(&review.body)})),
+            detail: Some(detail),
         });
     }
     Ok(())

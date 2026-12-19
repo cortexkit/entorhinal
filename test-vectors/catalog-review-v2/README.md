@@ -14,7 +14,7 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
-`cto-pair.json`, `compare.json`, `in-use.json`, `multi-update-direct.json`, `phone.json`, `removal.json`,
+`cto-pair.json`, `compare.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
@@ -125,6 +125,23 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   and digest creates it.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
+- `incomplete.json`: reviews this computer cannot fully check. When
+  `complete` is `false`, the review carries `incomplete`: one
+  `{package, version, module_id, code}` entry per package and module that kept
+  it from being complete, sorted by package, version and module. `code` is a
+  machine code; `module_id` is absent when no module is the cause. A
+  `complete: true` review has no `incomplete` member. Apply refuses
+  `review_incomplete` with the same list in `detail.incomplete`.
+  - `prepare-capability-missing`: the cron flow was selected while its
+    capability token was provided; this computer's generation then left it out
+    as `capability_missing`. Adding a persona that requires the flow lists it
+    with `module_id: "basal"`, the module consuming flows here, and
+    `apply-capability-missing` refuses.
+  - `prepare-consumer-unavailable`: Automations does not answer its check, so
+    board-tidy is listed as `consumer_unavailable` with `module_id: "basal"`.
+  - `prepare-catalog-unavailable`: the daemon's module list cannot be read, so
+    the CTO persona and both its flows are listed as `consumer_unavailable`
+    without a `module_id`.
 - `phone.json`: on the paired phone, prepare and get the CTO review with
   board-tidy already installed, read its script in two chunks, and apply with
   confirmation on the phone route. Read status by request key and
@@ -242,7 +259,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   resource-scoped connection need, and an update that changes the connector
   URL. Browser and Computer Use (`cerebellum`) replays its
   [recorded Install check 1.1.0 reply](../../crates/entorhinal-module/tests/fixtures/ability-install-review-package-asks/check.reply.json)
-  (Cerebellum tag `ability-install-review-v2`, commit `7f019b979`) byte for
+  (Cerebellum tag `ability-install-review-v3`, commit `8dd0daca`) byte for
   byte, including `card_facts` and `package_asks`; its `card_section` text
   becomes the ability section. Magic Context (`magic-context`) answers with
   `card_section` text for a project memory pack. The assembled sections carry `text` and `packages`, not a
@@ -251,7 +268,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   The install is applied with selections on each route.
 - `states.json`: replacement is refused with `review_applying` while the
   apply waits for phone confirmation. With no flow consumer, prepare returns
-  `complete: false` and apply refuses `review_incomplete`. Source reads and
+  `complete: false` with an `incomplete` entry for board-tidy (`no_consumer`),
+  and apply refuses `review_incomplete`. Source reads and
   comparisons refuse replaced or expired reviews even when their archives
   are missing. After an apply commits but its reply is lost, status by the
   same request key and an apply retry return `applied` with the original
@@ -272,6 +290,7 @@ test route, not a paired device. No apply case invokes the terminal CLI.
 | `cto-pair.json` | `apply` | Paired Desktop |
 | `dependency-flow-update.json` | `apply-flow-patch` | Local Desktop (Direct) |
 | `hire.json` | `apply-proposal-review` | Local Desktop (Direct) |
+| `incomplete.json` | `apply-capability-missing` | Local Desktop (Direct) |
 | `multi-update-direct.json` | `apply`, `apply-replay` | Local Desktop (Direct) |
 | `phone-checked.json` | `phone-install-apply`, `phone-update-apply`, `phone-approve-here-apply`, `phone-install-legacy-apply-refused`, `phone-update-legacy-apply-refused`, `phone-approve-here-legacy-apply-refused` | Phone |
 | `phone-checked.json` | `phone-apply-remove-refused`, `phone-checked-refuses-remove`, `phone-approve-here-replay`, `phone-legacy-replay-refused`, `phone-legacy-purged-review`, `phone-checked-purged-review` | Phone |

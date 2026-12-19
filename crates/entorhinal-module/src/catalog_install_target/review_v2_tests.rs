@@ -22,6 +22,8 @@ mod approve_here;
 mod auto_updates;
 #[path = "review_v2_tests/flow_asks.rs"]
 mod flow_asks;
+#[path = "review_v2_tests/incomplete.rs"]
+mod incomplete;
 #[path = "review_v2_tests/phone_key_provider.rs"]
 mod phone_key_provider;
 #[path = "review_v2_tests/plugin_picks.rs"]
@@ -47,6 +49,9 @@ struct Modules {
     plugin_check_replaces: std::sync::atomic::AtomicBool,
     memory_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
+    /// The daemon's installed module list cannot be read, while the running
+    /// list that capability tokens come from still can.
+    installed_unreadable: std::sync::atomic::AtomicBool,
 }
 
 struct Route(Arc<Modules>, &'static str);
@@ -150,6 +155,17 @@ impl ConsumerDiscovery for Daemon {
             }
         }
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
+    }
+
+    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        if self
+            .0
+            .installed_unreadable
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(TransportError::Unavailable);
+        }
+        self.catalog_list().await
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
@@ -315,6 +331,20 @@ pub(crate) fn flow_release(
     script: &[u8],
     readme: Option<&[u8]>,
 ) -> Value {
+    flow_release_needing(registry, name, version, script_member, script, readme, &[])
+}
+
+/// Like `flow_release`, with `capabilities` as the manifest's required
+/// capability tokens when not empty.
+fn flow_release_needing(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    script_member: &str,
+    script: &[u8],
+    readme: Option<&[u8]>,
+    capabilities: &[&str],
+) -> Value {
     use base64::Engine as _;
     let records = vectors("record");
     let flow = &records["packages"]["flow"];
@@ -331,6 +361,9 @@ pub(crate) fn flow_release(
     manifest["name"] = json!(name);
     manifest["version"] = json!(version);
     manifest["body"]["script"] = json!(script_member);
+    if !capabilities.is_empty() {
+        manifest["requires"]["capabilities"] = json!(capabilities);
+    }
     for file in manifest["files"].as_array_mut().unwrap() {
         let bytes: &[u8] = if file["path"] == "flow.json" {
             &flow_bytes
@@ -646,6 +679,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "compare.json"
             | "dependency-flow-update.json"
             | "in-use.json"
+            | "incomplete.json"
             | "multi-update-direct.json"
             | "phone.json"
             | "plugin-update-connector-added.json"

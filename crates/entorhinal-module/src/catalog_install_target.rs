@@ -1247,6 +1247,9 @@ pub(super) struct ProposeFacts {
     pub applicable: BTreeSet<String>,
     pub flow_consumer: bool,
     pub discovery_unavailable: bool,
+    /// Why each package left out of this computer's install generation
+    /// could not be checked, keyed by package name.
+    pub left_out: BTreeMap<String, Vec<review_v2::Unchecked>>,
     pub uses_by_package: BTreeMap<String, usize>,
 }
 
@@ -1478,6 +1481,7 @@ impl Work {
         };
         let mut flow_consumer = false;
         let mut discovery_unavailable = false;
+        let mut left_out = BTreeMap::new();
         let (applicable, present_flows): (Vec<_>, _) = if packages.is_empty() {
             (vec![], vec![])
         } else {
@@ -1493,6 +1497,15 @@ impl Work {
                 flow_consumer = catalog.kinds().contains(&Kind::Flow);
                 let recorded = self.recorded_skips(&old, &selection).await?;
                 let skipped = skipped_packages(&selection, &requires, &catalog, &recorded);
+                left_out = packages
+                    .iter()
+                    .filter_map(|pkg| {
+                        let skip = skipped.get(&pkg.pin.name)?;
+                        let reasons =
+                            review_v2::Unchecked::skipped(&skip.reason, pkg.pin.kind, &catalog);
+                        Some((pkg.pin.name.clone(), reasons))
+                    })
+                    .collect();
                 let applicable = packages
                     .iter()
                     .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
@@ -1661,6 +1674,7 @@ impl Work {
                 applicable,
                 flow_consumer,
                 discovery_unavailable,
+                left_out,
                 uses_by_package: comparison
                     .map_or_else(BTreeMap::new, |comparison| comparison.users_by_package),
             },

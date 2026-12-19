@@ -25,8 +25,11 @@ use tokio::time::{timeout_at, Instant};
 
 mod apply;
 mod approve_here;
+mod incomplete;
 use apply::check_complete;
 pub(crate) use apply::{check_selections, review_changed};
+use incomplete::Incomplete;
+pub(crate) use incomplete::Unchecked;
 
 pub(crate) const PREPARE: &str = "catalog.review_prepare";
 pub(crate) const GET: &str = "catalog.review_get";
@@ -496,41 +499,48 @@ impl Work {
         connect_ref: Option<&str>,
         deadline: Instant,
         require_known_kinds: bool,
-    ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
+    ) -> Result<Result<Vec<consumer_v2::Section>, Unchecked>, HandlerError> {
         if prepared.is_empty() {
-            return Ok(Some(vec![]));
+            return Ok(Ok(vec![]));
         }
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
-            let catalog = super::InstalledCatalog::read(self.daemon.as_ref()).await?;
-            // Automatic updates must not treat a non-running module whose row
-            // lists no declarations as consuming nothing.
-            if require_known_kinds {
-                catalog.require_known_kinds()?;
-            }
-            let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
-            let replaced: Vec<_> = packages
-                .iter()
-                .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
-                .collect();
-            let mut replacements = catalog_consumer::Replacements::new();
-            self.check_replacements(&consumers, &replaced, &mut replacements)
-                .await?;
-            consumer_v2::check(
-                &consumers,
-                &plan,
-                packages,
-                requires,
-                &replacements,
-                connect_ref,
-            )
-            .await
+            // The daemon's module list is not a module, so a failure to read
+            // it names no module in the review.
+            let catalog = super::InstalledCatalog::read(self.daemon.as_ref())
+                .await
+                .map_err(|error| (error, false))?;
+            let checked = async {
+                // Automatic updates must not treat a non-running module whose row
+                // lists no declarations as consuming nothing.
+                if require_known_kinds {
+                    catalog.require_known_kinds()?;
+                }
+                let consumers = catalog.discover(self.daemon.as_ref(), prepared).await?;
+                let replaced: Vec<_> = packages
+                    .iter()
+                    .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
+                    .collect();
+                let mut replacements = catalog_consumer::Replacements::new();
+                self.check_replacements(&consumers, &replaced, &mut replacements)
+                    .await?;
+                consumer_v2::check(
+                    &consumers,
+                    &plan,
+                    packages,
+                    requires,
+                    &replacements,
+                    connect_ref,
+                )
+                .await
+            };
+            checked.await.map_err(|error| (error, true))
         })
         .await
         .map_err(|_| crate::catalog_sql::expired("check install review"))?;
         match result {
-            Ok(sections) => Ok(Some(sections)),
-            Err(error)
+            Ok(sections) => Ok(Ok(sections)),
+            Err((error, module_failure))
                 if error.code == "consumer_unavailable"
                     && !catalog_consumer::is_replaced_package_unavailable(&error)
                     && error
@@ -538,9 +548,9 @@ impl Work {
                         .as_ref()
                         .is_none_or(|d| d["reason"] != "review_v2_unsupported") =>
             {
-                Ok(None)
+                Ok(Err(Unchecked::consumer_failed(&error, module_failure)))
             }
-            Err(error) => Err(error),
+            Err((error, _)) => Err(error),
         }
     }
 
@@ -613,6 +623,7 @@ impl Work {
         let mut packages = Vec::new();
         let mut subject_title = None;
         let mut complete = !facts.discovery_unavailable;
+        let mut incomplete = Incomplete::default();
         let mut checked = Vec::new();
         let mut update_rows = Vec::new();
         for pin in next
@@ -639,6 +650,13 @@ impl Work {
             }
             let applicable = facts.applicable.contains(&pin.name);
             complete &= applicable;
+            if facts.discovery_unavailable {
+                incomplete.add(pin, &Unchecked::catalog_unreadable());
+            } else if !applicable {
+                for reason in facts.left_out.get(&pin.name).into_iter().flatten() {
+                    incomplete.add(pin, reason);
+                }
+            }
             if !removing && applicable {
                 checked.push((
                     pin.name.clone(),
@@ -709,6 +727,10 @@ impl Work {
                 require_known_kinds,
             )
             .await?;
+        if let Err(reason) = &sections {
+            incomplete.add_all(requested.iter().map(|pkg| &pkg.pin), reason);
+        }
+        let sections = sections.ok();
         complete &= sections.is_some();
         let mut asks = BTreeMap::new();
         for section in sections.iter().flatten() {
@@ -752,6 +774,10 @@ impl Work {
             "sources":sources.iter().map(|s| json!({"source_ref":s["source_ref"],"package":s["package"],
                 "version":s["version"],"language":s["language"],"bytes":s["bytes"],"sha256":s["sha256"]})).collect::<Vec<_>>(),
         });
+        // A complete review has no `incomplete` member at all.
+        if !complete {
+            body["incomplete"] = incomplete.to_json();
+        }
         if let Some(agent) = &binding.requested_by {
             body["requested_by"] = json!({"agent_id":agent});
         }

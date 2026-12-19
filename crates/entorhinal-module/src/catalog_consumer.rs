@@ -221,6 +221,16 @@ impl InstalledCatalog {
         self.enabled.iter().flat_map(declared_kinds).collect()
     }
 
+    /// The listed modules, not turned off, that declare they consume `kind`,
+    /// in module ID order.
+    pub(super) fn consumers_of(&self, kind: Kind) -> Vec<String> {
+        self.enabled
+            .iter()
+            .filter(|entry| declared_kinds(entry).any(|declared| declared == kind))
+            .map(|entry| entry.module_id.clone())
+            .collect()
+    }
+
     /// Capability tokens (`cap/<area>[.<verb>]@<major>`) that listed modules
     /// not turned off declare, whether or not they are running yet. A token
     /// declared only by a module that is starting or updating is on its way,

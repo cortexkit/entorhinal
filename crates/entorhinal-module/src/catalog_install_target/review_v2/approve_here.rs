@@ -129,6 +129,7 @@ impl Work {
             Err(error) => return Err(error),
         };
         let mut complete = catalog.is_some();
+        let mut incomplete = super::Incomplete::default();
         let mut checked = Vec::new();
         if let Some(catalog) = catalog {
             let recorded = self.recorded_skips(&selection, &selection).await?;
@@ -136,12 +137,21 @@ impl Work {
                 super::super::skipped_packages(&selection, &requires, &catalog, &recorded);
             let flow_consumer = catalog.kinds().contains(&Kind::Flow);
             for pkg in prepared {
-                let applicable = !skipped.contains_key(&pkg.pin.name);
-                complete &= applicable;
-                if applicable && flow_consumer && pkg.pin.kind == Kind::Flow {
+                let skip = skipped.get(&pkg.pin.name);
+                complete &= skip.is_none();
+                if let Some(skip) = skip {
+                    for reason in super::Unchecked::skipped(&skip.reason, pkg.pin.kind, &catalog) {
+                        incomplete.add(&pkg.pin, &reason);
+                    }
+                } else if flow_consumer && pkg.pin.kind == Kind::Flow {
                     checked.push(pkg);
                 }
             }
+        } else {
+            incomplete.add_all(
+                prepared.iter().map(|pkg| &pkg.pin),
+                &super::Unchecked::catalog_unreadable(),
+            );
         }
         let requests: Vec<_> = checked
             .iter()
@@ -162,15 +172,23 @@ impl Work {
                 false,
             )
             .await?;
+        if let Err(reason) = &sections {
+            incomplete.add_all(checked.iter().map(|pkg| &pkg.pin), reason);
+        }
+        let sections = sections.ok();
         complete &= sections.is_some();
         let (sections, sources, _, _, _) =
             super::assemble(sections.unwrap_or_default(), &candidates, connect_ref)?;
-        let body = json!({
+        let mut body = json!({
             "complete":complete,"change":change,"subject":subject,"packages":packages,
             "sections":sections,"sources":sources.iter().map(|s| json!({"source_ref":s["source_ref"],
                 "package":s["package"],"version":s["version"],"language":s["language"],
                 "bytes":s["bytes"],"sha256":s["sha256"]})).collect::<Vec<_>>(),
         });
+        // A complete review has no `incomplete` member at all.
+        if !complete {
+            body["incomplete"] = incomplete.to_json();
+        }
         let authority = json!({"machine_id":machine,"pin_digest":pin_digest,
             "incarnations":incarnation_digest,"approve_here":packages_to_approve});
         let digest = super::digest(&body, binding, &authority)?;
