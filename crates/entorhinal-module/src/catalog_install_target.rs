@@ -2126,11 +2126,17 @@ impl Work {
         let roots = Self::locked_roots(&selection);
         let (candidates, requires) = self.verify_locked_selection(&selection).await?;
         let no_consumer = skipped_packages(&selection, &requires, &catalog, &LocalSkips::new());
-        let caps = if selection
-            .closure
-            .iter()
-            .any(|pin| pin.source.catalog().is_some() && !no_consumer.contains_key(&pin.name))
-        {
+        // Running modules' tokens matter only for a release that requires one;
+        // resolution and the capability_missing pre-pass ignore them otherwise.
+        // Skip the daemon read when nothing here needs it, so a pass refused
+        // later (for example by consumer discovery) costs one catalog read.
+        let caps = if selection.closure.iter().any(|pin| {
+            pin.source.catalog().is_some()
+                && !no_consumer.contains_key(&pin.name)
+                && candidates
+                    .get(&(pin.name.clone(), pin.version.clone()))
+                    .is_some_and(|(package, _)| !package.manifest.requires.capabilities.is_empty())
+        }) {
             self.caps().await?
         } else {
             vec![]

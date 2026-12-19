@@ -127,9 +127,12 @@ async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch
     assert_eq!(held["ready"], json!([]));
     assert_eq!(held["active"], Value::Null);
     // Recording the refusal wakes one more pass. A catalog read does not mean
-    // the pass has finished: the registry reply is still held here.
+    // the pass has finished: the registry reply is still held here. The flow
+    // requires a capability token, so a pass also reads the running modules'
+    // tokens before consumer discovery refuses it: the first pass made two
+    // reads and this one has made its first.
     entered.notified().await;
-    assert_eq!(catalog_reads(&daemon), 2);
+    assert_eq!(catalog_reads(&daemon), 3);
     f.registry.serve(keys_path, keys);
     release.notify_one();
     assert_eq!(events.recv().await, Some(missing_role()));
@@ -140,7 +143,7 @@ async fn catalog_target_missing_consumer_role_background_waits_for_catalog_watch
         Some(InstallWorkerEvent::PeriodicTick { suppressed: true }),
         "background retried the unchanged catalog"
     );
-    assert_eq!(catalog_reads(&daemon), 2);
+    assert_eq!(catalog_reads(&daemon), 4);
     assert!(consumer.calls.lock().unwrap().is_empty());
 
     daemon.restart(consumer_snapshot(2, vec![consumer_role()]));
