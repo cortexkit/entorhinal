@@ -18,11 +18,11 @@ the file needs password protection.
 ## Before you start
 
 - Fonso identity must have been imported from the executive. Until then every
-  write refuses `authority_not_cut_over` before any prompt.
+  write refuses `authority_not_cut_over` before you are asked to verify it's you.
 - Every write from `ck agents` lands only after you approve the exact change
-  at a presence prompt the daemon shows. The command prints
-  `a confirmation prompt may appear; approve it to continue` and waits up to
-  five minutes. A write that would fail anyway is refused before the prompt.
+  at Verify it's you, a step the daemon shows. The command prints
+  `You may be asked to verify it's you; approve to continue` and waits up to
+  five minutes. A write that would fail anyway is refused before this step.
 - `<Fonso>` is a Fonso id (`agent_` followed by 8 or 16 hex digits) or a live
   name, optionally `workspace/name`.
 - Exit codes: 0 success, 2 transport failure or unknown outcome, 3 refused
@@ -33,7 +33,7 @@ the file needs password protection.
 If the command times out, or the shared log could not confirm the write
 (`engram_outcome_unknown`), it prints a retry command, quoted for your shell,
 that carries the same `--request-key`. Running it is safe: a key that already
-landed returns the stored reply without prompting again, and the key cannot
+landed returns the stored reply without asking you to verify it's you again, and the key cannot
 apply to a different Fonso or different arguments.
 
 ## Roles
@@ -88,7 +88,7 @@ ck agents labels Ada-2 docs release      # replaces the whole set
 ck agents labels Ada-2 --none            # clears it
 ```
 
-A prompt summary that is too long for the dialog refuses
+A summary that is too long for the Verify it's you dialog refuses
 `operator_summary_too_long`; shorten the name, tag or labels.
 
 Verify: `ck agents show Ada-2`. Reverse: run the command again with the old
@@ -114,7 +114,7 @@ without a `version`.
 ck agents avatars --manifest avatars.json                 # preview, no writes
 ck agents avatars --manifest avatars.json --yes           # seed Fonsos with no avatar
 ck agents avatars --manifest avatars.json --replace       # preview replacements
-ck agents avatars --manifest avatars.json --replace --yes # replace, one operator confirmation
+ck agents avatars --manifest avatars.json --replace --yes # replace, verify it's you once
 ```
 
 Seed-only is the default: the manifest gives an avatar only to Fonsos that lack
@@ -122,14 +122,14 @@ one. `--replace` also updates existing avatars. If the genome, type and version
 already match, the row is skipped. A version change within the same type may
 reuse the exact genome, but a type change must use a different genome. For
 example, a longer `creature.wild` genome may use the old `creature.classic`
-genome as a prefix. An all-skipped run succeeds without a prompt or a journal
+genome as a prefix. An all-skipped run succeeds without Verify it's you or a journal
 entry.
 
 The preview lists names, old and new types/versions, and skipped Fonsos. The
-module validates the whole manifest before any prompt, refusing unknown fields,
+module validates the whole manifest before it asks you to verify it's you, refusing unknown fields,
 non-arrays, empty arrays, duplicate ids, non-live Fonsos, unsupported types,
 wrong genome lengths, and entries that disagree on type. It reports every domain
-problem together, and writes nothing on a refusal. `--yes` requests one operator confirmation
+problem together, and writes nothing on a refusal. With `--yes`, you verify it's you once
 for all changes, with a count/type summary bounded to 200 characters (never
 truncated). The summary also binds the complete plan: identities or avatars
 changing while approval is pending refuse `operator_approval_stale`.
@@ -141,8 +141,8 @@ shared entry and remains compatible with older replicas. A failure can leave a
 partially written batch: the reply names exactly which Fonsos were written and
 which remain. Retry with the original `--request-key` and unchanged manifest:
 already written entries replay their cached replies, including identical genomes,
-and the remaining entries apply after a new batch confirmation. A completed
-batch replays without another prompt.
+and the remaining entries apply after you verify it's you again for the batch. A completed
+batch replays without Verify it's you.
 Only the operator can apply manifests; flows and other modules are refused.
 
 Verify: run the preview again (seed-only reports all entries skipped). Reverse:
@@ -157,7 +157,7 @@ ck agents retire Ada-2
 The Fonso becomes `retired`; its id stays reserved and is never reused, and
 its name claim is released. Any consent grants it held stop covering requests.
 
-To retire several Fonsos with one confirmation, list their names or ids:
+To retire several Fonsos and verify it's you only once, list their names or ids:
 
 ```sh
 ck agents retire Ada-2 Beatrice
@@ -166,7 +166,7 @@ ck agents retire Ada-2 Beatrice
 If the batch stops partway through, rerun with the same Fonso ids and a fresh
 request key (omit `--request-key` to generate one). Use ids when retrying:
 retirement releases a Fonso's name. The batch reports retired or merged Fonsos
-as `already retired`, without writing. Only Fonsos still live need confirmation.
+as `already retired`, without writing. Only Fonsos still live need Verify it's you.
 
 Verify: `ck agents show <agent-id>` shows the retired identity.
 
@@ -180,7 +180,7 @@ older registry may hold stored workspaces or claims in the wrong place.
 
 ```sh
 ck agents repair-workspaces          # preview: what would change, or why it is refused
-ck agents repair-workspaces --yes    # send the correction, with operator confirmation
+ck agents repair-workspaces --yes    # send the correction, after you verify it's you
 ```
 
 The preview never writes. If it reports a refusal (for example two Fonsos

@@ -201,7 +201,11 @@ pub(crate) async fn execute_computer_edit(
         )
         .map_err(print_error)?;
     }
-    writeln!(output, "Confirm the package change on this computer.").map_err(print_error)?;
+    writeln!(
+        output,
+        "Verify it's you on this computer to confirm the package change."
+    )
+    .map_err(print_error)?;
     output.flush().map_err(print_error)?;
     // The digest identifies the review; the daemon still asks the operator to confirm.
     match caller

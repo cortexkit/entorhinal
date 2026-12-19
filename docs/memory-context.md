@@ -28,9 +28,9 @@ Omission preserves an existing project's domain. Null means unset in storage.
 
 `project.set_domain {project_id, domain, request_key}` sets a domain or clears it
 with an explicit null. It is admitted from `reserved:prefrontal`, or Direct
-after operator confirmation; all flow-scoped writes refuse. A domain changes the default
+after Verify it's you; all flow-scoped writes refuse. A domain changes the default
 memory behavior of every Fonso in its project, so a local shell cannot silently
-change it. Direct registration also prompts
+change it. Direct registration also asks you to verify it's you
 when its supplied domain would change (including a new project's domain), but
 not for omission or an unchanged value. A simultaneous name-claim carry and
 domain change use one combined approval. Summaries over 200 Unicode scalars

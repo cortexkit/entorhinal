@@ -51,7 +51,7 @@ while the module runs.
   non-decreasing per project; recorded time
   retains the writer clock. `supersedes` is currently always null.
 - `placement.backfill {requestKey?}` is a one-time shared write for Direct clients
-  (local processes such as `ck`), with operator presence confirmation
+  (local processes such as `ck`), after Verify it's you
   (`ck projects placement-backfill`). It replays
   this machine's journal and ships exact rows, including deterministic ids.
   It refuses `sharing_not_enabled`, `placement_already_backfilled`,
@@ -187,18 +187,18 @@ Except for the permission and user-profile queries, `catalog.preview_release`,
 and `catalog.publishable_scopes`, queries are open to every caller, including
 flow-scoped and unverified routes.
 
-When a mutation needs operator confirmation, the daemon normally shows a prompt
-naming the exact change. The folder operations below skip the prompt on a
-trusted Alfonso Desktop route;
-`ck` still prompts. One confirmation is outstanding at a time (a second request
+When a mutation needs Verify it's you, the daemon normally asks the operator to
+verify it's you and names the exact change. The folder operations below skip
+Verify it's you on a trusted Alfonso Desktop route;
+`ck` still asks. One Verify it's you is outstanding at a time (a second request
 refuses `operator_confirmation_busy`); it is withdrawn when the caller's route
 closes or entorhinal's 270-second deadline expires. Entorhinal reports those
 cases and an explicit decline as `operator_declined`. If the daemon can't get an
-answer or show the prompt, it refuses `operator_presence_unavailable`.
-The daemon chooses the prompt: Touch ID or the
+answer or show Verify it's you, it refuses `operator_presence_unavailable`.
+The daemon chooses how Verify it's you asks, for example Touch ID or the
 account password on macOS, Windows Hello on Windows, and a polkit password
 dialog on Linux once `ck setup` has installed its polkit action. Without that
-action, or without a running polkit agent to show the prompt, the mutation refuses that way.
+action, or without a running polkit agent to show the dialog, the mutation refuses that way.
 
 Principals in the tables:
 
@@ -246,11 +246,11 @@ with a daemon-stamped federated `app` or `phone` scope, without a Fonso or
 flow claim. `unapprove_root`, `unapprove_project`, and
 `unapprove_workspace_root` are Direct-only. None of these methods are admitted
 from the executive.
-`attach_derived_parent` remains admitted from the executive without a prompt.
+`attach_derived_parent` remains admitted from the executive without Verify it's you.
 A Direct `assign_workspace`, `upgrade_implicit` or `seed_import` that would
-move active Fonsos' name claims into another workspace first asks for operator
-confirmation. Taking a placed project out of its workspace also asks for
-confirmation. Kind and pack changes have their own confirmation rules below.
+move active Fonsos' name claims into another workspace first asks for Verify
+it's you. Taking a placed project out of its workspace also asks for
+Verify it's you. Kind and pack changes have their own Verify it's you rules below.
 [projects-and-roots.md](projects-and-roots.md) covers the concepts.
 
 An explicit `projectId` supplied to `register` must start with `pj-`, for
@@ -267,11 +267,11 @@ request would refuse them.
 
 `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`,
 `approve_projects`, non-null `set_workspace_root`, and `approve_workspace_root`
-use named operator confirmation for Direct calls. The daemon can skip the
-prompt for trusted local Alfonso Desktop. With `ck`, the daemon shows a prompt
-naming the change. `approve_root_confirmed` and `approve_workspace_root_confirmed`
-always use plain confirmation, which the daemon cannot skip. Paired devices
-confirm on the asking device; the prompt names the target computer when its
+use named Verify it's you for Direct calls. The daemon can skip
+Verify it's you for trusted local Alfonso Desktop. With `ck`, Verify it's you
+names the change. `approve_root_confirmed` and `approve_workspace_root_confirmed`
+always use plain Verify it's you, which the daemon cannot skip. Paired devices
+ask for Verify it's you on the asking device, which names the target computer when its
 name is known. When another known computer has the same name, the label is
 `‹name · prefix›`, where `prefix` is the shortest unique prefix of its machine
 ID, at least eight hexadecimal characters. The target checks and records its
@@ -312,7 +312,7 @@ are roots to approve. The reply is
 `roots` lists only the folders newly approved on this machine. If any checked
 project or folder changes before the confirmed write commits, the entire batch refuses
 `operator_approval_stale`. Retrying a batch that wrote approvals with the same
-`requestKey` returns the original reply without prompting again.
+`requestKey` returns the original reply without Verify it's you again.
 
 Setting or approving a workspace root requests one confirmation, naming the
 workspace and folder. A workspace root, like a plain project folder, is
@@ -324,19 +324,19 @@ path without approving it, and the reply includes
 `unapprovedReason: "file_id_unavailable"`. The three workspace
 root mutations return the resulting `approval` when a root remains set.
 
-Setting or clearing a project's memory pack requires operator presence. A set
+Setting or clearing a project's memory pack requires Verify it's you. A set
 resolves an exact version (the newest unblocked version if omitted) and verifies
 that it is a project-role memory profile from a trusted publisher before
 prompting. If the checked target changes before the write, the request refuses
 `operator_approval_stale`. Setting the recorded version again or clearing an
-unset pack succeeds without a prompt or a write. Pack records replicate between
+unset pack succeeds without Verify it's you or a write. Pack records replicate between
 machines but are not exposed by `journal_tail` or `agent.changes`. Missing
 archives are fetched and verified on the receiving machine.
 Both writes use `project_pack.set` in the shared log; a clear carries
 `pack: null`. Use `ck projects pack show|clear <project-id>` or
 `ck projects pack set <project-id> <name[@version]>`.
 
-`project.set_default_pack` needs no prompt and accepts only `reserved:prefrontal`
+`project.set_default_pack` needs no Verify it's you and accepts only `reserved:prefrontal`
 and `Direct`. It records the signed default for a project with a domain and no
 pack record. A match requires the newest non-blocked version to be certified
 against the CortexKit root, have project role, and list the domain in
@@ -351,7 +351,7 @@ without writing. The shared record uses `set_by: "project.set_default_pack"`.
 `ck projects pack seed` prints every project with a domain and no pack record,
 including the default it would record or the reason it would skip that project.
 It submits the preview's digest; if the plan changed, the module refuses
-`operator_approval_stale` before prompting. One Direct presence prompt approves
+`operator_approval_stale` before prompting. One Direct Verify it's you approves
 the unchanged plan. Each approved row is a separate shared write that still
 refuses to replace a pack set in the meantime. A plan with no eligible projects
 prints “nothing to seed” and does not prompt.
@@ -387,7 +387,7 @@ prints “nothing to seed” and does not prompt.
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
-| `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without a prompt. Paired desktop confirms both set and clear. |
+| `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without Verify it's you. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
 | `approve_workspace_root_confirmed` | mutate | Approve the current root with exactly `{workspaceId, expected_file_id}` when the `enumerate` `fileId` matches. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission is the same as for `approve_workspace_root`, but confirmation cannot be skipped. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |
@@ -395,14 +395,14 @@ prints “nothing to seed” and does not prompt.
 | `upgrade_implicit` | mutate | Promote an implicit project to a registered one, keeping its id. |
 | `set_pack` | mutate | Set the verified memory pack for `{request_key, project_id, name, version?}`. Direct confirms on the computer; a paired phone confirms on the asking phone. A change to the checked plan during confirmation refuses `operator_approval_stale`. |
 | `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` to return to the previous choice. Same admission and confirmation as `set_pack`. |
-| `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no prompt and no replacement. |
+| `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no Verify it's you and no replacement. |
 | `seed_packs` | mutate | Direct only. Confirm the preview identified by `{request_key, plan_digest}` once and report each row. |
-| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation; trusted local Desktop can skip the prompt. |
+| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, after Verify it's you; trusted local Desktop can skip Verify it's you. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
 | `rebind_root` | mutate | Rebind a replaced or unbound folder, keeping its project id; approval is still required. `root_identity_unverifiable` includes `detail: {reason, root}` when the folder or Git identity could not be verified. |
 | `remove_root` | mutate | Remove one root, retiring its binding and worker containers. Direct and the executive do not prompt; a paired desktop confirms on the asking computer. |
-| `move_root_to_new_project` | mutate | Operator only, without a presence prompt: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
+| `move_root_to_new_project` | mutate | Operator only, without Verify it's you: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
 | `approve_root_confirmed` | mutate | Approve one root with exactly `{root, expected_registration_epoch}` when the `enumerate` `registrationEpoch` matches. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission is the same as for `approve_root`, but confirmation cannot be skipped. |
@@ -501,7 +501,7 @@ without `affected` or `default`. Reasons include `capability_absent`,
 `transport_failure`, `timeout`, `manifests_unavailable`, `invalid_reply`, and
 `magic_context_refused`. A Magic Context version without clear preview support
 returns `clear_not_counted` through this read. The read never changes the project's
-recorded pack or opens a confirmation prompt. Unknown projects refuse with
+recorded pack or asks for Verify it's you. Unknown projects refuse with
 `project_unknown`.
 
 A Direct set or clear uses the same preview for its confirmation. An unavailable
@@ -558,7 +558,7 @@ Test: `projects_enumerate_control_op_matches_routed_enumerate`.
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
 | `user.get` | query | Direct, `reserved:prefrontal`, `reserved:callosum` | Read the fleet profile, all scoped expertise, and optionally a project's effective expertise. |
-| `user.set` | mutate | Core, callosum and trusted Alfonso Desktop without a prompt; terminal and Fonso shells with operator confirmation | Set or clear one field, idempotently by request key. |
+| `user.set` | mutate | Core, callosum and trusted Alfonso Desktop without Verify it's you; terminal and Fonso shells after Verify it's you | Set or clear one field, idempotently by request key. |
 
 Both operations refuse flows and all other principals with `caller_forbidden`;
 request fields cannot grant access. Callosum excludes `user.set` from its simulator
@@ -607,7 +607,7 @@ scopes refuse `invalid_request`; bad values refuse `invalid_value`.
 Direct writes validate before asking the daemon to confirm, hold no store/writer
 lock during confirmation, then revalidate and apply. The summary names the field,
 exact scope and new value or `clear`; summaries over 200 characters refuse
-`operator_summary_too_long`, never truncate. The usual operator confirmation
+`operator_summary_too_long`, never truncate. The usual Verify it's you
 refusals apply. Longer values can be relayed
 through core or callosum.
 
@@ -627,18 +627,18 @@ the membership digest and fleet upgrade order.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `project.set_domain` | mutate | Direct with operator confirmation, executive, or paired phone with confirmation on the phone | Set or clear a project's opaque memory domain. If the approval no longer matches at commit, refuses `operator_approval_stale`. |
+| `project.set_domain` | mutate | Direct after Verify it's you, executive, or paired phone after Verify it's you on the phone | Set or clear a project's opaque memory domain. If the approval no longer matches at commit, refuses `operator_approval_stale`. |
 | `project.get_domain {project_id}` | query | any | Read `{project_id, domain}` from the local read connection. `domain` is null when unset; an unknown project refuses `project_unknown`. |
 | `project.kinds {}` | query | any | List `{kinds: [{domain, default_pack?: {name}, title?, summary?, sources}]}`, sorted by domain and deduplicated. Sources are `defaults` (the held signed `@cortexkit` defaults, which also supplies `default_pack`) and `installed` (a locally available, digest-verified project-role manifest that names the domain in `body.serves`). Display-only `title` and `summary` are present only when the held signed defaults supply them for that domain. An installed pack is recorded in `project_pack` or `catalog_pin`; an unrecorded download does not count. The read never waits for the writer or contacts the registry. |
 | `project.preview_kind_seed {}` | query | Direct only | List live projects with no kind and return a `plan_digest` for the displayed plan. |
-| `project.seed_kinds {request_key, domain, plan_digest}` | mutate | Direct with operator confirmation only | Refuse a stale preview before prompting. If there is work, ask for presence once, emit one ordinary `project.set_domain` write per eligible project, and report rows skipped because their kind was set in the meantime. Retrying the same request returns its recorded result. |
+| `project.seed_kinds {request_key, domain, plan_digest}` | mutate | Direct after Verify it's you only | Refuse a stale preview before prompting. If there is work, ask for Verify it's you once, emit one ordinary `project.set_domain` write per eligible project, and report rows skipped because their kind was set in the meantime. Retrying the same request returns its recorded result. |
 | `context.project` | query | any | Resolve a folder and read its memory policy, membership digest and stamp in one snapshot. |
 | `context.session` | query | any | Read Fonso resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
 | `catalog.defaults {}` | query | any | Read the held, verified `@cortexkit` defaults statement from the local read connection, without contacting the registry. Returns `{registry, seq, issued_at, defaults: [{domain, pack}]}` sorted by domain, or `{registry: null, defaults: []}` when no statement is held. |
 | `catalog.read_blob {sha256, offset, length}` | query | reserved catalog consumer | Read a chunk of a verified stored archive or manifest. Returns `{bytes, offset, total}` with standard-base64 bytes. |
 | `catalog.read_member {archive_sha256, path, offset?, length?}` | query | reserved catalog consumer | Read a chunk of an inventory-listed file from a verified stored archive. Same reply as `catalog.read_blob`; defaults to offset `0` and length `1,048,576`. |
 
-Direct `register` also asks for operator confirmation when a supplied domain differs from
+Direct `register` also asks for Verify it's you when a supplied domain differs from
 the stored value (including a new project's first domain). Omission or the same
 domain needs no domain confirmation. When registration also moves Fonsos' name
 claims between workspaces, one confirmation covers both changes, without a
@@ -648,7 +648,7 @@ A paired phone may set or clear the kind and pack through `project.set_domain`,
 `project.set_pack` and `project.clear_pack`. The route must be `reserved:callosum`
 with a daemon-stamped federated `phone` scope, without a Fonso or flow claim.
 Each change asks for confirmation with the same summary as on the computer.
-An already-committed request replays its receipt without prompting, and a
+An already-committed request replays its receipt without Verify it's you, and a
 verified pack no-op does not prompt.
 
 ## Fonsos
@@ -659,15 +659,15 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 
 - `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,
   and `agent.set_avatar` are admitted from the executive and trusted Alfonso
-  Desktop without a prompt. The terminal (`ck`) and Fonso shells still prompt.
+  Desktop without Verify it's you. The terminal (`ck`) and Fonso shells still prompt.
   A Direct write that would fail anyway is refused before confirmation. The avatar
   prompt reads `Change the avatar of "<name>" to <type>?` and uses the Fonso ID if
   the name does not fit. If the Fonso changes while the prompt is open, the write
   refuses with `operator_approval_stale`; try again.
-- `agent.dispose` is admitted from the executive without a prompt, or from
-  Direct with operator confirmation, including on trusted Alfonso Desktop.
-- `agent.set_supervisor` is admitted from the executive without a prompt, or
-  from Direct with operator confirmation, including on trusted Alfonso Desktop.
+- `agent.dispose` is admitted from the executive without Verify it's you, or from
+  Direct after Verify it's you, including on trusted Alfonso Desktop.
+- `agent.set_supervisor` is admitted from the executive without Verify it's you, or
+  from Direct after Verify it's you, including on trusted Alfonso Desktop.
   Its success reply echoes `supervisor_agent_id` (null when cleared), with the
   usual generation and incarnation. It refuses `invalid_supervisor` for an
   invalid role, target, or workspace and `supervisor_cycle` for a cycle. On a
@@ -682,7 +682,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   operations, Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
 - `agent.dispose_many {request_key, agent_ids, actor?}` is Direct only, with one
-  operator confirmation for up to 50 Fonsos. The batch refuses an empty list,
+  Verify it's you for up to 50 Fonsos. The batch refuses an empty list,
   unknown ids, or duplicate ids before prompting. It reports retired or merged
   Fonsos as `already retired`; if none are live, it does not prompt or write.
   Each new retirement writes a standard `agent.dispose` entry with request key
@@ -690,10 +690,10 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   batch stops with `operator_approval_stale`. Rerun with a fresh key and the same
   ids to confirm only the Fonsos that are still live. A `has_reports` refusal
   for a batch entry lists the reports in `detail.cause.reports`.
-- `agent.repair_workspaces` is Direct only, after operator confirmation
+- `agent.repair_workspaces` is Direct only, after Verify it's you
   (`direct_caller_required` otherwise).
-- `agent.apply_avatar_manifest` is also Direct only, with one operator confirmation for
-  the batch. An all-skipped seed-only run succeeds without prompting or writing.
+- `agent.apply_avatar_manifest` is also Direct only, after one Verify it's you for
+  the batch. An all-skipped seed-only run succeeds without Verify it's you or writing.
   Request fields are `entries` (the owner's exact per-Fonso manifest objects),
   `replace` (default false), `request_key`, and optional `actor`. The read-only
   `agent.preview_avatar_manifest` takes only `entries` and optional `replace`.
@@ -704,7 +704,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   written and remaining Fonsos; retries replay completed entries and confirm the
   remaining writes once. Completed batches and all-skipped runs need no prompt.
 - Writes carry a request key. A retry with the same key returns the stored
-  reply without prompting again.
+  reply without Verify it's you again.
 
 [agents.md](agents.md) is the operator guide.
 
@@ -778,7 +778,7 @@ limit on replay; the safety guard and tool-naming warning also cover that path.
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
 | `permissions.list {agent_id?}` | query | Direct, `reserved:cingulate` | List live grants on this machine. |
-| `permissions.revoke {id}` | mutate | Direct, `reserved:cingulate` | Revoke a grant without prompting. |
+| `permissions.revoke {id}` | mutate | Direct, `reserved:cingulate` | Revoke a grant without Verify it's you. |
 | `agent.audit_list {since_ms?, limit?, cursor?}` | query | Direct, `reserved:callosum` | Page the local audit of Fonso tool writes. |
 | `catalog.agent_generation {agent_id}` | retired | — | Use `catalog.install_generation`. |
 | `catalog.ack_activation {agent_id, generation_id}` | retired | — | Use `catalog.ack_activation {target: "install", generation}`. |
@@ -800,13 +800,13 @@ and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodie
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new Fonso moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
-| `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new Fonso moves. Replies `{cleared: bool}`. |
+| `hub.admit_move {request_key}` | mutate | Direct, no Verify it's you | Hold new Fonso moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
+| `hub.cancel_move {}` | mutate | Direct, no Verify it's you | Clear this computer's hold on new Fonso moves. Replies `{cleared: bool}`. |
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
 | `hub.members {}` | query | `reserved:callosum` or `Direct`; no flow scope | Read `{members, this_machine_id?, installed_hub_id?, verified_through?, stale}` from the local cache without contacting the hub or waiting for the writer. Members are sorted by `machine_id`; each has `key: {pub?, version?, history: [{pub, version}]}`, `writer_episode`, `removed`, and `on_roster`. |
 | `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, Fonso and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only Fonsos this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live Fonso is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. A Fonso id the selected fleet already knows is a returning Fonso (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no Fonsos staying behind joins without review and reports `done`. |
-| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for a Fonso renamed during apply because a fleet computer took its name after the review. |
-| `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
+| `hub.join_apply {report_digest}` | mutate | Direct, Verify it's you | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for a Fonso renamed during apply because a fleet computer took its name after the review. |
+| `hub.join_cancel {}` | mutate | Direct, Verify it's you | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
 
@@ -844,7 +844,7 @@ computer already in the selected fleet must be awake and connected to serve keys
 Cancel refuses with `no_join_pending` when there is no confirmed join to withdraw,
 or `join_not_cancellable` when key adoption or another change has already begun.
 It also refuses with `operator_declined` or `operator_presence_unavailable` if
-the presence prompt is not confirmed, and `invalid_params` for an unknown request
+Verify it's you is not approved, and `invalid_params` for an unknown request
 member.
 See [hub join samples](../test-vectors/hub-join-v1/README.md).
 
@@ -963,21 +963,21 @@ stay on the computer that launched them and do not block a move.
 | `catalog.review_source {review_id, source_ref, offset?, length?}` | query | Same as `catalog.review_prepare` | `{bytes, offset, total, sha256, language, expires_at_ms}`: a chunk (at most 1,048,576 bytes, standard base64) of exactly the script the review names, from its verified archive, re-hashed on every read. Refuses `review_unknown`, `review_expired`, `source_unknown` and `source_mismatch`. |
 | `catalog.review_compare {review_id, package}` | query | Same as `catalog.review_prepare` | The `catalog.update_preview` file comparison, computed between the review's exact `from` and `to` archives for that package. `not_in_review` if the review does not update it. |
 | `catalog.review_apply {request_key, review_id, review_digest, selections?}` | mutate | Local Direct or paired Desktop; confirmation on the asking device | Applies install, update and removal reviews through the shared install write, and `approve_here` as below. Rechecks before and after the device check, and returns `{state: "applied", generation, pin_digest}`. No effect on `review_changed` (new review in `detail` when available), `review_expired`, `review_replaced`, `review_bound_to_proposal` or `pick_invalid`. `request_key` is bound to `(review_id, review_digest, selections)`: another binding refuses `request_key_conflict`; the same key replays the outcome. Paired phones get `use_review_apply_checked` for every stored review, or `review_unknown` if the review is no longer stored, without binding the request key. |
-| `catalog.review_apply_checked {request_key, review_id, review_digest, selections?}` | mutate | Same as `catalog.review_prepare`; always prompts on the asking device for a new approval | The only phone apply operation. Applies install and update reviews like `catalog.review_apply`. For `approve_here`, records approval for the marked exact releases on the target without a shared or journal write and retries preparing that computer's generation. Removal reviews refuse `invalid_params` with `detail.field: "review_id"` before binding the request key; remove through `catalog.review_apply` on a computer. Same success, replay, and status as `catalog.review_apply`; refuses `review_unknown` if the review is no longer stored to verify its kind, even if status retains an attempt. |
+| `catalog.review_apply_checked {request_key, review_id, review_digest, selections?}` | mutate | Same as `catalog.review_prepare`; always asks for Verify it's you on the asking device for a new approval | The only phone apply operation. Applies install and update reviews like `catalog.review_apply`. For `approve_here`, records approval for the marked exact releases on the target without a shared or journal write and retries preparing that computer's generation. Removal reviews refuse `invalid_params` with `detail.field: "review_id"` before binding the request key; remove through `catalog.review_apply` on a computer. Same success, replay, and status as `catalog.review_apply`; refuses `review_unknown` if the review is no longer stored to verify its kind, even if status retains an attempt. |
 | `catalog.review_status {request_key}` or `{review_id}` | query | Same as `catalog.review_prepare` | `{state: pending, applied, refused or unknown, generation?, code?}` for that one attempt (by review id, its latest attempt), kept 30 days. `unknown` means not seen here. |
-| `catalog.auto_updates_set {on, expect_log_position, expect_fleet?, request_key}` | mutate | Same as `catalog.review_apply`; always prompts on the asking device, in both directions | Sets the shared switch and returns `{on, changed_at_ms, changed_on, log_position, fleet?}`. Use the `log_position` and `fleet` shown by `catalog.installed` (`0` if never set; omit `expect_fleet` on a standalone store). `setting_changed` returns the current setting in `detail`. Reuse the same key and arguments to replay the saved reply; changing any argument refuses `request_key_conflict`. A computer that isn't caught up refuses `hub_not_ready` without prompting and never installs automatically. |
+| `catalog.auto_updates_set {on, expect_log_position, expect_fleet?, request_key}` | mutate | Same as `catalog.review_apply`; always asks for Verify it's you on the asking device, in both directions | Sets the shared switch and returns `{on, changed_at_ms, changed_on, log_position, fleet?}`. Use the `log_position` and `fleet` shown by `catalog.installed` (`0` if never set; omit `expect_fleet` on a standalone store). `setting_changed` returns the current setting in `detail`. Reuse the same key and arguments to replay the saved reply; changing any argument refuses `request_key_conflict`. A computer that isn't caught up refuses `hub_not_ready` without Verify it's you and never installs automatically. |
 | `catalog.install_status {}` | query | Direct | Local diagnostics for `ck packages status --computer`: `{active, ready, pending_error?}`. Each generation summary has `generation_id`, `state`, and `skipped: [{name, version, reason}]`. |
 | `catalog.trust_publisher` | retired | — | No longer served. The current install flow does not use or create publisher grants. |
 | `catalog.hire_prepare {package, version?, project_id?, workspace_id?, request_key, agent_id?, review?, requested_by?}` | mutate | `reserved:prefrontal` | Check a persona and its closure for a not-yet-created Fonso. Send exactly one of `project_id` or `workspace_id` (else `invalid_request`). An unknown workspace refuses `not_found`. Returns the computer install review shape plus `agent_id`, without creating a Fonso or changing pins. Omit the id to draw one; an occupied id for a fresh request refuses `agent_id_taken`. An identical request replays the saved review. Both review formats bind the new Fonso's id and placement. With `review: "v2"`, send `requested_by: {agent_id}` to bind the review to the proposing Fonso. When Prefrontal relays the person's own hire, omit `requested_by` and the response omits it too. |
-| `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name], approve?: {review_digest, selections?}}` | mutate | Unscoped Direct or `reserved:callosum` with a daemon-stamped federated `phone` scope without a Fonso or flow claim; paired phones confirm on the phone | Changes the shared computer-wide selection. If newly added packages supply card facts, picks, or connection needs, first returns `{state: "review", review_id, review_digest, subject, publisher, sections, picks?, needs?, presence}` for the first addition, without prompting or writing pins. Approve with the same edit and key. `review_changed` carries the updated review; `review_expired` requires a new key. Success returns `{generation, noop, pin_digest}`. Only project memory profiles may be added as memory profile roots; an ineligible root refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or approval checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
+| `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name], approve?: {review_digest, selections?}}` | mutate | Unscoped Direct or `reserved:callosum` with a daemon-stamped federated `phone` scope without a Fonso or flow claim; paired phones confirm on the phone | Changes the shared computer-wide selection. If newly added packages supply card facts, picks, or connection needs, first returns `{state: "review", review_id, review_digest, subject, publisher, sections, picks?, needs?, presence}` for the first addition, without Verify it's you or writing pins. Approve with the same edit and key. `review_changed` carries the updated review; `review_expired` requires a new key. Success returns `{generation, noop, pin_digest}`. Only project memory profiles may be added as memory profile roots; an ineligible root refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or approval checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
 | `catalog.install_generation {}` | query | reserved catalog consumer | `{active, ready}` using the install closure entry shape, filtered to each explicitly declared `ck-catalog-consumer-<kind>/v1` capability. A generation may have an empty closure after filtering. Each active or ready generation can include `consumers`, the sorted, unfiltered list of module IDs whose acknowledgement it required. An empty list means no module had to acknowledge; if the field is absent, the generation was built by an older version and the list is unknown. Root entries carry `installed_by` and, when there is a card, `card_id`; dependency entries include `dependency_of` with root names. An approved computer review adds a generation-level `card_id` to reads and ack replies. Prefetch includes it only for consumers that supplied facts or picks for the review. The ID and selections are local to the approving computer and absent on another computer reconciling the shared target. A locally blocked preparation can also report `pending_error.code`. |
 | `catalog.ack_activation {target: "install", generation}` | mutate | reserved catalog consumer | Returns `{generation}` filtered as above. The generation stays ready until every required consumer acknowledges, including previous consumers of packages that were removed. The agent-scoped form (with `agent_id` or `"target": "agent"`) is retired. |
 | `catalog.status_watch` | watch | any | Pinned package status invalidations. Opens with `{token?}`; `changes` lists `{name, version}` identities whose state, blocking judgement or stale marker changed. `resync` requires rereading generation or context status. Tokens bind the process incarnation and local status generation. Shares the 16-watch cap and 192 KiB notice limit. |
 | `agent.refresh_claims` | mutate | Direct | Compatibility operation. Refuses `identity_log_disabled` when sharing is not enabled and `hub_claims_watched` when the hub backend is selected. While enabled but waiting for selection, returns empty refresh counts. |
 | `role.read` | query | any | The current role view from the selected hub record or local lease state. `held_elsewhere` is true only when the hub view is fresh and another computer in its current membership episode has an unexpired lease. It is always false for local reads and never true alongside `held_here`. |
 | `role.fence` | query | any | Fence for curation; the version is the hub KV revision of `role.<name>` or, without a hub, the local generation. |
-| `role.take` | mutate | Direct, with operator confirmation | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
-| `agent.take` | mutate | Direct, with operator confirmation | On a ready hub, take a Fonso whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims Fonsos carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
+| `role.take` | mutate | Direct, after Verify it's you | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
+| `agent.take` | mutate | Direct, after Verify it's you | On a ready hub, take a Fonso whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims Fonsos carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
 
 For `catalog.review_prepare`, `update: {name, version}` accepts an exact
 version of an installed catalog dependency without selecting it as a root.
@@ -992,7 +992,7 @@ roots with exact versions; other names refuse `not_a_root` with
 `invalid_params` and `detail.field: "change.update"`. The review's `subject`
 and `update.package` name the first root; its packages, sections, update rows
 and use counts cover all changes. The same apply operation and request-key
-replay apply to the whole batch, with one mandatory operator confirmation.
+replay apply to the whole batch, with one mandatory Verify it's you.
 
 Install and hire reviews include `publisher.first_party: true` only for a
 signing key certified by the pinned CortexKit root; otherwise it is absent.
@@ -1202,7 +1202,7 @@ examples of every notice shape are in `test-vectors/fleet-watch-v1/`.
 
 Role names are 1–64 bytes of lowercase letters, digits and underscores.
 `role.take` carries a request id and the epoch it expects; a retry resends
-the approved attempt without prompting again. Other callers of
+the approved attempt without Verify it's you again. Other callers of
 `agent.refresh_claims` and `role.take` get `caller_forbidden`.
 
 Tests: `refresh_admission_empty_disabled_and_sync_seam_are_closed`,
@@ -1230,12 +1230,12 @@ withdrawn, or `timeout` when it went unanswered.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle Fonso to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
+| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop after Verify it's you; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle Fonso to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
 | `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block and the Fonso's current local `waiting_modules` when nonempty, in the same shape as `agent.where`. |
 | `agent.move_refs {cutId}` | query | any | Read `{cutId, agentId, refs: [{ref_kind, ref}]}` from the local move's frozen plan, on source or receiver. Refs are sorted, with synthetic `agent`, `package-closure` and `session-bindings` refs excluded. `cutId` is 32 lowercase hex characters; an unknown cut refuses `unknown_move`, and unknown request members refuse `invalid_request`. |
 | `agent.moves` | query | any | Open moves, then the 32 most recently finished, with the same fields as `agent.move_status`, including `waiting_modules` when nonempty. |
-| `agent.move_abort {cut_id, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
-| `agent.set_lid_close_moves {enabled, request_key}` | mutate | Direct with operator confirmation | Allow or deny engram's lid-close moves on this machine. |
+| `agent.move_abort {cut_id, request_key}` | mutate | Direct or paired desktop after Verify it's you; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
+| `agent.set_lid_close_moves {enabled, request_key}` | mutate | Direct after Verify it's you | Allow or deny engram's lid-close moves on this machine. |
 
 ## Archive and restore
 
@@ -1243,8 +1243,8 @@ Rules are in [agent-move-contract.md](agent-move-contract.md#12-archive-and-rest
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop with operator confirmation; orchestrator outside a flow | Start writing the local Fonso to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
-| `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct with operator confirmation; orchestrator outside a flow | Start restoring the Fonso's current archive on this computer. Returns `{cut_id}`. If the file carries waiting data and a fleet member doesn't list `agent.move.waiting`, the restore fails with `agent_data_waiting`, leaving the archive intact. Otherwise, a carried module that isn't running here or doesn't advertise `carried_import` remains waiting. |
+| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop after Verify it's you; orchestrator outside a flow | Start writing the local Fonso to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
+| `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct after Verify it's you; orchestrator outside a flow | Start restoring the Fonso's current archive on this computer. Returns `{cut_id}`. If the file carries waiting data and a fleet member doesn't list `agent.move.waiting`, the restore fails with `agent_data_waiting`, leaving the archive intact. Otherwise, a carried module that isn't running here or doesn't advertise `carried_import` remains waiting. |
 | `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the Fonso's archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. While every member's node record lists `agent.move.waiting`, a member without a carried module (or a module a live Fonso's chats can do without) reports `waits_for_module {module}` without clearing `can_take`. While some member's record doesn't list it, `waits_for_module` for each carried module clears `can_take` on all targets, and a live Fonso with waiting rows also gets `archive_refused: {code: "agent_data_waiting", modules}` (sorted). This does not replace restore preflight. |
 | `agent.archive_status {cut_id}`, `agent.restore_status {cut_id}` | query | any | Read `{cut_id, agent_id, state}` for a local cut of the named kind. A missing cut, move cut, or cut of the other kind refuses `unknown_cut`. |
 | `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |

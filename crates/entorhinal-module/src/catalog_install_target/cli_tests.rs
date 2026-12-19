@@ -331,7 +331,7 @@ async fn catalog_install_target_cli_update_approves_printed_review_and_returns_r
             format!("present {NAME}: 1.0.0"),
             "Uses affected: 0".into(),
             "Review the updated plugin".into(),
-            "Confirm the package change on this computer.".into(),
+            "Verify it's you on this computer to confirm the package change.".into(),
         ] {
             assert!(text.contains(&expected), "missing {expected:?} in {text}");
         }
@@ -394,7 +394,7 @@ async fn catalog_install_target_cli_update_keeps_access_without_selecting_new_fo
         let notice = text
             .find("No new Fonsos get access. You can make choices later in the Alfonso app.")
             .expect("the terminal explains what approving without choices does");
-        assert!(notice < text.find("Confirm the package change").unwrap());
+        assert!(notice < text.find("Verify it's you on this computer").unwrap());
         assert!(text.contains(&format!("{LINEAR_MCP}, tools listed by the server")));
         assert!(!text.contains("- read and - write tools"));
         assert!(!text.contains("Connection needed:"));
@@ -451,7 +451,7 @@ async fn catalog_install_target_cli_update_required_choices_need_the_app_without
     assert!(review["picks"].is_object());
     let output = std::str::from_utf8(&output).unwrap();
     assert!(output.contains(&format!("{review:#}")));
-    assert!(!output.contains("Confirm the package change"));
+    assert!(!output.contains("Verify it's you on this computer"));
     assert!(confirm.0.lock().unwrap().is_empty());
 }
 
@@ -480,7 +480,7 @@ async fn catalog_install_target_cli_install_connection_needs_the_app() {
     assert_eq!(method, SET);
     assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
     let output = std::str::from_utf8(&output).unwrap();
-    assert!(!output.contains("Confirm the package change"));
+    assert!(!output.contains("Verify it's you on this computer"));
     assert!(confirm.0.lock().unwrap().is_empty());
 }
 
@@ -512,7 +512,7 @@ async fn catalog_install_target_cli_update_changed_sign_in_needs_the_app() {
         assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
         let output = std::str::from_utf8(&output).unwrap();
         assert!(output.contains(&format!("{review:#}")));
-        assert!(!output.contains("Confirm the package change"));
+        assert!(!output.contains("Verify it's you on this computer"));
         assert!(confirm.0.lock().unwrap().is_empty());
     }
 }

@@ -45,7 +45,7 @@ ck agents move Ada --to Studio
 
 `--to` takes a computer display name (set with `ck projects log name`) or
 the computer's 32-hex member id (the `holder` value `ck agents where`
-prints). Approve the move at the presence prompt. The reply carries the
+prints). Approve the move at Verify it's you. The reply carries the
 move's `cut_id` and its first step (`preparing`). The rest happens in the
 background on both machines.
 
@@ -135,7 +135,7 @@ Things a move can report:
 ck agents move-abort <cut_id>
 ```
 
-Approve at the presence prompt. Run it on the machine whose side can still stop:
+Approve at Verify it's you. Run it on the machine whose side can still stop:
 
 - On the **receiver**, until it starts activating the Fonso (steps up to
   `claimed`).
@@ -160,7 +160,7 @@ command again:
 ck agents move-abort <cut_id>
 ```
 
-The prompt reads "retry stuck abort of move …". Only `ck` (the `Direct`
+The Verify it's you summary reads "retry stuck abort of move …". Only `ck` (the `Direct`
 route) can retry a stuck cancellation. The module is asked once more; if it
 still refuses, the move holds again. Restarting entorhinal also retries once.
 
@@ -174,8 +174,8 @@ ck agents lid-close-moves on
 ck agents lid-close-moves off
 ```
 
-Changing the lid-close setting needs operator confirmation; setting it to its current value does not
-prompt. The default is off, and the setting is local to each machine. engram's
+Changing the lid-close setting needs Verify it's you; setting it to its current value does not
+ask for it. The default is off, and the setting is local to each machine. engram's
 moves still pass every check above, including the idle check.
 
 Reverse: run the command with `off` (or `on`).

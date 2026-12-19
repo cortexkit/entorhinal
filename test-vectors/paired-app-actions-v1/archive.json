@@ -337,7 +337,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "the operator declined this write at the prompt"
+      "message": "You declined Verify it's you for this change."
     },
     "request": {
       "cut_id": "11111111111111111111111111111111",

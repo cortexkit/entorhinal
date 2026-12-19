@@ -1061,7 +1061,7 @@ mod tests {
             assert_eq!(error.code, "operator_presence_unavailable");
             assert_eq!(
                 error.message,
-                "this daemon does not support operator confirmation"
+                "This computer's daemon can't ask you to verify it's you."
             );
             assert_eq!(image(&f), before);
         }
@@ -1894,11 +1894,11 @@ mod tests {
             async fn every_scripted_refusal_maps_to_its_code_and_writes_nothing() {
                 let declined = (
                     "operator_declined",
-                    "the operator declined this write at the prompt",
+                    "You declined Verify it's you for this change.",
                 );
                 let unavailable = (
                     "operator_presence_unavailable",
-                    "The confirmation prompt got no answer or couldn't be shown.",
+                    "Verify it's you got no answer or couldn't be shown.",
                 );
                 let refused = |refusal| OperatorAnswer::Refused {
                     refusal,
@@ -1925,7 +1925,7 @@ mod tests {
                         OperatorAnswer::UnknownOp,
                         (
                             "operator_presence_unavailable",
-                            "this daemon does not support operator confirmation",
+                            "This computer's daemon can't ask you to verify it's you.",
                         ),
                     ),
                 ] {

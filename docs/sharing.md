@@ -44,10 +44,10 @@ Reads local state only: the sharing state, `lastAppliedPosition`,
    ck projects log enable --without-agents
    ```
 
-   Confirm the presence prompt. On an empty hub, this writes a snapshot of this
+   Approve at Verify it's you. On an empty hub, this writes a snapshot of this
    machine's shared registry. Declining leaves sharing off and publishes nothing.
    A brand-new machine (no projects, workspaces or Fonsos, and an empty hub)
-   starts its registry without the prompt, because setup's own confirmation
+   starts its registry without Verify it's you, because setup's own confirmation
    covers it; `ck setup` runs this step itself.
 
 Refusals, all before anything changes:
@@ -80,8 +80,8 @@ shared project a folder here with `ck projects attach`
 
 A non-empty local registry cannot join a populated hub
 (`join_requires_empty_registry`, with the local counts). If another machine
-starts the hub while the presence prompt is open, this machine checks the hub
-again after confirmation and follows the same join rule instead of saving a
+starts the hub while Verify it's you is open, this machine checks the hub
+again after you approve and follows the same join rule instead of saving a
 bootstrap plan.
 
 If a first-machine enable is interrupted after saving its plan, the machine
@@ -107,10 +107,10 @@ name.
 
 ## Take a role
 
-`role.take` requires hub sharing and operator confirmation. After checking
+`role.take` requires hub sharing and Verify it's you. After checking
 the caller and validating the request, it refuses `identity_log_disabled`
 when sharing is not enabled, or `hub_not_ready` when sharing is enabled but
-the hub backend has not been selected. Neither refusal prompts or writes.
+the hub backend has not been selected. Neither refusal asks you to verify it's you or writes.
 Local role leases still work with sharing off.
 
 ## Turning sharing off
@@ -126,7 +126,7 @@ There is no operation that disables the log once it is enabled.
   computer joins it automatically; run `ck projects log enable` to join at once.
   Otherwise, to start a new shared registry, import Fonsos first and run
   `ck projects log enable`, or run `ck projects log enable --without-agents`,
-  then confirm the prompt.
+  then approve at Verify it's you.
 - If the hub log is not ready or has stopped advancing, local reads still
   use the last committed state. Check `ck projects log status` and
   `ck health entorhinal` before retrying a shared write.

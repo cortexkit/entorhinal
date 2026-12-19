@@ -139,8 +139,8 @@ scoped route is refused first (`flow_scope_not_admitted`).
 
 | Caller | Rule |
 |---|---|
-| `Direct` (`ck agents move`) | The operator approves the exact move at a presence prompt. After approval the claim, the open-move slot and idleness are checked again. |
-| The sole provider of `agent-orchestrator/v1` | Accepted without a local prompt. That module relays moves the operator confirmed on the phone; entorhinal checks only that the caller is the resolved provider. |
+| `Direct` (`ck agents move`) | The operator approves the exact move at Verify it's you. After approval the claim, the open-move slot and idleness are checked again. |
+| The sole provider of `agent-orchestrator/v1` | Accepted without a local Verify it's you. That module relays moves the operator confirmed on the phone; entorhinal checks only that the caller is the resolved provider. |
 | `reserved:engram` | Accepted only while this machine's lid-close setting is on (`caller_forbidden` otherwise). |
 
 Anyone else gets `caller_forbidden`. Then, in order, and with nothing written
@@ -261,7 +261,7 @@ Tests: `hub_move_restarts_through_the_full_handoff`,
 `agent.move_abort {cut_id, request_key}` asks this machine's side of the move to
 stop and undo its work. Either machine can ask, within the limits below.
 
-1. **Who.** `Direct` with a presence prompt, or the orchestrator without one.
+1. **Who.** `Direct` after Verify it's you, or the orchestrator without it.
    Others get `caller_forbidden`. `unknown_move` when this machine has no such cut.
 2. **Until when.** Only before the side's boundary: source steps up to
    `published`, receiver steps up to `claimed`. Later steps refuse
@@ -306,7 +306,7 @@ it cannot read its local state.
 
 | Status | When | What clears it |
 |---|---|---|
-| `abort_stuck` | A participant refused `agent_data.abort` with an operator-retry action. The source Fonso stays frozen. | An operator retry (`ck agents move-abort <cut_id>` again, `Direct` only, with operator confirmation), which retries once; or one fresh attempt after the driver restarts. A second refusal holds again. |
+| `abort_stuck` | A participant refused `agent_data.abort` with an operator-retry action. The source Fonso stays frozen. | An operator retry (`ck agents move-abort <cut_id>` again, `Direct` only, after Verify it's you), which retries once; or one fresh attempt after the driver restarts. A second refusal holds again. |
 | `held_as_fork` | At the receiver, a participant refused activation terminally, or broke its contract during activation. The receiver stays at `activating` and keeps the claim. | Operator repair. entorhinal does not retry and does not return the claim. |
 | `contract_violation` | A participant replied outside its contract at another step. | Operator repair. |
 
@@ -385,7 +385,7 @@ that sealed no items is still skipped but adds no loss. A move without losses
 has no `losses` key, and aborted moves show no losses.
 
 `agent.set_lid_close_moves {enabled, request_key}` is `Direct` only
-(`caller_forbidden` otherwise) and asks for operator confirmation when the value changes.
+(`caller_forbidden` otherwise) and asks for Verify it's you when the value changes.
 It defaults to off and is local to the machine.
 
 Tests: `moves_view_orders_open_first_and_limits_finished_to_latest_32`,

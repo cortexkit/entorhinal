@@ -142,8 +142,8 @@ flow scope. It returns immediately if the hub log is already installed, and
 resumes a saved native enable plan if there is one.
 
 - **Empty hub:** check the local registry and whether Fonsos were imported,
-  then ask for operator presence. `--without-agents` is for a fleet that has
-  no Fonsos to import. Declining saves no plan. After confirmation the write
+  then ask for Verify it's you. `--without-agents` is for a fleet that has
+  no Fonsos to import. Declining saves no plan. After approval the write
   path reads the head again, in case another machine bootstrapped meanwhile.
 - **Populated hub:** install the snapshot on an empty local registry, then
   follow the tail. A non-empty registry refuses `join_requires_empty_registry`.

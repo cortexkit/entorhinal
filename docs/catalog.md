@@ -114,7 +114,7 @@ registry and no other registry maps that scope.
 ## Offline starter bundle
 
 `ck packages seed <bundle file>` accepts only an operator-opened Direct route,
-not another module or a flow, and needs no operator confirmation: it grants no authority.
+not another module or a flow, and needs no Verify it's you: it grants no authority.
 Entorhinal verifies the entire strict `ck-starter-bundle/v1` ustar,
 its root-certified signer, package records and archive bytes before publishing
 archives and their embedded `ck.json` through the content-addressed `BlobStore`.
@@ -153,7 +153,7 @@ Direct operator route can invoke it; flow-scoped routes and other modules cannot
 Packing uses the pure crate's deterministic ustar writer: `ck.json` first, then
 regular files ordered by path, with fixed metadata. Links and special files are
 refused. Local caps, archive/manifest shape, scope, exhaustive file digests and
-flow identity are checked before the operator prompt or any vault call. Checks
+flow identity are checked before Verify it's you or any vault call. Checks
 requiring registry state (scope grants, version reservations and quotas) remain
 the registry's responsibility.
 
@@ -162,7 +162,7 @@ New package names must start with their kind prefix, such as `skill-` or
 one such as `@cortexkit/mutation-proof`. If that read is unavailable, the module
 leaves the check to the registry.
 
-The presence prompt names the package, version, kind and complete archive SHA-256.
+Verify it's you names the package, version, kind and complete archive SHA-256.
 A summary over 200 characters is refused, never truncated. Approval gates signing,
 not just upload. The published `cortexkit-claustrum-client` opens the vault route
 as `reserved:entorhinal` with the supervised launch identity. It reads public key
@@ -172,8 +172,8 @@ Scheme (JCS) input produced by `entorhinal-catalog`.
 `ck account publisher-key --scope <name>` to provision `signing:catalog-publisher:<name>`
 and grant Entorhinal read and sign access to that key. If the vault reports the
 scope key missing on read or sign, publishing refuses with `publisher_key_missing`
-before uploading anything. A missing key on read is reported before the presence
-prompt. Entorhinal never requests or stores a private key.
+before uploading anything. A missing key on read is reported before Verify it's
+you. Entorhinal never requests or stores a private key.
 The client owns bounded transient/transport retries; an audit `store_error` is
 never accepted as a signature. Key-id mismatch or strict signature failure refuses
 before storage or upload.
@@ -233,7 +233,7 @@ without a Fonso or flow claim. The release directory is always read on the
 computer receiving the call, not on the asking device. Single-package
 `catalog.publish` still requires a Direct operator route.
 
-One presence prompt on the asking device authorizes signing every archive in the
+One Verify it's you on the asking device authorizes signing every archive in the
 preview. Trusted local Alfonso Desktop also prompts. The summary includes the
 scope, package count, full release digest and any asking-device label. It lists
 as many package names and versions as fit and reports how many packages aren't
@@ -248,7 +248,7 @@ uploading any package. Otherwise, the module saves the signed records before
 uploading, then reports an outcome for each package. A failed upload does not
 undo successful ones. Rerunning the same CLI command with the same preview
 (or retrying with the same API request key) reuses saved signatures and skips
-uploads the module already recorded as successful, without prompting again. If
+uploads the module already recorded as successful, without Verify it's you again. If
 signing was interrupted, signing any missing statements requires fresh presence.
 
 ### Registry mappings
@@ -265,10 +265,10 @@ earlier, removed entry even when URL, key and confirmation clock are identical.
 In-flight requests carry the old identifier and cannot write to the
 replacement. Repin preserves the identifier; registry list omits it.
 
-Writes are Direct-only, refused on flow routes, and require operator confirmation
-through the daemon (a presence prompt) before anything is written. Prompts
+Writes are Direct-only, refused on flow routes, and require Verify it's you
+through the daemon before anything is written. Verify it's you texts
 identify the URL and the SHA-256 of the canonical root set sorted by root id.
-The write is refused if its confirmation prompt or a future remove prompt
+The write is refused if its Verify it's you text or a future remove text
 would exceed 200 characters. For an operator-managed endpoint, repeat `--root`
 to pin multiple roots and supply the entire desired set on repin. Any one pinned
 root is enough. A root id is at most 64 lowercase ASCII letters, digits or
@@ -369,7 +369,7 @@ Their SHA-256 and strict manifest name/version must match the pin. Any failure
 returns `manifest_unavailable` with the package identity, without writing a grant.
 Production uses the Fonso's stored authenticated pins (`StoredPins`), filtered
 by publisher fingerprint. An absent authenticated pin set refuses rather than
-minting an empty capability ceiling. The presence prompt's summary includes the complete
+minting an empty capability ceiling. The Verify it's you summary includes the complete
 granted capability ceiling (or `none`) when the identity and tokens fit within
 200 characters. Otherwise it retains the full publisher and placement identity:
 an unbounded token list cannot fit without truncating the authorization facts.
@@ -644,14 +644,14 @@ and abilities. Install uses
 `catalog.install_target_set`, which requires an operator-opened `Direct` route.
 Update uses [install review v2](#install-review-v2) to prepare and apply the change.
 Entorhinal verifies the proposal before asking
-for operator presence, releases the store and writer lock while waiting, and
+for Verify it's you, releases the store and writer lock while waiting, and
 checks the selection and trust facts again before committing. A new approval
-is required if those facts change. The prompt approves the exact closure once;
+is required if those facts change. Verify it's you approves the exact closure once;
 it does not confer a standing publisher grant. There is no Fonso write or
 trusted-desktop bypass.
 
 The terminal shows any install or update review on stderr (as JSON with `--json`)
-before the computer's confirmation prompt. An update review lists what changes or
+before Verify it's you on the computer. An update review lists what changes or
 stays installed, including dependencies, and how many uses the update affects.
 A single-package review with choices must be approved in the Alfonso app. The
 terminal cannot approve a batch with choices, and batches are not available in
@@ -715,7 +715,7 @@ the verified dependency graph intact. A receiving computer does not inherit
 approval of a third-party publisher: preparation of an applicable package waits
 with `publisher_trust_required` until the person approves it on that computer. To approve the
 same selection without changing it, submit an install with the root's exact
-version on the receiving computer and confirm the prompt.
+version on the receiving computer and approve at Verify it's you.
 
 If the daemon catalog has no installed, enabled module declaring a package's
 consumer kind, the package is skipped locally (`no_consumer`). This does not
@@ -889,7 +889,7 @@ The app installs with `catalog.install_target_set`. Send `request_key` and an
 `add` entry with `name` and an optional exact `version`. Omit `version` to let
 the resolver pick a version. Dependencies resolve automatically. The call is
 admitted from an operator-opened `Direct` route or from a paired phone. A
-paired phone confirms on the phone.
+paired phone asks for Verify it's you on the phone.
 
 Both can use `catalog.update_preview` to preview an update before installing it.
 The [paired-phone install sample](../test-vectors/catalog-install-review-v1/phone-third-party-review.json)
@@ -968,7 +968,7 @@ returns a new review in `detail`. Redraw it and ask the person to approve the ne
 digest. A review expires ten minutes after the first offer, even if replaced;
 on `review_expired`, start again with a new key.
 
-A review with picks needs the computer's presence check, even from a trusted
+A review with picks needs Verify it's you, even from a trusted
 desktop. A review without picks uses the ordinary computer confirmation. After
 confirmation, the operation returns the ordinary `{generation, noop, pin_digest}`
 result. The generation reports `installed_by: "person"` and uses the `review-…`
@@ -981,7 +981,7 @@ admitted from the local operator route (including the trusted desktop), a
 paired desktop (`app`) and a paired phone (`phone`), never from a route acting
 as a Fonso or an automation flow. A local `ck` session on the unscoped `Direct`
 route is also admitted without a trusted Desktop assertion. Apply still goes
-through the daemon's device check.
+through Verify it's you.
 A review lives only on the computer that prepared it; another
 computer answers `review_unknown`. See the
 [served samples](../test-vectors/catalog-review-v2/).
@@ -1071,13 +1071,13 @@ package's stored use total even when the displayed list was clipped.
 On a paired phone, apply only with
 `catalog.review_apply_checked {request_key, review_id, review_digest, selections?}`.
 It accepts installs, updates, and `approve_here` on the same routes as prepare.
-A new approval always prompts on the asking device; it does not rely on the
+A new approval always asks for Verify it's you on the asking device; it does not rely on the
 daemon's operation policy, which can skip prompts at some safety levels. Paired
 Desktop's prompt still names the target and asking devices. Do not fall back
 to `catalog.review_apply` if an older computer lacks the checked operation.
 
 On a computer, `catalog.review_apply {request_key, review_id, review_digest,
-selections?}` keeps its existing device checks, including the trusted local
+selections?}` keeps its existing Verify it's you checks, including the trusted local
 Desktop's one-press path for eligible CortexKit installs. Removal stays on the
 computer and uses `catalog.review_apply`. For every stored review a phone sends
 to `catalog.review_apply`, the server refuses `use_review_apply_checked`.
@@ -1090,7 +1090,7 @@ Both apply operations refuse a review with `requested_by`
 the review's (`review_changed`), and selections that do not match its picks
 (`pick_invalid`). It prepares the review again; if the digest differs, it
 stores the new review as the replacement and refuses `review_changed` with
-it in `detail`, without a prompt. After the device check, apply checks
+it in `detail`, without Verify it's you. After Verify it's you, apply checks
 everything again. Installs, updates and removals save the change to the
 fleet's install selection, as `catalog.install_target_set` does.
 A route that closes during the post-confirmation checks cancels the apply.
@@ -1132,7 +1132,7 @@ approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
 
 Apply with `catalog.review_apply_checked`; local operator and paired Desktop
 routes can also use `catalog.review_apply`. The app shows the target computer.
-A new approval always prompts on the asking device, even on trusted local
+A new approval always asks for Verify it's you on the asking device, even on trusted local
 Alfonso Desktop. The client sends neither `confirm` nor `selections` for this
 kind of review. The digest binds the target computer and the exact
 package identities (name, version, manifest and archive digests) to approve. Apply
@@ -1245,7 +1245,7 @@ exactly one must be present. If `agent_id` is supplied, it must match the review
 Entorhinal checks the closure, consumer facts and picks again before creating
 anything. On `review_changed`, show the replacement review from `detail` and
 ask for approval again. On `review_expired`, start with a fresh prepare key.
-An ask approval needs no separate presence prompt. App approval needs a
+An ask approval needs no separate Verify it's you. App approval needs a
 computer confirmation only if the review has picks (`presence: true`), even
 from a trusted app. A declined confirmation creates no Fonso or pins.
 
@@ -1307,8 +1307,8 @@ package, the preview refuses `package_required` and returns the requiring
 package names in `detail.required_by`.
 
 To remove, send `catalog.remove_from_all` with the same `package`, the
-`plan_digest`, and a `request_key`. The computer asks for presence
-confirmation before committing. The write refuses `operator_approval_stale`
+`plan_digest`, and a `request_key`. The computer asks for Verify it's you
+before committing. The write refuses `operator_approval_stale`
 if the plan changed; fetch a fresh preview and confirm again. A removal whose
 leaving packages are still in use refuses `package_in_use` with the users in
 `detail`. A removal is a replacement generation: consumers remove their old
@@ -1561,7 +1561,7 @@ These fields are sent only if Cingulate declares `consent-card-picks/v1`; otherw
 the install refuses `consent_picks_unsupported` without filing a card. Neither a
 publisher grant nor a previous install supplies the picks or the person's check.
 
-Decline needs no picks or presence check. To authorize an install, the recorded
+Decline needs no picks or Verify it's you. To authorize an install, the recorded
 approval must carry `presence: "verified"`, the matching card digest, and a
 `selections` object with every section key, even when a section has zero picks.
 Each value is an array of distinct offered IDs with a count between that
@@ -1707,11 +1707,11 @@ standalone store omits `fleet`. The first write uses `expect_log_position: 0`.
 `catalog.auto_updates_set {on, expect_log_position, expect_fleet?, request_key}` always
 prompts on the asking device, for On and Off, at every safety level. It uses
 the same routes as `catalog.review_apply`, but it doesn't name an install
-operation the daemon can approve without a prompt. The reply is the new switch value.
+operation the daemon can approve without Verify it's you. The reply is the new switch value.
 Send `expect_fleet` with the fleet from the read, or omit it on a standalone
 store. If the fleet or position doesn't match, `setting_changed` carries the
 current value in `detail`. Both are checked again after the prompt, inside the
-write. A retry of a saved request replays its reply without prompting;
+write. A retry of a saved request replays its reply without Verify it's you;
 changing `on`, `expect_log_position`, or `expect_fleet` under the same key
 refuses `request_key_conflict`. A computer that isn't caught up refuses
 `hub_not_ready` before prompting. Local and remote switch changes wake
@@ -1752,7 +1752,7 @@ path, not with `facts` or `flows`. Like per-row `asks`, it is removed before
 anything enters the stored review or its digest, so otherwise identical
 replies have byte-identical review bodies, sections and digests.
 
-When On, the computer can apply an eligible update without prompting. Off
+When On, the computer can apply an eligible update without Verify it's you. Off
 wins if it lands before the install. A locally known revocation prevents a
 shared install up to the point when the request is sent. A revocation learned
 while the append is in flight can still leave the release selected, but the

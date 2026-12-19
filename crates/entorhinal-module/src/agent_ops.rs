@@ -46,7 +46,9 @@ pub(super) enum OperatorConfirmError {
 }
 
 pub(super) const CONFIRMATION_UNAVAILABLE_MESSAGE: &str =
-    "The confirmation prompt got no answer or couldn't be shown.";
+    "Verify it's you got no answer or couldn't be shown.";
+
+pub(super) const OPERATOR_DECLINED_MESSAGE: &str = "You declined Verify it's you for this change.";
 
 #[async_trait]
 pub(super) trait OperatorConfirmer: Send + Sync {
@@ -168,10 +170,7 @@ fn map_operator_confirmation(
 impl From<OperatorConfirmError> for HandlerError {
     fn from(error: OperatorConfirmError) -> Self {
         let (code, message) = match error {
-            OperatorConfirmError::Declined => (
-                "operator_declined",
-                "the operator declined this write at the prompt",
-            ),
+            OperatorConfirmError::Declined => ("operator_declined", OPERATOR_DECLINED_MESSAGE),
             OperatorConfirmError::PresenceUnavailable
             | OperatorConfirmError::PresenceUnavailableWithReason(_)
             | OperatorConfirmError::PresenceUnsupportedPlatform => (
@@ -180,7 +179,7 @@ impl From<OperatorConfirmError> for HandlerError {
             ),
             OperatorConfirmError::Unsupported => (
                 "operator_presence_unavailable",
-                "this daemon does not support operator confirmation",
+                "This computer's daemon can't ask you to verify it's you.",
             ),
         };
         let mut refusal = HandlerError::new(code, message);

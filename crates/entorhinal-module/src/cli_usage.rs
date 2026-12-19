@@ -193,7 +193,7 @@ pub(super) fn catalog_usage(include_publish: bool) -> String {
     let [registry, seed, install, update, remove, status, publish, publish_release] = CATALOG;
     let mut out = "ck packages — package registries and computer installs\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
     out.push_str(&face_rows(registry.children));
-    out.push_str("\nRegistry writes require operator confirmation. Repin retains earlier keys; remove clears mappings and held state.\n\n");
+    out.push_str("\nRegistry writes ask you to verify it's you. Repin retains earlier keys; remove clears mappings and held state.\n\n");
     seed.face_rows(&mut out, "");
     out.push('\n');
     install.face_rows(&mut out, "ck packages ");
@@ -212,26 +212,26 @@ pub(super) fn catalog_usage(include_publish: bool) -> String {
 pub(super) const PROJECTS: &[Verb] = &[
     verb("list", "[workspace]", "        ", "projects, optionally scoped to one workspace"),
     verb("resolve", "<dir>", "           ", "which project owns a directory"),
-    verb("register", "<name> <dir>", "   ", "register a project and approve its checkout after confirmation").alternatives(&[
-        form("<name> --no-folder [--workspace <id>]", "\n                           ", "register a project without a folder, after confirmation"),
+    verb("register", "<name> <dir>", "   ", "register a project and approve its checkout after you verify it's you").alternatives(&[
+        form("<name> --no-folder [--workspace <id>]", "\n                           ", "register a project without a folder, after you verify it's you"),
     ]),
-    verb("domain", "<project-id> <@scope/name> | --clear", "\n                           ", "set or clear memory domain after operator confirmation"),
+    verb("domain", "<project-id> <@scope/name> | --clear", "\n                           ", "set or clear memory domain after you verify it's you"),
     group("kind", "inspect or change project kinds", &[
         verb("show", "<project-id>", "\n                           ", "show a project's recorded kind"),
-        verb("set", "<project-id> <domain>", "\n                           ", "set a project kind after operator confirmation"),
-        verb("clear", "<project-id>", "\n                           ", "clear a project kind after operator confirmation"),
+        verb("set", "<project-id> <domain>", "\n                           ", "set a project kind after you verify it's you"),
+        verb("clear", "<project-id>", "\n                           ", "clear a project kind after you verify it's you"),
         verb("list", "", "\n                           ", "list kinds from signed defaults and installed packs"),
-        verb("seed", "<domain>", "\n                           ", "preview and set unset kinds after one operator confirmation"),
+        verb("seed", "<domain>", "\n                           ", "preview and set unset kinds after you verify it's you once"),
     ]),
     group("pack", "inspect or change the project's memory pack", &[
         verb("show|clear", "<project-id>", "\n                           ", "the recorded memory pack"),
-        verb("set", "<project-id> <name[@version]>", "", "set a memory pack after operator confirmation"),
-        verb("seed", "", "\n                           ", "verify and set a memory pack after operator confirmation"),
+        verb("set", "<project-id> <name[@version]>", "", "set a memory pack after you verify it's you"),
+        verb("seed", "", "\n                           ", "verify and set a memory pack after you verify it's you"),
     ]),
     verb("remove", "<project-id>", "     ", "review and confirm removing a project registration; keep all files"),
-    verb("add-root", "<project> <dir>", "\n                           ", "add and approve another checkout after confirmation"),
+    verb("add-root", "<project> <dir>", "\n                           ", "add and approve another checkout after you verify it's you"),
     verb("refresh-key", "<dir>", "        ", "fill a missing repository key, preserving approval"),
-    verb("attach", "<path> [--project ID] [--label L] [--yes]", "\n                           ", "preview the matched project/key; --yes requests confirmation"),
+    verb("attach", "<path> [--project ID] [--label L] [--yes]", "\n                           ", "preview the matched project/key; --yes asks you to verify it's you"),
     verb("remove-root", "<project> <dir>", "\n                          ", "remove one root from a project"),
     verb("move-root", "<dir> --to-new-project <name>", "\n                          ", "move a checkout and its key into a new project"),
     verb("rebind", "<dir>", "            ", "rebind a replaced folder (approval still needed)"),
@@ -239,12 +239,12 @@ pub(super) const PROJECTS: &[Verb] = &[
         form("<root> --none", "\n                          ", "own no remote"),
         form("<root> --default", "\n                          ", "reset ownership to origin"),
     ]),
-    verb("approve", "<dir> [<dir>...]", "\n                          ", "approve the named projects' roots with one confirmation"),
+    verb("approve", "<dir> [<dir>...]", "\n                          ", "approve the named projects' roots after you verify it's you once"),
     verb("unapprove", "<dir>", "         ", "withdraw that approval"),
     verb("trust", "<dir>", "             ", "show each root's identity and approval"),
     verb("verify", "", "                  ", "check the store against its journal"),
-    verb("placement-backfill", "", "      ", "share placement history once, after operator confirmation"),
-    verb("adopt-store", "[--same-machine]", "\n                          ", "adopt a foreign store after operator confirmation"),
+    verb("placement-backfill", "", "      ", "share placement history once, after you verify it's you"),
+    verb("adopt-store", "[--same-machine]", "\n                          ", "adopt a foreign store after you verify it's you"),
     group("log", "inspect or configure this machine's shared identity log", &[
         verb("status", "", "              ", "show local identity log state"),
         verb("name", "<display name>", " ", "set this member's shared display name"),
@@ -275,7 +275,7 @@ pub(super) const WORKSPACES: &[Verb] = &[
         "root",
         "<workspace> <directory>",
         "\n                          ",
-        "set and approve the root with operator confirmation",
+        "set and approve the root after you verify it's you",
     )
     .alias("set-root"),
     verb(
@@ -288,7 +288,7 @@ pub(super) const WORKSPACES: &[Verb] = &[
         "approve",
         "<workspace>",
         "     ",
-        "approve its current root with operator confirmation",
+        "approve its current root after you verify it's you",
     ),
     verb(
         "unapprove",
@@ -299,19 +299,19 @@ pub(super) const WORKSPACES: &[Verb] = &[
 ];
 
 pub(super) const AGENTS: &[Verb] = &[
-    verb("create", "<name> --role <assistant|workspace-head|head|hiree> --tag <text>\n                 [--project <id>] [--workspace <id>] [--supervisor <Fonso>]", "", "create a Fonso identity after operator confirmation"),
-    verb("rename", "<Fonso> <new-name>", "", "rename a Fonso after operator confirmation"),
-    verb("retire", "<Fonso> [<Fonso> …]", "", "retire one or more Fonsos after operator confirmation"),
-    verb("tag", "<Fonso> <text>", "", "change a Fonso's tag after operator confirmation"),
+    verb("create", "<name> --role <assistant|workspace-head|head|hiree> --tag <text>\n                 [--project <id>] [--workspace <id>] [--supervisor <Fonso>]", "", "create a Fonso identity after you verify it's you"),
+    verb("rename", "<Fonso> <new-name>", "", "rename a Fonso after you verify it's you"),
+    verb("retire", "<Fonso> [<Fonso> …]", "", "retire one or more Fonsos after you verify it's you"),
+    verb("tag", "<Fonso> <text>", "", "change a Fonso's tag after you verify it's you"),
     verb("labels", "<Fonso> <label>...", "   ", "replace the whole label set").alternatives(&[
         form("<Fonso> --none", "      ", "clear the label set"),
     ]),
     verb("list", "[--project <id>] [--workspace <id>]", "", "list Fonso identities, optionally scoped to a project or workspace"),
     verb("show", "<Fonso>", "               ", "a live digest or a retired/merged identity"),
-    verb("repair-workspaces", "[--yes]", "   ", "preview the correction; --yes asks for confirmation"),
-    verb("avatars", "--manifest <file> [--replace] [--yes]", "\n                             ", "preview owner-minted avatars; --yes applies with operator confirmation"),
+    verb("repair-workspaces", "[--yes]", "   ", "preview the correction; --yes asks you to verify it's you"),
+    verb("avatars", "--manifest <file> [--replace] [--yes]", "\n                             ", "preview owner-minted avatars; --yes applies after you verify it's you"),
     verb("where", "<Fonso> [--refresh]", "  ", "cached checkout claim; optionally refresh first"),
-    verb("take", "<Fonso>", "              ", "take residence from a removed computer with operator confirmation"),
+    verb("take", "<Fonso>", "              ", "take residence from a removed computer after you verify it's you"),
     verb("move", "<Fonso> --to <machine>", "\n                             ", "move an idle Fonso to another named machine"),
     verb("moves", "", "                     ", "open moves and the last 32 finished moves"),
     verb("move-abort", "<cut_id>", "        ", "request cleanup before the irreversible boundary"),
@@ -324,22 +324,22 @@ pub(super) const ROLES: &[Verb] = &[
         "take",
         "<role> --reason <text>",
         "",
-        "take a role after operator confirmation",
+        "take a role after you verify it's you",
     ),
 ];
 
 pub(super) const CATALOG: &[Verb; 8] = &[
     group("registry", "manage the machine's package registries", &[
         verb("add", "<url> (--scope <@scope>... | --default) [--root <root-id>:<64 hex>]...", "", "add a registry and pin its roots; omit roots only for the built-in registry"),
-        verb("repin", "<url> --root <root-id>:<64 hex> [--root <root-id>:<64 hex>]...", "", "replace the registry's active root set after operator confirmation"),
-        verb("remove", "<url>", "", "remove a registry and clear its mappings and held state after operator confirmation"),
+        verb("repin", "<url> --root <root-id>:<64 hex> [--root <root-id>:<64 hex>]...", "", "replace the registry's active root set after you verify it's you"),
+        verb("remove", "<url>", "", "remove a registry and clear its mappings and held state after you verify it's you"),
         verb("list", "", "", "list the machine's configured package registries"),
     ]),
-    verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins, grants or confirmation."),
-    verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after operator confirmation; use the Alfonso app if the package needs choices"),
-    verb("update", "--computer <name>@<version> [<name>@<version> ...]", "", "update an installed package, or up to 16 distinct selected roots together, to exact versions after operator confirmation; use the Alfonso app for a single package that needs choices"),
-    verb("remove", "(--computer <name> | --all <name>)", "", "remove a package after operator confirmation; --all lists and detaches its fleet uses"),
+    verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins or grants, and no Verify it's you."),
+    verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after you verify it's you; use the Alfonso app if the package needs choices"),
+    verb("update", "--computer <name>@<version> [<name>@<version> ...]", "", "update an installed package, or up to 16 distinct selected roots together, to exact versions after you verify it's you; use the Alfonso app for a single package that needs choices"),
+    verb("remove", "(--computer <name> | --all <name>)", "", "remove a package after you verify it's you; --all lists and detaches its fleet uses"),
     verb("status", "--computer", "", "show local install generations and skipped packages"),
-    verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after operator confirmation").without_json(),
-    verb("publish-release", "<release-dir> --registry <url> --scope <name>", "", "preview a release and publish its packages with one operator confirmation").without_json(),
+    verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after you verify it's you").without_json(),
+    verb("publish-release", "<release-dir> --registry <url> --scope <name>", "", "preview a release and publish its packages after you verify it's you once").without_json(),
 ];

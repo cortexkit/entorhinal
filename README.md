@@ -22,7 +22,7 @@ entorhinal has registered.
 
 The fleet's optional user profile also lives here. `user.get` reads it and
 `user.set` changes one field through the shared identity log; Direct writes
-require operator confirmation. These are module operations, not CLI commands.
+require Verify it's you. These are module operations, not CLI commands.
 See [module surface](docs/module-surface.md#user-profile) for their contracts.
 A `user.get` token is meaningful only for the same request context it came
 from: the same `project_id`, or no `project_id` for an unscoped read.
@@ -80,10 +80,10 @@ ck packages registry add | repin | remove | list
 `ck projects`, `ck workspaces`, `ck agents`, `ck roles` or `ck packages` on its
 own prints the full usage. `--json` prints the raw response. Fonso identity writes,
 role takes and moves from `ck` land only after the operator approves the exact
-change at a presence prompt the daemon shows (Touch ID on macOS, Windows Hello
-on Windows, a polkit password dialog on Linux after `ck setup` installs its
-polkit action). Where the computer can't show one, these writes refuse
-`operator_presence_unavailable`.
+change at Verify it's you, a step the daemon shows (for example Touch ID on
+macOS, Windows Hello on Windows, or a polkit password dialog on Linux after
+`ck setup` installs its polkit action). Where the computer can't show this
+step, these writes refuse `operator_presence_unavailable`.
 
 `ck packages` includes the built-in `https://catalog.cortexkit.io` registry,
 scoped only to `@cortexkit` (not the default registry). Existing operator mappings
@@ -105,7 +105,7 @@ The move is atomic and shared when identity sharing is enabled; ordinary
 `ck projects approve <dir>` and the project needs
 `ck workspaces assign <project-id> <workspace-id>` before creating the project's
 head Fonso (its lead).
-This operator command does not ask for a presence prompt.
+This operator command does not ask you to verify it's you.
 
 ## Documentation
 

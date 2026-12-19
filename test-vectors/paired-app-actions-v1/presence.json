@@ -12,7 +12,7 @@
       "detail": {
         "reason": "no_key"
       },
-      "message": "The confirmation prompt got no answer or couldn't be shown."
+      "message": "Verify it's you got no answer or couldn't be shown."
     },
     "request": {
       "projectId": "pj-paired",
@@ -32,7 +32,7 @@
       "detail": {
         "reason": "not_connected"
       },
-      "message": "The confirmation prompt got no answer or couldn't be shown."
+      "message": "Verify it's you got no answer or couldn't be shown."
     },
     "request": {
       "projectId": "pj-paired",
@@ -52,7 +52,7 @@
       "detail": {
         "reason": "withdrawn"
       },
-      "message": "The confirmation prompt got no answer or couldn't be shown."
+      "message": "Verify it's you got no answer or couldn't be shown."
     },
     "request": {
       "projectId": "pj-paired",

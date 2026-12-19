@@ -56,7 +56,7 @@ Other modules rely on it:
 ## How to use it
 
 Every command talks to the module through the CortexKit daemon. Folders can be
-relative paths. Many changes show a confirmation prompt first; see
+relative paths. Many changes ask you to verify it's you first; see
 [Security](#security).
 
 ### Register a project folder and approve it
@@ -65,7 +65,7 @@ relative paths. Many changes show a confirmation prompt first; see
 ck projects register my-app ~/src/my-app
 ```
 
-Confirm the prompt. The project gets its id. If the folder is a Git checkout,
+Verify it's you. The project gets its id. If the folder is a Git checkout,
 it is approved for Fonsos on this computer at the same time. A folder that
 can't be bound (for example, one that isn't a Git checkout) is still
 registered, but left unapproved, and the reply says why.
@@ -79,7 +79,7 @@ ck projects approve ~/src/my-app ~/src/another-app
 
 Check the result with `ck projects trust ~/src/my-app`: every folder should show
 `bound` and `approved`. To withdraw approval, run
-`ck projects unapprove ~/src/my-app`. Withdrawing doesn't ask for confirmation.
+`ck projects unapprove ~/src/my-app`. Withdrawing doesn't ask you to verify it's you.
 
 To add another folder to a project, run
 `ck projects add-root <project-id> ~/src/my-app-docs`.
@@ -94,7 +94,7 @@ ck workspaces root <workspace-id> ~/src
 ck workspaces assign <project-id> <workspace-id>
 ```
 
-`root` sets the workspace's folder and approves it after you confirm. `assign`
+`root` sets the workspace's folder and approves it after you verify it's you. `assign`
 puts a project in a workspace, and moves it if it was in another one. The
 workspace folder and its approval stay on this computer.
 
@@ -118,7 +118,7 @@ ck agents rename Ada Ada-2
 ```
 
 You can name a Fonso by its id or by its name (optionally `workspace/name`).
-Every change to a Fonso shows a confirmation prompt first. To change a Fonso's
+Every change to a Fonso asks you to verify it's you first. To change a Fonso's
 tag or labels, use `ck agents tag` and `ck agents labels`.
 
 ### See where a Fonso runs
@@ -146,7 +146,7 @@ ck agents move Ada --to Studio
 ck agents moves
 ```
 
-Confirm the prompt. The move then runs in the background on both computers.
+Verify it's you. The move then runs in the background on both computers.
 `ck agents moves` lists open moves and the last 32 finished ones. To cancel a
 move before the Fonso starts arriving on the other computer, run
 `ck agents move-abort <cut_id>` with the id that `ck agents moves` shows.
@@ -158,7 +158,7 @@ Archiving keeps the Fonso's identity, but stores its data in an archive file
 instead of on a computer. Restoring brings that archive back onto a computer.
 Both wait until the Fonso is idle. There is no `ck agents` command for archiving
 or restoring. Agent Coordination can start them, and a request made directly on
-this computer needs your confirmation. An archive or restore can be cancelled
+this computer asks you to verify it's you. An archive or restore can be cancelled
 until the Fonso's location starts to change.
 
 Retiring a Fonso is different: `ck agents retire Ada` is permanent, and a
@@ -179,7 +179,7 @@ ck packages registry list
 ck packages registry add <url> --scope <@scope> --key-id <id> --public-key <64 hex>
 ```
 
-Adding, changing or removing a registry needs your confirmation.
+Adding, changing or removing a registry asks you to verify it's you.
 
 ### Join another hub
 
@@ -190,14 +190,14 @@ ck projects log enable
 ck projects log status
 ```
 
-Confirm the prompt. A computer with no projects, workspaces or Fonsos of its own
+Verify it's you. A computer with no projects, workspaces or Fonsos of its own
 joins a hub that already has records, either by itself or at once when you run
 `ck projects log enable`. Then give each shared project a folder on that
 computer:
 
 ```sh
 ck projects attach ~/src/my-app          # preview the matched project
-ck projects attach ~/src/my-app --yes    # attach after confirmation
+ck projects attach ~/src/my-app --yes    # attach after you verify it's you
 ```
 
 To join another hub, run `ck hub join <computer>` on the computer that gives up
@@ -205,8 +205,8 @@ its own hub, naming a computer of the group you join (its name or fingerprint).
 When that hub already belongs to a different group of computers, Fonsos and
 Projects prepares a review first. The review shows how projects and Fonsos will
 merge. Only the Fonsos this computer holds, or has archived, come along; every
-other Fonso stays with the old group. Nothing changes until you confirm the
-review. Declining keeps your current records as they were. After you confirm,
+other Fonso stays with the old group. Nothing changes until you approve the
+review at Verify it's you. Declining keeps your current records as they were. After you approve,
 and until any key changes, `ck hub join --cancel` stops the join and leaves your
 records as they were.
 
@@ -234,7 +234,7 @@ records as they were.
   `ck agents lid-close-moves on`. It is off by default.
 - **Roles.** Some jobs run on only one of your computers at a time.
   `ck roles read <role>` shows which computer holds a role, and `ck roles take`
-  moves it to this one after you confirm.
+  moves it to this one after you verify it's you.
 - **Memory packs.** A project can record a memory pack, a package from a
   trusted publisher that gives Context and Memory Manager a memory profile for
   the project. It can also record a memory domain, a package-style name
@@ -244,14 +244,14 @@ records as they were.
   workspace's approved folder.
 - **Publishing packages.** `ck packages publish` signs a package with a key held
   by Credential Vault. Fonsos and Projects never holds the signing key.
-- **The confirmation prompt.** The CortexKit daemon shows the prompt, and it
-  differs by platform:
+- **Verify it's you.** Before many changes, the CortexKit daemon asks you to
+  verify it's you. How it asks differs by platform, for example:
   - macOS: Touch ID, or your account password when Touch ID isn't available.
   - Windows: Windows Hello.
   - Linux: a polkit dialog that asks for your own password. `ck setup`
     installs the polkit action this needs, which takes an administrator.
 
-  If the computer can't show a prompt, the change is refused with
+  If the computer can't ask you to verify it's you, the change is refused with
   `operator_presence_unavailable`.
 - **Protected folders on macOS.** A project folder under Desktop, Documents,
   Downloads or iCloud Drive needs Files & Folders access for Fonsos and Projects
@@ -299,9 +299,9 @@ permission on this one.
 When a Fonso moves or is archived, its data travels through Backup and
 Restore, separately from the shared records.
 
-### What asks for your confirmation
+### What asks you to verify it's you
 
-A confirmation prompt names the exact change. Only one prompt is open at a
+Verify it's you names the exact change. Only one such request is open at a
 time, and it gives up after about four and a half minutes. These ask first:
 
 - registering a project, adding or attaching a folder, and approving folders;
@@ -324,7 +324,8 @@ covers them.
 
 ### Known limits
 
-- It trusts the CortexKit daemon to identify callers and to show the prompt. A
+- It trusts the CortexKit daemon to identify callers and to ask you to verify
+  it's you. A
   compromised daemon could make it accept any change.
 - Another program running as your user account can open the database or the
   checkout marker file directly. The checks guard against mistakes by other
@@ -354,32 +355,32 @@ text). `--help` explains a command without running it.
 |---|---|
 | `list [workspace]` | List projects, optionally only those in one workspace. |
 | `resolve <dir>` | Show which project a folder belongs to. |
-| `register <name> <dir>` | Register a project and approve its folder after confirmation. |
-| `domain <project-id> <@scope/name> \| --clear` | Set or clear the project's memory domain after confirmation. |
+| `register <name> <dir>` | Register a project and approve its folder after you verify it's you. |
+| `domain <project-id> <@scope/name> \| --clear` | Set or clear the project's memory domain after you verify it's you. |
 | `kind show <project-id>` | Show the project's recorded kind (memory domain). |
-| `kind set <project-id> <domain>` | Set the project's kind after confirmation. |
-| `kind clear <project-id>` | Clear the project's kind after confirmation. |
+| `kind set <project-id> <domain>` | Set the project's kind after you verify it's you. |
+| `kind clear <project-id>` | Clear the project's kind after you verify it's you. |
 | `kind list` | List kinds from signed defaults and installed project packs. |
-| `kind seed <domain>` | Preview projects without a kind, then set them after one confirmation. |
+| `kind seed <domain>` | Preview projects without a kind, then set them after you verify it's you once. |
 | `pack show\|clear <project-id>` | Show or clear the project's recorded memory pack. |
-| `pack set <project-id> <name[@version]>` | Check and set a memory pack after confirmation. |
-| `pack seed` | Preview the memory packs to set for your projects, then set them after confirmation. |
+| `pack set <project-id> <name[@version]>` | Check and set a memory pack after you verify it's you. |
+| `pack seed` | Preview the memory packs to set for your projects, then set them after you verify it's you. |
 | `remove <project-id>` | Review and confirm removing a project registration, keeping all folders and files. |
-| `add-root <project> <dir>` | Add and approve another folder after confirmation. |
+| `add-root <project> <dir>` | Add and approve another folder after you verify it's you. |
 | `refresh-key <dir>` | Fill a folder's missing repository key, keeping its approval. |
-| `attach <path> [--project ID] [--label L] [--yes]` | Preview which shared project a folder matches; `--yes` attaches it after confirmation. |
+| `attach <path> [--project ID] [--label L] [--yes]` | Preview which shared project a folder matches; `--yes` attaches it after you verify it's you. |
 | `remove-root <project> <dir>` | Remove one folder from a project. |
 | `move-root <dir> --to-new-project <name>` | Move a folder and its key into a new project. |
 | `rebind <dir>` | Bind a replaced checkout again (approve it afterwards). |
 | `owned-remotes <root> <name>...` | Make the folder own exactly these Git remotes. |
 | `owned-remotes <root> --none` | Make the folder own no remote. |
 | `owned-remotes <root> --default` | Go back to owning `origin`. |
-| `approve <dir> [<dir>...]` | Approve the named projects' folders with one confirmation. |
+| `approve <dir> [<dir>...]` | Approve the named projects' folders after you verify it's you once. |
 | `unapprove <dir>` | Withdraw that approval. |
 | `trust <dir>` | Show each folder's identity and approval. |
 | `verify` | Check the database against its own history. |
-| `placement-backfill` | Share placement history once, after confirmation. |
-| `adopt-store [--same-machine]` | Use a database copied from another computer, after confirmation. |
+| `placement-backfill` | Share placement history once, after you verify it's you. |
+| `adopt-store [--same-machine]` | Use a database copied from another computer, after you verify it's you. |
 | `log status` | Show this computer's sharing state. |
 | `log name <display name>` | Set this computer's shared name. |
 | `log enable [--without-agents]` | Turn on sharing, or join the shared records on your hub. |
@@ -391,9 +392,9 @@ text). `--help` explains a command without running it.
 | `list` | List workspaces. |
 | `remove <workspace-id>` | Review and confirm removing a workspace, keeping its projects registered and all files in place. |
 | `assign <project-id> <workspace-id>` | Put a project in a workspace (moving it if it is in another). |
-| `root <workspace> <directory>` (also `set-root`) | Set and approve the workspace's folder after confirmation. |
+| `root <workspace> <directory>` (also `set-root`) | Set and approve the workspace's folder after you verify it's you. |
 | `clear-root <workspace>` | Remove the workspace's folder. |
-| `approve <workspace>` | Approve the workspace's current folder after confirmation. |
+| `approve <workspace>` | Approve the workspace's current folder after you verify it's you. |
 | `unapprove <workspace>` | Withdraw approval without removing the folder. |
 
 ### `ck agents`
@@ -410,10 +411,10 @@ text). `--help` explains a command without running it.
 | `labels <agent> --none` | Clear the Fonso's labels. |
 | `list [--project <id>] [--workspace <id>]` | List Fonsos. |
 | `show <agent>` | Show a live Fonso, or a retired or merged one. |
-| `repair-workspaces [--yes]` | Preview fixes to Fonsos' stored workspaces; `--yes` applies them after confirmation. |
-| `avatars --manifest <file> [--replace] [--yes]` | Preview avatars from a manifest file; `--yes` applies them after confirmation. |
+| `repair-workspaces [--yes]` | Preview fixes to Fonsos' stored workspaces; `--yes` applies them after you verify it's you. |
+| `avatars --manifest <file> [--replace] [--yes]` | Preview avatars from a manifest file; `--yes` applies them after you verify it's you. |
 | `where <agent> [--refresh]` | Show which computer holds the Fonso. |
-| `take <agent>` | Take over a Fonso from a computer that was removed, after confirmation. |
+| `take <agent>` | Take over a Fonso from a computer that was removed, after you verify it's you. |
 | `move <agent> --to <machine>` | Move an idle Fonso to another named computer. |
 | `moves` | List open moves and the last 32 finished ones. |
 | `move-abort <cut_id>` | Cancel a move before it can no longer be stopped. |
@@ -427,7 +428,7 @@ request's key so a retry is safe.
 | Command | What it does |
 |---|---|
 | `read <role>` | Show which computer holds a role. |
-| `take <role> --reason <text>` | Take a role for this computer, after confirmation. |
+| `take <role> --reason <text>` | Take a role for this computer, after you verify it's you. |
 
 Role names are made of lowercase letters, digits, underscores and hyphens, in
 parts separated by dots (for example `dreamer.global`).
@@ -444,7 +445,7 @@ parts separated by dots (for example `dreamer.global`).
 | `publisher trust <fingerprint> --agent <agent_id>` | Let a Fonso install a publisher's packages without asking each time. |
 | `publish <package dir> --registry <url> --scope <scope>` | Sign and publish a package. |
 
-Registry changes, publisher trust and publishing need your confirmation.
+Registry changes, publisher trust and publishing ask you to verify it's you.
 `seed` sets no trust and asks nothing.
 
 ## Troubleshooting
@@ -484,11 +485,11 @@ unknown, and 64 when the command itself was malformed.
 | `binding_unapproved` | The folder isn't approved. Run `ck projects trust <folder>`, then `ck projects approve <folder>`. |
 | `root_not_bound` | A folder can't be approved yet. If `trust` shows `replaced` or `unbound`, run `ck projects rebind <folder>`, then approve it. |
 | `store_from_another_machine` | See "A database copied from another computer" below. |
-| `operator_presence_unavailable` | This computer can't show the confirmation prompt, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running to show the prompt. |
-| `operator_declined` | The prompt was declined or timed out. Run the command again. |
-| `operator_confirmation_busy` | Another prompt is already open. Answer it, then try again. |
-| `operator_approval_stale` | Something changed while the prompt was open. Run the command again. |
-| `operator_summary_too_long` | The prompt text would be too long. Shorten the name, tag or labels. |
+| `operator_presence_unavailable` | Verify it's you got no answer or couldn't be shown, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running to show it. |
+| `operator_declined` | Verify it's you was declined or timed out. Run the command again. |
+| `operator_confirmation_busy` | Verify it's you is already open for another change. Answer it, then try again. |
+| `operator_approval_stale` | Something changed while Verify it's you was open. Run the command again. |
+| `operator_summary_too_long` | The text Verify it's you would show is too long. Shorten the name, tag or labels. |
 | `agent_busy` | The Fonso isn't idle. The details list each busy session and why. End those sessions and try the move again. |
 | `not_holder` | This computer doesn't hold the Fonso. Run `ck agents where <agent>` and start the move on the computer that holds it. |
 | `unknown_member` | No computer has that name. Name it with `ck projects log name` on that computer. |
@@ -510,12 +511,12 @@ package updates. To use the database here:
 ck projects adopt-store
 ```
 
-Confirm the prompt. This clears what belonged to the other computer: folder
+Verify it's you. This clears what belonged to the other computer: folder
 bindings and approvals, permissions, moves, sessions and package state. If
 sharing was off, your projects and folder paths stay; bind and approve the
 folders again. If sharing was on, run `ck projects log enable` to join your
 shared records again, then `ck projects attach` and approve each folder.
 
 If you deliberately adopted a new machine identity on the same hardware, run
-`ck projects adopt-store --same-machine` instead. It also asks for
-confirmation, but only records the new identity and clears nothing.
+`ck projects adopt-store --same-machine` instead. It also asks you to verify
+it's you, but only records the new identity and clears nothing.

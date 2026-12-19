@@ -1,4 +1,4 @@
 [
-  {"case":"declined","method":"project.set_domain","request":{"domain":"@example/software","project_id":"served-project","request_key":"declined"},"reply":{"code":"operator_declined","detail":null,"message":"the operator declined this write at the prompt"}},
+  {"case":"declined","method":"project.set_domain","request":{"domain":"@example/software","project_id":"served-project","request_key":"declined"},"reply":{"code":"operator_declined","detail":null,"message":"You declined Verify it's you for this change."}},
   {"case":"claimed-route","method":"project.set_pack","request":{"name":"@example/project-memory","project_id":"served-project","request_key":"claimed-route"},"reply":{"code":"caller_forbidden","detail":null,"message":"project settings cannot be changed from a claimed phone route"}}
 ]

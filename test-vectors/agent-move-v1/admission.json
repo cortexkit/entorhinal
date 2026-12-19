@@ -86,7 +86,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"the operator declined this write at the prompt\"}",
+    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"You declined Verify it's you for this change.\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"operator-declined\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
@@ -96,7 +96,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"operator_presence_unavailable\",\"message\":\"The confirmation prompt got no answer or couldn't be shown.\"}",
+    "reply_bytes": "{\"code\":\"operator_presence_unavailable\",\"message\":\"Verify it's you got no answer or couldn't be shown.\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"operator-presence-unavailable\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {

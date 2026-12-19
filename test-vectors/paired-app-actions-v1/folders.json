@@ -9,7 +9,7 @@
     },
     "reply": {
       "code": "operator_presence_unavailable",
-      "message": "this daemon does not support operator confirmation"
+      "message": "This computer's daemon can't ask you to verify it's you."
     },
     "request": {
       "projectId": "pj-paired",
@@ -26,7 +26,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "the operator declined this write at the prompt"
+      "message": "You declined Verify it's you for this change."
     },
     "request": {
       "projectId": "pj-paired",
@@ -70,7 +70,7 @@
     },
     "reply": {
       "code": "operator_presence_unavailable",
-      "message": "this daemon does not support operator confirmation"
+      "message": "This computer's daemon can't ask you to verify it's you."
     },
     "request": {
       "projectId": "pj-paired",
@@ -87,7 +87,7 @@
     },
     "reply": {
       "code": "operator_declined",
-      "message": "the operator declined this write at the prompt"
+      "message": "You declined Verify it's you for this change."
     },
     "request": {
       "projectId": "pj-paired",

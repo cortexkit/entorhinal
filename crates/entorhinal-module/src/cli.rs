@@ -96,7 +96,7 @@ fn cli_path(value: &str, cwd: &str, mutation: bool) -> Result<String, String> {
 const EXIT_TRANSPORT: u8 = 2;
 const EXIT_REFUSED: u8 = 3;
 const EXIT_USAGE: u8 = 64;
-const AGENT_WRITE_NOTICE: &str = "a confirmation prompt may appear; approve it to continue";
+const AGENT_WRITE_NOTICE: &str = "You may be asked to verify it's you; approve to continue";
 
 /// Which name this binary was invoked under. The face decides the verb
 /// vocabulary and the help text; the wire behind them is shared.
@@ -539,7 +539,7 @@ usage: ck roles <verb> [args] [--subc <connection file>] [--json]
 {}
 Role names are 1 to {} ASCII bytes. Nonempty parts separated by dots may
 contain lowercase letters, digits, underscores and hyphens (e.g. dreamer.global).
-Takes require operator confirmation.",
+Takes ask you to verify it's you.",
             cli_usage::face_rows(cli_usage::ROLES),
             crate::role_leases::MAX_ROLE_BYTES
         ),
@@ -1352,12 +1352,12 @@ impl CallFailure {
         match self {
             Self::Refused { code, message } => {
                 let explanation = match code.as_str() {
-                    "operator_declined" => "the operator declined this write at the prompt",
+                    "operator_declined" => crate::agent_ops::OPERATOR_DECLINED_MESSAGE,
                     "operator_presence_unavailable" => {
                         crate::agent_ops::CONFIRMATION_UNAVAILABLE_MESSAGE
                     }
                     "operator_confirmation_busy" => {
-                        "another operator confirmation is outstanding; wait for it to finish"
+                        "Verify it's you is already open for another change; wait for it to finish"
                     }
                     "operator_approval_stale" => {
                         "the identity changed after approval; review it and try again"
@@ -1600,7 +1600,7 @@ async fn execute_approve_projects(
     let notice = if !refused.is_empty() {
         "Batch refused; no folders will be approved."
     } else if ready.is_empty() {
-        "No confirmation is needed; all named projects are already approved."
+        "You need not verify it's you; all named projects are already approved."
     } else {
         AGENT_WRITE_NOTICE
     };
@@ -2612,7 +2612,7 @@ fn format_avatar_manifest(value: &Value) -> String {
     if let Some(applied) = value["applied"].as_u64() {
         lines.push(format!("{applied} avatar(s) applied"));
     } else {
-        lines.push("Preview only; use --yes to apply with one operator confirmation.".into());
+        lines.push("Preview only; use --yes to verify it's you once and apply.".into());
     }
     lines.join("\n")
 }
@@ -2794,7 +2794,7 @@ fn format_attach(value: &Value, project_name: Option<&str>, confirmed: bool) -> 
         lines.extend(format_folder_approvals(value));
         lines.join("\n")
     } else {
-        "preview only; pass --yes to attach after operator confirmation".into()
+        "preview only; pass --yes to verify it's you and attach".into()
     };
     format!(
         "project:   {}\n{name}root key:  {}:{}\nroot:      {}\n{}",
@@ -4679,7 +4679,7 @@ mod agent_tests {
             script.calls()[0].1,
             json!({"entries":entries,"replace":false})
         );
-        assert_eq!(format_avatar_manifest(&preview), "Ada: creature.classic v2 -> creature.wild v1\nGrace: none -> creature.wild v1\nLinus: skipped (already creature.classic v2)\nPreview only; use --yes to apply with one operator confirmation.");
+        assert_eq!(format_avatar_manifest(&preview), "Ada: creature.classic v2 -> creature.wild v1\nGrace: none -> creature.wild v1\nLinus: skipped (already creature.classic v2)\nPreview only; use --yes to verify it's you once and apply.");
         let script = Script::new(vec![Ok(json!({"applied":2,"skipped":[]}))]);
         execute(
             &script,
@@ -4855,7 +4855,7 @@ mod agent_tests {
     async fn agents_transport_observes_300_second_writes_and_default_reads() {
         assert_eq!(
             AGENT_WRITE_NOTICE,
-            "a confirmation prompt may appear; approve it to continue"
+            "You may be asked to verify it's you; approve to continue"
         );
         for args in [
             vec![
@@ -5287,7 +5287,7 @@ mod agent_tests {
             error,
             (
                 EXIT_REFUSED,
-                "operator_presence_unavailable: this daemon does not support operator confirmation"
+                "operator_presence_unavailable: This computer's daemon can't ask you to verify it's you."
                     .into()
             )
         );
@@ -5422,7 +5422,7 @@ mod agent_tests {
             .display(),
             (
                 EXIT_REFUSED,
-                "operator_presence_unavailable: The confirmation prompt got no answer or couldn't be shown."
+                "operator_presence_unavailable: Verify it's you got no answer or couldn't be shown."
                     .into(),
             )
         );

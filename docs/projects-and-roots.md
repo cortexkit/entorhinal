@@ -39,15 +39,15 @@ refusal code), 64 usage error. Directories may be relative; they are made
 canonical before they are sent. `rebind` sends a missing registered path to
 the registry so it can report why the folder cannot be bound.
 
-Trusted Alfonso Desktop skips the confirmation prompt when registering a
+Trusted Alfonso Desktop skips Verify it's you when registering a
 project, attaching or adding a root, approving project folders (including in a
 batch), or setting or approving a workspace root. The registry still validates
 the change before asking the daemon to confirm and checks it again before
-committing. The `ck` commands below still prompt when confirmation is needed.
+committing. The `ck` commands below still ask you to verify it's you when needed.
 
 A paired Alfonso Desktop or paired phone can attach a folder or approve a
 project folder, a batch of projects, or a workspace root on another computer.
-The app shows the target computer and asks for presence on the device you are
+The app shows the target computer and asks you to verify it's you on the device you are
 using. The target checks the exact folder binding and records its own approval;
 approval on one computer does not approve any other computer's folder. If the
 binding or workspace folder identity changed during confirmation, the target
@@ -71,7 +71,7 @@ ck projects register my-app ~/src/my-app
 ```
 
 When you register from `ck`, the registry validates the registration before the
-daemon shows a presence prompt naming the project and folder. On confirmation
+daemon asks you to verify it's you, naming the project and folder. On approval
 the project gets its id, and the registry binds and approves the folder for
 Fonsos on this computer in the same transaction. A Git checkout binds to its
 Git token; a plain folder outside a Git repository binds to its canonical path
@@ -94,7 +94,7 @@ ck projects register Personal --no-folder --workspace wk-personal
 `--workspace` takes a workspace ID, not a display name. You can omit it and
 place the project later with `ck workspaces assign <project-id> <workspace-id>`.
 A project must be placed before it can have a head Fonso. Registration still
-asks for confirmation from `ck`, but there is no checkout to bind or approve.
+asks you to verify it's you from `ck`, but there is no checkout to bind or approve.
 The Fonso tool `projects_register` still requires a folder.
 
 A rootless project is marked `rootless: true` in JSON listings. An empty list
@@ -145,11 +145,11 @@ ck projects remove <project-id>
 ck workspaces remove <workspace-id>
 ```
 
-These commands print the preview and use the same device confirmation as the
+These commands print the preview and use the same Verify it's you step as the
 apps. They never remove a registration just by showing its preview.
 
 The app reads `project.remove_preview` or `workspace.remove_preview` before
-offering confirmation. `computers` shows where folders will stop being
+offering Verify it's you. `computers` shows where folders will stop being
 registered; it includes the actual local folder count for a project, and the
 counts reported by other computers when sharing is on. `effects` entries have a
 `code` and, for counted effects, a positive `count`. The previews use these codes
@@ -166,8 +166,8 @@ in order, omitting ones that do not apply:
 A live Fonso blocks removal (`bound_by_live_agent`, with `detail.agent_ids`).
 An in-progress folder job for the target also blocks it (`folder_job_running`,
 with `detail.job_ids`). The registry checks the plan before asking and again
-after confirmation. If it returns `operator_approval_stale`, read a new preview
-before asking again. The prompt appears even in trusted Alfonso Desktop, and
+after you verify it's you. If it returns `operator_approval_stale`, read a new preview
+before asking again. Verify it's you appears even in trusted Alfonso Desktop, and
 appears on the paired desktop or phone that asked. If the reply is lost, retry
 with the same request key and arguments, or use `enumerate` to check that the
 registration is gone.
@@ -208,7 +208,7 @@ and does not save it with the checkout. Empty folders and public URLs work
 without the vault.
 
 When the checkout is ready, it is registered, bound, and approved on this
-computer without another prompt. To get an existing project on this computer,
+computer without another Verify it's you. To get an existing project on this computer,
 choose that project and the same source; its recorded root key must match.
 Key ownership follows the same rules as hand-registered folders.
 
@@ -238,12 +238,12 @@ checkout is kept.
 ck projects approve ~/src/my-app
 ```
 
-In `ck`, one presence prompt names the project and all of its roots. Approval is
-refused before prompting unless every root is identified (`bound`);
+In `ck`, one Verify it's you names the project and all of its roots. Approval is
+refused before you are asked to verify it's you unless every root is identified (`bound`);
 `root_not_bound` names the root that needs repair. The text reply names each
 folder and project (`approved <root> (project <name>, <id>)`); already approved
 roots add `(unchanged)`. `unapprove` prints `unapproved` with the same folder
-and project identity. Unapproving does not prompt.
+and project identity. Unapproving does not ask you to verify it's you.
 
 To approve several named projects together, pass more than one path:
 
@@ -252,22 +252,22 @@ ck projects approve ~/src/my-app ~/src/another-app
 ```
 
 The command lists the folders awaiting approval and any projects that are
-already approved before showing one presence prompt. Each named project is
-counted once, up to 100 projects. There is no prompt if every project is already
+already approved before it asks you to verify it's you once. Each named project is
+counted once, up to 100 projects. It does not ask if every project is already
 approved. If a folder cannot be approved, the command reports why and no folders
 are approved; for an unbound folder, run `ck projects rebind <dir>` first.
 Use `--json` for the reply as JSON.
 
-For confirmation-required writes, `operator_declined` means the operator
-declined or the registry withdrew the prompt. `operator_presence_unavailable`
-means the prompt got no answer or couldn't be shown. `operator_approval_stale`
-means the project or checkout changed while confirmation was pending. None of
+For writes that need Verify it's you, `operator_declined` means the operator
+declined or the registry withdrew the request. `operator_presence_unavailable`
+means Verify it's you got no answer or couldn't be shown. `operator_approval_stale`
+means the project or checkout changed while Verify it's you was open. None of
 these refusals grants folder approval.
 
-When a project or workspace folder prompt would otherwise exceed 200
+When the text that Verify it's you shows for a project or workspace folder would otherwise exceed 200
 characters, it shows the home directory as `~` and, if needed, replaces
 middle path components with `…`. It keeps each final folder name whole and
-stores the full paths. If the prompt still cannot fit, the write refuses with
+stores the full paths. If the text still cannot fit, the write refuses with
 `operator_summary_too_long`.
 
 Verify: `ck projects trust ~/src/my-app` shows `approved` on every root.
@@ -280,7 +280,7 @@ Reverse: `ck projects unapprove ~/src/my-app`.
 ck projects add-root <project-id> ~/src/my-app-docs
 ```
 
-`ck projects add-root` prompts for confirmation and approves the new root in
+`ck projects add-root` asks you to verify it's you and approves the new root in
 the same transaction if it can be bound. Reverse:
 `ck projects remove-root <project-id> ~/src/my-app-docs`, which retires its
 binding and any worker containers attached to it. Removing a project's last
@@ -321,10 +321,10 @@ label. To give a shared project a folder on this machine:
 
 ```sh
 ck projects attach ~/src/my-app                     # preview: matched project and key
-ck projects attach ~/src/my-app --yes               # attach after a presence prompt
+ck projects attach ~/src/my-app --yes               # attach after you verify it's you
 ```
 
-`--yes` requests the write; it does not bypass operator confirmation. The
+`--yes` requests the write; it does not skip Verify it's you. The
 checkout is approved on this computer if it can be bound. A checkout with an
 owned GitHub remote matches the project that holds its
 `owner/repo` key; `--project <id>` is then only a cross-check, and a different
@@ -390,17 +390,17 @@ ck workspaces clear-root <workspace-id>
 
 `assign` moves the project if it is already in another workspace. If the
 project has a live head or hirees, their name claims move with it; from `ck`
-that change needs operator confirmation, and it is refused if a moving name is taken in the
+that change needs Verify it's you, and it is refused if a moving name is taken in the
 target workspace. A workspace root is only what the operator sets; when none is
 set, none is reported.
 
 Setting a root approves the folder if its filesystem identity can be read.
-From `ck`, setting a root or running `approve` for an existing root prompts;
+From `ck`, setting a root or running `approve` for an existing root asks you to verify it's you;
 trusted Alfonso Desktop does not. Roots recorded before workspace approval was
 introduced start unapproved. A replacement folder at the same path must be
 approved again. Approval stays on this machine.
 `unapprove` revokes it without removing the path; `clear-root` removes both.
-Neither prompts. When `ck` cannot show a prompt, setting or approving a
+Neither asks. When `ck` cannot ask you to verify it's you, setting or approving a
 workspace root is refused.
 
 When a stable volume UUID is available, a workspace root keeps its approval
@@ -438,7 +438,7 @@ refused with `store_from_another_machine`. Background log sync, claims, roles,
 moves and catalog refresh are blocked.
 The session-liveness feed still updates its in-memory mirror.
 
-Run `ck projects adopt-store` and approve the presence prompt to use the store
+Run `ck projects adopt-store` and approve at Verify it's you to use the store
 here. Local identity, approvals, binding tokens, caches, moves, sessions, consent
 and catalog-local state are cleared. If sharing was off, projects and folder
 paths stay; re-bind and re-approve folders. If sharing was on, the registry is
@@ -446,7 +446,7 @@ reset too: run `ck projects log enable` to rejoin and restore shared identities,
 then `ck projects attach` and re-approve folders. The journal is retained.
 
 After a deliberate `ck machine adopt` on the **same hardware**, use
-`ck projects adopt-store --same-machine` instead. It also requires operator confirmation,
+`ck projects adopt-store --same-machine` instead. It also requires Verify it's you,
 but only records the new machine id: nothing is cleared. Both `adopt-store`
 forms require a foreign store. Older daemons that supply no machine id run
 normally with `storeOrigin: "unchecked"`; entorhinal never invents an id.

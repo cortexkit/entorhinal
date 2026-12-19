@@ -23,7 +23,7 @@
   "reply": {
     "code": "operator_declined",
     "detail": null,
-    "message": "the operator declined this write at the prompt"
+    "message": "You declined Verify it's you for this change."
   },
   "request": {
     "registry": "https://registry.example",
