@@ -13,12 +13,6 @@
         "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A",
         "known": true,
-        "moveErrors": [
-          {
-            "code": "cut_accept_pending",
-            "cut_id": "11223344556677889900aabbccddeeff"
-          }
-        ],
         "read_at_ms": 700,
         "stale": false,
         "status": "held_here",
@@ -54,12 +48,6 @@
         "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A",
         "known": true,
-        "moveErrors": [
-          {
-            "code": "cut_accept_pending",
-            "cut_id": "11223344556677889900aabbccddeeff"
-          }
-        ],
         "read_at_ms": 700,
         "stale": false,
         "status": "held_here",
@@ -95,12 +83,6 @@
         "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A",
         "known": true,
-        "moveErrors": [
-          {
-            "code": "cut_accept_pending",
-            "cut_id": "11223344556677889900aabbccddeeff"
-          }
-        ],
         "read_at_ms": 700,
         "stale": false,
         "status": "held_here",
@@ -140,12 +122,6 @@
         "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A",
         "known": true,
-        "moveErrors": [
-          {
-            "code": "cut_accept_pending",
-            "cut_id": "11223344556677889900aabbccddeeff"
-          }
-        ],
         "read_at_ms": 700,
         "stale": false,
         "status": "held_here",
@@ -176,12 +152,6 @@
         "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A",
         "known": true,
-        "moveErrors": [
-          {
-            "code": "cut_accept_pending",
-            "cut_id": "11223344556677889900aabbccddeeff"
-          }
-        ],
         "read_at_ms": 700,
         "stale": false,
         "status": "held_here"
