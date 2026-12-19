@@ -1247,6 +1247,35 @@ pub struct InstallGenerationSnapshot {
     pub default_errors: Vec<crate::catalog_default_install::Failure>,
 }
 
+impl InstallGenerationSnapshot {
+    /// The code `catalog.install_status` reports as `pending_error`.
+    pub fn pending_error_code(&self) -> Option<&str> {
+        reported_error_code(self.error.as_deref(), &self.default_errors)
+    }
+}
+
+/// The one rule for this computer's reported install failure, shared by
+/// `catalog.install_status` and `catalog.installed` so the two never disagree:
+/// the install worker's last failure, or else the first default install that
+/// could not be added.
+fn reported_error_code<'a>(
+    error: Option<&'a str>,
+    default_errors: &'a [crate::catalog_default_install::Failure],
+) -> Option<&'a str> {
+    error.or_else(|| default_errors.first().map(|failure| failure.code.as_str()))
+}
+
+/// The `pending_error` code `catalog.install_status` would report for the
+/// same store state.
+pub(crate) fn reported_pending_error(
+    conn: &Connection,
+    selection: &InstallSelection,
+) -> rusqlite::Result<Option<String>> {
+    let error = pending_error(conn)?;
+    let default_errors = crate::catalog_default_install::failures(conn, selection)?;
+    Ok(reported_error_code(error.as_deref(), &default_errors).map(str::to_owned))
+}
+
 /// Selected releases still waiting for approval in this computer's store.
 pub fn install_set_waiting_trust(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let selection = read(conn)?;

@@ -421,6 +421,26 @@ pub(super) struct Work {
     writer: Arc<tokio::sync::Mutex<()>>,
     health: Arc<crate::HealthGauges>,
     clock: fn() -> i64,
+    failure_module: FailureModule,
+}
+
+/// The install worker's last failure code paired with the module it names.
+/// `catalog.installed` shows the module only while this code equals the
+/// stored code it serves, so after a restart the module is left out until the
+/// next build attempt instead of being paired with the wrong failure.
+pub(super) type FailureModule = Arc<Mutex<Option<(String, String)>>>;
+
+/// The module a failed install build names, when it is a module that uses
+/// these packages. A failure to read the daemon's module list names
+/// "daemon", and a package kind no module checks names this module; neither
+/// is a module the person could look at, so both are left out.
+fn failure_module(error: &HandlerError) -> Option<String> {
+    error
+        .detail
+        .as_ref()
+        .and_then(|detail| detail["module_id"].as_str())
+        .filter(|module| !matches!(*module, "daemon" | crate::WRITER_MODULE))
+        .map(str::to_owned)
 }
 
 #[derive(Clone)]
@@ -462,6 +482,30 @@ impl Work {
     pub(crate) fn without_trust_writes(mut self) -> Self {
         self.read_only_trust = true;
         self
+    }
+
+    /// Record the outcome of one install-set build: the failure `code` to
+    /// store (None after a successful build) and the module the failure
+    /// names. Returns whether either changed, so the caller can wake watchers.
+    pub(super) async fn record_build_failure(
+        &self,
+        code: Option<String>,
+        error: Option<&HandlerError>,
+    ) -> bool {
+        // Record the module before the code, so a reader that sees the new
+        // stored code also sees its module.
+        let held = code.clone().zip(error.and_then(failure_module));
+        let module_changed = {
+            let mut slot = self.failure_module.lock().unwrap();
+            let changed = *slot != held;
+            *slot = held;
+            changed
+        };
+        let code_changed = self
+            .db(move |store| Ok(store.catalog_set_install_error(code.as_deref(), None)?))
+            .await
+            .unwrap_or(false);
+        code_changed || module_changed
     }
 
     async fn open_trust(
@@ -2191,6 +2235,7 @@ impl ProjectsHandler {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let selected_incarnation = snapshot.selection.incarnation_digest();
+        let pending_error = snapshot.pending_error_code().map(str::to_owned);
         let mut active = Value::Null;
         let mut ready = Vec::new();
         for (generation, facts) in snapshot.generations {
@@ -2209,13 +2254,10 @@ impl ProjectsHandler {
             }
         }
         let mut reply = json!({"active":active,"ready":ready});
-        if let Some(code) = snapshot.error {
+        if let Some(code) = pending_error {
             reply["pending_error"] = json!({"code":code});
         }
-        if let Some(failure) = snapshot.default_errors.first() {
-            if reply.get("pending_error").is_none() {
-                reply["pending_error"] = json!({"code":failure.code});
-            }
+        if !snapshot.default_errors.is_empty() {
             reply["default_install_errors"] = json!(snapshot.default_errors);
         }
         encode_result(reply)
@@ -2462,6 +2504,7 @@ impl ProjectsHandler {
             writer: self.writer.clone(),
             health: self.health.clone(),
             clock: self.clock,
+            failure_module: self.catalog_agent.install_failure_module.clone(),
         }
     }
 
@@ -2523,10 +2566,7 @@ impl ProjectsHandler {
                     .as_ref()
                     .filter(|e| e.code != "source_hash_mismatch")
                     .map(|e| e.code.clone());
-                let failure_changed = work
-                    .db(move |store| Ok(store.catalog_set_install_error(code.as_deref(), None)?))
-                    .await
-                    .unwrap_or(false);
+                let failure_changed = work.record_build_failure(code, error.as_ref()).await;
                 if ready_changed || failure_changed {
                     commits.notify_waiters();
                 }

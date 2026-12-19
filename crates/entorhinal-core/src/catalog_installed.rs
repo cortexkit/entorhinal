@@ -28,6 +28,31 @@ pub struct CatalogInstalled {
     updates: Option<UpdateCheckStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_updates: Option<crate::catalog_auto_updates::Setting>,
+    /// Present only while this computer's last install-set build failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_error: Option<PendingError>,
+}
+
+/// Why this computer's install set is not ready, with the same code
+/// `catalog.install_status` reports.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PendingError {
+    code: String,
+    /// The module that uses these packages and caused the failure, when the
+    /// caller knows it. The store keeps only the code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module_id: Option<String>,
+}
+
+impl CatalogInstalled {
+    /// Name the module behind the failure, only when `code` is the code this
+    /// inventory was read with. A module recorded for another code is stale
+    /// and is left out.
+    pub fn name_pending_error_module(&mut self, code: &str, module_id: &str) {
+        if let Some(error) = self.pending_error.as_mut().filter(|e| e.code == code) {
+            error.module_id = Some(module_id.to_owned());
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -513,5 +538,10 @@ fn read_installed(
         packages,
         updates,
         auto_updates: crate::catalog_auto_updates::read_current(conn, hub_ready),
+        pending_error: crate::catalog_install_target::reported_pending_error(conn, &selection)?
+            .map(|code| PendingError {
+                code,
+                module_id: None,
+            }),
     })
 }
