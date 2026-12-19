@@ -724,8 +724,13 @@ impl ProjectsHandler {
                 .catalog_installed_snapshot(tokio::time::Instant::now())
                 .await?;
             if previous.as_ref() != Some(&current) {
-                let resync =
+                let mut resync =
                     json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
+                // Each frame carries the install failure so a watcher sees it
+                // appear and clear without waiting for its next read.
+                if let Some(error) = current.1.pending_error() {
+                    resync["pending_error"] = json!(error);
+                }
                 self.notice(transport, resync.clone(), resync).await?;
                 seq += 1;
                 previous = Some(current);

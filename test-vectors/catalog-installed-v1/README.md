@@ -93,6 +93,42 @@ all active on this computer. The GitHub row is flat: `name` is
 `catalog-github-skills-v1/install.json`, and the generator checks that the two
 rows agree apart from local readiness fields and `used_by`.
 
+`pending-error.json` records why a package update isn't ready on this computer.
+The top-level `pending_error` member is `{"code": ..., "module_id": ...}`. It is
+present only while this computer's last attempt to build its install set
+failed, and absent (never `null`) once a build succeeds. `code` is the same
+code `catalog.install_status` reports as `pending_error.code`. `module_id` is
+the module that uses these packages and caused the failure; it may be absent
+even when `pending_error` is present, for example just after Entorhinal
+restarts, until the next attempt names it. The computer retries by itself every
+15 seconds and whenever the selected packages, its modules or the module list
+change, so `pending_error` clears without anyone acting once the cause is gone.
+Every `catalog.installed_watch` frame carries the same member, and the watch
+sends a frame when it appears or clears. The first record is a read while a
+flow update waits and `basal` doesn't answer its check; the second is the next
+read after a successful build, where the update waits for `basal` to take it.
+The watch record shows the frame before the failure, the frame when it
+appears and the frame when it clears. The fixture records the install worker's
+failure directly rather than running a module. This sample keeps every
+current reply member.
+
+What each code means for the person:
+
+| `code` | Meaning |
+| --- | --- |
+| `consumer_unavailable` | A module that uses these packages didn't answer its check. |
+| `consumer_refused` | A module refused the new package set. |
+| `registry_timeout` | The package server didn't answer in time. |
+| `consumer_contract_violation` | A module answered its check with a reply this computer couldn't use. |
+| `publisher_trust_required` | This computer hasn't approved the publisher of a third-party package yet. |
+| `plan_stale` | The package set changed while this computer was preparing it; the next attempt uses the new set. |
+
+A module that should check packages but doesn't offer that check
+(`role_not_provided`), and a module that couldn't read the package files during
+its check (`catalog_unavailable`), both show up as `consumer_unavailable`, with
+that module in `module_id`. Other codes are possible; treat an unknown code as
+"not ready yet".
+
 The older fixtures use fixed identities and write the local lock, generation,
 use index and manifest blobs directly. The approval fixture uses signed releases
 from an in-process test registry. No external registry is needed.

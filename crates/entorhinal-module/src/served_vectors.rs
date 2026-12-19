@@ -726,7 +726,8 @@ pub(crate) fn make_install_generation_legacy(store: &RegistryStore, id: &str) {
 pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<String>) {
     // Historical inventories describe the wire before the automatic update
     // members. The dedicated current samples assert the additional bytes.
-    if directory != "catalog-auto-updates-v1" {
+    let current = directory == "catalog-installed-v1" && name == "pending-error.json";
+    if directory != "catalog-auto-updates-v1" && !current {
         for record in &mut records {
             catalog_installed::preserve_before_automatic_updates(record);
         }
@@ -744,6 +745,7 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             | "update-check.json"
             | "github-row.json"
             | "dependency-updates.json"
+            | "pending-error.json"
     ) {
         for record in &mut records {
             catalog_installed::preserve_before_structure(record);

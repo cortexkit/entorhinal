@@ -249,6 +249,42 @@ async fn catalog_target_restarting_without_declarations_holds_until_catalog_chan
     assert_eq!(generation["ready"][0]["closure"][0]["name"], FLOW_NAME);
 }
 
+/// `catalog.installed` carries the install worker's failure with the same code
+/// as `catalog.install_status`, naming the module that caused it, and drops it
+/// once a build succeeds.
+#[tokio::test]
+async fn catalog_installed_reports_the_install_failure_until_a_build_succeeds() {
+    let mut f = Fixture::flow().await;
+    let daemon = FakeDaemon::new(consumer_without_declarations("restarting"));
+    let scratch = cortexkit_test_support::ScratchDir::new("catalog-installed-pending-error");
+    let _wire = install_flow_with_daemon(&mut f, &daemon, &scratch.path().join("subc.json")).await;
+    f.tools.handler.provider_resolver = Arc::new(daemon.clone());
+    let installed = crate::catalog_installed::METHOD;
+
+    f.tools.handler.start_catalog_install_target();
+    let held = wait_for_status(&f, |status| !status["pending_error"].is_null()).await;
+    assert_eq!(
+        held["pending_error"],
+        json!({"code":"consumer_unavailable"})
+    );
+    let inventory = result(f.op(Principal::Direct, installed, json!({})).await);
+    assert_eq!(
+        inventory["pending_error"],
+        json!({"code":"consumer_unavailable","module_id":"basal"}),
+        "{inventory}"
+    );
+
+    daemon.restart(consumer_snapshot(2, vec![consumer_role()]));
+    daemon.catalog_notice(Some(2));
+    wait_for_status(&f, |status| {
+        status["ready"][0]["state"] == "ready" && status["pending_error"].is_null()
+    })
+    .await;
+    f.tools.handler.stop_catalog_install_target().await;
+    let inventory = result(f.op(Principal::Direct, installed, json!({})).await);
+    assert!(inventory.get("pending_error").is_none(), "{inventory}");
+}
+
 /// Only a module turned off in the daemon's settings counts as missing: its
 /// packages are skipped, whether or not its row lists declarations.
 #[tokio::test]

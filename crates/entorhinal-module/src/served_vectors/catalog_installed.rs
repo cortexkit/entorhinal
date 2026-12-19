@@ -13,6 +13,8 @@ use entorhinal_core::{
 mod github_row;
 #[path = "catalog_installed/memory_profiles.rs"]
 mod memory_profiles;
+#[path = "catalog_installed/pending_error.rs"]
+mod pending_error;
 #[path = "catalog_installed/readiness.rs"]
 mod readiness;
 #[path = "catalog_installed/structure.rs"]
@@ -176,6 +178,7 @@ fn write_sums() {
         "github-row.json",
         "memory-profiles.json",
         "mixed.json",
+        "pending-error.json",
         "r4.json",
         "prefrontal.json",
         "readiness.json",
@@ -330,6 +333,7 @@ async fn catalog_installed_records_match_published_files() {
     structure::record_structure().await;
     updates::record_update_available().await;
     github_row::record_github_row().await;
+    pending_error::record_pending_error().await;
     write_sums();
 }
 

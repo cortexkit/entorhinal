@@ -53,6 +53,18 @@ impl ProjectsHandler {
                 ))
             })
             .await?;
+        // Read after the store: the install worker records the module before
+        // the code, so a module shown here always belongs to the code read.
+        let held = self
+            .catalog_agent
+            .install_failure_module
+            .lock()
+            .unwrap()
+            .clone();
+        let mut inventory = inventory;
+        if let Some((code, module_id)) = held {
+            inventory.name_pending_error_module(&code, &module_id);
+        }
         catalog_sql::until(deadline, METHOD, move || {
             let inventory = inventory
                 .with_held_manifests(&folder, deadline.into_std())
