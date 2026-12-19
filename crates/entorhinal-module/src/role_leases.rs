@@ -431,7 +431,13 @@ impl Leases {
     #[cfg(test)]
     pub(crate) fn baseline_lease(&self, role: &str, gen: i64) -> impl Drop + '_ {
         let (client, mut registration) = self
-            .register(role.into(), (73, 4), None, mpsc::channel(1).0, Arc::default())
+            .register(
+                role.into(),
+                (73, 4),
+                None,
+                mpsc::channel(1).0,
+                Arc::default(),
+            )
             .unwrap();
         *client.view.lock().unwrap() = View {
             gen,

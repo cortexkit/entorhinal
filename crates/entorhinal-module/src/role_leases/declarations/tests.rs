@@ -67,20 +67,40 @@ fn declared_exact_and_prefix_roles_admit_only_their_module() {
 #[test]
 fn third_party_declarations_are_ignored_and_never_conflict() {
     let (declarations, notes) = loaded(&[
-        ("acme-sync", Some(false), "running", roles(&["watch.github"])),
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
+        (
+            "acme-sync",
+            Some(false),
+            "running",
+            roles(&["watch.github"]),
+        ),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
         // A running entry with no first-party mark is not first-party.
         ("unmarked", None, "running", roles(&["watch.gmail"])),
     ]);
     assert_eq!(
         notes,
         vec![
-            Note::Info(r#"role_declaration_ignored module="acme-sync" reason=not_first_party"#.into()),
-            Note::Info(r#"role_declaration_ignored module="unmarked" reason=not_first_party"#.into()),
+            Note::Info(
+                r#"role_declaration_ignored module="acme-sync" reason=not_first_party"#.into()
+            ),
+            Note::Info(
+                r#"role_declaration_ignored module="unmarked" reason=not_first_party"#.into()
+            ),
         ]
     );
-    assert_eq!(declarations.admit("acme-sync", "watch.github"), Admission::Forbidden);
-    assert_eq!(declarations.admit("unmarked", "watch.gmail"), Admission::Forbidden);
+    assert_eq!(
+        declarations.admit("acme-sync", "watch.github"),
+        Admission::Forbidden
+    );
+    assert_eq!(
+        declarations.admit("unmarked", "watch.gmail"),
+        Admission::Forbidden
+    );
     for role in ["watch.github", "watch.gmail"] {
         assert_eq!(
             declarations.admit("service-connections", role),
@@ -92,13 +112,26 @@ fn third_party_declarations_are_ignored_and_never_conflict() {
 #[test]
 fn a_role_two_modules_declare_is_refused_for_both() {
     let (declarations, _) = loaded(&[
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
-        ("mail-bridge", Some(true), "running", roles(&["watch.gmail", "mail.*"])),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
+        (
+            "mail-bridge",
+            Some(true),
+            "running",
+            roles(&["watch.gmail", "mail.*"]),
+        ),
         ("archiver", Some(true), "running", roles(&["mail.*"])),
     ]);
     // Exact against prefix.
     let both = conflict(&["mail-bridge", "service-connections"]);
-    assert_eq!(declarations.admit("service-connections", "watch.gmail"), both);
+    assert_eq!(
+        declarations.admit("service-connections", "watch.gmail"),
+        both
+    );
     assert_eq!(declarations.admit("mail-bridge", "watch.gmail"), both);
     // Prefix against the same prefix.
     let both = conflict(&["archiver", "mail-bridge"]);
@@ -110,21 +143,42 @@ fn a_role_two_modules_declare_is_refused_for_both() {
         Admission::Declared
     );
     // A module that doesn't declare the role is refused plainly.
-    assert_eq!(declarations.admit("archiver", "watch.gmail"), Admission::Forbidden);
+    assert_eq!(
+        declarations.admit("archiver", "watch.gmail"),
+        Admission::Forbidden
+    );
 }
 
 #[test]
 fn a_malformed_declaration_counts_as_none() {
     let mut too_many: Vec<String> = (0..=MAX_PATTERNS).map(|n| format!("r{n}")).collect();
     let cases = [
-        (json!({"roles": ["watch.github", "Watch"]}), r#"reason="invalid pattern \"Watch\"""#),
+        (
+            json!({"roles": ["watch.github", "Watch"]}),
+            r#"reason="invalid pattern \"Watch\"""#,
+        ),
         (json!({"roles": ["*"]}), r#"reason="invalid pattern \"*\"""#),
-        (json!({"roles": [".*"]}), r#"reason="invalid pattern \".*\"""#),
-        (json!({"roles": ["watch.**"]}), r#"reason="invalid pattern \"watch.**\"""#),
+        (
+            json!({"roles": [".*"]}),
+            r#"reason="invalid pattern \".*\"""#,
+        ),
+        (
+            json!({"roles": ["watch.**"]}),
+            r#"reason="invalid pattern \"watch.**\"""#,
+        ),
         (json!({"roles": [7]}), r#"reason="invalid pattern 7""#),
-        (json!({"roles": "watch.*"}), r#"reason="roles is not an array""#),
-        (json!({"patterns": ["watch.*"]}), r#"reason="roles is missing""#),
-        (json!({"roles": too_many.clone()}), r#"reason="more than 64 patterns""#),
+        (
+            json!({"roles": "watch.*"}),
+            r#"reason="roles is not an array""#,
+        ),
+        (
+            json!({"patterns": ["watch.*"]}),
+            r#"reason="roles is missing""#,
+        ),
+        (
+            json!({"roles": too_many.clone()}),
+            r#"reason="more than 64 patterns""#,
+        ),
     ];
     for (object, reason) in cases {
         let (declarations, notes) = loaded(&[
@@ -137,7 +191,10 @@ fn a_malformed_declaration_counts_as_none() {
             "{notes:?}"
         );
         // Plexus falls back to its built-in role; nothing else is declared.
-        assert_eq!(declarations.admit("plexus", "connector_home"), Admission::BuiltIn);
+        assert_eq!(
+            declarations.admit("plexus", "connector_home"),
+            Admission::BuiltIn
+        );
         assert_eq!(
             declarations.admit("service-connections", "watch.github"),
             Admission::Forbidden
@@ -152,7 +209,10 @@ fn a_malformed_declaration_counts_as_none() {
         Some(json!({"roles": too_many, "priority": "high"})),
     )]);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(declarations.admit("service-connections", "r63"), Admission::Declared);
+    assert_eq!(
+        declarations.admit("service-connections", "r63"),
+        Admission::Declared
+    );
 }
 
 #[test]
@@ -166,22 +226,45 @@ fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
             ("magic-context", Some(true), "running", None),
         ]),
     ] {
-        assert_eq!(declarations.admit("plexus", "connector_home"), Admission::BuiltIn);
+        assert_eq!(
+            declarations.admit("plexus", "connector_home"),
+            Admission::BuiltIn
+        );
         assert_eq!(
             declarations.admit("magic-context", "dreamer.pj-fern_01"),
             Admission::BuiltIn
         );
-        assert_eq!(declarations.admit("magic-context", "dreamer"), Admission::Forbidden);
-        assert_eq!(declarations.admit("plexus", "dreamer.global"), Admission::Forbidden);
-        assert_eq!(declarations.admit("other", "connector_home"), Admission::Forbidden);
+        assert_eq!(
+            declarations.admit("magic-context", "dreamer"),
+            Admission::Forbidden
+        );
+        assert_eq!(
+            declarations.admit("plexus", "dreamer.global"),
+            Admission::Forbidden
+        );
+        assert_eq!(
+            declarations.admit("other", "connector_home"),
+            Admission::Forbidden
+        );
     }
     // Once a module declares, only its declaration counts.
     let (declarations, _) = loaded(&[
         ("plexus", Some(true), "running", roles(&["watch.github"])),
-        ("magic-context", Some(true), "running", roles(&["dreamer.global"])),
+        (
+            "magic-context",
+            Some(true),
+            "running",
+            roles(&["dreamer.global"]),
+        ),
     ]);
-    assert_eq!(declarations.admit("plexus", "connector_home"), Admission::Forbidden);
-    assert_eq!(declarations.admit("plexus", "watch.github"), Admission::Declared);
+    assert_eq!(
+        declarations.admit("plexus", "connector_home"),
+        Admission::Forbidden
+    );
+    assert_eq!(
+        declarations.admit("plexus", "watch.github"),
+        Admission::Declared
+    );
     assert_eq!(
         declarations.admit("magic-context", "dreamer.global"),
         Admission::Declared
@@ -192,16 +275,27 @@ fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
     );
     // An empty list is a declaration too.
     let (declarations, _) = loaded(&[("plexus", Some(true), "running", roles(&[]))]);
-    assert_eq!(declarations.admit("plexus", "connector_home"), Admission::Forbidden);
+    assert_eq!(
+        declarations.admit("plexus", "connector_home"),
+        Admission::Forbidden
+    );
 }
 
 #[test]
 fn a_built_in_role_stays_with_its_module_while_it_declares_nothing() {
     let (declarations, _) = loaded(&[
         ("plexus", Some(true), "running", None),
-        ("squatter", Some(true), "running", roles(&["connector_home", "dreamer.*"])),
+        (
+            "squatter",
+            Some(true),
+            "running",
+            roles(&["connector_home", "dreamer.*"]),
+        ),
     ]);
-    assert_eq!(declarations.admit("plexus", "connector_home"), Admission::BuiltIn);
+    assert_eq!(
+        declarations.admit("plexus", "connector_home"),
+        Admission::BuiltIn
+    );
     assert_eq!(
         declarations.admit("squatter", "connector_home"),
         conflict(&["plexus", "squatter"])
@@ -214,7 +308,12 @@ fn a_built_in_role_stays_with_its_module_while_it_declares_nothing() {
     // Once Plexus declares, the ordinary two-declaration rule applies.
     let (declarations, _) = loaded(&[
         ("plexus", Some(true), "running", roles(&["connector_home"])),
-        ("squatter", Some(true), "running", roles(&["connector_home"])),
+        (
+            "squatter",
+            Some(true),
+            "running",
+            roles(&["connector_home"]),
+        ),
     ]);
     let both = conflict(&["plexus", "squatter"]);
     assert_eq!(declarations.admit("plexus", "connector_home"), both);
@@ -225,8 +324,18 @@ fn a_built_in_role_stays_with_its_module_while_it_declares_nothing() {
 fn a_stopped_module_keeps_its_names_until_its_running_entry_drops_them() {
     let mut declarations = Declarations::default();
     declarations.apply(&catalog(&[
-        ("mail-bridge", Some(true), "running", roles(&["watch.gmail"])),
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
+        (
+            "mail-bridge",
+            Some(true),
+            "running",
+            roles(&["watch.gmail"]),
+        ),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
     ]));
     let both = conflict(&["mail-bridge", "service-connections"]);
     // Restarting: no mark and no declaration on the entry.
@@ -236,7 +345,12 @@ fn a_stopped_module_keeps_its_names_until_its_running_entry_drops_them() {
         vec![],
     ] {
         let mut entries = entries;
-        entries.push(("service-connections", Some(true), "running", roles(&["watch.*"])));
+        entries.push((
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ));
         declarations.apply(&catalog(&entries));
         assert_eq!(
             declarations.admit("service-connections", "watch.gmail"),
@@ -245,12 +359,20 @@ fn a_stopped_module_keeps_its_names_until_its_running_entry_drops_them() {
         );
         // Admission still needs the caller's own running entry.
         assert!(!declarations.knows("mail-bridge"));
-        assert_eq!(declarations.admit("mail-bridge", "watch.gmail"), Admission::Forbidden);
+        assert_eq!(
+            declarations.admit("mail-bridge", "watch.gmail"),
+            Admission::Forbidden
+        );
     }
     // Running again without a declaration frees the name.
     declarations.apply(&catalog(&[
         ("mail-bridge", Some(true), "running", None),
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
     ]));
     assert_eq!(
         declarations.admit("service-connections", "watch.gmail"),
@@ -258,12 +380,27 @@ fn a_stopped_module_keeps_its_names_until_its_running_entry_drops_them() {
     );
     // A module now marked third-party loses its remembered names too.
     declarations.apply(&catalog(&[
-        ("mail-bridge", Some(true), "running", roles(&["watch.gmail"])),
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
+        (
+            "mail-bridge",
+            Some(true),
+            "running",
+            roles(&["watch.gmail"]),
+        ),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
     ]));
     declarations.apply(&catalog(&[
         ("mail-bridge", Some(false), "stopped", None),
-        ("service-connections", Some(true), "running", roles(&["watch.*"])),
+        (
+            "service-connections",
+            Some(true),
+            "running",
+            roles(&["watch.*"]),
+        ),
     ]));
     assert_eq!(
         declarations.admit("service-connections", "watch.gmail"),

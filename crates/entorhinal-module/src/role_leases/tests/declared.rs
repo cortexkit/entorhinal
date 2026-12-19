@@ -113,7 +113,9 @@ async fn opening_a_watch_rereads_the_catalog_before_refusing() {
     pump().await;
     assert_eq!(catalog_reads(&daemon), 1);
     let params = json!({"role": GITHUB});
-    let error = handler.admit_role_lease_watch(params.clone(), ROUTE).unwrap_err();
+    let error = handler
+        .admit_role_lease_watch(params.clone(), ROUTE)
+        .unwrap_err();
     assert_eq!(error.code, "caller_forbidden");
 
     daemon.restart(snapshot(2, vec![entry(MODULE, true, &["watch.*"])]));
@@ -124,17 +126,22 @@ async fn opening_a_watch_rereads_the_catalog_before_refusing() {
     assert_eq!(role, GITHUB);
     assert_eq!(catalog_reads(&daemon), 2);
 
-    // A third-party declaration is still refused after the fresh read.
+    // A third-party declaration is refused.
     daemon.restart(snapshot(3, vec![entry(MODULE, false, &["watch.*"])]));
+    daemon.catalog_notice(Some(3));
+    pump().await;
+    assert_eq!(catalog_reads(&daemon), 3);
     let error = handler
         .open_role_lease_watch(params.clone(), ROUTE)
         .await
         .unwrap_err();
     assert_eq!(error.code, "caller_forbidden");
     assert_eq!(error.detail, None);
-    assert_eq!(catalog_reads(&daemon), 3);
+    assert_eq!(catalog_reads(&daemon), 4);
 
-    // Two first-party declarations of one name: refused, naming both.
+    // Two first-party declarations of one name: refused, naming both. The
+    // open below is first refused by the older read, so it reads again and
+    // finds the conflict without a change notice.
     daemon.restart(snapshot(
         4,
         vec![
@@ -159,11 +166,8 @@ async fn opening_a_watch_rereads_the_catalog_before_refusing() {
     let error = handler
         .ack_role_lease(json!({"role": GITHUB, "seq": 1}), ROUTE)
         .unwrap_err();
-    assert_eq!(
-        error.detail.unwrap()["reason"],
-        "role_declaration_conflict"
-    );
-    assert_eq!(catalog_reads(&daemon), 4);
+    assert_eq!(error.detail.unwrap()["reason"], "role_declaration_conflict");
+    assert_eq!(catalog_reads(&daemon), 5);
     let lines = handler.role_leases.log_lines.lock().unwrap();
     assert_eq!(
         lines
@@ -189,11 +193,15 @@ async fn built_in_roles_hold_until_the_module_declares() {
     let handler = handler("plexus", &hub, &daemon);
     let params = json!({"role": "connector_home"});
     // Before the first read, and after a read where Plexus declares nothing.
-    handler.admit_role_lease_watch(params.clone(), ROUTE).unwrap();
+    handler
+        .admit_role_lease_watch(params.clone(), ROUTE)
+        .unwrap();
     handler.start_role_declarations();
     pump().await;
     assert_eq!(catalog_reads(&daemon), 1);
-    handler.admit_role_lease_watch(params.clone(), ROUTE).unwrap();
+    handler
+        .admit_role_lease_watch(params.clone(), ROUTE)
+        .unwrap();
 
     daemon.restart(snapshot(2, vec![entry("plexus", true, &["watch.github"])]));
     daemon.catalog_notice(Some(2));
