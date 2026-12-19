@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
-use cortexkit_claustrum_client::ClaustrumCredentialResolver;
+use cortexkit_claustrum_client::{ClaustrumCredentialResolver, CredentialErrorClass};
 use serde_json::json;
 
 use super::*;
@@ -903,11 +903,13 @@ async fn hub_membership_never_serves_local_role_generation_after_activation() {
 }
 
 /// Signs and serves keys like the wrapped resolver, but fails the next `fail`
-/// public-key reads with `credential_auth_required`, which the vault client
-/// also reports when its own route call times out.
+/// public-key reads with an error of class `class`. `flaky_tail` starts it at
+/// `Transport`, the class the vault client reports for a timed-out, dropped or
+/// early-ended route handshake.
 struct FlakyKey {
     inner: ClaustrumCredentialResolver,
     fail: Mutex<usize>,
+    class: Mutex<CredentialErrorClass>,
     reads: Mutex<Vec<Instant>>,
 }
 
@@ -972,10 +974,14 @@ impl CredentialResolver for FlakyKey {
             failing
         };
         if failing {
-            return Box::pin(async {
+            let class = *self.class.lock().unwrap();
+            let message = match class {
+                CredentialErrorClass::AuthRequired => "credential route authentication failed",
+                _ => "credential route authentication ServerProof timed out",
+            };
+            return Box::pin(async move {
                 Err(cortexkit_claustrum_client::CredentialResolverError::new(
-                    cortexkit_claustrum_client::CredentialErrorClass::AuthRequired,
-                    "route authentication timed out",
+                    class, message,
                 ))
             });
         }
@@ -999,6 +1005,7 @@ async fn flaky_tail() -> (
     let keys = Arc::new(FlakyKey {
         inner: ClaustrumCredentialResolver::with_target(Arc::new(TestKeys::new()), 0),
         fail: Default::default(),
+        class: Mutex::new(CredentialErrorClass::Transport),
         reads: Mutex::default(),
     });
     Arc::get_mut(&mut tail.link).unwrap().signer = keys.clone();
@@ -1037,8 +1044,20 @@ fn feed_of(health: Arc<HealthGauges>, entry: LogDelivery) -> Feed<LogDelivery> {
     })
 }
 
-#[tokio::test(start_paused = true)]
-async fn hub_reader_regression_tail_retries_a_failed_own_key_read_with_backoff() {
+/// Runs a tail whose reconnect fails two reads of this computer's key with an
+/// error of class `class`, checks that the tail keeps running, retries with a
+/// doubling wait and then applies the next entry, and returns what the tail
+/// logged meanwhile.
+async fn tail_retries_own_key_read_with_backoff(class: CredentialErrorClass) -> String {
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .finish();
+    // The test runtime runs on this one thread, so the spawned tail logs here.
+    let _logging = tracing::subscriber::set_default(subscriber);
     let (_scratch, tail, keys, _publication) = flaky_tail().await;
     let next = signed(&tail, 2, 2, B, member(B)).await;
     put(&tail, &next);
@@ -1046,6 +1065,7 @@ async fn hub_reader_regression_tail_retries_a_failed_own_key_read_with_backoff()
     let store = tail.sql.test_store();
     // The reconnect re-reads this computer's key; the vault refuses twice.
     keys.reads.lock().unwrap().clear();
+    *keys.class.lock().unwrap() = class;
     *keys.fail.lock().unwrap() = 2;
     let task = tokio::spawn(tail.run(feed_of(health.clone(), next)));
     wait_until(|| keys.reads.lock().unwrap().len() == 1).await;
@@ -1072,6 +1092,52 @@ async fn hub_reader_regression_tail_retries_a_failed_own_key_read_with_backoff()
     assert!(!task.is_finished());
     task.abort();
     let _ = task.await;
+    let bytes = logs.0.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// A key read that fails in the transport (a route handshake that timed out,
+/// was dropped or ended early) is transient: the tail retries it and its
+/// warning names the vault client's reason.
+#[tokio::test(start_paused = true)]
+async fn hub_reader_regression_tail_retries_a_transport_key_read_with_backoff() {
+    let logged = tail_retries_own_key_read_with_backoff(CredentialErrorClass::Transport).await;
+    let warning = logged
+        .lines()
+        .find(|line| line.contains("could not read a fleet-record key; retrying"))
+        .unwrap_or_else(|| panic!("no retry warning in {logged:?}"));
+    assert!(warning.contains("WARN"), "{warning}");
+    assert!(warning.contains("credential_transport"), "{warning}");
+    assert!(
+        warning.contains("credential route authentication ServerProof timed out"),
+        "{warning}"
+    );
+    assert!(!logged.contains("tail stopped"), "{logged}");
+}
+
+/// A key read the vault refuses as needing authentication is retried the same
+/// way rather than stopping the tail.
+#[tokio::test(start_paused = true)]
+async fn hub_reader_regression_tail_retries_a_failed_own_key_read_with_backoff() {
+    let logged = tail_retries_own_key_read_with_backoff(CredentialErrorClass::AuthRequired).await;
+    assert!(logged.contains("credential_auth_required"), "{logged}");
+    assert!(!logged.contains("tail stopped"), "{logged}");
+}
+
+/// Collects what a scoped `tracing` subscriber prints, so a test can check
+/// the warnings a tail logs without installing a global subscriber.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[tokio::test(start_paused = true)]

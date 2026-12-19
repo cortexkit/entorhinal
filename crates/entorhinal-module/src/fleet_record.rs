@@ -230,9 +230,13 @@ pub(super) fn public_key_unavailable(
 }
 
 /// Whether `error` is a failed vault read of a fleet-record public key, made
-/// by `public_key_unavailable`. Such a read can fail for a transient reason:
-/// the vault client reports its own route timeout as
-/// `credential_auth_required`.
+/// by `public_key_unavailable`. The identity-log tail retries such a read with
+/// backoff whatever its class. A `credential_transport` failure (the vault
+/// connection, or a route handshake that timed out, was dropped or ended early)
+/// is transient. A `credential_auth_required` failure is retried as well:
+/// before `cortexkit-claustrum-client` 0.23 the vault client reported handshake
+/// timeouts with that code, and retrying keeps the tail running (and logging
+/// the cause) rather than stopping it until a restart.
 pub(super) fn public_key_read_failed(error: &HandlerError) -> bool {
     error.message == PUBLIC_KEY_UNAVAILABLE
 }
