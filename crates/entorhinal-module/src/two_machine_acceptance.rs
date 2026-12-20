@@ -571,12 +571,13 @@ mod moves {
     mod agent_data_request_vectors;
     mod basal_archive_samples;
     pub(super) mod basal_samples;
+    pub(crate) mod claustrum_samples;
     mod move_refs;
     mod occipital_carried;
     pub(crate) mod occipital_samples;
 }
 
-pub(crate) use moves::occipital_samples;
+pub(crate) use moves::{claustrum_samples, occipital_samples};
 
 mod archives;
 pub(crate) use archives::{

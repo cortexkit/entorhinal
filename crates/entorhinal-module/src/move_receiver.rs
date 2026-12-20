@@ -2118,6 +2118,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claustrum_agent_data_samples_receiver_imports_activates_or_aborts() {
+        use crate::two_machine_acceptance::claustrum_samples as vault;
+
+        let samples = vault::load();
+        for (name, exchanges) in &samples {
+            let restore = matches!(
+                name.as_str(),
+                "archive-and-restore" | "restore-without-epoch"
+            );
+            let cut = if restore {
+                vault::RESTORE_CUT
+            } else {
+                vault::SOURCE_CUT
+            };
+            let mut plan = plan(json!([{
+                "module_id": vault::MODULE,
+                "refs":[{"ref_kind":"agent","ref":vault::AGENT}],"external":[]
+            }]));
+            plan.cut_id = cut.into();
+            plan.agent_id = vault::AGENT.into();
+            let fixture = Fixture::new(&plan);
+            let mut row = fixture.row.clone();
+            if restore {
+                row.kind = Some(MoveKind::Restore);
+                row.plan["source_cut_id"] = json!(vault::SOURCE_CUT);
+            }
+            let mut receiver = fixture.receiver();
+            let mut progress = Progress::default();
+            let ops: &[&str] = match name.as_str() {
+                "abort-before-import" => &[],
+                "abort-after-import" => &[
+                    "agent_data.diverged",
+                    "agent_data.import",
+                    "agent_data.abort",
+                ],
+                _ => &[
+                    "agent_data.diverged",
+                    "agent_data.import",
+                    "agent_data.activate",
+                ],
+            };
+            let replay = vault::Replay::for_driver(name, exchanges, "receiver", ops);
+            receiver
+                .clients
+                .insert(vault::MODULE.into(), replay.client());
+
+            if !ops.is_empty() {
+                receiver
+                    .check_diverged(&mut row, &plan, &mut progress)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: diverged: {} {}", e.code, e.detail));
+                receiver
+                    .import_participants(&mut row, &plan, &mut progress)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: import: {} {}", e.code, e.detail));
+                assert_eq!(row.step, Step::Imported, "{name}");
+                assert_eq!(progress.hub_imported, [vault::MODULE], "{name}");
+                let losses = import_losses(&row);
+                if name == "restore-without-epoch" {
+                    assert_eq!(losses.len(), 1, "{name}");
+                    assert_eq!(losses[0]["participant"], vault::MODULE, "{name}");
+                    assert_eq!(losses[0]["reason"], "fleet_key_unavailable", "{name}");
+                    assert_eq!(losses[0]["count"], 1, "{name}");
+                } else {
+                    assert!(losses.is_empty(), "{name}: {losses:?}");
+                }
+            }
+            if name.starts_with("abort-") {
+                // Before the receiver has called a participant there is nothing
+                // for it to undo. The client-only test in claustrum_samples.rs
+                // replays the recorded receiver abort even in that scenario.
+                receiver
+                    .abort_participants(&mut row, &plan, &mut progress)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: abort: {} {}", e.code, e.detail));
+                let aborted: &[&str] = if ops.is_empty() {
+                    &[]
+                } else {
+                    &[vault::MODULE]
+                };
+                assert_eq!(progress.aborted, aborted, "{name}");
+            } else {
+                receiver
+                    .activate_participants(&mut row, &plan, &mut progress)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: activate: {} {}", e.code, e.detail));
+                assert_eq!(progress.hub_activated, [vault::MODULE], "{name}");
+            }
+            replay.assert_done();
+        }
+    }
+
+    #[tokio::test]
     async fn catalog_state_stopped_participant_is_absent_and_legacy_entry_is_present() {
         use crate::fake_daemon::WireDaemon;
         use crate::{log_client::SubcConnector, participant_discovery::SubcParticipantDiscovery};

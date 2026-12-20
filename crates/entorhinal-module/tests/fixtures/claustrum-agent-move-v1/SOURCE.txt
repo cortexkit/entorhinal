@@ -1,0 +1,3 @@
+Local checkout used for this copy (before a Claustrum tag was published): /Users/ufukaltinok/Work/Projects/CortexKit-scratch/claustrum-land24
+Fixture path in that Claustrum checkout: crates/credentials-module/tests/fixtures/claustrum-agent-move-v1/
+SHA256SUMS SHA-256: 93b575189d857570329fac8b8e8ca83001d42a344ce86ffdcbafc89c6ed43ef0

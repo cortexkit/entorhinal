@@ -2332,6 +2332,133 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn claustrum_agent_data_samples_source_exports_releases_or_aborts() {
+        use crate::two_machine_acceptance::claustrum_samples as vault;
+
+        let samples = vault::load();
+        for (name, exchanges) in &samples {
+            let fixture = Fixture::new();
+            let archived = matches!(
+                name.as_str(),
+                "archive-and-restore" | "restore-without-epoch"
+            );
+            let early_abort = name == "abort-before-import";
+            let abort = name.starts_with("abort-");
+            let mut row = fixture.row();
+            row.cut_id = vault::SOURCE_CUT.into();
+            row.agent_id = vault::AGENT.into();
+            row.peer = if archived {
+                "01".repeat(16)
+            } else {
+                vault::ARCHIVE_OR_BOX.into()
+            };
+            let mut plan: Plan = serde_json::from_value(json!({
+                "agent_id":row.agent_id,"from":"01".repeat(16),"to":if archived { "" } else { vault::ARCHIVE_OR_BOX },
+                "claim_version":1,"hub_gen":1,
+                "participants":[{"module_id":vault::MODULE,
+                    "refs":[{"ref_kind":"agent","ref":vault::AGENT}],"external":[]}],
+            })).unwrap();
+            if archived {
+                row.kind = Some(MoveKind::Archive);
+                plan.formats = Some(json!({(vault::MODULE):{"agent":vault::FORMAT}}));
+            } else {
+                plan.source.release_holder_box = Some(vault::ARCHIVE_OR_BOX.into());
+            }
+            if early_abort {
+                row.abort_requested = Some(json!({"reason":"operator"}));
+            }
+            row.plan = serde_json::to_value(&plan).unwrap();
+            fixture
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .insert_agent_move(&row)
+                .unwrap();
+            let ops: &[&str] = if early_abort {
+                &["agent_data.prepare", "agent_data.abort"]
+            } else if abort {
+                &[
+                    "agent_data.prepare",
+                    "agent_data.export",
+                    "agent_data.abort",
+                ]
+            } else {
+                &[
+                    "agent_data.prepare",
+                    "agent_data.export",
+                    "agent_data.release",
+                ]
+            };
+            let replay = vault::Replay::for_driver(name, exchanges, "source", ops);
+            let mut source = Source::new(fixture.worker.clone(), row.cut_id.clone());
+            source.clients.insert(vault::MODULE.into(), replay.client());
+
+            source
+                .freeze_export(&mut row, &mut plan)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: freeze/export: {} {}", e.code, e.detail));
+            if !early_abort {
+                let expected = exchanges[2].reply["result"]["items"].as_array().unwrap();
+                assert!(plan.source.prepared, "{name}");
+                assert_eq!(plan.source.items.len(), expected.len(), "{name}");
+                for (actual, expected) in plan.source.items.iter().zip(expected) {
+                    assert_eq!(
+                        actual.session_ref,
+                        expected["sessionRef"].as_str().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        actual.stream,
+                        expected["stream"].as_str().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        actual.end_offset,
+                        expected["endOffset"].as_u64().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        actual.digest,
+                        expected["digest"].as_str().unwrap(),
+                        "{name}"
+                    );
+                }
+                let exporters: &[&str] = if expected.is_empty() {
+                    &[]
+                } else {
+                    &[vault::MODULE]
+                };
+                assert_eq!(plan.source.exports_with_items, exporters, "{name}");
+            }
+            if abort {
+                source
+                    .abort_participants(&mut row, &mut plan)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: abort: {} {}", e.code, e.detail));
+                assert_eq!(plan.source.aborted, [vault::MODULE], "{name}");
+            } else {
+                let target = if archived {
+                    ReleaseDestination::Archive(ArchiveId::new(vault::ARCHIVE_OR_BOX).unwrap())
+                } else {
+                    ReleaseDestination::Computer { skipped: &[] }
+                };
+                source
+                    .release_participants(&mut row, &mut plan, target)
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: release: {} {}", e.code, e.detail));
+                assert_eq!(
+                    plan.source.enforced.get(vault::MODULE),
+                    Some(&true),
+                    "{name}"
+                );
+            }
+            replay.assert_done();
+        }
+    }
+
     async fn release_fixture(
         second_optional: bool,
     ) -> (
