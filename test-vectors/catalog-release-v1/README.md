@@ -26,6 +26,7 @@ on unpaired and claimed routes.
 | `app-commands.json` | Preview shows the registry's label for a declared app command and refuses a declaration that repeats a key using an escaped spelling. |
 | `preview-persona.json` | Preview of prefrontal's recorded persona release folder under `@fixture`. |
 | `preview-expect-match.json` | The same persona preview with matching manifest JSON and prompt SHA-256; the reply adds `expect_matched: true`. |
+| `preview-expect-match-paired-desktop.json` | The matching persona preview requested by a paired Desktop device; the reply is identical to the Direct reply. |
 | `preview-expect-changed-prompt.json` | The folder's prompt bytes differ from the expected SHA-256. |
 | `preview-expect-changed-setting.json` | The expected manifest JSON has a different `title`. |
 | `preview-expect-extra-file.json` | The folder contains `EXTRA.md`, which was not reviewed. |
@@ -43,6 +44,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- cat
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_outcome_samples_
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_persona_folder_served_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_preview_release_expect_served_vectors
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_preview_release_expect_checks_paths_and_json_on_paired_routes
 ```
 
 Refresh `SHA256SUMS` after inspecting any wire changes.

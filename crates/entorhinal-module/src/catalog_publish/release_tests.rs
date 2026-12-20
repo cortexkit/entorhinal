@@ -904,6 +904,32 @@ async fn catalog_preview_release_expect_checks_paths_and_json_on_paired_routes()
     let path = release(&f);
     let package = add_persona_package(&path);
     let params = persona_expect_params(&path, &package);
+    bind_device(
+        &f,
+        DEVICE,
+        crate::tests::reserved("callosum"),
+        crate::tests::app_stamp(),
+    )
+    .await;
+    let direct = served(&f, PREVIEW_RELEASE, params.clone()).await.unwrap();
+    let paired = served_on(&f, DEVICE, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&paired).unwrap(),
+        serde_json::to_vec(&direct).unwrap()
+    );
+    crate::served_vectors::published_file(
+        RELEASE_VECTORS,
+        "preview-expect-match-paired-desktop.json",
+        vec![release_record(
+            "paired-desktop",
+            "match",
+            PREVIEW_RELEASE,
+            params.clone(),
+            &paired,
+        )],
+    );
     let manifest = package.join("ck.json");
     let original = std::fs::read_to_string(&manifest).unwrap();
     let reordered = original.replace(",\"title\":\"Triage\"", "");
@@ -919,11 +945,14 @@ async fn catalog_preview_release_expect_checks_paths_and_json_on_paired_routes()
         .as_array_mut()
         .unwrap()
         .reverse();
-    for (route, stamp) in [
-        (DEVICE, crate::tests::app_stamp()),
-        (phone, crate::tests::phone_stamp(None)),
-    ] {
-        bind_device(&f, route, crate::tests::reserved("callosum"), stamp).await;
+    bind_device(
+        &f,
+        phone,
+        crate::tests::reserved("callosum"),
+        crate::tests::phone_stamp(None),
+    )
+    .await;
+    for route in [DEVICE, phone] {
         let result = served_on(&f, route, PREVIEW_RELEASE, reversed.clone())
             .await
             .unwrap();
