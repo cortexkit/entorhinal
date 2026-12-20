@@ -57,8 +57,9 @@ fn serve_release(registry: &FakeRegistry, package_dir: &Path) -> Value {
     )
 }
 
-async fn capture(f: &Fixture, modules: &Modules, mut params: Value) -> Value {
-    // Seed a scratch review so the captured refresh uses the fixture's connection reference.
+async fn fixed_refresh(f: &Fixture, modules: &Modules, mut params: Value) -> Value {
+    // Seed the connection reference before asking the stand-in for a recorded reply.
+    *modules.refusal.lock().unwrap() = Some(TransportError::Unavailable);
     let before = modules.checks("plexus").len();
     let seed = result(app(f, PREPARE, params.clone()).await);
     let store = f.store();
@@ -66,19 +67,33 @@ async fn capture(f: &Fixture, modules: &Modules, mut params: Value) -> Value {
         .catalog_review_v2(seed["review_id"].as_str().unwrap())
         .unwrap()
         .unwrap();
-    previous.id = format!("review-plexus-request-{before}");
+    previous.id = format!("review-{:032x}", before + 1);
     previous.internal["connect_ref"] = json!(CONNECT_REF);
     store
         .catalog_review_v2_save(&previous, None, None, clock)
         .unwrap();
     params["replaces"] = json!(previous.id);
+    params
+}
+
+fn check_request(params: &Value) -> Value {
+    json!({"method":"catalog_consumer.check","params":params})
+}
+
+fn request_bytes(request: &Value) -> String {
+    serde_json::to_string_pretty(request).unwrap() + "\n"
+}
+
+async fn capture(f: &Fixture, modules: &Modules, params: Value) -> Value {
+    let before = modules.checks("plexus").len();
+    let params = fixed_refresh(f, modules, params).await;
     let review = result(app(f, PREPARE, params).await);
     let mut checks = modules.checks("plexus");
     assert_eq!(checks.len(), before + 2, "{review}");
     let checked = checks.pop().unwrap();
     assert_eq!(checked["review"], "compact/v2");
     assert_eq!(checked["connect_ref"], CONNECT_REF);
-    json!({"method":"catalog_consumer.check","params":checked})
+    check_request(&checked)
 }
 
 fn pin(pkg: &Value) -> CatalogPin {
@@ -95,6 +110,135 @@ fn pin(pkg: &Value) -> CatalogPin {
         }),
         root: true,
         range: Some(field("range")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RecordedCheck {
+    case: String,
+    outcome: String,
+    request_bytes: String,
+    reply_bytes: String,
+}
+
+async fn replay(
+    f: &Fixture,
+    modules: &Modules,
+    case: &str,
+    change: Value,
+    added_scope: Option<&str>,
+) -> (Vec<String>, Value) {
+    let path = Path::new(FIXTURE).join(format!("{case}.json"));
+    let [recording]: [RecordedCheck; 1] = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(recording.case, case);
+    assert_eq!(recording.outcome, "response");
+    modules.answer_bytes("plexus", move |params| {
+        // The capture format is the full request body, pretty-printed with its final newline.
+        assert_eq!(
+            request_bytes(&check_request(params)),
+            recording.request_bytes,
+            "{}: catalog_consumer.check request changed",
+            recording.case
+        );
+        recording.reply_bytes.as_bytes().to_vec()
+    });
+
+    let mut records = Vec::new();
+    let first_route_id = if added_scope.is_some() { 75 } else { 73 };
+    for (id, label, stamp) in [
+        (first_route_id, "app", crate::tests::app_stamp()),
+        (first_route_id + 1, "phone", crate::tests::phone_stamp(None)),
+    ] {
+        let route = bind(f, id, stamp).await;
+        let params = fixed_refresh(f, modules, change.clone()).await;
+        *modules.refusal.lock().unwrap() = None;
+        let before = modules.checks("plexus").len();
+        let app_case = format!("{label}-{case}");
+        let reply = routed(f, route, &mut records, &app_case, PREPARE, params).await;
+        let review = &reply["result"];
+        assert_eq!(modules.checks("plexus").len(), before + 1, "{app_case}");
+        assert_eq!(review["complete"], true, "{app_case}: {reply}");
+        let fact = &review["sections"][0]["facts"][0];
+        let provider = if case.starts_with("slack-") {
+            "slack"
+        } else {
+            "google-workspace"
+        };
+        assert_eq!(fact["needs"], json!([{"provider":provider}]));
+        assert_eq!(
+            review["needs"],
+            json!([{
+                "provider":provider,"consumer":"plexus","connect_ref":CONNECT_REF,
+                "package":fact["package"],"version":fact["version"],
+            }])
+        );
+        assert_eq!(review["picks"]["sections"][0]["key"], "alfonsos");
+        assert_eq!(review["picks"]["sections"][0]["options"][0]["label"], "Ada");
+        if let Some(scope) = added_scope {
+            assert_eq!(fact["update"]["from_version"], "1.0.0");
+            assert_eq!(fact["update"]["keeps_access"], false);
+            assert_eq!(fact["update"]["added_scopes"][0]["scope"], scope);
+        } else {
+            assert!(fact["update"].is_null());
+        }
+    }
+    if added_scope.is_some() {
+        mask_review_digests(&mut records);
+    }
+    let checked = modules.checks("plexus").pop().unwrap();
+    (records, checked["packages"][0].clone())
+}
+
+#[tokio::test]
+async fn catalog_review_v2_google_slack_vectors() {
+    let packages = Path::new(FIXTURE).join("packages");
+    let mut samples = BTreeMap::new();
+    for slug in PLUGINS {
+        let V2 { mut f, modules, .. } = v2_fixture().await;
+        configure_first_party(&mut f);
+        modules
+            .plugin_check_replaces
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("@cortexkit/plugin-{slug}");
+        let before = serve_release(&f.registry, &packages.join(format!("{slug}-1.0.0")));
+        list_section_versions(&f.registry, &name, std::slice::from_ref(&before));
+        let case = format!("{slug}-first-install");
+        let (records, old_pin) = replay(
+            &f,
+            &modules,
+            &case,
+            section_change("add", &name, "1.0.0"),
+            None,
+        )
+        .await;
+        samples.insert(case, records);
+
+        let scope = match slug {
+            "google-gmail" => "https://www.googleapis.com/auth/gmail.compose",
+            "slack" => "bookmarks:read",
+            _ => continue,
+        };
+        replace_pins(
+            &f.store(),
+            vec![pin(&old_pin)],
+            "seed-google-slack-previous-pin",
+        );
+        let after = serve_release(&f.registry, &packages.join(format!("{slug}-1.0.1")));
+        list_section_versions(&f.registry, &name, &[before, after]);
+        let case = format!("{slug}-scope-update");
+        let (records, new_pin) = replay(
+            &f,
+            &modules,
+            &case,
+            section_change("update", &name, "1.0.1"),
+            Some(scope),
+        )
+        .await;
+        assert_eq!(new_pin["replaces"], old_pin);
+        samples.insert(case, records);
+    }
+    for (case, records) in samples {
+        publish(&format!("google-slack-{case}.json"), records);
     }
 }
 
@@ -116,8 +260,6 @@ async fn capture_google_slack_plexus_requests() {
         modules.answer("plexus", |_| {
             unreachable!("capture does not replay a response")
         });
-        *modules.refusal.lock().unwrap() = Some(TransportError::Unavailable);
-
         let name = format!("@cortexkit/plugin-{slug}");
         let before = serve_release(&f.registry, &packages.join(format!("{slug}-1.0.0")));
         list_section_versions(&f.registry, &name, std::slice::from_ref(&before));
@@ -168,11 +310,7 @@ fn write_requests(output: &Path, samples: &BTreeMap<String, Value>) {
     );
     for (case, request) in samples {
         let file = format!("{case}.request.json");
-        fs::write(
-            output.join(&file),
-            serde_json::to_string_pretty(request).unwrap() + "\n",
-        )
-        .unwrap();
+        fs::write(output.join(&file), request_bytes(request)).unwrap();
         let id = request["params"]["plan_id"].as_str().unwrap();
         writeln!(readme, "| `{file}` | `{id}` |").unwrap();
     }

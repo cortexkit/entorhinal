@@ -1,0 +1,7 @@
+Service Connections (PLEX), plexus repository
+Recording: plugin-check-google-slack-v1 (pre-tag export, re-recorded from Agents and Projects requests)
+Commit: 8636f39c07bd7aeae5a7ac3641f4368067b5cd34
+SHA-256 of upstream SHA256SUMS: 4dc5272052bd3527bfbb0dcece12066d91eefa729b285a17c8d509a862f882f1
+
+README.md, SHA256SUMS, recordings, and package members are upstream bytes.
+SOURCE.txt is local provenance.

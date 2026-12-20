@@ -321,6 +321,39 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   same request key and an apply retry return `applied` with the original
   generation and no new confirmation.
 
+### Google Workspace and Slack reviews
+
+Each sample records `catalog.review_prepare` on a paired Desktop (`app`) and a
+paired phone. The signed test registry serves the package bytes from the
+[Service Connections recordings](../../crates/entorhinal-module/tests/fixtures/plugin-check-google-slack-v1/).
+The stand-in replays the original Service Connections reply only if the entire
+`catalog_consumer.check` body matches the recorded capture byte for byte,
+including `plan_id`, `connect_ref`, and the old package pin in `replaces` on
+updates. The capture format is indented JSON with a final newline. The samples
+stop at prepare; they do not apply the review or call a connector server.
+
+| File | Scenario |
+| --- | --- |
+| `google-slack-google-calendar-first-install.json` | Google Calendar 1.0.0 |
+| `google-slack-google-chat-first-install.json` | Google Chat 1.0.0 |
+| `google-slack-google-docs-first-install.json` | Google Docs 1.0.0 |
+| `google-slack-google-drive-first-install.json` | Google Drive 1.0.0 |
+| `google-slack-google-gmail-first-install.json` | Gmail 1.0.0 |
+| `google-slack-google-sheets-first-install.json` | Google Sheets 1.0.0 |
+| `google-slack-google-slides-first-install.json` | Google Slides 1.0.0 |
+| `google-slack-google-tasks-first-install.json` | Google Tasks 1.0.0 |
+| `google-slack-slack-first-install.json` | Slack 1.0.0 |
+| `google-slack-google-gmail-scope-update.json` | Gmail 1.0.0 → 1.0.1 adds `https://www.googleapis.com/auth/gmail.compose` |
+| `google-slack-slack-scope-update.json` | Slack 1.0.0 → 1.0.1 adds the test-only scope `bookmarks:read` |
+
+Each review offers Ada in the `alfonsos` pick section. Both updates report
+`keeps_access: false` and list the added scope in `added_scopes`; the Gmail
+scope has a display label and the Slack scope's label is `null`. The update
+samples mask the review digest as described above. Google plugins need
+`google-workspace`; Slack needs `slack` with no `resource` member and no
+separate indicator for an app the person configures. There is no combined
+first-install sample because the app's `change.add` names one package.
+
 ### Apply routes
 
 Phone calls use `catalog.review_apply_checked` except when testing that
