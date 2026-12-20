@@ -1,10 +1,11 @@
 use super::*;
 use crate::RouteAdmission;
 use entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use subc_protocol::{scope::FederatedPeerClass, Principal};
 
 pub(crate) const MAX_PACKAGES: usize = 32;
+const EXPECT_SINGLE_PACKAGE: &str = "expect needs a release with exactly one package";
 
 pub(crate) fn admit_release(method: &str, admission: &RouteAdmission) -> Result<(), HandlerError> {
     let direct = matches!(admission.principal, Some(Principal::Direct));
@@ -43,6 +44,105 @@ pub(crate) fn admit_release(method: &str, admission: &RouteAdmission) -> Result<
 struct PreviewRequest {
     release_dir: String,
     scope: String,
+    #[serde(default, deserialize_with = "deserialize_expect")]
+    expect: Option<Expect>,
+}
+
+fn deserialize_expect<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Expect>, D::Error> {
+    Expect::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expect {
+    files: Vec<ExpectedFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ExpectedFile {
+    Sha256 { path: String, sha256: String },
+    Json { path: String, json: Value },
+}
+
+enum ExpectedContent {
+    Sha256(String),
+    Json(Value),
+}
+
+impl ExpectedContent {
+    fn matches(&self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Sha256(sha256) => catalog::sha256_hex(bytes) == *sha256,
+            Self::Json(json) => {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| catalog::jcs::parse_signed(text).ok())
+                    .as_ref()
+                    == Some(json)
+            }
+        }
+    }
+}
+
+struct ExpectedFiles(BTreeMap<String, ExpectedContent>);
+
+impl Expect {
+    fn validate(self) -> Result<ExpectedFiles, HandlerError> {
+        if !(1..=64).contains(&self.files.len()) {
+            return Err(error(
+                "invalid_params",
+                "expect.files must contain 1–64 entries",
+            ));
+        }
+        let mut files = BTreeMap::new();
+        for file in self.files {
+            let (path, content) = match file {
+                ExpectedFile::Sha256 { path, sha256 } => {
+                    if !catalog::is_hex(&sha256, 64) {
+                        return Err(error(
+                            "invalid_params",
+                            "sha256 must be 64 lowercase hex digits",
+                        ));
+                    }
+                    (path, ExpectedContent::Sha256(sha256))
+                }
+                ExpectedFile::Json { path, json } => (path, ExpectedContent::Json(json)),
+            };
+            catalog::archive::check_path(&path).map_err(|_| {
+                error(
+                    "invalid_params",
+                    format!("invalid expected file path: {path:?}"),
+                )
+            })?;
+            if files.insert(path, content).is_some() {
+                return Err(error("invalid_params", "expect.files paths must be unique"));
+            }
+        }
+        Ok(ExpectedFiles(files))
+    }
+}
+
+impl ExpectedFiles {
+    fn compare(&self, files: &[(String, Vec<u8>)]) -> Result<(), HandlerError> {
+        // The archive puts ck.json first, but mismatches follow bytewise path order.
+        let actual: BTreeMap<_, _> = files.iter().map(|(path, bytes)| (path, bytes)).collect();
+        let paths: BTreeSet<_> = self.0.keys().chain(actual.keys().copied()).collect();
+        for path in paths {
+            let reason = match (self.0.get(path), actual.get(path)) {
+                (Some(expected), Some(bytes)) if expected.matches(bytes) => continue,
+                (None, _) => "extra",
+                (_, None) => "missing",
+                _ => "changed",
+            };
+            return Err(HandlerError {
+                code: "operator_approval_stale".into(),
+                message: "the release files differ from the reviewed files".into(),
+                detail: Some(serde_json::json!({"path": path, "reason": reason})),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -69,6 +169,8 @@ struct Package {
 struct Preview {
     packages: Vec<Package>,
     release_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expect_matched: Option<bool>,
 }
 
 struct Staged {
@@ -111,6 +213,7 @@ fn in_subfolder(subfolder: &str, mut error: HandlerError) -> HandlerError {
 fn scan_release<T>(
     release_dir: &str,
     scope: &str,
+    expect: Option<&ExpectedFiles>,
     retain: impl Fn(Staged) -> T,
 ) -> Result<(Preview, Vec<T>), HandlerError> {
     let root = canonical_directory(release_dir, "release_dir")?;
@@ -120,15 +223,24 @@ fn scan_release<T>(
         .map_err(storage)?;
     entries.sort_by_key(|entry| entry.file_name());
     let mut dirs = Vec::new();
+    let mut invalid_entry = None;
     for entry in entries {
         if !entry.file_type().map_err(storage)?.is_dir() {
-            return Err(error(
+            let refusal = error(
                 "invalid_params",
                 format!(
                     "release entries must be package folders: {:?}",
                     entry.file_name()
                 ),
-            ));
+            );
+            if expect.is_none() {
+                return Err(refusal);
+            }
+            invalid_entry.get_or_insert(refusal);
+            continue;
+        }
+        if expect.is_some() && !dirs.is_empty() {
+            return Err(error("invalid_params", EXPECT_SINGLE_PACKAGE));
         }
         if dirs.len() == MAX_PACKAGES {
             return Err(error(
@@ -139,7 +251,17 @@ fn scan_release<T>(
         dirs.push(entry);
     }
     if dirs.is_empty() {
-        return Err(error("invalid_params", "a release must contain a package"));
+        return Err(error(
+            "invalid_params",
+            if expect.is_some() {
+                EXPECT_SINGLE_PACKAGE
+            } else {
+                "a release must contain a package"
+            },
+        ));
+    }
+    if let Some(refusal) = invalid_entry {
+        return Err(refusal);
     }
     let mut sorted = BTreeMap::new();
     for dir in dirs {
@@ -150,11 +272,19 @@ fn scan_release<T>(
             .ok_or_else(|| error("path_refused", "non-Unicode package directory"))
             .and_then(|path| canonical_directory(path, "package_dir"))
             .map_err(|e| in_subfolder(&subfolder, e))?;
+        let package_check = if let Some(expect) = expect {
+            let files = pack::read_files(&canonical).map_err(|e| in_subfolder(&subfolder, e))?;
+            // Report missing or changed files before validating the manifest against them.
+            expect.compare(&files)?;
+            pack::write_files(&files).and_then(|archive| check_packed_package(archive, scope))
+        } else {
+            check_package(&canonical, scope)
+        };
         let CheckedPackage {
             archive,
             checked,
             ability,
-        } = check_package(&canonical, scope).map_err(|e| in_subfolder(&subfolder, e))?;
+        } = package_check.map_err(|e| in_subfolder(&subfolder, e))?;
         let package = Package {
             name: checked.manifest.name.clone(),
             version: checked.manifest.version.clone(),
@@ -192,6 +322,7 @@ fn scan_release<T>(
         Preview {
             packages,
             release_digest,
+            expect_matched: expect.map(|_| true),
         },
         retained,
     ))
@@ -255,6 +386,7 @@ fn prompt_text_catalog_release_escapes_scope_and_preview_package() {
                         ability: None,
                     }],
                     release_digest: "digest".into(),
+                    expect_matched: None,
                 },
                 "",
             )
@@ -346,13 +478,20 @@ impl ProjectsHandler {
         self.admit(PREVIEW_RELEASE, key)?;
         let request: PreviewRequest =
             serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let expect = request.expect.map(Expect::validate).transpose()?;
         SigningCredential::for_scope(&request.scope)?;
         absolute_directory(&request.release_dir, "release_dir")?;
         let (preview, _) = crate::catalog_sql::until(
             received + APPROVAL_BUDGET,
             "catalog release preview",
-            self.catalog_sql
-                .tracked(move || scan_release(&request.release_dir, &request.scope, |_| ())),
+            self.catalog_sql.tracked(move || {
+                scan_release(
+                    &request.release_dir,
+                    &request.scope,
+                    expect.as_ref(),
+                    |_| (),
+                )
+            }),
         )
         .await?;
         crate::encode_result(preview)
@@ -398,7 +537,7 @@ impl ProjectsHandler {
             self.catalog_sql.tracked(move || {
                 load_checkpoint(&load_path, &load_identity)?;
                 absolute_directory(&release_dir, "release_dir")?;
-                let release = scan_release(&release_dir, &scope, |staged| staged)?;
+                let release = scan_release(&release_dir, &scope, None, |staged| staged)?;
                 if release.0.release_digest != expected_digest {
                     return Err(error(
                         "operator_approval_stale",

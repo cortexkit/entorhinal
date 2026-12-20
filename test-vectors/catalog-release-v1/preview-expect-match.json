@@ -1,0 +1,64 @@
+[
+{
+  "caller": "direct",
+  "case": "match",
+  "method": "catalog.preview_release",
+  "reply": {
+    "result": {
+      "expect_matched": true,
+      "packages": [
+        {
+          "archive_sha256": "899e8612a28c2f3497687884ff129b2cabf5bb0d80e308988732b5f354fd2020",
+          "kind": "persona",
+          "name": "@fixture/persona-triage",
+          "version": "1.0.0"
+        }
+      ],
+      "release_digest": "599a1a74a8db7dbbf08844988f680ce737e73b6d1dccf8bef7069ca95eda9970"
+    }
+  },
+  "request": {
+    "expect": {
+      "files": [
+        {
+          "json": {
+            "body": {
+              "capabilities": [],
+              "flows": [],
+              "options": [],
+              "prompt": "PROMPT.md",
+              "skills": []
+            },
+            "files": [
+              {
+                "bytes": 15,
+                "path": "PROMPT.md",
+                "sha256": "20c76b2c41c2db95f62540ace8bbe1c3549255dae8c21355cf152a213ffe47c7"
+              }
+            ],
+            "kind": "persona",
+            "license": "MIT",
+            "name": "@fixture/persona-triage",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            },
+            "schema": "ck-package/v1",
+            "source": "https://example.test/persona-release",
+            "summary": "Triage requests.",
+            "title": "Triage",
+            "version": "1.0.0"
+          },
+          "path": "ck.json"
+        },
+        {
+          "path": "PROMPT.md",
+          "sha256": "20c76b2c41c2db95f62540ace8bbe1c3549255dae8c21355cf152a213ffe47c7"
+        }
+      ]
+    },
+    "release_dir": "/path/on/receiving-computer/release",
+    "scope": "@fixture"
+  }
+}
+]

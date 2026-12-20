@@ -222,7 +222,7 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 | Operation | Mode | Admission and result |
 |---|---|---|
 | `catalog.publishable_scopes {}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone; declared for Connected Devices `app` and `phone` grants. Checks the receiving computer's vault keys against its mapped registries. Returns `state: "ok"` with `scopes` and `other`, or `state: "unavailable"` with a `reason` and no lists. |
-| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone; declared for Connected Devices `app` and `phone` grants. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. |
+| `catalog.preview_release {release_dir, scope, expect?}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone; declared for Connected Devices `app` and `phone` grants. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. Optional `expect` checks a single package against the reviewed files. |
 | `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission and Connected Devices grants as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
 
 A paired route must be `reserved:callosum` with a daemon-stamped federated `app`
@@ -231,6 +231,22 @@ the scope, package count, full release digest and any asking-device label. It
 shortens the package list to fit and refuses with `operator_summary_too_long`
 only if the heading, digest and label alone exceed the operator summary limit.
 Single-package `catalog.publish` remains Direct only.
+
+`expect` is an object with a `files` array of 1–64 entries. Each entry is either
+`{path, sha256}` or `{path, json}`; neither the object nor the entries accept
+unknown fields. Paths must be unique, relative to the package directory, and
+valid archive member paths with `/` separators. Invalid expectations or a
+release with a package count other than one return `invalid_params`.
+
+The expected paths must match the complete set of files read for the archive.
+`sha256` is 64 lowercase hex digits and checks the exact file bytes. `json`
+compares a JSON value to the parsed file: object key order is irrelevant, array
+order matters, and the file must follow signed-catalog JSON rules (no duplicate
+keys or non-integer numbers). A difference returns `operator_approval_stale`
+with `detail: {path, reason}`, where `reason` is `changed` (including invalid
+JSON), `missing`, or `extra`. The reply names the first difference in bytewise
+path order across both file sets. A match adds `expect_matched: true` beside
+`release_digest`; omitting `expect` leaves the reply unchanged.
 
 ## Projects
 

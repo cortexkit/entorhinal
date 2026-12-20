@@ -2,6 +2,10 @@ use super::*;
 use std::io::Read;
 
 pub(super) fn pack(directory: &Path) -> Result<Vec<u8>, HandlerError> {
+    write_files(&read_files(directory)?)
+}
+
+pub(super) fn read_files(directory: &Path) -> Result<Vec<(String, Vec<u8>)>, HandlerError> {
     fn walk(
         root: &Path,
         dir: &Path,
@@ -73,6 +77,10 @@ pub(super) fn pack(directory: &Path) -> Result<Vec<u8>, HandlerError> {
     files.sort_by(|a, b| {
         (a.0 != "ck.json", a.0.as_bytes()).cmp(&(b.0 != "ck.json", b.0.as_bytes()))
     });
+    Ok(files)
+}
+
+pub(super) fn write_files(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, HandlerError> {
     let members = files
         .iter()
         .map(|(name, bytes)| catalog::archive::Member::regular(name, bytes))

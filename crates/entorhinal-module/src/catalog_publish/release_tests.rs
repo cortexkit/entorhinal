@@ -679,10 +679,7 @@ async fn catalog_publish_release_missing_key_on_second_sign_prevents_every_uploa
     assert!(registry.uploads.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn publish_release_persona_folder_served_vectors() {
-    let f = Fixture::new(FakeVault::new(), Ok(()));
-    let path = release(&f);
+fn add_persona_package(path: &Path) -> PathBuf {
     let package = path.join("persona-triage");
     std::fs::create_dir(&package).unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -690,6 +687,14 @@ async fn publish_release_persona_folder_served_vectors() {
     for name in ["ck.json", "PROMPT.md"] {
         std::fs::copy(source.join(name), package.join(name)).unwrap();
     }
+    package
+}
+
+#[tokio::test]
+async fn publish_release_persona_folder_served_vectors() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = add_persona_package(&path);
 
     let params = json!({"release_dir": path, "scope": "@fixture"});
     let preview = served(&f, PREVIEW_RELEASE, params).await.unwrap();
@@ -732,6 +737,223 @@ async fn publish_release_persona_folder_served_vectors() {
     );
     assert!(f.prompt.calls.lock().unwrap().is_empty());
     f.no_sign();
+}
+
+fn persona_expect_params(path: &Path, package: &Path) -> Value {
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(package.join("ck.json")).unwrap()).unwrap();
+    let prompt = std::fs::read(package.join("PROMPT.md")).unwrap();
+    json!({"release_dir": path, "scope": "@fixture", "expect": {"files": [
+        {"path": "ck.json", "json": manifest},
+        {"path": "PROMPT.md", "sha256": catalog::sha256_hex(&prompt)},
+    ]}})
+}
+
+fn assert_stale_files(error: HandlerError, path: &str, reason: &str) -> Value {
+    let refusal = crate::served_vectors::refusal(error.into_outcome());
+    assert_eq!(
+        refusal,
+        json!({"code": "operator_approval_stale",
+            "message": "the release files differ from the reviewed files",
+            "detail": {"path": path, "reason": reason}})
+    );
+    refusal
+}
+
+#[tokio::test]
+async fn catalog_preview_release_expect_served_vectors() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = add_persona_package(&path);
+    let params = persona_expect_params(&path, &package);
+    let record = |case, request, reply: &Value| {
+        crate::served_vectors::published_file(
+            RELEASE_VECTORS,
+            &format!("preview-expect-{case}.json"),
+            vec![release_record(
+                "direct",
+                case,
+                PREVIEW_RELEASE,
+                request,
+                reply,
+            )],
+        );
+    };
+
+    let reply = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let mut expected = served(
+        &f,
+        PREVIEW_RELEASE,
+        json!({"release_dir": path, "scope": "@fixture"}),
+    )
+    .await
+    .unwrap();
+    assert!(expected["result"].get("expect_matched").is_none());
+    expected["result"]["expect_matched"] = json!(true);
+    assert_eq!(reply, expected);
+    record("match", params.clone(), &reply);
+
+    let prompt = package.join("PROMPT.md");
+    let original = std::fs::read(&prompt).unwrap();
+    std::fs::write(&prompt, "Changed prompt.\n").unwrap();
+    let error = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    record(
+        "changed-prompt",
+        params.clone(),
+        &assert_stale_files(error, "PROMPT.md", "changed"),
+    );
+    std::fs::write(&prompt, original).unwrap();
+
+    let mut changed_setting = params.clone();
+    changed_setting["expect"]["files"][0]["json"]["title"] = json!("Review");
+    let error = served(&f, PREVIEW_RELEASE, changed_setting.clone())
+        .await
+        .unwrap_err();
+    record(
+        "changed-setting",
+        changed_setting,
+        &assert_stale_files(error, "ck.json", "changed"),
+    );
+
+    let extra = package.join("EXTRA.md");
+    std::fs::write(&extra, "An unreviewed file.\n").unwrap();
+    let error = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    record(
+        "extra-file",
+        params.clone(),
+        &assert_stale_files(error, "EXTRA.md", "extra"),
+    );
+    std::fs::remove_file(extra).unwrap();
+
+    let manifest = package.join("ck.json");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let duplicate = format!("{{\"title\":\"Triage\",{}", &original[1..]);
+    std::fs::write(&manifest, duplicate).unwrap();
+    let error = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    record(
+        "duplicate-key",
+        params,
+        &assert_stale_files(error, "ck.json", "changed"),
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
+async fn catalog_preview_release_expect_rejects_bad_params() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = add_persona_package(&path);
+    let params = persona_expect_params(&path, &package);
+    let hash = "0".repeat(64);
+    for expect in [
+        Value::Null,
+        json!({}),
+        json!({"files": [{"path": "ck.json", "json": null}], "unknown": true}),
+        json!({"files": []}),
+        json!({"files": (0..65).map(|i| json!({"path": format!("file-{i}"), "json": null})).collect::<Vec<_>>()}),
+        json!({"files": [{"path": "ck.json"}]}),
+        json!({"files": [{"path": "ck.json", "sha256": hash, "json": null}]}),
+        json!({"files": [{"path": "ck.json", "sha256": null}]}),
+        json!({"files": [{"path": "ck.json", "json": null, "unknown": true}]}),
+        json!({"files": [{"path": "ck.json", "sha256": hash, "unknown": true}]}),
+        json!({"files": [{"path": "ck.json", "sha256": "0".repeat(63)}]}),
+        json!({"files": [{"path": "ck.json", "sha256": "A".repeat(64)}]}),
+        json!({"files": [{"path": "../ck.json", "json": null}]}),
+        json!({"files": [{"path": "sub\\ck.json", "json": null}]}),
+        json!({"files": [{"path": "a".repeat(101), "json": null}]}),
+        json!({"files": [{"path": "ck.json", "json": null}, {"path": "ck.json", "sha256": hash}]}),
+    ] {
+        let mut bad = params.clone();
+        bad["expect"] = expect.clone();
+        let error = served(&f, PREVIEW_RELEASE, bad).await.unwrap_err();
+        assert_eq!(error.code, "invalid_params", "{expect}");
+    }
+
+    let other = path.join("other-package");
+    std::fs::create_dir(&other).unwrap();
+    let multi = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    let mut wrong_level = params.clone();
+    wrong_level["release_dir"] = json!(package);
+    let with_files_only = served(&f, PREVIEW_RELEASE, wrong_level).await.unwrap_err();
+    std::fs::remove_dir(&other).unwrap();
+    std::fs::remove_dir_all(&package).unwrap();
+    let empty = served(&f, PREVIEW_RELEASE, params).await.unwrap_err();
+    for error in [multi, with_files_only, empty] {
+        assert_eq!(error.code, "invalid_params");
+        assert_eq!(
+            error.message,
+            "expect needs a release with exactly one package"
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_preview_release_expect_checks_paths_and_json_on_paired_routes() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = add_persona_package(&path);
+    let params = persona_expect_params(&path, &package);
+    let manifest = package.join("ck.json");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let reordered = original.replace(",\"title\":\"Triage\"", "");
+    std::fs::write(
+        &manifest,
+        format!("{{\n\"title\":\"Triage\",{}", &reordered[1..]),
+    )
+    .unwrap();
+
+    let phone = (DEVICE.0 + 1, DEVICE.1);
+    let mut reversed = params.clone();
+    reversed["expect"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    for (route, stamp) in [
+        (DEVICE, crate::tests::app_stamp()),
+        (phone, crate::tests::phone_stamp(None)),
+    ] {
+        bind_device(&f, route, crate::tests::reserved("callosum"), stamp).await;
+        let result = served_on(&f, route, PREVIEW_RELEASE, reversed.clone())
+            .await
+            .unwrap();
+        assert_eq!(result["result"]["expect_matched"], true);
+    }
+
+    let prompt = package.join("PROMPT.md");
+    for (text, json) in [
+        ("[1,2]", json!([2, 1])),
+        ("1.5", json!(1.5)),
+        ("broken", Value::Null),
+    ] {
+        std::fs::write(&prompt, text).unwrap();
+        let mut changed = params.clone();
+        changed["expect"]["files"][1] = json!({"path": "PROMPT.md", "json": json});
+        let error = served(&f, PREVIEW_RELEASE, changed).await.unwrap_err();
+        assert_stale_files(error, "PROMPT.md", "changed");
+    }
+
+    std::fs::remove_file(manifest).unwrap();
+    let error = served(&f, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    // The changed prompt sorts before the missing manifest, even though ck.json
+    // is first in both the request and a valid archive.
+    assert_stale_files(error, "PROMPT.md", "changed");
+    std::fs::remove_file(prompt).unwrap();
+    std::fs::write(package.join("a-extra.md"), "extra").unwrap();
+    let error = served(&f, PREVIEW_RELEASE, params).await.unwrap_err();
+    assert_stale_files(error, "PROMPT.md", "missing");
 }
 
 #[tokio::test]

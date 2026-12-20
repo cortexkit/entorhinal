@@ -263,7 +263,10 @@ struct CheckedPackage {
 }
 
 fn check_package(directory: &Path, scope: &str) -> Result<CheckedPackage, HandlerError> {
-    let archive = pack::pack(directory)?;
+    check_packed_package(pack::pack(directory)?, scope)
+}
+
+fn check_packed_package(archive: Vec<u8>, scope: &str) -> Result<CheckedPackage, HandlerError> {
     let (checked, ability) =
         catalog::publish::check_for_publisher(&archive, scope).map_err(|e| match e {
             catalog::publish::PublisherRefusal::Catalog(e) => refused(e),
