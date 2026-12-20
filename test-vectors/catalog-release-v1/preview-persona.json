@@ -1,0 +1,15 @@
+[
+{
+  "result": {
+    "packages": [
+      {
+        "archive_sha256": "899e8612a28c2f3497687884ff129b2cabf5bb0d80e308988732b5f354fd2020",
+        "kind": "persona",
+        "name": "@fixture/persona-triage",
+        "version": "1.0.0"
+      }
+    ],
+    "release_digest": "599a1a74a8db7dbbf08844988f680ce737e73b6d1dccf8bef7069ca95eda9970"
+  }
+}
+]

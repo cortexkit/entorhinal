@@ -1,0 +1,4 @@
+Byte-for-byte copy of prefrontal's persona release folder recorder output:
+/Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/prefrontal-persona-release-folder-v1/1.0.0/
+The source SHA256SUMS has SHA-256
+cb05f8dcea319eb940c72819a6f9b9dbb98d7288ba94617ded1f09a94cb46d8a.

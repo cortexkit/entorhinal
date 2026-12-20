@@ -680,6 +680,61 @@ async fn catalog_publish_release_missing_key_on_second_sign_prevents_every_uploa
 }
 
 #[tokio::test]
+async fn publish_release_persona_folder_served_vectors() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = path.join("persona-triage");
+    std::fs::create_dir(&package).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/prefrontal-persona-release-folder-v1/1.0.0/persona-triage");
+    for name in ["ck.json", "PROMPT.md"] {
+        std::fs::copy(source.join(name), package.join(name)).unwrap();
+    }
+
+    let params = json!({"release_dir": path, "scope": "@fixture"});
+    let preview = served(&f, PREVIEW_RELEASE, params).await.unwrap();
+    let entries = preview["result"]["packages"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "@fixture/persona-triage");
+    assert_eq!(entries[0]["version"], "1.0.0");
+    assert_eq!(entries[0]["kind"], "persona");
+    assert_eq!(
+        entries[0]["archive_sha256"],
+        "899e8612a28c2f3497687884ff129b2cabf5bb0d80e308988732b5f354fd2020"
+    );
+    assert_eq!(
+        preview["result"]["release_digest"],
+        "599a1a74a8db7dbbf08844988f680ce737e73b6d1dccf8bef7069ca95eda9970"
+    );
+    crate::served_vectors::published_file(
+        RELEASE_VECTORS,
+        "preview-persona.json",
+        vec![serde_json::to_string_pretty(&preview).unwrap()],
+    );
+
+    let error = served(
+        &f,
+        PREVIEW_RELEASE,
+        json!({"release_dir": package, "scope": "@fixture"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert_eq!(
+        error.message,
+        "release entries must be package folders: \"PROMPT.md\""
+    );
+    let refusal = crate::served_vectors::refusal(error.into_outcome());
+    crate::served_vectors::published_file(
+        RELEASE_VECTORS,
+        "preview-package-folder-refused.json",
+        vec![serde_json::to_string_pretty(&refusal).unwrap()],
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
 async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let registry = f.registry(vec![

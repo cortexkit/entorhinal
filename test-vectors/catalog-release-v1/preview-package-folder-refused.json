@@ -1,0 +1,7 @@
+[
+{
+  "code": "invalid_params",
+  "detail": null,
+  "message": "release entries must be package folders: \"PROMPT.md\""
+}
+]

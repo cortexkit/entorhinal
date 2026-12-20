@@ -114,9 +114,13 @@ fn scan_release<T>(
     retain: impl Fn(Staged) -> T,
 ) -> Result<(Preview, Vec<T>), HandlerError> {
     let root = canonical_directory(release_dir, "release_dir")?;
+    let mut entries = std::fs::read_dir(root)
+        .map_err(storage)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    entries.sort_by_key(|entry| entry.file_name());
     let mut dirs = Vec::new();
-    for entry in std::fs::read_dir(root).map_err(storage)? {
-        let entry = entry.map_err(storage)?;
+    for entry in entries {
         if !entry.file_type().map_err(storage)?.is_dir() {
             return Err(error(
                 "invalid_params",
@@ -137,8 +141,6 @@ fn scan_release<T>(
     if dirs.is_empty() {
         return Err(error("invalid_params", "a release must contain a package"));
     }
-    dirs.sort_by_key(|dir| dir.file_name());
-
     let mut sorted = BTreeMap::new();
     for dir in dirs {
         let subfolder = dir.file_name().to_string_lossy().into_owned();
