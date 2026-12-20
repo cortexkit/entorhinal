@@ -22,6 +22,8 @@ mod approve_here;
 mod auto_updates;
 #[path = "review_v2_tests/flow_asks.rs"]
 mod flow_asks;
+#[path = "review_v2_tests/google_slack.rs"]
+mod google_slack;
 #[path = "review_v2_tests/incomplete.rs"]
 mod incomplete;
 #[path = "review_v2_tests/phone_key_provider.rs"]
