@@ -322,6 +322,7 @@ enum Response {
     AlreadyPublished,
     Unavailable,
     Lost,
+    Hold(tokio::sync::mpsc::Sender<TcpStream>),
     VersionTaken,
     Malformed,
     BadStatus,
@@ -395,6 +396,10 @@ impl Registry {
                 };
                 let (status, headers, body) = match response {
                     Response::Lost => continue,
+                    Response::Hold(held) => {
+                        held.send(socket).await.unwrap();
+                        continue;
+                    },
                     Response::Unavailable => (503, "Retry-After: 0\r\n".into(), json!({"error":{"code":"publish_unavailable", "message":"busy", "detail":{}}}).to_string()),
                     Response::VersionTaken => (409, "".into(), json!({"error":{"code":"version_exists","message":"taken","detail":{}}}).to_string()),
                     Response::Malformed => (201, "".into(), "{}".into()),

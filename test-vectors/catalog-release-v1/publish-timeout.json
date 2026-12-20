@@ -1,0 +1,60 @@
+[
+{
+  "caller": "paired-desktop",
+  "case": "timeout",
+  "method": "catalog.publish_release",
+  "reply": {
+    "result": {
+      "packages": [
+        {
+          "name": "@example/skill-alpha",
+          "status": "published",
+          "version": "1.0.0"
+        },
+        {
+          "code": "registry_timeout",
+          "message": "publish outcome unknown: request timed out; repeat the identical publish to retry",
+          "name": "@example/skill-bravo",
+          "status": "refused",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "312f2c3db5439f49c8d8b795ba63d92066d2817b782625583f59753feb8b5972",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "paired-desktop",
+  "case": "retry-after-timeout",
+  "method": "catalog.publish_release",
+  "reply": {
+    "result": {
+      "packages": [
+        {
+          "name": "@example/skill-alpha",
+          "status": "published",
+          "version": "1.0.0"
+        },
+        {
+          "name": "@example/skill-bravo",
+          "status": "already_published",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "312f2c3db5439f49c8d8b795ba63d92066d2817b782625583f59753feb8b5972",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+}
+]

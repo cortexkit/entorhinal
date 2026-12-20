@@ -787,6 +787,166 @@ async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
 }
 
 #[tokio::test]
+async fn publish_release_outcome_samples_refused() {
+    let version_message = "This version already exists.";
+    let version_detail = json!({"field": "version", "version": "1.0.0"});
+    let kind_message = "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.";
+    let kind_detail = json!({"field": "kind", "kind": "skill"});
+    let mut records = Vec::new();
+    for (code, message, detail, response) in [
+        (
+            "version_exists",
+            version_message,
+            &version_detail,
+            Response::Conflict(
+                json!({"error":{"code":"version_exists","message":version_message,"detail":version_detail}})
+                    .to_string(),
+            ),
+        ),
+        (
+            "kind_retired",
+            kind_message,
+            &kind_detail,
+            Response::Refused(
+                json!({"error":{"code":"kind_retired","message":kind_message,"detail":kind_detail}})
+                    .to_string(),
+            ),
+        ),
+    ] {
+        let mut f = Fixture::new(FakeVault::new(), Ok(()));
+        let registry = f.registry(vec![Response::Success, response]).await;
+        let params = two_package_desktop_publish_params(&f).await;
+        let reply = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+            .await
+            .unwrap();
+        assert_eq!(registry.uploads.lock().unwrap().len(), 2);
+        assert_eq!(
+            reply["result"]["packages"],
+            json!([
+                {"name":"@example/skill-alpha","version":"1.0.0","status":"published"},
+                {"name":"@example/skill-bravo","version":"1.0.0","status":"refused",
+                    "code":code,"field":detail["field"],"message":message,"detail":detail},
+            ])
+        );
+        records.push(release_record(
+            "paired-desktop",
+            code,
+            PUBLISH_RELEASE,
+            params,
+            &reply,
+        ));
+    }
+    crate::served_vectors::published_file(RELEASE_VECTORS, "publish-refused.json", records);
+}
+
+#[tokio::test]
+async fn publish_release_outcome_samples_timeout() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let (hold, mut held) = tokio::sync::mpsc::channel(1);
+    let registry = f
+        .registry(vec![
+            Response::Success,
+            Response::Hold(hold),
+            Response::AlreadyPublished,
+        ])
+        .await;
+    let params = two_package_desktop_publish_params(&f).await;
+    let first = {
+        let mut publish = std::pin::pin!(served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone()));
+        let socket = tokio::select! {
+            socket = held.recv() => socket.unwrap(),
+            reply = &mut publish => panic!("expected a held upload before the reply: {reply:?}"),
+        };
+        // Freeze only after the registry has read the PUT, so the virtual
+        // deadline cannot expire while loopback I/O is still in flight.
+        tokio::time::pause();
+        tokio::time::advance(crate::catalog_network::Limits::MODULE.archive_timeout).await;
+        let first = publish.await.unwrap();
+        tokio::time::resume();
+        drop(socket);
+        first
+    };
+    assert_eq!(registry.uploads.lock().unwrap().len(), 2);
+    assert_eq!(
+        first["result"]["packages"],
+        json!([
+            {"name":"@example/skill-alpha","version":"1.0.0","status":"published"},
+            {"name":"@example/skill-bravo","version":"1.0.0","status":"refused",
+                "code":"registry_timeout",
+                "message":"publish outcome unknown: request timed out; repeat the identical publish to retry"},
+        ])
+    );
+
+    f.handler.catalog_publish = Publisher {
+        vault: Some(f.vault.resolver()),
+        client: f.handler.catalog_publish.client.clone(),
+        ..Default::default()
+    };
+    let retry = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        retry["result"]["packages"],
+        json!([
+            {"name":"@example/skill-alpha","version":"1.0.0","status":"published"},
+            {"name":"@example/skill-bravo","version":"1.0.0","status":"already_published"},
+        ])
+    );
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 2);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 3);
+    assert_eq!(
+        uploads[0].path,
+        "PUT /v1/packages/example/skill-alpha/1.0.0 HTTP/1.1"
+    );
+    assert_eq!(
+        uploads[1].path,
+        "PUT /v1/packages/example/skill-bravo/1.0.0 HTTP/1.1"
+    );
+    assert_eq!(uploads[1], uploads[2]);
+
+    crate::served_vectors::published_file(
+        RELEASE_VECTORS,
+        "publish-timeout.json",
+        vec![
+            release_record(
+                "paired-desktop",
+                "timeout",
+                PUBLISH_RELEASE,
+                params.clone(),
+                &first,
+            ),
+            release_record(
+                "paired-desktop",
+                "retry-after-timeout",
+                PUBLISH_RELEASE,
+                params,
+                &retry,
+            ),
+        ],
+    );
+}
+
+async fn two_package_desktop_publish_params(f: &Fixture) -> Value {
+    f.handler.health.origin.set_daemon(Some(MACHINE.into()));
+    let path = release(f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
+    bind_device(
+        f,
+        DEVICE,
+        crate::tests::reserved("callosum"),
+        crate::tests::app_stamp(),
+    )
+    .await;
+    let preview = served_on(f, DEVICE, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    publish_params(&path, &preview)
+}
+
+#[tokio::test]
 async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
     // Same recorded 422 body as the single-publish test: the registry owns
     // the retired-kind switch, so the release reports the code with its full

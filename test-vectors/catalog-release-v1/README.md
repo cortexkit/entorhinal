@@ -24,6 +24,8 @@ on unpaired and claimed routes.
 | Sample | Replies |
 | --- | --- |
 | `app-commands.json` | Preview shows the registry's label for a declared app command and refuses a declaration that repeats a key using an escaped spelling. |
+| `publish-refused.json` | In two independent releases the registry explicitly refuses an upload. `version_exists` and `kind_retired` mean this upload was not stored. |
+| `publish-timeout.json` | `registry_timeout` means the upload outcome is unknown, even though its status is `refused`. An identical retry with the same request key returns `already_published` for that package and leaves the confirmed package unchanged without uploading it again. |
 
 Regenerate the samples with:
 
@@ -31,6 +33,7 @@ Regenerate the samples with:
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_partial_upload_resumes_and_records_served_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_from_paired_
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_publish_release_app_commands_refuses_malformed_before_signing
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_outcome_samples_
 ```
 
 Refresh `SHA256SUMS` after inspecting any wire changes.
