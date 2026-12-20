@@ -1,0 +1,3 @@
+[
+  {"request":{"method":"context.session","params":{"agent_id":"agent_0000000000000101"}},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"agent":{"agent_id":"agent_0000000000000101","generation":3,"gone":null,"merged_into":null,"status":"live"},"catalog_generations":[],"pins":[],"stamp":{"generation":3,"incarnation":"0123456789abcdef","logPosition":0},"where":{"cut_id":null,"epoch":1,"holder":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","holder_box":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","holder_name":null,"known":true,"read_at_ms":700,"stale":false,"status":"held_here"}}}}
+]

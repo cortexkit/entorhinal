@@ -40,9 +40,24 @@ Historical captures stay unchanged:
 being ignored, then tests known and unknown status values, a missing state, and
 invalid stored JSON through a Fonso memory profile in an active generation.
 
+`session-held-here-hub.json` captures `context.session` on a computer with the
+hub installed and a confirmed local holder at epoch 1. Readers include Magic
+Context's strict session decoder, which uses `where` to decide whether the Fonso
+lives here, and Entorhinal's served-vector round-trip tests, which check the
+shared `cortexkit-agent-identity` whereabouts type.
+
+The session envelope is unchanged. The hub fills in the existing whereabouts
+fields, including the optional `holder_box` or archive metadata when applicable.
+`read_at_ms` is the cached hub observation time, not the time of the request.
+Unlike `agent.where`, an archived session keeps null `holder` and `holder_name`
+and omits the redundant `where.agent_id`. Session move checkpoints retain the
+stored `waiting_since_ms`, when present, without adding `waiting_ms`.
+
 Run `fleet_context_and_name_only_pack_wire` to compare with the handler. To
 regenerate the capture, set `ENTO_WRITE_SERVED_VECTORS=1` for the same test and
 update `SHA256SUMS`.
 Run `catalog_packs_v1_records_match_published_files` to regenerate the flow
 status cases, or `agent_identity_pin_status_projection_roundtrips` to
 regenerate the pin status cases, with the same environment variable.
+Run `context_session_where_reads_held_here_hub_claim` to compare or regenerate
+the hub session capture in the same way.

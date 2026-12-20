@@ -9,7 +9,11 @@ use std::{
 
 use async_nats::jetstream::kv::Operation;
 use async_trait::async_trait;
-use entorhinal_core::{claim_cache::HubClaimContext, hub_store::HubKvCached, RegistryStore};
+use entorhinal_core::{
+    claim_cache::{AgentWhereSource, HubClaimContext},
+    hub_store::HubKvCached,
+    RegistryStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
@@ -506,6 +510,19 @@ impl ProjectsHandler {
 
     pub(super) fn residence(&self) -> Option<Arc<Residence>> {
         running_service(&self.hub_residence)
+    }
+
+    pub(super) fn with_agent_where_source<R>(
+        &self,
+        read: impl FnOnce(AgentWhereSource<'_>) -> R,
+    ) -> R {
+        match self.residence() {
+            Some(residence) => {
+                residence.with_context(|context| read(AgentWhereSource::Hub(context)))
+            }
+            None if self.hub_backend_selected() => read(AgentWhereSource::HubStarting),
+            None => read(AgentWhereSource::Local),
+        }
     }
 
     pub(super) async fn stop_hub_residence(&self) {

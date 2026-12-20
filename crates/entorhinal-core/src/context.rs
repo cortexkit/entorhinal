@@ -6,7 +6,7 @@ use crate::{
     catalog_agent::CatalogPin,
     catalog_install_target::{self, InstallGenerationFacts},
     catalog_installed::Certified,
-    claim_cache::agent_where_in,
+    claim_cache::{agent_where_in, AgentWhereSource},
     project_pack::{self, Dependency, PackIdentity, StoredPack},
     RegistryError, RegistryStore,
 };
@@ -160,8 +160,17 @@ impl RegistryStore {
         agent_id: &str,
         incarnation: &str,
     ) -> Result<Value, RegistryError> {
+        self.context_session_from(agent_id, incarnation, AgentWhereSource::Local)
+    }
+
+    pub fn context_session_from(
+        &self,
+        agent_id: &str,
+        incarnation: &str,
+        source: AgentWhereSource<'_>,
+    ) -> Result<Value, RegistryError> {
         let (mut reply, pack) =
-            self.read(|conn| Ok(self.context_session_in(conn, agent_id, incarnation)))??;
+            self.read(|conn| Ok(self.context_session_in(conn, agent_id, incarnation, source)))??;
         self.add_pack_locality(&mut reply, pack);
         Ok(reply)
     }
@@ -185,8 +194,9 @@ impl RegistryStore {
         conn: &Connection,
         id: &str,
         incarnation: &str,
+        source: AgentWhereSource<'_>,
     ) -> Result<(Value, Option<LocalPack>), RegistryError> {
-        let whereabouts = agent_where_in(conn, id, self.is_foreign())?;
+        let whereabouts = agent_where_in(conn, id, self.is_foreign(), source)?;
         #[cfg(test)]
         checkpoint();
         let agent = agent::resolve_agent_in(conn, id, self.generation_from_connection(conn)?)?;

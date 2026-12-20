@@ -26,7 +26,12 @@ impl ProjectsHandler {
             }
             "context.session" => {
                 let req: SessionRequest = serde_json::from_value(params).map_err(invalid_params)?;
-                encode_result(store.context_session(&req.agent_id, &self.incarnation)?)
+                // The watch supplies freshness and box identity; the claim
+                // itself is read with the rest of the session snapshot.
+                let reply = self.with_agent_where_source(|source| {
+                    store.context_session_from(&req.agent_id, &self.incarnation, source)
+                })?;
+                encode_result(reply)
             }
             _ => unreachable!(),
         }

@@ -866,7 +866,7 @@ fn test_vector_sha256sums_match_samples() {
 fn agent_identity_vector(directory: &str, name: &str) -> bool {
     matches!(
         (directory, name),
-        ("context-v1", "project.json")
+        ("context-v1", "project.json" | "session-held-here-hub.json")
             | (
                 "memory-context-v1",
                 "context-project.json"
@@ -1148,6 +1148,7 @@ fn agent_identity_published_records_roundtrip_exactly() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors");
     let mut records = Vec::new();
     for (directory, name) in [
+        ("context-v1", "session-held-here-hub.json"),
         ("memory-context-v1", "context-project.json"),
         ("memory-context-v1", "context-project-pack-unset.json"),
         (
@@ -4900,6 +4901,103 @@ fn session_role_round_trips_through_published_identity_types() {
     }
 }
 
+const CONTEXT_HUB_BOX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn context_where_fixture() -> SessionFixture {
+    let fixture = SessionFixture::new("served-context-where").await;
+    let source = fixture.snapshot();
+    seed_agent(&source, SESSION_AGENT, "Session Agent", None, false, false);
+    drop(source);
+    assert!(matches!(
+        fixture.import().await,
+        HandlerOutcome::Response(_)
+    ));
+    fixture
+}
+
+async fn context_where_record(fixture: &SessionFixture, method: &str) -> (String, Value) {
+    let (record, reply) = fixture
+        .record(
+            SESSION_READER,
+            READER_MODULE,
+            method,
+            json!({"agent_id":SESSION_AGENT}),
+        )
+        .await;
+    assert!(reply["result"].is_object(), "{method}: {reply}");
+    (record, reply["result"].clone())
+}
+
+#[tokio::test]
+async fn context_session_where_reads_held_here_hub_claim() {
+    let mut fixture = context_where_fixture().await;
+    let (_, local) = context_where_record(&fixture, "context.session").await;
+    let (_, whereabouts) = context_where_record(&fixture, "agent.where").await;
+    assert_eq!(local["where"], whereabouts);
+    assert_eq!(
+        whereabouts,
+        json!({"known":true,"status":"unclaimed","holder":null,"holder_name":null,
+               "epoch":0,"cut_id":null,"read_at_ms":null,"stale":false})
+    );
+
+    crate::hub_residence::install_observed_claim(&fixture.handler, SESSION_AGENT, CONTEXT_HUB_BOX);
+    let (_, whereabouts) = context_where_record(&fixture, "agent.where").await;
+    assert_eq!(whereabouts["status"], "held_here");
+    assert_eq!(whereabouts["epoch"], 1);
+    assert_eq!(whereabouts["holder_box"], CONTEXT_HUB_BOX);
+    assert_eq!(whereabouts["read_at_ms"], 700);
+    assert_eq!(whereabouts["known"], true);
+    assert_eq!(whereabouts["stale"], false);
+    let (record, context) = context_where_record(&fixture, "context.session").await;
+    assert_eq!(context["where"]["status"], "held_here");
+    assert_eq!(context["where"]["epoch"], 1);
+    assert_eq!(context["where"], whereabouts);
+
+    // Neither reply advances the cached observation time just by reading it.
+    fixture.handler.clock = || 900;
+    assert_eq!(
+        context_where_record(&fixture, "context.session").await.0,
+        record
+    );
+    assert_eq!(
+        context_where_record(&fixture, "agent.where").await.1,
+        whereabouts
+    );
+    published_file("context-v1", "session-held-here-hub.json", vec![record]);
+}
+
+#[tokio::test]
+async fn context_session_where_copies_hub_holder_and_archive_values() {
+    const OTHER_BOX: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let remote = context_where_fixture().await;
+    crate::hub_residence::install_observed_claim(&remote.handler, SESSION_AGENT, OTHER_BOX);
+    let (_, elsewhere) = context_where_record(&remote, "agent.where").await;
+    assert_eq!(elsewhere["status"], "held_elsewhere");
+    assert_eq!(elsewhere["holder"], OTHER_BOX);
+    assert_eq!(elsewhere["holder_box"], OTHER_BOX);
+    assert_eq!(
+        context_where_record(&remote, "context.session").await.1["where"],
+        elsewhere
+    );
+
+    let archived = context_where_fixture().await;
+    crate::hub_residence::install_observed_archive(&archived.handler, SESSION_AGENT);
+    let (_, mut whereabouts) = context_where_record(&archived, "agent.where").await;
+    assert_eq!(whereabouts["status"], "archived");
+    assert_eq!(whereabouts["archived_on"], CONTEXT_HUB_BOX);
+    assert_eq!(whereabouts["epoch"], 2);
+    let row = whereabouts.as_object_mut().unwrap();
+    // For archives, only agent.where adds agent_id. Only context.session
+    // keeps holder and holder_name, both null.
+    assert_eq!(row.remove("agent_id"), Some(json!(SESSION_AGENT)));
+    assert_eq!(row.insert("holder".into(), Value::Null), None);
+    assert_eq!(row.insert("holder_name".into(), Value::Null), None);
+    assert_eq!(
+        context_where_record(&archived, "context.session").await.1["where"],
+        whereabouts
+    );
+}
+
 #[tokio::test]
 async fn moving_agent_where_reports_checkpoints_and_waiting_ms() {
     const CUT_ID: &str = "cut-moving-agent";
@@ -4994,6 +5092,54 @@ async fn moving_agent_where_reports_checkpoints_and_waiting_ms() {
         );
         if side == MoveSide::Source {
             assert_eq!(answer["result"]["moving"]["waiting_ms"], 50);
+
+            let params = json!({"agent_id":WHERE_MOVING});
+            let read =
+                |method| fixture.record(SESSION_READER, READER_MODULE, method, params.clone());
+            fixture
+                .handler
+                .health
+                .hub_membership
+                .store(1, std::sync::atomic::Ordering::Release);
+            let (_, starting) = read("agent.where").await;
+            assert_eq!(
+                starting["result"],
+                json!({"known":false,"status":"unclaimed","holder":null,"holder_name":null,
+                       "epoch":0,"cut_id":null,"read_at_ms":null,"stale":true})
+            );
+            assert_eq!(
+                read("context.session").await.1["result"]["where"],
+                starting["result"]
+            );
+
+            crate::hub_residence::install_observed_claim(
+                &fixture.handler,
+                WHERE_MOVING,
+                CONTEXT_HUB_BOX,
+            );
+            let (_, mut hub) = read("agent.where").await;
+            assert_eq!(hub["result"]["status"], "held_here");
+            // Both moving objects keep the stored checkpoint and timestamp.
+            // Only agent.where adds the elapsed time, waiting_ms.
+            let moving = hub["result"]["moving"].as_object_mut().unwrap();
+            assert_eq!(moving.remove("waiting_ms"), Some(json!(50)));
+            assert_eq!(
+                moving.keys().map(String::as_str).collect::<Vec<_>>(),
+                [
+                    "cut_id",
+                    "message",
+                    "peer",
+                    "peer_name",
+                    "side",
+                    "status",
+                    "step",
+                    "waiting_since_ms"
+                ]
+            );
+            assert_eq!(
+                read("context.session").await.1["result"]["where"],
+                hub["result"]
+            );
         } else {
             assert!(answer["result"]["moving"]["waiting_ms"].is_null());
         }

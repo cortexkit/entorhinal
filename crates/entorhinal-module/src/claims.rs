@@ -147,34 +147,19 @@ impl ProjectsHandler {
     }
 
     fn agent_where_value(&self, agent_id: &str) -> Result<Value, HandlerError> {
-        if let Some(residence) = self.residence() {
-            let location = self.with_agent_store(|store| {
-                residence.with_context(|context| store.hub_agent_where(agent_id, context))
-            })?;
-            let archived = location.archive_id.is_some();
-            let mut value = serde_json::to_value(location).map_err(crate::invalid_params)?;
-            if archived {
-                // Archives have no computer holder. The writer is listed
-                // separately so clients don't treat it as the current holder.
-                let row = value.as_object_mut().expect("AgentWhere is an object");
-                row.remove("holder");
-                row.remove("holder_name");
-                row.insert("agent_id".into(), Value::String(agent_id.into()));
-            }
-            if let Some(moving) = value.get_mut("moving") {
-                crate::move_ops::elapsed(moving, (self.clock)());
-            }
-            return Ok(value);
-        }
-        let location = self.with_agent_store(|store| store.agent_where(agent_id))?;
-        // The log can be installed before the residence watch starts.
-        if self.hub_backend_selected() {
-            return Ok(
-                serde_json::json!({"known":false,"status":"unclaimed","holder":null,
-                "holder_name":null,"epoch":0,"cut_id":null,"read_at_ms":null,"stale":true}),
-            );
-        }
+        let location = self.with_agent_where_source(|source| {
+            self.with_agent_store(|store| store.agent_where_from(agent_id, source))
+        })?;
+        let archived = location.archive_id.is_some();
         let mut value = serde_json::to_value(location).map_err(crate::invalid_params)?;
+        if archived {
+            // Archives have no computer holder. The writer is listed
+            // separately so clients don't treat it as the current holder.
+            let row = value.as_object_mut().expect("AgentWhere is an object");
+            row.remove("holder");
+            row.remove("holder_name");
+            row.insert("agent_id".into(), Value::String(agent_id.into()));
+        }
         if let Some(moving) = value.get_mut("moving") {
             crate::move_ops::elapsed(moving, (self.clock)());
         }

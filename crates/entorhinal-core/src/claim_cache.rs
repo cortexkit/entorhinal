@@ -196,7 +196,7 @@ impl RegistryStore {
 
     /// Whereabouts based on local sharing state when no hub claim view is available.
     pub fn agent_where(&self, id: &str) -> Result<AgentWhere, agent::AgentMutationError> {
-        self.agent_where_with(id, |conn| load_claim_view(conn, self.is_foreign()))
+        self.agent_where_from(id, AgentWhereSource::Local)
     }
 
     pub fn hub_agent_where(
@@ -204,15 +204,15 @@ impl RegistryStore {
         id: &str,
         context: &HubClaimContext<'_>,
     ) -> Result<AgentWhere, agent::AgentMutationError> {
-        self.agent_where_with(id, |conn| hub_claim_view(conn, id, context))
+        self.agent_where_from(id, AgentWhereSource::Hub(context))
     }
 
-    fn agent_where_with(
+    pub fn agent_where_from(
         &self,
         id: &str,
-        view: impl FnOnce(&Connection) -> rusqlite::Result<ClaimView>,
+        source: AgentWhereSource<'_>,
     ) -> Result<AgentWhere, agent::AgentMutationError> {
-        self.read(|conn| Ok(agent_where_with(conn, id, view)))
+        self.read(|conn| Ok(agent_where_in(conn, id, self.is_foreign(), source)))
             .map_err(|e| {
                 refusal(
                     "storage_error",
@@ -238,6 +238,14 @@ pub struct HubClaimContext<'a> {
     pub fresh: &'a dyn Fn(&str, Option<u64>) -> bool,
     pub holder_current: &'a dyn Fn(&str, u64, i64) -> bool,
     pub seed_expected: &'a dyn Fn(&str) -> bool,
+}
+
+/// How to interpret the local whereabouts snapshot. The hub context supplies
+/// watch and membership facts, while the claim body is read from SQLite.
+pub enum AgentWhereSource<'a> {
+    Local,
+    HubStarting,
+    Hub(&'a HubClaimContext<'a>),
 }
 
 pub(crate) fn hub_claim_view(
@@ -369,20 +377,38 @@ pub(crate) fn agent_where_in(
     conn: &Connection,
     id: &str,
     foreign: bool,
-) -> Result<AgentWhere, agent::AgentMutationError> {
-    agent_where_with(conn, id, |conn| load_claim_view(conn, foreign))
-}
-
-fn agent_where_with(
-    conn: &Connection,
-    id: &str,
-    view: impl FnOnce(&Connection) -> rusqlite::Result<ClaimView>,
+    source: AgentWhereSource<'_>,
 ) -> Result<AgentWhere, agent::AgentMutationError> {
     let row = agent::load_row(conn, id)?.ok_or_else(|| refusal("unknown_agent", None))?;
     if let Some(gone) = row.gone() {
         return Err(refusal("gone", Some(gone)));
     }
-    let view = view(conn)?;
+    let view = match source {
+        AgentWhereSource::Local => load_claim_view(conn, foreign)?,
+        AgentWhereSource::Hub(context) => hub_claim_view(conn, id, context)?,
+        // Until the residence watch starts, neither a cached holder nor local
+        // move rows can say where the hub holds the Fonso.
+        AgentWhereSource::HubStarting => {
+            return Ok(AgentWhere {
+                known: false,
+                status: "unclaimed",
+                holder: None,
+                holder_name: None,
+                holder_box: None,
+                archive_id: None,
+                archive_writer: None,
+                epoch: 0,
+                cut_id: None,
+                read_at_ms: None,
+                stale: true,
+                moving: None,
+                move_errors: Vec::new(),
+                move_warnings: Vec::new(),
+                move_diagnostics: Vec::new(),
+                waiting_modules: Vec::new(),
+            });
+        }
+    };
     if view.claim.integrity_failed {
         return Err(refusal("claim_integrity_failed", None));
     }
