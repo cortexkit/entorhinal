@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
@@ -111,6 +112,11 @@ def verify_target(args):
         with archive.open(member) as source, executable.open("xb") as destination:
             shutil.copyfileobj(source, destination)
         executable.chmod(0o755)
+        if args.target.startswith("windows-"):
+            # The build runner has the Visual C++ runtime installed, so running
+            # the binary there can't show that it is missing one.
+            checker = Path(__file__).with_name("check_windows_imports.py")
+            subprocess.run([sys.executable, str(checker), str(executable)], check=True)
         check_binary(executable, args.version, args.revision, label=path)
     path.with_suffix(".zip.sha256").write_bytes(checksum(path))
 

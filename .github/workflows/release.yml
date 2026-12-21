@@ -200,6 +200,16 @@ jobs:
           tar -xJf "$zigbuild.tar.xz"
           printf '%s\n' "$RUNNER_TEMP/$zig" "$RUNNER_TEMP/$zigbuild" >> "$GITHUB_PATH"
 
+      - name: Find dumpbin for the Windows import check
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $tool = & $vswhere -latest -products '*' -find "VC\Tools\MSVC\*\bin\Host$arch\$arch\dumpbin.exe" | Select-Object -First 1
+          if (!$tool) { throw "MSVC dumpbin not found for $arch" }
+          "DUMPBIN_DIR=$(Split-Path $tool)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build and check ck-entorhinal
         run: bash scripts/release-build.sh "$LINUX_RUST_TARGET"
 
@@ -256,7 +266,13 @@ jobs:
         run: python scripts/release/assets.py pack "$RELEASE_DIR" target/release-assets "$RELEASE_TARGET"
 
       - name: Verify the packaged binary and checksum the final ZIP
-        run: python scripts/release/assets.py verify-target target/release-assets "$RELEASE_TARGET" "$RELEASE_VERSION" "$RELEASE_REVISION"
+        run: |
+          # dumpbin's folder also holds a link.exe, so it joins PATH only here,
+          # after the build.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            PATH="$(cygpath -u "$DUMPBIN_DIR"):$PATH"
+          fi
+          python scripts/release/assets.py verify-target target/release-assets "$RELEASE_TARGET" "$RELEASE_VERSION" "$RELEASE_REVISION"
 
       - uses: actions/upload-artifact@v4
         with:

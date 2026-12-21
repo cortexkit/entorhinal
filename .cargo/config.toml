@@ -8,3 +8,9 @@
 # changes no behaviour. A test pins that the flag reached the build.
 [env]
 LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+
+# Windows doesn't ship the Visual C++ runtime, so a binary linked to it dies
+# on a clean computer before main() runs. Link it into the program. Set here
+# and not only in the release job, so CI tests what a release ships.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

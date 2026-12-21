@@ -105,6 +105,23 @@ else:
             assets.verify_target(self.args("linux-x64"))
         self.assertEqual(list(self.built.glob("*.sha256")), [])
 
+    def test_windows_archives_are_checked_for_runtime_imports_before_they_run(self):
+        for target in ("windows-x64", "windows-arm64"):
+            path = self.source / f"{BINARY}.exe"
+            path.write_text("fixture", encoding="utf-8")
+            self.pack(target)
+            refused = subprocess.CalledProcessError(1, ["check_windows_imports.py"])
+            with self.subTest(target=target), patch.object(
+                    assets.subprocess, "run", side_effect=refused) as run, patch.object(
+                    assets, "check_binary") as started:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    assets.verify_target(self.args(target))
+                command = run.call_args.args[0]
+                self.assertEqual(Path(command[1]).name, "check_windows_imports.py")
+                self.assertEqual(Path(command[2]).name, f"{BINARY}.exe")
+                started.assert_not_called()
+        self.assertEqual(list(self.built.glob("*.sha256")), [])
+
     def check_glibc(self, versions):
         # Feed fixture output to the real command without needing ELF binaries.
         readelf = self.root / "readelf"
