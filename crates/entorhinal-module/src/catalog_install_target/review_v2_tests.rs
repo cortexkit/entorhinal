@@ -333,11 +333,23 @@ pub(crate) fn flow_release(
     script: &[u8],
     readme: Option<&[u8]>,
 ) -> Value {
-    flow_release_needing(registry, name, version, script_member, script, readme, &[])
+    flow_release_needing(
+        registry,
+        name,
+        version,
+        script_member,
+        script,
+        readme,
+        Default::default(),
+    )
 }
 
-/// Like `flow_release`, with `capabilities` as the manifest's required
-/// capability tokens when not empty.
+#[derive(Default)]
+struct FlowOptions<'a> {
+    capabilities: &'a [&'a str],
+    revision: Option<u64>,
+}
+
 fn flow_release_needing(
     registry: &FakeRegistry,
     name: &str,
@@ -345,7 +357,10 @@ fn flow_release_needing(
     script_member: &str,
     script: &[u8],
     readme: Option<&[u8]>,
-    capabilities: &[&str],
+    FlowOptions {
+        capabilities,
+        revision,
+    }: FlowOptions<'_>,
 ) -> Value {
     use base64::Engine as _;
     let records = vectors("record");
@@ -357,6 +372,9 @@ fn flow_release_needing(
     let mut flow_doc: Value =
         serde_json::from_str(std::str::from_utf8(parsed["flow.json"]).unwrap()).unwrap();
     flow_doc["id"] = json!(entorhinal_catalog::names::map_name(name).unwrap().id);
+    if let Some(revision) = revision {
+        flow_doc["version"] = json!(revision);
+    }
     let flow_bytes = flow_doc.to_string().into_bytes();
     let mut manifest: Value =
         serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
@@ -3402,6 +3420,9 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
                     serde_json::from_value(registry["valid"][0]["record"].clone()).unwrap();
                 record.name = flow.name.into();
                 record.version = flow.version.into();
+                if flow.updating {
+                    record.flow_version = Some(2);
+                }
                 let mut manifest: record::Manifest = serde_json::from_str(
                     registry["packages"]["flow"]["manifest_text"]
                         .as_str()
@@ -3522,7 +3543,15 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
                 .unwrap()
                 .starts_with("src-"));
             assert!(actual_source.get("member").is_none());
-            assert_eq!(fact["flow"]["update"], expected["flow"]["update"]);
+            let mut shown = fact["flow"]["update"].clone();
+            if flow.updating {
+                let access = shown.as_object_mut().unwrap().remove("access");
+                assert_eq!(
+                    access.as_ref(),
+                    Some(&reply["card_facts"][flow.name]["update"])
+                );
+            }
+            assert_eq!(shown, expected["flow"]["update"]);
         }
     }
 }

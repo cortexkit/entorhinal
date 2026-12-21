@@ -805,7 +805,7 @@ fn validate_flows(
         if !exact_fields(entry, &["name", "version", "status", "flow"], &["asks"])
             || entry["status"] != status
             || !valid_v2_flow(&entry["flow"])
-            || (requested.before.is_some() && entry["flow"].get("update").is_none())
+            || requested.before.is_some() != entry["flow"].get("update").is_some()
             || !seen.insert((name, version))
         {
             return Err(malformed());

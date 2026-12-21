@@ -25,6 +25,7 @@ use tokio::time::{timeout_at, Instant};
 
 mod apply;
 mod approve_here;
+mod flow_access;
 mod incomplete;
 use apply::check_complete;
 pub(crate) use apply::{check_selections, review_changed};
@@ -914,7 +915,6 @@ pub(crate) fn assemble(
     let mut needs = Vec::new();
     let mut checks = Vec::new();
     for section in sections {
-        checks.push(section.proof);
         let module = section.module_id.clone();
         let mut row = json!({"module_id":module,"label":section.label});
         match section.content {
@@ -947,6 +947,12 @@ pub(crate) fn assemble(
                             detail: Some(json!({"packages":[{"package":name,"version":version}]})),
                         });
                     }
+                    flow_access::attach(
+                        &section.proof,
+                        name,
+                        verified.record.flow_version,
+                        &mut flow,
+                    )?;
                     let member = source["member"].as_str().expect("validated member");
                     let reference = source_ref(name, version, member);
                     sources.insert(
@@ -984,6 +990,7 @@ pub(crate) fn assemble(
             }
             needs.push(need_row);
         }
+        checks.push(section.proof);
         rows.push(row);
     }
     let key = |row: &Value| {
