@@ -20,7 +20,14 @@ async fn catalog_flow_asks_compact_v2_update() {
     );
     assert_eq!(flow["flow"]["source"]["sha256"], sha256_hex(SCRIPT));
 
-    let V2 { f, modules, .. } = v2_fixture().await;
+    let V2 { f, modules, .. } = installed_watch().await;
+    let route = bind(&f, 74, crate::tests::phone_stamp(None)).await;
+    check_asks(&f, &modules, route, without).await;
+}
+
+async fn installed_watch() -> V2 {
+    let setup = v2_fixture().await;
+    let V2 { f, modules, .. } = &setup;
     let scripts = BTreeMap::from([(NAME.to_owned(), SCRIPT.to_vec())]);
     modules.answer("basal", move |params| {
         if params["review"] != "compact/v2" {
@@ -30,15 +37,27 @@ async fn catalog_flow_asks_compact_v2_update() {
         flow["flow"]["source"]["member"] = json!("src/main.js");
         json!({"ok":true,"flows":[flow]})
     });
-    let releases = ["1.0.0", VERSION]
-        .map(|version| flow_release(&f.registry, NAME, version, "src/main.js", SCRIPT, None));
+    let releases = [("1.0.0", 1), (VERSION, 2)].map(|(version, revision)| {
+        flow_release_needing(
+            &f.registry,
+            NAME,
+            version,
+            "src/main.js",
+            SCRIPT,
+            None,
+            FlowOptions {
+                revision: Some(revision),
+                ..Default::default()
+            },
+        )
+    });
     list_section_versions(&f.registry, NAME, &releases);
-    let prior = result(app(&f, PREPARE, section_change("add", NAME, "1.0.0")).await);
+    let prior = result(app(f, PREPARE, section_change("add", NAME, "1.0.0")).await);
     assert_eq!(
-        result(app(&f, APPLY, apply(&prior, "install-before-flow-asks")).await)["state"],
+        result(app(f, APPLY, apply(&prior, "install-before-flow-asks")).await)["state"],
         "applied"
     );
-    prepare_generation(&f, "before-flow-asks").await;
+    prepare_generation(f, "before-flow-asks").await;
     let acked = result(
         f.op(
             crate::tests::reserved("basal"),
@@ -49,7 +68,10 @@ async fn catalog_flow_asks_compact_v2_update() {
     );
     assert_eq!(acked["generation"]["state"], "active");
 
-    let route = bind(&f, 74, crate::tests::phone_stamp(None)).await;
+    setup
+}
+
+async fn check_asks(f: &Fixture, modules: &Modules, route: RouteKey, without: Value) {
     let mut params = section_change("update", NAME, VERSION);
     let change = serde_json::from_value(params["change"].clone()).unwrap();
     let mut samples = Vec::new();
@@ -57,7 +79,8 @@ async fn catalog_flow_asks_compact_v2_update() {
     let mut outer_replies = Vec::new();
     let with: Value = serde_json::from_slice(REPLY).unwrap();
     for (case, reply, has_asks) in [("with-asks", with, true), ("without-asks", without, false)] {
-        let update = reply["flows"][0]["flow"]["update"].clone();
+        let mut update = reply["flows"][0]["flow"]["update"].clone();
+        update["access"] = json!({"wider":false,"growth":[],"clears_values":false});
         modules.answer("basal", move |params| {
             assert_eq!(params["review"], "compact/v2");
             let packages = params["packages"].as_array().unwrap();
@@ -69,7 +92,7 @@ async fn catalog_flow_asks_compact_v2_update() {
 
         let mut records = Vec::new();
         let prepare = routed(
-            &f,
+            f,
             route,
             &mut records,
             &format!("prepare-{case}"),
@@ -85,7 +108,7 @@ async fn catalog_flow_asks_compact_v2_update() {
         assert!(fact.get("asks").is_none());
         let id = review["review_id"].as_str().unwrap();
         let get = routed(
-            &f,
+            f,
             route,
             &mut records,
             &format!("get-{case}"),
@@ -144,4 +167,134 @@ async fn catalog_flow_asks_compact_v2_update() {
     // placeholder because an installed release has a random incarnation.
     mask_review_digests(&mut samples);
     published_file("catalog-flow-asks-v1", "update-empty.json", samples);
+}
+
+#[tokio::test]
+async fn catalog_flow_access_comparison_is_bound_to_the_checked_update() {
+    let V2 { f, modules, .. } = installed_watch().await;
+    let params = section_change("update", NAME, VERSION);
+    let base: Value = serde_json::from_slice(REPLY).unwrap();
+    let unchanged = &base["card_facts"][NAME]["update"];
+    let mut samples = Vec::new();
+    let mut digests = std::collections::BTreeSet::new();
+    let mut growth = vec![];
+    // Synthetic grants exercise known labels and one future label. They
+    // are not inferred from the human-readable list of changes.
+    for kind in [
+        "op_added",
+        "op_mutate",
+        "op_model_spend",
+        "delegate_added",
+        "target_added",
+        "max_targets_higher",
+        "audience_wider",
+        "sink_added",
+        "notice_sink_added",
+        "notice_louder",
+        "break_through",
+        "room_mentions_added",
+        "facts_added",
+        "facts_target_added",
+        "facts_text",
+        "root_added",
+        "root_wider",
+        "root_write",
+        "web_host_added",
+        "web_method_added",
+        "secret_added",
+        "secret_changed",
+        "private_provider_added",
+        "spend_cap_higher",
+        "event_trigger_added",
+        "template_changed",
+        "future_kind",
+    ] {
+        growth.push(json!({"kind":kind,"item":"example"}));
+    }
+    growth.sort_by(|a, b| a["kind"].as_str().cmp(&b["kind"].as_str()));
+    for (case, access) in [
+        ("unchanged", unchanged.clone()),
+        (
+            "wider",
+            json!({"wider":true,"growth":growth,"clears_values":false}),
+        ),
+        (
+            "clear",
+            json!({"wider":false,"growth":[],"clears_values":true}),
+        ),
+        ("unchecked", Value::Null),
+    ] {
+        let mut reply = base.clone();
+        if access.is_null() {
+            reply.as_object_mut().unwrap().remove("card_facts");
+        } else {
+            reply["card_facts"][NAME]["update"] = access.clone();
+        }
+        modules.answer("basal", move |_| reply.clone());
+        let review = local(&f, &mut samples, case, PREPARE, params.clone()).await;
+        let body = &review["result"];
+        assert_eq!(body["complete"], true, "{review}");
+        let shown = &body["sections"][0]["facts"][0]["flow"]["update"];
+        assert_eq!(shown.get("access"), (!access.is_null()).then_some(&access));
+        assert!(digests.insert(body["review_digest"].as_str().unwrap().to_owned()));
+        let get = local(
+            &f,
+            &mut samples,
+            &format!("{case}-get"),
+            GET,
+            json!({"review_id":body["review_id"]}),
+        )
+        .await;
+        assert_eq!(get, review);
+    }
+    let claim = json!({"kind":"claims_added","item":r#"{"agent":"$self","source_kind":"task"}"#});
+    let digest = json!({"kind":"digest_louder","item":"wake"});
+    let grants = |items: Value| json!({"wider":true,"growth":items,"clears_values":false});
+    let sorted = grants(json!([claim, digest]));
+    let mut reply = base.clone();
+    reply["card_facts"][NAME]["update"] = sorted.clone();
+    modules.answer("basal", move |_| reply.clone());
+    let review = result(app(&f, PREPARE, params.clone()).await);
+    assert_eq!(
+        review["sections"][0]["facts"][0]["flow"]["update"]["access"],
+        sorted
+    );
+    for (field, bad) in [
+        ("update", grants(json!([digest, claim]))),
+        ("update", grants(json!([claim, claim]))),
+        ("code_hash", json!("invalid")),
+        ("version", json!(3)),
+        ("basal_id", json!("example--other")),
+        (
+            "update",
+            json!({"wider":true,"growth":[],"clears_values":false}),
+        ),
+        (
+            "update",
+            json!({"wider":false,"growth":[{"kind":"root_added","item":"x"}],"clears_values":false}),
+        ),
+        (
+            "update",
+            json!({"wider":true,"growth":[{"kind":"root_added","item":""}],"clears_values":false}),
+        ),
+        ("update", json!({"wider":false,"growth":[]})),
+        (
+            "update",
+            json!({"wider":false,"growth":[],"clears_values":false,"asks":false}),
+        ),
+        ("update", Value::Null),
+    ] {
+        let mut reply = base.clone();
+        reply["card_facts"][NAME][field] = bad.clone();
+        modules.answer("basal", move |_| reply.clone());
+        let error = refusal(app(&f, PREPARE, params.clone()).await);
+        assert_eq!(
+            error["code"], "consumer_contract_violation",
+            "{field}: {bad}"
+        );
+        assert_eq!(error["detail"]["field"], "card_facts.update");
+    }
+    normalize_review_handles(&mut samples);
+    mask_review_digests(&mut samples);
+    published_file("catalog-flow-asks-v1", "access.json", samples);
 }

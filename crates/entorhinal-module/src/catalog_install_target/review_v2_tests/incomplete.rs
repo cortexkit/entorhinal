@@ -39,7 +39,10 @@ async fn record_capability_missing(records: &mut Vec<String>) {
         "flow.js",
         &remind_at_script(),
         None,
-        &[CRON],
+        FlowOptions {
+            capabilities: &[CRON],
+            ..Default::default()
+        },
     );
     list_section_versions(&f.registry, CRON_FLOW, &[cron]);
     serve_persona_with_flows(&f.registry, CRON_PERSONA, &[CRON_FLOW]);
