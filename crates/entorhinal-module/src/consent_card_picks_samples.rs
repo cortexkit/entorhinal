@@ -105,6 +105,29 @@ fn install_card_leaves_out_a_review_pick_note() {
     assert!(decoder::decode(kept).is_err());
 }
 
+/// `preselected` is left out of the card like `note`, while the card's digest
+/// is the one over the consumer's picks with the list still in them.
+#[test]
+fn install_card_leaves_out_review_preselected_picks() {
+    let samples = samples();
+    let expected = &samples["request"]["params"];
+    let mut offered = expected["card_picks"].clone();
+    offered["sections"][0]["preselected"] =
+        json!([offered["sections"][0]["options"][0]["id"].clone()]);
+    let picks = CardPicks::from_review_check(&offered).unwrap();
+    assert_ne!(json!(picks.picks_digest), expected["picks_digest"]);
+
+    let card = install_card(picks.clone());
+    assert_eq!(card["card_picks"], expected["card_picks"]);
+    assert_eq!(card["picks_digest"], json!(picks.picks_digest));
+    decoder::decode(card).unwrap();
+
+    // Cingulate's decoder refuses the same card when the list is kept.
+    let mut kept = install_card(card_picks(expected));
+    kept["card_picks"] = offered;
+    assert!(decoder::decode(kept).is_err());
+}
+
 #[test]
 fn decoder_accepts_published_pick_requests() {
     let samples = samples();

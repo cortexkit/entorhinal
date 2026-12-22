@@ -687,6 +687,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "plugin-update-connector-added.json"
             | "plugin-update-connector-dropped.json"
             | "plugin-update-picks-note.json"
+            | "plugin-update-picks-preselected.json"
             | "plugin-update-action-rows.json"
             | "plugin-update-action-rows-keeps-access.json"
             | "plugin-update-keeps-access.json"

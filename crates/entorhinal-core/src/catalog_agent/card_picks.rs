@@ -38,6 +38,11 @@ struct Section {
     /// accepts the member.
     #[serde(default, rename = "note")]
     _note: Option<IgnoredAny>,
+    /// Checked on the raw value in `CardPicks::read`, so that every bad list
+    /// is refused with field `preselected`; declared here only so the strict
+    /// reader accepts the member.
+    #[serde(default, rename = "preselected")]
+    _preselected: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +71,22 @@ fn label(text: &str) -> bool {
 
 fn too_long(value: &Value) -> bool {
     value.as_str().is_some_and(|text| text.len() > 200)
+}
+
+/// Whether `ids` is a non-empty list of at most `section.max` offered ids,
+/// each once and in the order of `section.options`.
+fn preselected_from(ids: &Value, section: &Section) -> bool {
+    // The search for each id resumes after the option the previous id matched,
+    // so a repeated or out-of-order id is never found.
+    let mut options = section.options.iter();
+    ids.as_array().is_some_and(|ids| {
+        !ids.is_empty()
+            && ids.len() <= section.max
+            && ids.iter().all(|id| {
+                id.as_str()
+                    .is_some_and(|id| options.any(|option| option.id == id))
+            })
+    })
 }
 
 fn object_shape(value: &Value) -> bool {
@@ -100,18 +121,20 @@ fn too_large(field: &str) -> RegistryError {
 impl CardPicks {
     /// Reads the picks of a check that goes onto a Cingulate consent card.
     /// Cingulate's card decoder accepts no section member beyond the ones in
-    /// `Section`, so a section `note` is refused here.
+    /// `Section`, so a section `note` or `preselected` is refused here.
     pub fn from_check(value: &Value) -> Result<Self, RegistryError> {
         Self::read(value, false)
     }
 
     /// Reads the picks of an install review v2 check, whose sections may carry
-    /// a plain-text `note` held to the same rules as a section label.
+    /// a plain-text `note` held to the same rules as a section label, and a
+    /// `preselected` list of the option ids an app ticks when it opens the
+    /// review. Only submitted selections pick anything.
     pub fn from_review_check(value: &Value) -> Result<Self, RegistryError> {
         Self::read(value, true)
     }
 
-    fn read(value: &Value, notes: bool) -> Result<Self, RegistryError> {
+    fn read(value: &Value, review: bool) -> Result<Self, RegistryError> {
         let invalid = || violation("card_picks");
         let serialized = serde_json::to_vec(value).map_err(|_| invalid())?;
         let mut options = 0;
@@ -137,7 +160,7 @@ impl CardPicks {
             .filter_map(|section| section.get("note"))
         {
             // Same order as a label: the length limit is checked first.
-            if !notes {
+            if !review {
                 return Err(violation("note"));
             }
             if too_long(note) {
@@ -146,6 +169,15 @@ impl CardPicks {
             if !note.as_str().is_some_and(label) {
                 return Err(violation("note"));
             }
+        }
+        if !review
+            && value["sections"].as_array().is_some_and(|sections| {
+                sections
+                    .iter()
+                    .any(|section| section.get("preselected").is_some())
+            })
+        {
+            return Err(violation("preselected"));
         }
         if !object_shape(value) {
             return Err(invalid());
@@ -168,6 +200,14 @@ impl CardPicks {
                     .any(|pick| !token(&pick.id) || !ids.insert(&pick.id) || !label(&pick.label))
         }) {
             return Err(invalid());
+        }
+        // Checked last because the rules compare against `max` and `options`.
+        let raw = value["sections"].as_array().into_iter().flatten();
+        if raw.zip(&shape.sections).any(|(raw, section)| {
+            raw.get("preselected")
+                .is_some_and(|ids| !preselected_from(ids, section))
+        }) {
+            return Err(violation("preselected"));
         }
         let canonical = jcs::to_string(value).map_err(|_| invalid())?;
         Ok(Self {
@@ -355,5 +395,103 @@ mod tests {
             )
         );
         CardPicks::from_check(&picks()).unwrap();
+    }
+
+    fn preselecting(preselected: Value) -> Value {
+        json!({"sections":[{"key":"alfonsos","kind":"alfonso",
+            "label":"Which Fonsos may use Linear?","min":0,"max":2,
+            "options":[{"id":"agent_2","label":"Ada"},{"id":"agent_1","label":"Grace"},
+                {"id":"agent_3","label":"Sam"}],
+            "preselected":preselected}]})
+    }
+
+    fn preselected_refusal() -> (String, Option<Value>) {
+        (
+            "consumer_contract_violation".to_owned(),
+            Some(json!({"field":"preselected"})),
+        )
+    }
+
+    #[test]
+    fn review_preselected_is_kept_unchanged_and_covered_by_the_picks_digest() {
+        let mut digests = BTreeSet::new();
+        // Ids follow the order of `options`, not id order, and may skip options.
+        for ids in [
+            json!(["agent_2"]),
+            json!(["agent_3"]),
+            json!(["agent_2", "agent_1"]),
+            json!(["agent_2", "agent_3"]),
+        ] {
+            let value = preselecting(ids);
+            let read = CardPicks::from_review_check(&value).unwrap();
+            assert_eq!(read.card_picks, value);
+            assert!(digests.insert(read.picks_digest.clone()), "{value}");
+            // The submitted selections are checked against the options alone:
+            // they need not match the preselection, and are never filled from it.
+            for selections in [json!({"alfonsos":[]}), json!({"alfonsos":["agent_1"]})] {
+                assert_eq!(
+                    read.verify_selections(Some(&selections)).unwrap(),
+                    &selections
+                );
+            }
+            assert!(read.verify_selections(None).is_err());
+        }
+        let mut without = preselecting(json!([]));
+        without["sections"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("preselected");
+        let without = CardPicks::from_review_check(&without).unwrap();
+        assert!(digests.insert(without.picks_digest));
+    }
+
+    #[test]
+    fn review_preselected_is_refused_unless_it_lists_offered_ids_in_option_order() {
+        for (case, ids) in [
+            ("empty", json!([])),
+            ("null", Value::Null),
+            ("string", json!("agent_2")),
+            ("object", json!({"agent_2":true})),
+            ("number element", json!([2])),
+            ("null element", json!(["agent_2", null])),
+            ("unknown id", json!(["agent_4"])),
+            ("unknown second id", json!(["agent_2", "agent_4"])),
+            ("duplicate", json!(["agent_2", "agent_2"])),
+            ("out of order", json!(["agent_1", "agent_2"])),
+            // Offered, distinct and in order, but one more than `max`.
+            ("over max", json!(["agent_2", "agent_1", "agent_3"])),
+        ] {
+            assert_eq!(
+                refusal(CardPicks::from_review_check(&preselecting(ids))),
+                preselected_refusal(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_preselected_is_checked_against_its_own_section() {
+        let mut value = preselecting(json!(["agent_2"]));
+        let mut second = picks()["sections"][0].clone();
+        second["key"] = json!("others");
+        second["preselected"] = json!(["agent_0000000000000001"]);
+        value["sections"].as_array_mut().unwrap().push(second);
+        CardPicks::from_review_check(&value).unwrap();
+        // `agent_2` is offered only in the first section.
+        value["sections"][1]["preselected"] = json!(["agent_2"]);
+        assert_eq!(
+            refusal(CardPicks::from_review_check(&value)),
+            preselected_refusal()
+        );
+    }
+
+    #[test]
+    fn consent_card_picks_refuse_any_preselected() {
+        for ids in [json!(["agent_2"]), json!([]), Value::Null] {
+            assert_eq!(
+                refusal(CardPicks::from_check(&preselecting(ids))),
+                preselected_refusal()
+            );
+        }
     }
 }

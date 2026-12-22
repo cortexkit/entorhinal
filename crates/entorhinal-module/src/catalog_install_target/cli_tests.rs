@@ -423,6 +423,36 @@ async fn catalog_install_target_cli_update_keeps_access_without_selecting_new_fo
     assert_eq!(confirm.0.lock().unwrap().len(), 1);
 }
 
+/// `preselected` only sets which options an app ticks at first. The terminal
+/// shows no list to change, so it must submit no picks rather than that list.
+#[tokio::test]
+async fn catalog_install_target_cli_update_never_submits_preselected_picks() {
+    let (f, plugin, confirm) = installed_plugin().await;
+    let mut reply =
+        linear_update_review(json!({"from_version":"1.0.0","keeps_access":false,"rows":[]}));
+    let section = &mut reply["card_picks"]["sections"][0];
+    let preselected = json!([section["options"][0]["id"].clone()]);
+    section["preselected"] = preselected.clone();
+    *plugin.check_reply.lock().unwrap() = reply;
+    let served = Served::new(&f);
+    let result = served
+        .execute(
+            &["update", "--computer", &format!("{PLUGIN}@2.0.0")],
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+    let calls = served.calls.lock().unwrap();
+    let [(prepare, _, review), (apply, approval, _)] = calls.as_slice() else {
+        panic!("expected a prepare call followed by one apply");
+    };
+    assert_eq!((prepare.as_str(), apply.as_str()), (PREPARE, APPLY));
+    assert_eq!(review["picks"]["sections"][0]["preselected"], preselected);
+    assert_eq!(approval["selections"], json!({"alfonsos":[]}));
+    assert_eq!(result["state"], "applied");
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn catalog_install_target_cli_update_required_choices_need_the_app_without_applying() {
     let (f, plugin, confirm) = installed_plugin().await;

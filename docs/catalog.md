@@ -1554,6 +1554,18 @@ for a consent card refuses any `note` the same way, since Cingulate's card decod
 accepts no other section members; when a review v2 check backs an agent's consent
 card, the card leaves the note out and keeps the same `picks_digest`.
 
+A section in a `review: "compact/v2"` check reply may also carry `preselected`: a
+non-empty array of at most `max` IDs from the section's own `options`, each once
+and in the order of `options`. An app ticks these options when it opens the review,
+and the person can change them. The list picks nothing by itself: apply checks and
+stores only the submitted `selections`, and `ck packages` never submits the list.
+The review passes it unchanged in `picks.sections[]`; the review digest and
+`picks_digest` both cover it. A
+list that breaks these rules, or any `preselected` in a check for a consent card,
+is refused `consumer_contract_violation` with `detail.field: "preselected"`. The
+card for an agent's install leaves it out as it does the note. Check requests do
+not list `picks.preselected` in `accepts` yet, so consumers do not send it.
+
 Entorhinal stores the picks unchanged with the checked plan and the pending card
 target. The outgoing `consent.request` params add `card_picks`, `picks_digest`
 (the lowercase SHA-256 of their RFC 8785 canonical JSON), and `require_presence: true`.

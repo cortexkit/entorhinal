@@ -23,7 +23,9 @@ pub(crate) const REVIEW: &str = "compact/v2";
 /// Optional reply features this build accepts, sent sorted as the check
 /// request's `accepts`. A consumer adds such a member to its reply only when
 /// the request lists it, because older builds refuse it: `picks.note` is the
-/// optional `note` on `card_picks.sections[]`.
+/// optional `note` on `card_picks.sections[]`. A reply may also carry
+/// `preselected` there, but `picks.preselected` is not listed until the
+/// released desktop and phone apps can read a review that has it.
 pub(crate) const ACCEPTS: &[&str] = &["picks.note"];
 /// Each consumer's whole reply, in canonical JSON.
 pub(crate) const MAX_CONSUMER_REPLY: usize = 1_048_576;
