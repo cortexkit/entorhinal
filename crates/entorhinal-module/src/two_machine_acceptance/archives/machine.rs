@@ -304,6 +304,23 @@ impl ArchiveMachine {
             .unwrap();
     }
 
+    /// Wait until `hub_membership` is marked ready. `catch_up_catalog_log`
+    /// checks the SQLite cursor, which becomes visible before `committed()`
+    /// flips `hub_membership` to 2.
+    pub(super) async fn wait_for_membership_ready(&self) {
+        use std::sync::atomic::Ordering;
+        let health = &self.machine.handler.health;
+        loop {
+            let notified = self.log.commits.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if health.hub_membership.load(Ordering::Acquire) == 2 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub(super) async fn append_catalog_fixture(&self, key: &str, body: Value) {
         self.try_append_catalog_fixture(key, body).await.unwrap();
     }

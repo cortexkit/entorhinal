@@ -140,6 +140,11 @@ async fn hub_members_records_match_published_files() {
         )
         .await;
         hang_guard("the signed membership entries", a.catch_up_catalog_log()).await;
+        hang_guard(
+            "hub membership barrier ready",
+            a.wait_for_membership_ready(),
+        )
+        .await;
         world
             .peers
             .0
