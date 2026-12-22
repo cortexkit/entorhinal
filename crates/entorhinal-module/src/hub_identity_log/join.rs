@@ -180,14 +180,23 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             advance(sql, deadline, &mut step).await?;
         }
         if step == 1 {
-            sql.apply(deadline, "reset_for_hub_join", |s| {
-                Ok(s.reset_for_hub_join(1, 2)?)
+            let health = runtime.health.clone();
+            sql.apply(deadline, "reset_for_hub_join", move |s| {
+                s.reset_for_hub_join(1, 2)?;
+                health.catalog.refresh_default_install_failures(s);
+                Ok(())
             })
             .await?;
             step = 2;
         }
         if step == 2 {
             Box::pin(self.replay_join(sql.clone(), &target, deadline, false)).await?;
+            let health = runtime.health.clone();
+            sql.run(deadline, "refresh default install failures", move |store| {
+                health.catalog.refresh_default_install_failures(store);
+                Ok(())
+            })
+            .await?;
             advance(sql, deadline, &mut step).await?;
         }
         let base = sql

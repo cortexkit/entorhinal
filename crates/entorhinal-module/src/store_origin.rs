@@ -223,6 +223,9 @@ impl ProjectsHandler {
             // health foreign after the transaction has committed adoption.
             let _writer = writer;
             worker_store.adopt_store(&id, same_machine, now)?;
+            health
+                .catalog
+                .refresh_default_install_failures(&worker_store);
             enable::refresh(&health, &worker_store);
             health
                 .generation

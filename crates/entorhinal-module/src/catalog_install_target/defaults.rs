@@ -333,7 +333,12 @@ impl DefaultWork {
                     if store.identity_log_status()?.state != "disabled" {
                         return Err(hub_not_ready());
                     }
-                    op.write(store, plan)
+                    let reply = op.write(store, plan)?;
+                    op.worker
+                        .health
+                        .catalog
+                        .refresh_default_install_failures(store);
+                    Ok(reply)
                 })
                 .await?;
             self.work.commits.notify_waiters();

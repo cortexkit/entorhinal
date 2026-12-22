@@ -103,6 +103,23 @@ impl RegistryStore {
         self.read(|conn| candidates(conn, &crate::catalog_install_target::read(conn)?))
     }
 
+    /// Recorded failures that still name a pending signed default on this
+    /// computer, matching `catalog.install_status` `default_install_errors`.
+    pub fn default_install_failures(&self) -> Result<Vec<Failure>, RegistryError> {
+        self.read(|conn| {
+            // Skip decoding the install lock on stores with no recorded failures.
+            let recorded: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_default_install_failure)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !recorded {
+                return Ok(Vec::new());
+            }
+            failures(conn, &crate::catalog_install_target::read(conn)?)
+        })
+    }
+
     pub fn record_default_install_failures(
         &self,
         failures: &[Failure],

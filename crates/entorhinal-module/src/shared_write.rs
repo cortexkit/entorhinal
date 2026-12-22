@@ -3648,6 +3648,7 @@ impl ProjectsHandler {
             }
             let write = prepared.expect("catalog write was prepared");
             let now = (self.clock)();
+            let health = self.health.clone();
             let body = super::catalog_sql::until(
                 deadline,
                 "commit catalog pin change",
@@ -3674,6 +3675,7 @@ impl ProjectsHandler {
                             )?;
                         }
                     }
+                    health.catalog.refresh_default_install_failures(&store);
                     Ok(body)
                 }),
             )
