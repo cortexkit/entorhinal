@@ -719,6 +719,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "in-use.json"
             | "incomplete.json"
             | "multi-update-direct.json"
+            | "multi-update-flows.json"
             | "phone.json"
             | "plugin-update-connector-added.json"
             | "plugin-update-connector-dropped.json"

@@ -14,7 +14,8 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
-`cto-pair.json`, `compare.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`, `phone.json`, `removal.json`,
+`cto-pair.json`, `compare.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
+`multi-update-flows.json`, `phone.json`, `removal.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
@@ -102,6 +103,19 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   one review, including the Service Connections facts and every update row.
   One confirmation applies all four changes; repeating the request key returns
   the original generation without prompting again.
+- `multi-update-flows.json`: two first-party flow packages, `@cortexkit/flow-board-tidy`
+  and `@cortexkit/flow-remind-at`, are installed as selected roots at `1.0.0`
+  and updated together to `1.0.1` through an array `change.update` on the local
+  operator route (`Direct`). Automations answers `compact/v2` flow views plus
+  `card_facts` access comparisons: board-tidy keeps access (`wider: false`,
+  `clears_values: false`, `growth: []`) while remind-at widens access
+  (`wider: true`, sorted `growth` adding `web_host_added` and `web_method_added`).
+  Both flow facts appear in `sections[].facts[]` with `flow.update.access`, and
+  `catalog.review_get` returns the same review. The recording test also applies
+  the review on the local `Direct` route and checks that the widening flow makes
+  it ask for confirmation (`"Update 2 packages?"` with no named operation)
+  instead of offering the daemon's skip-prompt operation. The review digest is
+  masked as described above; the apply exchanges are asserted, not recorded.
 - `in-use.json`: paired desktop and phone update reviews of the same
   board-tidy flow as `phone.json`, with use reported by Automations through
   `catalog.use_sync`. First both Fonsos are listed (`used_by_total: 2`).
