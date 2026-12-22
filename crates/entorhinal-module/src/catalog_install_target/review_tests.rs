@@ -136,7 +136,7 @@ impl OperatorConfirmer for Confirm {
         summary: &str,
         _: crate::RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        assert!(summary.starts_with("Computer packages:"));
+        assert!(summary.starts_with("Computer packages:") || summary.starts_with("Update "));
         self.0.lock().unwrap().push(summary.into());
         Ok(())
     }

@@ -171,61 +171,67 @@ impl Change {
             .or_else(|| self.update_roots.first().map(|update| update.name.as_str()))
     }
 
+    /// Whether this only moves installed packages to other versions, without an
+    /// add or remove.
+    fn is_update(&self) -> bool {
+        self.add.is_empty()
+            && self.remove.is_empty()
+            && (self.update.is_some() || !self.update_roots.is_empty())
+    }
+
+    /// The confirmation question for a change that only updates packages.
+    fn update_summary(&self, before: &InstallSelection, title: Option<&str>) -> String {
+        use entorhinal_core::prompt_text::escape_prefix;
+        if self.update_roots.len() > 1 {
+            return format!("Update {} packages?", self.update_roots.len());
+        }
+        let name = self.update_subject().expect("an update has a subject");
+        let from = &before
+            .closure
+            .iter()
+            .find(|pin| pin.name == name)
+            .expect("update subject was checked")
+            .version;
+        // A GitHub skill's version is a full commit id, so show only its start.
+        let (to, limit) = match &self.update {
+            Some(InstallUpdate {
+                commit: Some(commit),
+                ..
+            }) => (commit, 12),
+            Some(update) => (update.version.as_ref().expect("decoded update"), 24),
+            None => (&self.update_roots[0].version, 24),
+        };
+        let display = title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(name);
+        format!(
+            "Update {} from {} to {}?",
+            escape_prefix(display, 60),
+            escape_prefix(from, limit),
+            escape_prefix(to, limit)
+        )
+    }
+
+    /// The confirmation text. `title` is the updated package's own title.
     fn summary(
         &self,
         before: &InstallSelection,
+        title: Option<&str>,
         locked: usize,
         third_party: usize,
         digest: &str,
     ) -> String {
         use entorhinal_core::prompt_text::escape_prefix;
-        if !self.update_roots.is_empty() {
-            use entorhinal_core::prompt_text::escape_untrusted;
-            let packages = self
-                .update_roots
-                .iter()
-                .map(|update| {
-                    format!(
-                        "{}@{}",
-                        escape_untrusted(&update.name),
-                        escape_untrusted(&update.version)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let summary = format!("Update computer packages: {packages}");
-            return if summary.chars().count() <= 200 {
-                summary
-            } else {
-                format!("Update {} computer packages", self.update_roots.len())
-            };
+        if self.is_update() {
+            return self.update_summary(before, title);
         }
         let subject = if let Some(update) = &self.update {
-            let name = escape_prefix(&update.name, 40);
-            if self.add.is_empty() && self.remove.is_empty() {
-                let from = &before
-                    .closure
-                    .iter()
-                    .find(|pin| pin.name == update.name)
-                    .expect("update subject was checked")
-                    .version;
-                let to = update
-                    .version
-                    .as_ref()
-                    .or(update.commit.as_ref())
-                    .expect("decoded update");
-                format!(
-                    "update {name} {} -> {}",
-                    escape_prefix(from, 12),
-                    escape_prefix(to, 12)
-                )
-            } else {
-                format!(
-                    "{} add, {} remove, update {name}",
-                    self.add.len(),
-                    self.remove.len()
-                )
-            }
+            format!(
+                "{} add, {} remove, update {}",
+                self.add.len(),
+                self.remove.len(),
+                escape_prefix(&update.name, 40)
+            )
         } else {
             let name = self
                 .add
@@ -380,24 +386,102 @@ fn prompt_text_catalog_install_review_escapes_package_name() {
                 update_roots: vec![],
                 approve: None,
             }
-            .summary(&InstallSelection::default(), 0, 0, "digest")
+            .summary(&InstallSelection::default(), None, 0, 0, "digest")
         },
     );
 }
 
+#[cfg(test)]
+fn update_prompt(name: &str, to: &str, title: Option<&str>, batch: bool) -> String {
+    let held = CatalogPin {
+        name: name.into(),
+        version: "1.0.0".into(),
+        kind: Kind::Plugin,
+        role: None,
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "01".repeat(32),
+                archive_sha256: "02".repeat(32),
+                publisher_fingerprint: "03".repeat(32),
+            },
+        ),
+        root: true,
+        range: None,
+    };
+    let before = InstallSelection {
+        closure: vec![held],
+        ..InstallSelection::default()
+    };
+    let mut change = Change {
+        request_key: "review".into(),
+        add: vec![],
+        remove: vec![],
+        update: None,
+        update_roots: vec![],
+        approve: None,
+    };
+    if batch {
+        change.update_roots = vec![ExactUpdate {
+            name: name.into(),
+            version: to.into(),
+        }];
+    } else {
+        change.update = Some(InstallUpdate {
+            name: name.into(),
+            version: Some(to.into()),
+            commit: None,
+            content_sha256: None,
+        });
+    }
+    change.summary(&before, title, 28, 2, "digest")
+}
+
 #[test]
-fn catalog_review_v2_batch_update_long_prompt_uses_count() {
-    let updates: Vec<_> = (0..5)
-        .map(|i| ExactUpdate {
-            name: format!("@example/package-with-a-long-catalog-name-{i}"),
-            version: "1.0.1".into(),
-        })
-        .collect();
-    let change = Change::update_roots("review", &updates).unwrap();
+fn prompt_text_catalog_update_names_the_package_and_versions() {
+    for batch in [false, true] {
+        let prompt = |title| update_prompt("@cortexkit/plugin-sentry", "1.0.1", title, batch);
+        assert_eq!(prompt(Some("Sentry")), "Update Sentry from 1.0.0 to 1.0.1?");
+        for missing in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                prompt(missing),
+                "Update @cortexkit/plugin-sentry from 1.0.0 to 1.0.1?"
+            );
+        }
+    }
+    let long = update_prompt("@example/plugin", "1.0.1", Some(&"x".repeat(500)), false);
     assert_eq!(
-        change.summary(&InstallSelection::default(), 5, 0, "digest"),
-        "Update 5 computer packages"
+        long,
+        format!("Update {} from 1.0.0 to 1.0.1?", "x".repeat(60))
     );
+}
+
+#[test]
+fn prompt_text_catalog_update_escapes_title_and_name() {
+    use entorhinal_core::prompt_text::fixtures::assert_prompt;
+    let plain = "Update Sample Name from 1.0.0 to 1.0.1?";
+    for batch in [false, true] {
+        assert_prompt(plain, |title| {
+            update_prompt("@example/plugin", "1.0.1", Some(title), batch)
+        });
+        assert_prompt(plain, |name| update_prompt(name, "1.0.1", None, batch));
+    }
+}
+
+#[test]
+fn catalog_review_v2_batch_update_prompt_uses_count() {
+    for count in [2, 5] {
+        let updates: Vec<_> = (0..count)
+            .map(|i| ExactUpdate {
+                name: format!("@example/package-{i}"),
+                version: "1.0.1".into(),
+            })
+            .collect();
+        let change = Change::update_roots("review", &updates).unwrap();
+        assert_eq!(
+            change.summary(&InstallSelection::default(), None, 5, 0, "digest"),
+            format!("Update {count} packages?")
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -1646,7 +1730,12 @@ impl Work {
             .filter(|p| !p.root_certified)
             .map(|p| p.pin.clone())
             .collect();
-        let summary = change.summary(&old, packages.len(), third_party.len(), &digest);
+        let title = change
+            .update_subject()
+            .and_then(|name| selection.closure.iter().find(|pin| pin.name == name))
+            .and_then(|pin| candidates.get(&(pin.name.clone(), pin.version.clone())))
+            .and_then(|(package, _)| package.manifest.title.as_deref());
+        let summary = change.summary(&old, title, packages.len(), third_party.len(), &digest);
         let applicable = applicable.into_iter().map(|p| p.pin.name).collect();
         let proposal = Proposal {
             base_pin_digest,

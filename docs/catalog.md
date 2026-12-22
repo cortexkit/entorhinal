@@ -1078,7 +1078,13 @@ to `catalog.review_apply` if an older computer lacks the checked operation.
 
 On a computer, `catalog.review_apply {request_key, review_id, review_digest,
 selections?}` keeps its existing Verify it's you checks, including the trusted local
-Desktop's one-press path for eligible CortexKit installs. Removal stays on the
+Desktop's one-press path for eligible CortexKit installs and updates. An update
+of one or more packages is eligible when every changed release is certified by
+CortexKit and keeps its publisher, no package joins or leaves the install set,
+the person picks nothing, no sign-in is needed, and each package's module reports
+that access stays the same. Updates of skills, third-party packages and packages
+without that report always ask. The prompt names the update, for example
+"Update Sentry from 1.0.0 to 1.0.1?" or "Update 3 packages?". Removal stays on the
 computer and uses `catalog.review_apply`. For every stored review a phone sends
 to `catalog.review_apply`, the server refuses `use_review_apply_checked`.
 `catalog.review_apply_checked` refuses removal reviews on every route with

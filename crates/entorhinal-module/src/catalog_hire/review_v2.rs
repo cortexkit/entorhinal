@@ -197,6 +197,7 @@ impl ProjectsHandler {
         let mut proposal = self
             .recheck(&review, &change, &binding, deadline, None)
             .await?
+            .built
             .proposal;
         let clock = self.clock;
         review.check_current(clock())?;

@@ -1008,7 +1008,9 @@ roots with exact versions; other names refuse `not_a_root` with
 `invalid_params` and `detail.field: "change.update"`. The review's `subject`
 and `update.package` name the first root; its packages, sections, update rows
 and use counts cover all changes. The same apply operation and request-key
-replay apply to the whole batch, with one mandatory Verify it's you.
+replay apply to the whole batch, with at most one Verify it's you. Trusted local
+Alfonso Desktop can skip it when every update is certified by CortexKit and
+[adds no access](catalog.md#install-review-v2).
 
 Install and hire reviews include `publisher.first_party: true` only for a
 signing key certified by the pinned CortexKit root; otherwise it is absent.

@@ -403,11 +403,8 @@ async fn catalog_review_v2_updates_interlocked_roots_in_one_generation() {
     let prompts = confirm.calls.lock().unwrap();
     assert_eq!(prompts.len(), prompt_count + 1);
     let (operation, summary, _) = &prompts[prompt_count];
-    assert!(operation.is_none());
-    assert!(summary.chars().count() <= 200, "{summary}");
-    for root in INTERLOCKED {
-        assert!(summary.contains(&format!("{root}@1.0.1")), "{summary}");
-    }
+    assert!(operation.is_none(), "third-party updates always prompt");
+    assert_eq!(summary, "Update 4 packages?");
     publish("multi-update-direct.json", records);
 }
 

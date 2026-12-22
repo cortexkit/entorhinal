@@ -420,7 +420,10 @@ async fn catalog_install_target_cli_update_keeps_access_without_selecting_new_fo
     assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
     assert_eq!(approval["selections"], json!({"alfonsos":[]}));
     assert_eq!(result["state"], "applied");
-    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        *confirm.0.lock().unwrap(),
+        [format!("Update {PLUGIN} from 1.0.0 to 2.0.0?")]
+    );
 }
 
 #[tokio::test]
@@ -623,7 +626,7 @@ async fn catalog_install_target_cli_batch_checks_each_pick_and_need() {
     let [prompt] = prompts.as_slice() else {
         panic!("expected one batch confirmation prompt");
     };
-    assert!(prompt.contains(PLUGIN) && prompt.contains(OTHER));
+    assert_eq!(prompt, "Update 2 packages?");
 }
 
 #[tokio::test]

@@ -429,15 +429,10 @@ async fn catalog_update_served_review_caps_and_refusals() {
         store.catalog_install_selection().unwrap().incarnations,
         initial.incarnations
     );
-    assert!(confirm
-        .0
-        .lock()
-        .unwrap()
-        .last()
-        .unwrap()
-        .starts_with(&format!(
-            "Computer packages: update {PLUGIN} 1.0.0 -> 2.0.0; 2 locked, 2 third-party; SHA-256 "
-        )));
+    assert_eq!(
+        confirm.0.lock().unwrap().last().unwrap(),
+        &format!("Update {PLUGIN} from 1.0.0 to 2.0.0?")
+    );
 
     let mut combined = update("combined", "1.0.0");
     combined["add"] = json!([{"name":NEW_PLUGIN,"version":"1.0.0"}]);

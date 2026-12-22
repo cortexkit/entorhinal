@@ -25,6 +25,7 @@ use tokio::time::{timeout_at, Instant};
 
 mod apply;
 mod approve_here;
+mod desktop_update;
 mod flow_access;
 mod incomplete;
 use apply::check_complete;
@@ -210,8 +211,10 @@ pub(crate) struct Built<T = super::Proposal> {
     authority: Value,
 }
 
-pub(super) struct UpdateReview {
-    pub(super) built: Built,
+/// A built review with the consumer answers that only classify the change and
+/// are not part of what the person reads.
+pub(crate) struct UpdateReview {
+    pub(crate) built: Built,
     pub(super) no_new_asks: BTreeSet<(String, String)>,
     pub(super) manual_needs: bool,
     pub(super) old: super::InstallSelection,
@@ -1446,6 +1449,7 @@ impl ProjectsHandler {
         let mut proposal = self
             .recheck(&review, &change, &binding, deadline, None)
             .await?
+            .built
             .proposal;
         proposal.review_fence = Some(entorhinal_core::catalog_review_v2::ReviewFence {
             id: review.id,

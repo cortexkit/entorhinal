@@ -1,6 +1,6 @@
 //! Applying v2 install reviews, including approvals on this computer.
 use super::{
-    change_digest, check_review_route, Binding, Built, ReviewChange, APPLY,
+    change_digest, check_review_route, Binding, Built, ReviewChange, UpdateReview, APPLY,
     BUDGET_AFTER_CONFIRMATION,
 };
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
@@ -383,24 +383,31 @@ impl ProjectsHandler {
         binding: &Binding,
         deadline: Instant,
         attempt_key: Option<&str>,
-    ) -> Result<Built, HandlerError> {
+    ) -> Result<UpdateReview, HandlerError> {
         let work = self.install_work();
         let connect_ref = review.internal["connect_ref"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
         let now = (self.clock)();
-        let built = timeout_at(
+        let current = timeout_at(
             deadline,
-            work.build_review(change, binding, &connect_ref, now, deadline),
+            work.build_update_review(change, binding, &connect_ref, now, deadline, false),
         )
         .await
         .map_err(|_| crate::catalog_sql::expired("recheck install review"))??;
-        if built.matches(review, binding)? {
-            return Ok(built);
+        if current.built.matches(review, binding)? {
+            return Ok(current);
         }
         Err(self
-            .replace_changed(review, change, binding, &built, deadline, attempt_key)
+            .replace_changed(
+                review,
+                change,
+                binding,
+                &current.built,
+                deadline,
+                attempt_key,
+            )
             .await?)
     }
 
@@ -558,19 +565,23 @@ impl ProjectsHandler {
             )
             .await?;
         let edit = change.change(fleet_key)?;
+        let allows_desktop_press = |current: &UpdateReview| {
+            if edit.is_update() {
+                current.changes_only_versions(input.selections.as_ref())
+            } else {
+                current.built.proposal.allows_desktop_press(&edit)
+            }
+        };
         let (direct_operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (None, InstallApprovalSource::FedPhone),
-            None if !checked
-                && edit.update_roots.is_empty()
-                && before.proposal.allows_desktop_press(&edit) =>
-            {
+            None if !checked && allows_desktop_press(&before) => {
                 (Some(SET), InstallApprovalSource::DesktopSkipped)
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
         let mut guard = Box::pin(self.confirm_catalog_action(
             key,
-            &before.proposal.summary,
+            &before.built.proposal.summary,
             peer,
             direct_operation,
         ))
@@ -583,7 +594,12 @@ impl ProjectsHandler {
             checked = self.recheck(&review, &change, &binding, deadline, Some(&input.request_key)) => checked?,
         };
         review.check_current((self.clock)())?;
-        let mut proposal = after.proposal;
+        // The review digest leaves out whether a package asks for more. If that
+        // answer changed, the daemon may have skipped a prompt it now needs.
+        if direct_operation.is_some() && !allows_desktop_press(&after) {
+            return Err(review_changed(&review).into());
+        }
+        let mut proposal = after.built.proposal;
         proposal.review_fence = Some(ReviewFence {
             id: review.id,
             digest: review.digest,

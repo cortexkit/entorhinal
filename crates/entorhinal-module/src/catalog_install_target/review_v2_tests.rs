@@ -20,6 +20,8 @@ mod agent_plugins;
 mod approve_here;
 #[path = "review_v2_tests/auto_updates.rs"]
 mod auto_updates;
+#[path = "review_v2_tests/desktop_update.rs"]
+mod desktop_update;
 #[path = "review_v2_tests/flow_asks.rs"]
 mod flow_asks;
 #[path = "review_v2_tests/google_slack.rs"]
@@ -47,6 +49,7 @@ struct Modules {
     no_automations: std::sync::atomic::AtomicBool,
     prefrontal_stopped: std::sync::atomic::AtomicBool,
     prefrontal_plugins: std::sync::atomic::AtomicBool,
+    prefrontal_roles: std::sync::atomic::AtomicBool,
     flow_check_replaces: std::sync::atomic::AtomicBool,
     plugin_check_replaces: std::sync::atomic::AtomicBool,
     memory_check_replaces: std::sync::atomic::AtomicBool,
@@ -105,6 +108,16 @@ impl ConsumerDiscovery for Daemon {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(catalog_consumer::PLUGIN));
+        }
+        if self
+            .0
+            .prefrontal_roles
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            modules[0]["capabilities"]["provides"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(catalog_consumer::ROLE));
         }
         if !self
             .0
@@ -409,6 +422,11 @@ fn flow_release_needing(
         members.push(archive::Member::regular("README.md", readme));
     }
     let bytes = archive::write(&members).unwrap();
+    let key = if name.starts_with("@cortexkit/") {
+        vectors("statements")["keys"]["cortexkit_publish"][0].clone()
+    } else {
+        records["keys"]["trusted"].clone()
+    };
     serve_signed_archive(
         registry,
         name,
@@ -416,7 +434,7 @@ fn flow_release_needing(
         manifest,
         bytes,
         flow_doc["version"].clone(),
-        &records["keys"]["trusted"],
+        &key,
     )
 }
 
