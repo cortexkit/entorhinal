@@ -222,7 +222,7 @@ jobs:
       # Notarization covers the finished ZIP, so macOS needs the file before signing.
       - name: Collect the license texts for the archive
         run: |
-          python3 scripts/release/third_party_notices.py generate --target "$RUST_TARGET" \
+          python scripts/release/third_party_notices.py generate --target "$RUST_TARGET" \
             --output target/release/THIRD-PARTY-NOTICES.md
 
       - name: Import Developer ID certificate
@@ -278,7 +278,7 @@ jobs:
 
       - name: Check the license texts in the finished ZIP
         run: |
-          python3 scripts/release/third_party_notices.py check --target "$RUST_TARGET" \
+          python scripts/release/third_party_notices.py check --target "$RUST_TARGET" \
             --archive "target/release-assets/ck-entorhinal-$RELEASE_TARGET.zip"
 
       - name: Verify the packaged binary and checksum the final ZIP
