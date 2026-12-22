@@ -5,6 +5,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub(crate) const DOMAIN: &str = "ck-status/v1";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -93,7 +95,7 @@ impl HeldStatus {
             .get(signer_index)
             .filter(|key| key.key_id == record.registry_key_id)
             .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
-        if !verify_signature(&key.public_key, "ck-status/v1", &canonical, signature) {
+        if !verify_signature(&key.public_key, DOMAIN, &canonical, signature) {
             return Err(Refusal::new(RefusalCode::SignatureInvalid));
         }
         Ok(Self {
@@ -128,7 +130,7 @@ pub(crate) fn parse(text: &str) -> Result<(StatusRecord, String), Refusal> {
     let invalid = |f| Refusal::field(RefusalCode::StatusInvalid, f);
     let s = shape(
         text,
-        "ck-status/v1",
+        DOMAIN,
         &[
             "schema",
             "registry_key_id",
@@ -210,17 +212,11 @@ pub fn apply_status(
         })
         .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
     let key = &keys[index];
-    if key.authority != StatusAuthority::HeldOnly
-        && (s.state == State::Tombstoned) != (key.authority == StatusAuthority::Root)
-    {
-        return Err(Refusal::new(RefusalCode::SignerNotAllowed));
-    }
-    if !verify_signature(&key.public_key, "ck-status/v1", &canonical, sig) {
+    check_authority(&s, key.authority)?;
+    if !verify_signature(&key.public_key, DOMAIN, &canonical, sig) {
         return Err(Refusal::new(RefusalCode::SignatureInvalid));
     }
-    if s.name != pin.name || s.version != pin.version || s.archive_sha256 != pin.archive_sha256 {
-        return Err(Refusal::new(RefusalCode::RecordMismatch));
-    }
+    check_pin(&s, pin)?;
     if held.is_none_or(|h| h.canonical != canonical)
         && key.authority == (StatusAuthority::Online { compromised: true })
     {
@@ -241,6 +237,40 @@ pub fn apply_status(
             next
         },
     })
+}
+
+pub(crate) fn verify_tombstone_with(
+    text: &str,
+    pin: &Pin,
+    verify_root: impl FnOnce(&str, &str) -> Result<(), Refusal>,
+) -> Result<StatusRecord, Refusal> {
+    let (record, canonical) = parse(text)?;
+    if !crate::registry::is_root_id(&record.registry_key_id) {
+        return Err(Refusal::new(RefusalCode::SignerNotAllowed));
+    }
+    check_authority(&record, StatusAuthority::Root)?;
+    verify_root(&record.registry_key_id, &canonical)?;
+    check_pin(&record, pin)?;
+    Ok(record)
+}
+
+fn check_authority(record: &StatusRecord, authority: StatusAuthority) -> Result<(), Refusal> {
+    if authority != StatusAuthority::HeldOnly
+        && (record.state == State::Tombstoned) != (authority == StatusAuthority::Root)
+    {
+        return Err(Refusal::new(RefusalCode::SignerNotAllowed));
+    }
+    Ok(())
+}
+
+fn check_pin(record: &StatusRecord, pin: &Pin) -> Result<(), Refusal> {
+    if record.name != pin.name
+        || record.version != pin.version
+        || record.archive_sha256 != pin.archive_sha256
+    {
+        return Err(Refusal::new(RefusalCode::RecordMismatch));
+    }
+    Ok(())
 }
 
 /// Compare authenticated status records by sequence and state.

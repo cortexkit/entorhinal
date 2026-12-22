@@ -699,6 +699,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-trust"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff6545e3bb7f5eb33aea4ae8396ef21c8b2487c56be3befaa381806695592f08"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -871,6 +884,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 name = "entorhinal-catalog"
 version = "0.1.0"
 dependencies = [
+ "cortexkit-trust",
  "ed25519-dalek",
  "serde",
  "serde-saphyr",

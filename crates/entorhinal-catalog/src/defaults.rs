@@ -177,8 +177,26 @@ pub fn verify(
         return Err(invalid("schema"));
     }
     let canonical = jcs::to_string(&envelope["statement"]).map_err(|_| invalid("json"))?;
+    verify_statement_with(&canonical, registry, |root_id, canonical| {
+        let key = roots
+            .iter()
+            .find(|key| key.root_id == root_id)
+            .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
+        let signature = envelope["signature"]
+            .as_str()
+            .filter(|signature| verify_signature(&key.public_key, DOMAIN, canonical, signature))
+            .ok_or_else(|| Refusal::new(RefusalCode::SignatureInvalid))?;
+        Ok(signature.into())
+    })
+}
+
+pub(crate) fn verify_statement_with(
+    text: &str,
+    registry: &str,
+    verify_root: impl FnOnce(&str, &str) -> Result<String, Refusal>,
+) -> Result<VerifiedDefaults, Refusal> {
     let statement = shape(
-        &canonical,
+        text,
         DOMAIN,
         &[
             "schema",
@@ -214,18 +232,12 @@ pub fn verify(
     check_display_map(&statement, "titles", 40, &defaults)?;
     check_display_map(&statement, "summaries", 160, &defaults)?;
     let install = check_install(&statement)?;
-    let key = roots
-        .iter()
-        .find(|key| key.root_id == root_id)
-        .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
-    let signature = envelope["signature"]
-        .as_str()
-        .filter(|signature| verify_signature(&key.public_key, DOMAIN, &canonical, signature))
-        .ok_or_else(|| Refusal::new(RefusalCode::SignatureInvalid))?;
+    let canonical = jcs::to_string(&statement).map_err(|_| invalid("json"))?;
+    let signature = verify_root(root_id, &canonical)?;
     Ok(VerifiedDefaults {
         seq,
         canonical,
-        signature: signature.into(),
+        signature,
         defaults,
         install,
     })
