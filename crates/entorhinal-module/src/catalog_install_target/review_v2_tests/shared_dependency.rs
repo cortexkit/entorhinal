@@ -456,6 +456,245 @@ async fn catalog_review_v2_batch_update_keeps_other_roots_exact() {
     );
 }
 
+const FLOW_KEEPS: &str = "@cortexkit/flow-board-tidy";
+const FLOW_WIDENS: &str = "@cortexkit/flow-remind-at";
+
+fn flow_widening_growth() -> Value {
+    json!([
+        {"kind":"web_host_added","item":"new.example"},
+        {"kind":"web_method_added","item":"POST"},
+    ])
+}
+
+/// Automations' `compact/v2` reply for the flow checks. Updated flows carry
+/// their display `update` and a matching `card_facts` access comparison bound
+/// to the checked release's basal id, flow revision and script hash; the
+/// 1.0.0 install and present-flow views carry no `update`.
+fn basal_flow_update_reply(params: &Value, scripts: &BTreeMap<String, Vec<u8>>) -> Value {
+    if params["review"] != "compact/v2" {
+        return json!({"ok":true,"card_section":"Automations"});
+    }
+    let mut flows = Vec::new();
+    let mut card_facts = serde_json::Map::new();
+    for package in params["packages"].as_array().unwrap() {
+        let mut view = flow_view(package, scripts);
+        view["flow"]["title"] = json!(if package["name"] == FLOW_KEEPS {
+            "Board tidy"
+        } else {
+            "Remind at"
+        });
+        if package["version"] == "1.0.1" {
+            let name = package["name"].as_str().unwrap();
+            let keeps = name == FLOW_KEEPS;
+            let access = if keeps {
+                json!({"wider":false,"growth":[],"clears_values":false})
+            } else {
+                view["flow"]["can_change"] = json!(["Web requests to new.example (POST)"]);
+                json!({"wider":true,"growth":flow_widening_growth(),"clears_values":false})
+            };
+            view["flow"]["update"] = if keeps {
+                json!({"from_version":1,"changes":null,"rows":[]})
+            } else {
+                json!({
+                    "from_version":1,
+                    "changes":"Allow requests to the new endpoint.",
+                    "rows":[{
+                        "label":"Can change","change":"added","before":null,
+                        "after":"Web requests to new.example (POST)",
+                    }],
+                })
+            };
+            card_facts.insert(
+                name.to_owned(),
+                json!({
+                    "basal_id":entorhinal_catalog::names::map_name(name).unwrap().id,
+                    "version":2,
+                    "code_hash":sha256_hex(&scripts[name]),
+                    "update":access,
+                }),
+            );
+        }
+        flows.push(view);
+    }
+    json!({"ok":true,"review":"compact/v2","flows":flows,"card_facts":card_facts})
+}
+
+fn flow_patch_release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    script: &[u8],
+    revision: u64,
+) -> Value {
+    flow_release_needing(
+        registry,
+        name,
+        version,
+        "flow.js",
+        script,
+        None,
+        FlowOptions {
+            revision: Some(revision),
+            ..Default::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn catalog_review_v2_multi_update_flows_vectors() {
+    let V2 {
+        mut f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
+    configure_first_party(&mut f);
+    modules.flow_check_replaces.store(true, Ordering::Relaxed);
+    let scripts = BTreeMap::from([
+        (FLOW_KEEPS.to_owned(), board_tidy_script()),
+        (FLOW_WIDENS.to_owned(), remind_at_script()),
+    ]);
+    let old = [
+        flow_patch_release(&f.registry, FLOW_KEEPS, "1.0.0", &scripts[FLOW_KEEPS], 1),
+        flow_patch_release(&f.registry, FLOW_WIDENS, "1.0.0", &scripts[FLOW_WIDENS], 1),
+    ];
+    let new = [
+        flow_patch_release(&f.registry, FLOW_KEEPS, "1.0.1", &scripts[FLOW_KEEPS], 2),
+        flow_patch_release(&f.registry, FLOW_WIDENS, "1.0.1", &scripts[FLOW_WIDENS], 2),
+    ];
+    list_section_versions(&f.registry, FLOW_KEEPS, &old[..1]);
+    list_section_versions(&f.registry, FLOW_WIDENS, &old[1..]);
+    let basal_scripts = scripts.clone();
+    modules.answer("basal", move |params| {
+        basal_flow_update_reply(params, &basal_scripts)
+    });
+
+    for (name, generation) in [
+        (FLOW_KEEPS, "install-keeps"),
+        (FLOW_WIDENS, "install-widens"),
+    ] {
+        let review = result(app(&f, PREPARE, add(name)).await);
+        assert_eq!(review["complete"], true, "{review}");
+        assert_eq!(
+            result(app(&f, APPLY, apply(&review, &format!("install-{name}"))).await)["state"],
+            "applied"
+        );
+        prepare_generation(&f, generation).await;
+        let acked = result(
+            f.op(
+                crate::tests::reserved("basal"),
+                crate::catalog_agent::ACK_ACTIVATION,
+                json!({"target":"install","generation":generation}),
+            )
+            .await,
+        );
+        assert_eq!(acked["generation"]["state"], "active", "{acked}");
+    }
+    assert_eq!(
+        installed(&f),
+        [FLOW_KEEPS, FLOW_WIDENS].map(|name| (name.to_owned(), "1.0.0".to_owned()))
+    );
+    list_section_versions(&f.registry, FLOW_KEEPS, &[old[0].clone(), new[0].clone()]);
+    list_section_versions(&f.registry, FLOW_WIDENS, &[old[1].clone(), new[1].clone()]);
+    confirm.calls.lock().unwrap().clear();
+
+    let before = installed(&f);
+    let mut records = Vec::new();
+    let prepared = local(
+        &f,
+        &mut records,
+        "prepare",
+        PREPARE,
+        multi_update(&[FLOW_KEEPS, FLOW_WIDENS]),
+    )
+    .await;
+    let review = &prepared["result"];
+    assert_eq!(review["complete"], true, "{prepared}");
+    assert_eq!(
+        installed(&f),
+        before,
+        "preparing a review must not change pins"
+    );
+    assert!(
+        confirm.calls.lock().unwrap().is_empty(),
+        "prepare does not prompt"
+    );
+
+    let basal_section = review["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["module_id"] == "basal")
+        .unwrap_or_else(|| panic!("no basal section in {review}"));
+    let facts = basal_section["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    let fact = |name: &str| {
+        facts
+            .iter()
+            .find(|fact| fact["package"] == name)
+            .unwrap_or_else(|| panic!("{name} missing from {facts:?}"))
+    };
+    for name in [FLOW_KEEPS, FLOW_WIDENS] {
+        let row = review["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("{name} missing from {review}"));
+        assert_eq!(row["status"], "updated", "{row}");
+        assert_eq!(row["version"], "1.0.1", "{row}");
+        assert_eq!(row["from_version"], "1.0.0", "{row}");
+    }
+    let keeps = fact(FLOW_KEEPS);
+    assert_eq!(keeps["version"], "1.0.1");
+    assert_eq!(keeps["status"], "added");
+    assert_eq!(keeps["flow"]["update"]["from_version"], 1);
+    assert_eq!(keeps["flow"]["update"]["access"]["wider"], false);
+    assert_eq!(keeps["flow"]["update"]["access"]["clears_values"], false);
+    assert_eq!(keeps["flow"]["update"]["access"]["growth"], json!([]));
+    let widens = fact(FLOW_WIDENS);
+    assert_eq!(widens["version"], "1.0.1");
+    assert_eq!(widens["status"], "added");
+    assert_eq!(widens["flow"]["update"]["from_version"], 1);
+    assert_eq!(widens["flow"]["update"]["access"]["wider"], true);
+    assert_eq!(
+        widens["flow"]["update"]["access"]["growth"],
+        flow_widening_growth()
+    );
+    assert!(!widens["flow"]["update"]["access"]["growth"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let got = local(
+        &f,
+        &mut records,
+        "get",
+        GET,
+        json!({"review_id":review["review_id"]}),
+    )
+    .await;
+    assert_eq!(got, prepared);
+
+    let applied = result(app(&f, APPLY, apply(review, "update-all-flows")).await);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    assert_eq!(
+        installed(&f),
+        [FLOW_KEEPS, FLOW_WIDENS].map(|name| (name.to_owned(), "1.0.1".to_owned()))
+    );
+    let prompts = confirm.calls.lock().unwrap();
+    let [(operation, summary, _)] = prompts.as_slice() else {
+        panic!("expected one confirmation, got {prompts:?}");
+    };
+    assert_eq!(
+        operation, &None,
+        "a flow widening access must prompt, not name the skip-prompt operation"
+    );
+    assert_eq!(summary, "Update 2 packages?");
+    drop(prompts);
+
+    publish("multi-update-flows.json", records);
+}
+
 #[tokio::test]
 async fn catalog_review_v2_batch_update_replan_reuses_review_and_peer_replays_selection() {
     use crate::catalog_install_target::{
