@@ -138,6 +138,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   Prepare sends `workspace_id` without `requested_by` for a persona that is not
   installed yet; `agent.create` with role `workspace_head` and the review's id
   and digest creates it.
+- `hire-github-skills.json`: a Software Head persona
+  (`@example/persona-software-head`) whose manifest pulls in two GitHub-pinned
+  skills. `catalog.hire_prepare` with `review: "v2"` runs on
+  `reserved:prefrontal` for both a Fonso hire (`requested_by`, `project_id`) and
+  a person hire without `requested_by` (`workspace_id`), each followed by
+  `catalog.review_get` on the local app route. In `packages`, the catalog
+  persona row carries `publisher`, while each GitHub-pinned skill row carries
+  `source: "github"`, `version` (the full commit), `content_sha256` and
+  `parents` naming the persona, and has no `publisher`.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
 - `incomplete.json`: reviews this computer cannot fully check. When

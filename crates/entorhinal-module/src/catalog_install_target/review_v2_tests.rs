@@ -2195,6 +2195,149 @@ async fn catalog_review_v2_hire_for_the_person_workspace_vectors() {
 }
 
 #[tokio::test]
+async fn catalog_review_v2_hire_with_github_skills_vectors() {
+    const SOFTWARE_HEAD: &str = "@example/persona-software-head";
+    const SKILLS: [(&str, &str, &str); 2] = [
+        (
+            "github:cortexkit/skills#board-usage",
+            "0123456789abcdef0123456789abcdef01234567",
+            "abcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefff",
+        ),
+        (
+            "github:cortexkit/skills#release-notes",
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "1234567812345678123456781234567812345678123456781234567812345678",
+        ),
+    ];
+
+    let V2 { mut f, confirm, .. } = v2_fixture().await;
+    f.tools.handler.legacy_review_retired = true;
+
+    let prompt = b"You are the Software Head: lead software delivery with pinned skills.\n";
+    let manifest = json!({
+        "schema":"ck-package/v1","name":SOFTWARE_HEAD,"version":"1.0.0","kind":"persona",
+        "summary":"Software Head with GitHub-pinned skills","license":"MIT",
+        "source":"https://example.invalid/software-head",
+        "requires":{"capabilities":[],"packages":{}},
+        "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
+        "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],
+            "skills":SKILLS.iter().map(|(skill, commit, hash)| json!({
+                "skill":skill,"need":"mandatory","commit":commit,"content_sha256":hash,
+            })).collect::<Vec<_>>()},
+    })
+    .to_string();
+    let bytes = archive::write(&[
+        archive::Member::regular("ck.json", manifest.as_bytes()),
+        archive::Member::regular("PROMPT.md", prompt),
+    ])
+    .unwrap();
+    let row = serve_signed_archive(
+        &f.registry,
+        SOFTWARE_HEAD,
+        "1.0.0",
+        manifest,
+        bytes,
+        Value::Null,
+        &vectors("record")["keys"]["trusted"],
+    );
+    list_section_versions(&f.registry, SOFTWARE_HEAD, &[row]);
+
+    // Prefrontal's hire reader sees `packages` rows from hire_prepare and
+    // review_get, so pin their exact served fields here. A GitHub-pinned skill
+    // has no catalog publisher: its commit is `version`, `source` is "github",
+    // and `parents` names the persona that pulls it in.
+    let check_packages = |review: &Value| {
+        assert_eq!(review["state"], "review", "{review}");
+        assert_eq!(review["complete"], true, "{review}");
+        let packages = review["packages"].as_array().expect("packages array");
+        let persona: Vec<_> = packages
+            .iter()
+            .filter(|row| row["name"] == SOFTWARE_HEAD)
+            .collect();
+        assert_eq!(persona.len(), 1, "{packages:?}");
+        assert_eq!(persona[0]["kind"], "persona");
+        assert!(persona[0]["publisher"].is_object(), "{packages:?}");
+        assert_eq!(persona[0]["publisher"]["scope"], "@example");
+        assert!(persona[0].get("source").is_none());
+
+        let github_rows: Vec<_> = packages
+            .iter()
+            .filter(|row| row.get("source").is_some())
+            .collect();
+        assert_eq!(github_rows.len(), SKILLS.len(), "{packages:?}");
+        for (name, commit, hash) in SKILLS {
+            let matching: Vec<_> = github_rows
+                .iter()
+                .filter(|row| row["name"] == name)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "expected GitHub skill {name}: {packages:?}"
+            );
+            let row = matching[0];
+            assert_eq!(row["kind"], "skill");
+            assert_eq!(row["status"], "added");
+            assert_eq!(row["source"], "github");
+            assert_eq!(row["version"], commit);
+            assert_eq!(row["content_sha256"], hash);
+            assert_eq!(row["parents"], json!([SOFTWARE_HEAD]));
+            assert!(row.get("publisher").is_none(), "{row}");
+        }
+    };
+
+    let prefrontal = crate::tests::reserved("prefrontal");
+    let method = crate::catalog_hire::METHOD;
+    let mut proposed = hire_request("hire-github-skills-fonso");
+    proposed["package"] = json!(SOFTWARE_HEAD);
+
+    let mut person = hire_request("hire-github-skills-person");
+    person["package"] = json!(SOFTWARE_HEAD);
+    person.as_object_mut().unwrap().remove("requested_by");
+    person.as_object_mut().unwrap().remove("project_id");
+    person["workspace_id"] = json!("W");
+    person["agent_id"] = json!("agent_5f00000000000002");
+
+    let mut records = Vec::new();
+    for (case, prepare, by_fonso) in [
+        ("fonso-hire", proposed, true),
+        ("person-hire", person, false),
+    ] {
+        let prepared = record(
+            &format!("{case}-prepare"),
+            method,
+            &prepare,
+            f.op(prefrontal.clone(), method, prepare.clone()).await,
+            &mut records,
+        );
+        let review = &prepared["result"];
+        check_packages(review);
+        if by_fonso {
+            assert_eq!(
+                review["requested_by"],
+                json!({"agent_id":"agent_5f00000000000009"})
+            );
+        } else {
+            assert!(review.get("requested_by").is_none());
+        }
+
+        let got = local(
+            &f,
+            &mut records,
+            &format!("{case}-review-get"),
+            GET,
+            json!({"review_id":review["review_id"]}),
+        )
+        .await;
+        check_packages(&got["result"]);
+        assert_eq!(got["result"]["packages"], review["packages"]);
+        assert_eq!(got["result"]["review_digest"], review["review_digest"]);
+    }
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    publish("hire-github-skills.json", records);
+}
+
+#[tokio::test]
 async fn catalog_review_v2_old_hire_form_requires_a_review_after_cutover() {
     let V2 { mut f, .. } = v2_fixture().await;
     let prefrontal = crate::tests::reserved("prefrontal");
