@@ -63,6 +63,8 @@ pub(crate) struct Hub {
     delay: AtomicU64,
     missing_send: AtomicBool,
     reachable: AtomicBool,
+    /// The error code of writes refused while not `reachable`.
+    refusal: Mutex<&'static str>,
     unsettled_handback_delete: AtomicBool,
     handback_deletes: AtomicU64,
     handback_reads: AtomicU64,
@@ -88,6 +90,7 @@ impl Hub {
             delay: AtomicU64::new(0),
             missing_send: AtomicBool::new(false),
             reachable: AtomicBool::new(true),
+            refusal: Mutex::new("hub_unavailable"),
             unsettled_handback_delete: AtomicBool::new(false),
             handback_deletes: AtomicU64::new(0),
             handback_reads: AtomicU64::new(0),
@@ -156,6 +159,8 @@ struct Peer {
     watching: AtomicBool,
     link_incarnation: AtomicU64,
     link: Notify,
+    /// The last row a stalled watch delivered; `None` while it follows the hub.
+    stalled: Mutex<Option<(u64, Option<Record>)>>,
 }
 
 impl Peer {
@@ -166,6 +171,7 @@ impl Peer {
             watching: AtomicBool::new(live),
             link_incarnation: AtomicU64::default(),
             link: Notify::new(),
+            stalled: Mutex::default(),
         }
     }
 
@@ -183,7 +189,8 @@ impl Backend for Peer {
     }
 
     async fn role(&self, _: &str, _: Instant) -> Result<Observation, HandlerError> {
-        let (revision, record) = self.hub.row.lock().unwrap().clone();
+        let stalled = self.stalled.lock().unwrap().clone();
+        let (revision, record) = stalled.unwrap_or_else(|| self.hub.row.lock().unwrap().clone());
         Ok(Observation {
             revision,
             holder_current: record
@@ -294,7 +301,7 @@ impl Backend for Peer {
         self.hub.attempts.lock().unwrap().push((change.step, sent));
         if !self.hub.reachable.load(Ordering::Relaxed) {
             return Err(HandlerError::new(
-                "hub_unavailable",
+                *self.hub.refusal.lock().unwrap(),
                 "the simulated writer fence is unreachable",
             ));
         }
@@ -886,6 +893,160 @@ async fn lease_unreachable_hub_never_grants_and_stops_retrying_after_25_seconds(
     hub.reachable.store(true, Ordering::Relaxed);
     a.peer.link(true);
     assert!(a.ack_waiting().await.last().unwrap().holding);
+}
+
+/// Advances one second at a time, acknowledging every notice, and returns the
+/// last one.
+async fn run_seconds(client: &mut ClientWatch, seconds: u64) -> Option<Notice> {
+    let mut last = None;
+    for _ in 0..seconds {
+        tick(1_000).await;
+        last = client.ack_waiting().await.pop().or(last);
+    }
+    last
+}
+
+/// Every line logged for the lease itself, in order.
+fn lease_lines(client: &ClientWatch) -> Vec<String> {
+    let lines = client.handler.role_leases.log_lines.lock().unwrap();
+    lines
+        .iter()
+        .filter(|line| {
+            [
+                "role_write_failed",
+                "role_waiting_watch",
+                "lease_lapsed",
+                "lease_resumed",
+            ]
+            .iter()
+            .any(|kind| line.starts_with(kind))
+        })
+        .cloned()
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn lease_holder_resumes_when_an_unreachable_hub_recovers_and_nothing_else_changes() {
+    let hub = Hub::new(Some(A), false);
+    let mut a = ClientWatch::open(A, &hub, true).await;
+    assert!(a.ack_waiting().await.last().unwrap().holding);
+    let revision = hub.row.lock().unwrap().0;
+    hub.reachable.store(false, Ordering::Relaxed);
+
+    // Renewals fail from 20 s on and the window ends at 45 s. Stay cut off well
+    // past both, with no new revision, watch or preference to wake the holder.
+    let last = run_seconds(&mut a, 90).await.unwrap();
+    assert!(!last.holding);
+    assert_eq!(a.handler.role_leases.held(), 0);
+    assert_eq!(hub.row.lock().unwrap().0, revision);
+    // The first 25 s are retried every second; after that writes slow down.
+    let attempts = hub.attempts.lock().unwrap().clone();
+    let first_failure = attempts[1].1;
+    let late = attempts
+        .iter()
+        .filter(|(_, at)| *at >= first_failure + LINK_MS)
+        .count() as u64;
+    assert!(
+        (1..=45 / (PROBE_MS / 1_000)).contains(&late),
+        "{late} writes after the first {LINK_MS} ms of failures: {attempts:?}"
+    );
+
+    hub.reachable.store(true, Ordering::Relaxed);
+    let resumed = run_seconds(&mut a, PROBE_MS / 1_000 + 1)
+        .await
+        .expect("the holder never renewed after the hub recovered");
+    assert!(resumed.holding);
+    assert_eq!(resumed.gen, 1);
+    assert_eq!(a.handler.role_leases.held(), 1);
+
+    // Healthy again: the next renewals follow the usual schedule.
+    let renewals = hub.writes(RENEW).len();
+    run_seconds(&mut a, 41).await;
+    assert_eq!(hub.writes(RENEW).len(), renewals + 2);
+    assert_eq!(a.handler.role_leases.held(), 1);
+    assert_eq!(
+        lease_lines(&a),
+        [
+            "role_write_failed role=\"connector_home\" step=role.renew code=hub_unavailable detail=the simulated writer fence is unreachable".to_owned(),
+            format!("lease_lapsed role=\"connector_home\" gen=1 current_revision={revision} wait_revision={revision}"),
+            format!("lease_resumed role=\"connector_home\" gen=1 revision={}", revision + 1),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn lease_short_write_outage_logs_each_code_once_and_resumes_without_a_lapse() {
+    let hub = Hub::new(Some(A), false);
+    let mut a = ClientWatch::open(A, &hub, true).await;
+    a.ack_waiting().await;
+    let revision = hub.row.lock().unwrap().0;
+    hub.reachable.store(false, Ordering::Relaxed);
+    for second in 0..30 {
+        // From 20 s on, alternate between two codes on every retry.
+        *hub.refusal.lock().unwrap() = ["hub_unavailable", "hub_write_unsettled"][second % 2];
+        run_seconds(&mut a, 1).await;
+    }
+    hub.reachable.store(true, Ordering::Relaxed);
+    run_seconds(&mut a, 15).await;
+    assert_eq!(a.handler.role_leases.held(), 1);
+    let lines = lease_lines(&a);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for code in ["hub_unavailable", "hub_write_unsettled"] {
+        assert!(
+            lines[..2]
+                .iter()
+                .any(|line| line.starts_with("role_write_failed")
+                    && line.contains(&format!("code={code} "))),
+            "{lines:?}"
+        );
+    }
+    assert_eq!(
+        lines[2],
+        format!(
+            "lease_resumed role=\"connector_home\" gen=1 revision={}",
+            revision + 1
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn lease_stalled_watch_logs_waiting_lapse_and_resume_once() {
+    let hub = Hub::new(Some(A), false);
+    let mut a = ClientWatch::open(A, &hub, true).await;
+    a.ack_waiting().await;
+    // Ordinary renewals log nothing.
+    run_seconds(&mut a, 45).await;
+    assert_eq!(lease_lines(&a), [""; 0]);
+
+    // The next renewal lands, but the watch stops before delivering it.
+    let seen = hub.row.lock().unwrap().clone();
+    *a.peer.stalled.lock().unwrap() = Some(seen.clone());
+    run_seconds(&mut a, 90).await;
+    let landed = hub.row.lock().unwrap().0;
+    assert_eq!(landed, seen.0 + 1);
+    assert_eq!(a.handler.role_leases.held(), 0);
+    let waiting = [
+        format!(
+            "role_waiting_watch role=\"connector_home\" current_revision={} wait_revision={landed}",
+            seen.0
+        ),
+        format!(
+            "lease_lapsed role=\"connector_home\" gen=1 current_revision={} wait_revision={landed}",
+            seen.0
+        ),
+    ];
+    assert_eq!(lease_lines(&a), waiting);
+
+    *a.peer.stalled.lock().unwrap() = None;
+    a.peer.link(true);
+    assert!(a.ack_waiting().await.last().unwrap().holding);
+    run_seconds(&mut a, 45).await;
+    let mut expected = waiting.to_vec();
+    expected.push(format!(
+        "lease_resumed role=\"connector_home\" gen=1 revision={}",
+        landed + 1
+    ));
+    assert_eq!(lease_lines(&a), expected);
 }
 
 async fn yield_from(client: &ClientWatch, gen: i64) -> Value {

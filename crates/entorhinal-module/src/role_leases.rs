@@ -37,9 +37,21 @@ const TRANSFER: &str = "role.handback";
 const ACK_MS: u64 = 5_000;
 pub(super) const LEASE_MS: u64 = 60_000;
 const RENEW_MS: u64 = 20_000;
+/// How long writes that can't reach the hub are retried every `RETRY_MS`. A
+/// renewal first falls due `RENEW_MS` into the acting window, so this is the
+/// time left in which a retry can still extend that window without a gap.
+/// After it, rapid retries gain nothing: writes drop to one per `PROBE_MS` and
+/// hand-back requests wait until the hub answers.
 const LINK_MS: u64 = 25_000;
 const ACT_MS: u64 = 45_000;
 const RETRY_MS: u64 = 1_000;
+/// The wait between writes once the hub has been unreachable for `LINK_MS`.
+/// These writes must never stop: when no other computer writes the role,
+/// nothing else would show this one that the hub is back.
+const PROBE_MS: u64 = 5_000;
+/// How long the watch may take to deliver a landed role write before the wait
+/// is logged. It normally arrives within milliseconds.
+const WATCH_LAG_MS: u64 = 5_000;
 pub(super) const MAX_ROLE_BYTES: usize = 128;
 /// How long one `catalog.list` read for role declarations may take.
 const DECLARATION_READ: Duration = Duration::from_secs(5);
@@ -884,6 +896,65 @@ struct Control {
     reply: oneshot::Sender<Result<bool, HandlerError>>,
 }
 
+/// What one lease watch has logged about its trouble keeping the lease, so a
+/// loop that runs every second logs each change once.
+#[derive(Default)]
+struct Trouble {
+    /// Error codes logged since a write last landed. An outage can alternate
+    /// between codes, so each one is logged once rather than at every switch.
+    write_codes: Vec<String>,
+    /// The last landed revision logged as missing from the watch.
+    waiting: u64,
+    /// Something was logged that the next granted acting window resolves.
+    open: bool,
+}
+
+impl Trouble {
+    fn write_failed(&mut self, leases: &Leases, role: &str, step: &str, error: &HandlerError) {
+        if self.write_codes.contains(&error.code) {
+            return;
+        }
+        self.write_codes.push(error.code.clone());
+        self.open = true;
+        leases.warn(&format!(
+            "role_write_failed role={role:?} step={step} code={} detail={}",
+            error.code, error.message
+        ));
+    }
+
+    fn write_landed(&mut self) {
+        self.write_codes.clear();
+    }
+
+    fn waiting(&mut self, leases: &Leases, role: &str, current: u64, landed: u64) {
+        self.waiting = landed;
+        self.open = true;
+        leases.warn(&format!(
+            "role_waiting_watch role={role:?} current_revision={current} wait_revision={landed}"
+        ));
+    }
+
+    fn lapsed(&mut self, leases: &Leases, role: &str, gen: i64, current: u64, landed: u64) {
+        self.open = true;
+        leases.warn(&format!(
+            "lease_lapsed role={role:?} gen={gen} current_revision={current} wait_revision={landed}"
+        ));
+    }
+
+    fn granted(&mut self, leases: &Leases, role: &str, gen: i64, revision: u64) {
+        if std::mem::take(&mut self.open) {
+            leases.info(&format!(
+                "lease_resumed role={role:?} gen={gen} revision={revision}"
+            ));
+        }
+    }
+}
+
+/// Whether writes have failed to reach the hub for `LINK_MS` by `now`.
+fn link_lost(failed_since: Option<u64>, now: u64) -> bool {
+    failed_since.is_some_and(|first| now.saturating_sub(first) >= LINK_MS)
+}
+
 fn no_offer() -> HandlerError {
     HandlerError::new(
         "lease_handback_not_requested",
@@ -1007,6 +1078,8 @@ impl Leases {
         let mut last_seen = None;
         let mut pending: Option<Change> = None;
         let mut wait_revision = 0;
+        let mut landed_at: u64 = 0;
+        let mut trouble = Trouble::default();
         let mut renewal_due = 0;
         let mut retry_at = 0;
         let mut failed_since = None;
@@ -1050,6 +1123,11 @@ impl Leases {
                 let identity = (current.watch, current.revision, defer.map(|p| p.revision));
                 if last_seen.is_none_or(|(prior, _)| prior != identity) {
                     last_seen = Some((identity, now));
+                    if link_lost(failed_since, now) {
+                        // The watch delivered something new, so the hub is
+                        // probably back. Don't wait out the slower probe.
+                        retry_at = now;
+                    }
                     failed_since = None;
                 }
                 let mine = current.own(local);
@@ -1072,10 +1150,17 @@ impl Leases {
                     true
                 });
                 let count_done = last_seen.unwrap().1.saturating_add(LEASE_MS);
-                let allowed =
-                    failed_since.is_none_or(|first: u64| now.saturating_sub(first) < LINK_MS);
+                if current.revision < wait_revision && trouble.waiting != wait_revision {
+                    // A write that just landed is still on its way through the
+                    // watch. Only report one that holds up a renewal.
+                    let report_at = renewal_due.max(landed_at.saturating_add(WATCH_LAG_MS));
+                    if now >= report_at {
+                        trouble.waiting(self, role, current.revision, wait_revision);
+                    } else {
+                        wake_at = Some(report_at);
+                    }
+                }
                 if current.revision >= wait_revision
-                    && allowed
                     && client.awaiting.lock().unwrap().is_none()
                     && *client.view.lock().unwrap() == *notices.borrow()
                 {
@@ -1138,6 +1223,8 @@ impl Leases {
                         {
                             Ok(confirmed) => {
                                 wait_revision = confirmed.revision;
+                                landed_at = self.now();
+                                trouble.write_landed();
                                 failed_since = None;
                                 retry_at = 0;
                                 pending = None;
@@ -1159,6 +1246,7 @@ impl Leases {
                                                 until_ms: Some(until),
                                                 handback: offered.is_some(),
                                             });
+                                            trouble.granted(self, role, gen, confirmed.revision);
                                         }
                                     }
                                 } else {
@@ -1174,7 +1262,7 @@ impl Leases {
                                 }
                             }
                             Err(error) => {
-                                retry_at = self.now().saturating_add(RETRY_MS);
+                                trouble.write_failed(self, role, step, &error);
                                 if matches!(
                                     error.code.as_str(),
                                     "hub_unavailable" | "hub_write_unsettled"
@@ -1183,6 +1271,11 @@ impl Leases {
                                 } else {
                                     pending = None;
                                     expired_request = None;
+                                }
+                                let failed_at = self.now();
+                                retry_at = failed_at.saturating_add(RETRY_MS);
+                                if link_lost(failed_since, retry_at) {
+                                    retry_at = failed_at.saturating_add(PROBE_MS);
                                 }
                             }
                         }
@@ -1194,7 +1287,7 @@ impl Leases {
                 // Write or clear this computer's hand-back request whether or not the
                 // module has acknowledged its last notice: a waiting candidate may have
                 // no acting window, so it has nothing to acknowledge yet.
-                if current.revision >= wait_revision && allowed {
+                if current.revision >= wait_revision && !link_lost(failed_since, now) {
                     let own_request = backend.handback(role, local, deadline).await?;
                     let wants_handback = !mine
                         && current.holder_current
@@ -1287,6 +1380,9 @@ impl Leases {
                     }
                 }
             }
+            if prior.until_ms.is_some() && notices.borrow().until_ms.is_none() {
+                trouble.lapsed(self, role, prior.gen, current.revision, wait_revision);
+            }
             if let Some(until) = prior.until_ms.filter(|_| !lapsed) {
                 wake_at = Some(wake_at.map_or(until, |at| at.min(until)));
             }
@@ -1304,6 +1400,7 @@ impl Leases {
                                     offered = None;
                                     pending = None;
                                     wait_revision = revision;
+                                    landed_at = self.now();
                                     let stopped = View { gen: request.gen, ..View::default() };
                                     *client.view.lock().unwrap() = stopped;
                                     notices.send_replace(stopped);
@@ -1320,13 +1417,21 @@ impl Leases {
                                     if observed.ready && observed.own(local) && observed.gen() == request.gen {
                                         let renewal = change(RENEW, &observed, local, 0)?;
                                         let deadline = Instant::now() + Duration::from_secs(5);
-                                        if let Ok(confirmed) = backend.write(role, &renewal, deadline).await {
-                                            wait_revision = confirmed.revision;
-                                            if let Some(sent) = confirmed.sent_ms.filter(|sent| *sent <= self.now()) {
-                                                renewal_due = sent.saturating_add(RENEW_MS);
-                                                let until = sent.saturating_add(ACT_MS);
-                                                view.until_ms = (until > self.now()).then_some(until);
+                                        match backend.write(role, &renewal, deadline).await {
+                                            Ok(confirmed) => {
+                                                wait_revision = confirmed.revision;
+                                                landed_at = self.now();
+                                                trouble.write_landed();
+                                                if let Some(sent) = confirmed.sent_ms.filter(|sent| *sent <= self.now()) {
+                                                    renewal_due = sent.saturating_add(RENEW_MS);
+                                                    let until = sent.saturating_add(ACT_MS);
+                                                    view.until_ms = (until > self.now()).then_some(until);
+                                                    if view.until_ms.is_some() {
+                                                        trouble.granted(self, role, request.gen, confirmed.revision);
+                                                    }
+                                                }
                                             }
+                                            Err(error) => trouble.write_failed(self, role, renewal.step, &error),
                                         }
                                     }
                                     notices.send_replace(view);
