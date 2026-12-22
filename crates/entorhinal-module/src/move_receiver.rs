@@ -5,8 +5,9 @@ use crate::{
     hub_moves::{Decision, SeenMove, State as HubState},
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
-        backoff, digest_reason, hold_module, participant_action, skipped_streams, HoldLog,
-        PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
+        backoff, cut_not_ready, cut_wait_expired, digest_reason, hold_module, participant_action,
+        skipped_streams, HoldLog, PeerRefusal, RefusalLog, SkippedStreams, Worker,
+        CUT_NOT_READY_NOTE, POLL,
     },
     participant_client::{AgentRef, ClientError, CutRequest, ImportReply, ParticipantClient, Refs},
     participant_discovery::Participant,
@@ -172,6 +173,16 @@ struct Progress {
     /// waiting rows instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waiting_here: Option<Vec<String>>,
+    /// When a participant first answered that this cut is not readable yet,
+    /// with no success or different failure of `diverged` or `import` since.
+    /// Kept in the checkpoint so a restart does not start the wait again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_not_ready_since_ms: Option<i64>,
+    /// The call whose refusal started that wait. Every retry repeats
+    /// `diverged` before `import`, so only this call's own success ends the
+    /// wait; otherwise a refused `import` would start a new one on each retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_not_ready_call: Option<PendingCall>,
 }
 /// One participant's reported drops: `sessionRef` to reason to count.
 type ImportDrops = BTreeMap<String, BTreeMap<String, u64>>;
@@ -195,6 +206,47 @@ impl Progress {
             .filter(|p| p.optional && self.skips(&p.module_id))
             .map(|p| p.module_id.clone())
             .collect()
+    }
+    fn clear_cut_wait(&mut self) {
+        self.cut_not_ready_since_ms = None;
+        self.cut_not_ready_call = None;
+    }
+    /// A participant's `diverged` or `import` succeeded: it can read the cut.
+    fn cut_call_succeeded(&mut self, module: &str, op: &str) {
+        if self
+            .cut_not_ready_call
+            .as_ref()
+            .is_some_and(|call| call.module == module && call.op == op)
+        {
+            self.clear_cut_wait();
+        }
+    }
+    /// Record a failed step in the wait for a readable cut, and return whether
+    /// that wait has reached its deadline. The caller must then stop retrying
+    /// and abort. Only a participant's `diverged` or `import` counts: both run
+    /// after the cut was taken over, so time spent downloading it never does.
+    fn cut_wait_expired(&mut self, failure: &mut Failure, now: i64) -> bool {
+        let Some((module, op)) = failure.cut_call() else {
+            return false;
+        };
+        if !failure.waits_for_cut() {
+            self.clear_cut_wait();
+            return false;
+        }
+        let call = PendingCall {
+            module: module.into(),
+            op: op.into(),
+        };
+        self.cut_not_ready_call.get_or_insert(call);
+        let since = *self.cut_not_ready_since_ms.get_or_insert(now);
+        if !cut_wait_expired(since, now) {
+            return false;
+        }
+        failure.detail["note"] = json!(CUT_NOT_READY_NOTE);
+        // The refusal settles a call whose earlier reply was lost. Cleanup
+        // would otherwise replay it and wait for the same cut again.
+        self.pending = None;
+        true
     }
     /// Keep what one participant's import reply says it dropped, replacing
     /// anything an earlier reply from the same participant recorded.
@@ -428,6 +480,23 @@ impl Failure {
             }
         }
         failure
+    }
+
+    /// The participant and method when a `diverged` or `import` call failed.
+    fn cut_call(&self) -> Option<(&str, &str)> {
+        let op = self.detail["op"]
+            .as_str()
+            .filter(|op| matches!(*op, "agent_data.diverged" | "agent_data.import"))?;
+        Some((self.detail["module_id"].as_str()?, op))
+    }
+
+    /// Whether a participant's `diverged` or `import` failed only because it
+    /// cannot read the cut yet. `cut_import_pending` is not one of the
+    /// participant contract's codes, so it arrives marked as a violation.
+    fn waits_for_cut(&self) -> bool {
+        self.cut_call().is_some()
+            && cut_not_ready(&self.code)
+            && (!self.violation || self.code == "cut_import_pending")
     }
 
     fn hold_message(&self) -> Option<String> {
@@ -738,6 +807,7 @@ impl Receiver {
         row.hold = None;
         progress.retry_at_ms = 0;
         progress.retry_is_cleanup = false;
+        progress.clear_cut_wait();
     }
 
     pub(crate) async fn tick(&mut self) -> Result<Option<Duration>, HandlerError> {
@@ -868,6 +938,13 @@ impl Receiver {
                     f.violation = false;
                     f.reason = None;
                     f.action = Some(DriverAction::RetryWithinStep);
+                }
+                if !aborting
+                    && row.abort_requested.is_none()
+                    && row.step.before_boundary(MoveSide::Receiver)
+                    && progress.cut_wait_expired(&mut f, (self.worker.clock)())
+                {
+                    f.reason = Some(MoveReason::ParticipantRefused);
                 }
                 if !f.violation
                     && f.detail["op"] == "agent_data.abort"
@@ -1367,6 +1444,7 @@ impl Receiver {
             ) {
                 self.holds.succeeded(row, &pending.op, &p.module_id);
             }
+            progress.cut_call_succeeded(&p.module_id, &pending.op);
             progress.pending = None;
             self.save(row, progress).await?;
         }
@@ -1398,6 +1476,9 @@ impl Receiver {
             let answer = client
                 .diverged(&self.diverged_request(row, progress, p)?)
                 .await;
+            if answer.is_ok() {
+                progress.cut_call_succeeded(&p.module_id, "agent_data.diverged");
+            }
             if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
                 progress.pending = None;
                 self.save(row, progress).await?;
@@ -1450,6 +1531,7 @@ impl Receiver {
             if let Ok(reply) = &answer {
                 progress.record_drops(&p.module_id, reply);
                 progress.hub_imported.push(p.module_id.clone());
+                progress.cut_call_succeeded(&p.module_id, "agent_data.import");
             }
             if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
                 progress.pending = None;
@@ -2357,6 +2439,60 @@ mod tests {
         let empty = ImportReply::new(Vec::new());
         progress.record_drops("data", &empty);
         assert!(!progress.dropped.contains_key("data"));
+    }
+
+    #[test]
+    fn cut_wait_starts_at_a_participants_refusal_and_expires_at_the_deadline() {
+        const MINUTE: i64 = 60_000;
+        const IMPORT: &str = "agent_data.import";
+        const DIVERGED: &str = "agent_data.diverged";
+        let refused = |module: &str, op: &str, code: &str| {
+            Failure::participant(
+                module,
+                op,
+                ClientError::Refused(Refusal {
+                    code: code.into(),
+                    detail: None,
+                    message: None,
+                }),
+            )
+        };
+        let not_ready = |module: &str, op: &str| refused(module, op, "cut_not_ready");
+
+        // Rows saved before the wait was recorded still decode, and a row
+        // without one serializes as before.
+        let mut progress: Progress = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(progress.cut_not_ready_since_ms, None);
+        assert!(json!(progress).get("cut_not_ready_since_ms").is_none());
+        assert!(json!(progress).get("cut_not_ready_call").is_none());
+
+        // Backup and Restore's own refusals name no participant.
+        let mut door = Failure::hold("cut_not_ready", json!({"op":"cut.status"}));
+        assert!(!progress.cut_wait_expired(&mut door, 0));
+        assert_eq!(progress.cut_not_ready_since_ms, None);
+
+        assert!(!progress.cut_wait_expired(&mut not_ready("a", IMPORT), MINUTE));
+        // Each retry asks about local data again before it imports; those
+        // answers don't show that the import can read the cut.
+        progress.cut_call_succeeded("a", DIVERGED);
+        progress.cut_call_succeeded("b", IMPORT);
+        progress = serde_json::from_value(json!(progress)).unwrap();
+        assert!(!progress.cut_wait_expired(&mut not_ready("a", IMPORT), 16 * MINUTE - 1));
+        let mut last = not_ready("a", IMPORT);
+        assert!(progress.cut_wait_expired(&mut last, 16 * MINUTE));
+        assert_eq!(last.detail["note"], CUT_NOT_READY_NOTE);
+
+        progress.cut_call_succeeded("a", IMPORT);
+        assert_eq!(progress.cut_not_ready_since_ms, None);
+
+        // A different refusal ends the wait, and so does the next step.
+        assert!(!progress.cut_wait_expired(&mut not_ready("a", DIVERGED), 0));
+        assert!(!progress.cut_wait_expired(&mut refused("a", DIVERGED, "busy"), MINUTE));
+        assert!(!progress.cut_wait_expired(&mut not_ready("a", DIVERGED), 15 * MINUTE));
+        assert_eq!(progress.cut_not_ready_since_ms, Some(15 * MINUTE));
+        let f = Fixture::new(&plan(json!([])));
+        Receiver::step(&mut f.row.clone(), &mut progress, Step::Imported);
+        assert_eq!(progress.cut_not_ready_since_ms, None);
     }
 
     #[tokio::test]

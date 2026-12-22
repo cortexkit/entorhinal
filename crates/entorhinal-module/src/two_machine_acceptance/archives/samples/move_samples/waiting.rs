@@ -524,3 +524,112 @@ async fn a_destination_running_the_module_without_its_ref_kind_stops_the_move() 
     }))
     .await;
 }
+
+/// A module that can never read the cut settles its row with that refusal
+/// after 15 minutes instead of being asked forever. The data stays waiting,
+/// and a new build of the module is asked again.
+#[tokio::test(start_paused = true)]
+async fn a_late_import_whose_cut_stays_unreadable_fails_after_fifteen_minutes() {
+    const DEADLINE: i64 = 900_000;
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let mut records = MoveRecords::default();
+        let (a, b, cut) = waiting_move(&mut records, &world).await;
+        let worker = b.worker();
+        let store = b.machine.store();
+        let browser_row = || {
+            store
+                .agent_waiting_rows(AGENT)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.module == BROWSER)
+                .unwrap()
+        };
+        let streams = browser_row().streams;
+        let browser = &b.participants[BROWSER];
+        browser.set_features(&["carried_import"]);
+        let refuse = |code: &str, message: Option<&str>| {
+            browser.script(
+                "agent_data.import",
+                Effect::Refuse(Refusal {
+                    code: code.into(),
+                    message: message.map(Into::into),
+                    detail: None,
+                }),
+            );
+        };
+        let mut imports = LateImports::default();
+        // `other_at` is the attempt refused for another reason, after which
+        // the wait for the cut starts again.
+        for (build, code, message, shown, other_at) in [
+            ("1", "cut_not_ready", Some("not synced"), "not synced", None),
+            (
+                "2",
+                "cut_import_pending",
+                None,
+                "cut was not ready within 15 minutes",
+                Some(9),
+            ),
+        ] {
+            b.set_running_build(&["runner", BROWSER], build);
+            imports.catalog_changed();
+            let asked = calls(&b, BROWSER, "agent_data.import").len();
+            let mut elapsed = 0;
+            let mut started = 0;
+            for attempt in 0.. {
+                let other = other_at == Some(attempt);
+                if other {
+                    refuse("unavailable", None);
+                } else {
+                    refuse(code, message);
+                }
+                let before = browser_row().reason;
+                let retry = imports.pass(&worker).await.unwrap();
+                let row = browser_row();
+                assert_eq!(row.streams, streams, "{code}");
+                assert!(!row.importing, "{code}");
+                let waited = elapsed - started;
+                let Some(retry) = retry else {
+                    assert!(waited >= DEADLINE, "{code}: failed after {waited}");
+                    assert!(attempt > 5, "{code}: {attempt} retries");
+                    assert_eq!(
+                        serde_json::to_value(&row.reason).unwrap(),
+                        json!({"reason":"import_failed","detail":{"code":code,"message":shown}}),
+                    );
+                    assert_eq!(
+                        calls(&b, BROWSER, "agent_data.import").len(),
+                        asked + attempt + 1
+                    );
+                    break;
+                };
+                assert!(waited < DEADLINE, "{code}: still retrying after {waited}");
+                assert_eq!(row.reason, before, "{code}");
+                let retry = retry.as_millis() as i64;
+                elapsed += retry;
+                if other {
+                    started = elapsed;
+                }
+                advance_driver_clock(retry);
+            }
+            if other_at.is_some() {
+                assert!(started > 0, "{code}: the other refusal was reached");
+            }
+            // The settled row is left alone until the module changes.
+            assert_eq!(imports.pass(&worker).await.unwrap(), None);
+        }
+
+        b.set_running_build(&["runner", BROWSER], "3");
+        imports.catalog_changed();
+        imports.pass(&worker).await.unwrap();
+        let imported = calls(&b, BROWSER, "agent_data.import");
+        assert_eq!(imported.last().unwrap()["cutId"], cut);
+        assert!(store
+            .agent_waiting_rows(AGENT)
+            .unwrap()
+            .iter()
+            .all(|row| row.module != BROWSER));
+        drop(store);
+        ArchiveMachine::close_all([a, b]).await;
+    }))
+    .await;
+}

@@ -222,6 +222,23 @@ Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
    operation is a contract violation and is never retried. An import digest
    mismatch aborts the move.
    The receiver retries `cut.takeover` on `receiver_disk_full`, whether the call is refused or the job reports failure.
+
+   After `cut.status` reports the cut `taken`, a participant can still refuse
+   `diverged` or `import` with `cut_not_ready`, or pass on the door's
+   `cut_import_pending`. The driver retries these refusals with backoff for 15
+   minutes; the first one at or after that deadline ends the wait:
+
+   - A move aborts with `participant_refused`, which unfreezes the Fonso on the
+     source, and a restore fails with the refusal's code, leaving its archive in
+     place. Both details name the `module_id`, `op` and `code`.
+   - A late import (§13.2) keeps its data waiting and reads `import_failed`.
+
+   The wait starts at the first such refusal. It ends when that call succeeds,
+   a `diverged` or `import` call fails for a different reason, or the step
+   advances. Moves and restores save the start in the checkpoint, so a restart
+   doesn't extend the wait. Downloading the cut (`cut.takeover`) never counts.
+   Once the receiver is past its abort boundary, these refusals never abort the
+   move or restore.
 6. **Task failure.** A move task that panics records a hold with code
    `move_task_failed` and is driven again after a backoff that doubles from one
     second up to five minutes.
@@ -254,7 +271,12 @@ Tests: `hub_move_restarts_through_the_full_handoff`,
 `hub_move_prepare_refusals_retry_or_abort`,
 `hub_move_handed_abort_returns_residence_even_with_a_lost_reply`,
 `participant_contract_violations_are_never_retryable_by_code`,
-`panicked_cut_releases_owner_records_hold_and_redrives_after_backoff`.
+`panicked_cut_releases_owner_records_hold_and_redrives_after_backoff`,
+`hub_move_cut_not_ready_aborts_after_fifteen_minutes`,
+`hub_move_cut_deadline_ignores_takeover_and_other_refusals`,
+`hub_move_cut_import_pending_after_the_claim_never_aborts`,
+`restore_driver_cut_not_ready_aborts_after_fifteen_minutes`,
+`a_late_import_whose_cut_stays_unreadable_fails_after_fifteen_minutes`.
 
 ## 6. Aborting
 
@@ -796,7 +818,9 @@ ready in the daemon's lists, the driver asks `describe`:
   and `carried: {kind: "late", ...}`. Success deletes the row. A refusal
   `incompatible_version` reads `format_unreadable`; a retryable refusal or a
   lost reply frees the slot and retries with backoff; any other refusal reads
-  `import_failed` with the refusal. A settled row is tried again only once
+  `import_failed` with the refusal, as does `cut_not_ready` or
+  `cut_import_pending` on `import` after 15 minutes (§5). That wait is kept in
+  memory, so a module restart starts it again. A settled row is tried again only once
   the module's daemon entries change, or after a restart.
 - The slot is taken only while the Fonso has no open move, archive or
   restore here and is not retired or merged. While it is held, `agent.move`

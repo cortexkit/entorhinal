@@ -1904,3 +1904,164 @@ async fn hub_move_activation_boundary_retries_without_abort() {
             .any(|call| call.op().method() == "agent_data.abort"));
     }
 }
+
+/// A participant that can never read the cut must not keep the Fonso frozen.
+/// Every retry runs on a new receiver, so the wait has to survive restarts.
+#[tokio::test]
+async fn hub_move_cut_not_ready_aborts_after_fifteen_minutes() {
+    const DEADLINE: i64 = 900_000;
+    for (op, code, first_reply_lost) in [
+        ("agent_data.import", "cut_not_ready", false),
+        ("agent_data.import", "cut_import_pending", false),
+        ("agent_data.diverged", "cut_not_ready", false),
+        ("agent_data.diverged", "cut_import_pending", false),
+        ("agent_data.import", "cut_not_ready", true),
+    ] {
+        let case = format!("{op} {code} lost={first_reply_lost}");
+        let Some(mut f) = Moving::new().await else {
+            return;
+        };
+        set_controlled_now(0);
+        f.receiver.clock = controlled_clock;
+        f.publish().await;
+        assert!(!f.from.frozen().is_empty(), "{case}");
+        if first_reply_lost {
+            // The client sends an unanswered call twice before giving up.
+            for _ in 0..2 {
+                f.to.script(op, ParticipantEffect::FailBefore(TransportError::NoReply));
+            }
+        }
+        for _ in 0..30 {
+            f.to.script(
+                op,
+                ParticipantEffect::Refuse(Refusal {
+                    code: code.into(),
+                    detail: None,
+                    message: None,
+                }),
+            );
+        }
+        poll_hub(&f.receiver, &f.b).await.unwrap();
+
+        let started = if first_reply_lost { 1_000 } else { 0 };
+        let mut refusals = 0;
+        loop {
+            f.receiver_tick().await;
+            let now = controlled_clock();
+            let row = f.receiver.row(CUT).await.unwrap();
+            let progress = &row.plan["_receiver"];
+            assert_eq!(row.step, MoveStep::PickedUp, "{case}");
+            if row.abort_requested.is_some() {
+                assert!(now - started >= DEADLINE, "{case}: aborted at {now}");
+                break;
+            }
+            assert!(now - started < DEADLINE, "{case}: still retrying at {now}");
+            if now >= started {
+                refusals += 1;
+                assert_eq!(row.hold.as_ref().unwrap()["code"], code, "{case}");
+                assert_eq!(progress["cut_not_ready_since_ms"], started, "{case}");
+            }
+            set_controlled_now(progress["retry_at_ms"].as_i64().unwrap());
+        }
+        assert!(refusals > 5, "{case}: {refusals} retries");
+
+        f.finish_receiver_abort().await;
+        f.source_tick().await;
+        let receiver = f.receiver.row(CUT).await.unwrap();
+        let source = f.source.row(CUT).await.unwrap();
+        for row in [receiver, source] {
+            assert_eq!(row.step, MoveStep::Aborted, "{case}");
+            assert_eq!(row.reason.as_deref(), Some("participant_refused"));
+            let detail = row.detail.unwrap();
+            assert_eq!(detail["code"], code, "{case}");
+            assert_eq!(detail["module_id"], "data", "{case}");
+            assert_eq!(detail["op"], op, "{case}");
+            assert_eq!(detail["note"], "cut was not ready within 15 minutes");
+        }
+        assert!(f.from.frozen().is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn hub_move_cut_deadline_ignores_takeover_and_other_refusals() {
+    let Some(mut f) = Moving::new().await else {
+        return;
+    };
+    set_controlled_now(0);
+    f.receiver.clock = controlled_clock;
+    f.publish().await;
+    poll_hub(&f.receiver, &f.b).await.unwrap();
+    let refuse_import = |code: &str| {
+        f.to.script(
+            "agent_data.import",
+            ParticipantEffect::Refuse(Refusal {
+                code: code.into(),
+                detail: None,
+                message: None,
+            }),
+        );
+    };
+    for code in ["receiver_disk_full", "unavailable"] {
+        let until = controlled_clock() + 1_200_000;
+        while controlled_clock() < until {
+            if code == "receiver_disk_full" {
+                f.receiver_door()
+                    .script("cut.takeover", DoorEffect::Refuse(code.into()));
+            } else {
+                refuse_import(code);
+            }
+            f.receiver_tick().await;
+            let row = f.receiver.row(CUT).await.unwrap();
+            assert!(row.abort_requested.is_none(), "{code}");
+            assert_eq!(row.hold.as_ref().unwrap()["code"], code);
+            let progress = &row.plan["_receiver"];
+            assert!(progress.get("cut_not_ready_since_ms").is_none(), "{code}");
+            set_controlled_now(progress["retry_at_ms"].as_i64().unwrap());
+        }
+    }
+
+    // None of that time counts once the participant can't read the cut.
+    refuse_import("cut_not_ready");
+    f.receiver_tick().await;
+    let row = f.receiver.row(CUT).await.unwrap();
+    assert!(row.abort_requested.is_none());
+    let progress = &row.plan["_receiver"];
+    assert_eq!(progress["cut_not_ready_since_ms"], controlled_clock());
+    set_controlled_now(progress["retry_at_ms"].as_i64().unwrap());
+    f.receiver_tick().await;
+    let row = f.receiver.row(CUT).await.unwrap();
+    assert_eq!(row.step, MoveStep::Imported);
+    assert!(row.plan["_receiver"]
+        .get("cut_not_ready_since_ms")
+        .is_none());
+}
+
+#[tokio::test]
+async fn hub_move_cut_import_pending_after_the_claim_never_aborts() {
+    let Some(mut f) = Moving::new().await else {
+        return;
+    };
+    set_controlled_now(0);
+    f.receiver.clock = controlled_clock;
+    f.stage().await;
+    f.source_tick().await;
+    f.watch_receiver(State::Handed).await;
+    f.receiver_tick().await;
+    while controlled_clock() < 1_200_000 {
+        f.to.script(
+            "agent_data.activate",
+            ParticipantEffect::Refuse(Refusal {
+                code: "cut_import_pending".into(),
+                detail: None,
+                message: None,
+            }),
+        );
+        f.receiver_tick().await;
+        let row = f.receiver.row(CUT).await.unwrap();
+        assert_eq!(row.step, MoveStep::Activating);
+        assert!(row.abort_requested.is_none());
+        set_controlled_now(row.plan["_receiver"]["retry_at_ms"].as_i64().unwrap());
+    }
+    f.receiver_tick().await;
+    assert_eq!(f.receiver.row(CUT).await.unwrap().step, MoveStep::Activated);
+}

@@ -614,11 +614,11 @@ mod restore_driver {
         door_client::{DoorClient, Request as DoorRequest},
         fake_daemon::{DaemonSnapshot, FakeDaemon},
         fake_door::{Effect, FakeDoor, RestorePhase},
-        fake_participant::FakeParticipant,
+        fake_participant::{Effect as ParticipantEffect, FakeParticipant},
         log_client::{LogConnector, LogTransport, TransportError},
         move_driver::{MoveWake, SqlOperations, Worker},
         move_receiver::Receiver,
-        participant_client::AgentRef,
+        participant_client::{AgentRef, Refusal},
         participant_discovery::{provider_role, ParticipantDiscovery},
         session_move::restore_plan::plan_session_ref,
         RouteAdmission,
@@ -1252,6 +1252,92 @@ mod restore_driver {
                 .iter()
                 .any(|(op, _)| op == "agent_data.import"));
             assert_eq!(f.hub.backend.writes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    /// Each tick runs on a new receiver, so the wait has to survive restarts.
+    #[tokio::test]
+    async fn restore_driver_cut_not_ready_aborts_after_fifteen_minutes() {
+        const DEADLINE: i64 = 900_000;
+        for (op, code, failed_step) in [
+            ("agent_data.import", "cut_not_ready", "importing"),
+            ("agent_data.import", "cut_import_pending", "importing"),
+            ("agent_data.diverged", "cut_not_ready", "checking"),
+            ("agent_data.diverged", "cut_import_pending", "checking"),
+        ] {
+            let case = format!("{op} {code}");
+            let f =
+                RestoreFixture::new("restore-cut-not-ready", "unexpected_write", Value::Null, "")
+                    .await;
+            let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+            // Waiting for the archive to be taken over is never cut short,
+            // even when Backup and Restore answers with the same code.
+            while NOW.get() < 1_200_000 {
+                f.door.script(
+                    "cut.takeover",
+                    Effect::ArchiveRefuse("cut_not_ready".into(), None),
+                );
+                f.tick(&cut).await;
+                let row = f.row(&cut);
+                assert!(row.abort_requested.is_none(), "{case}");
+                let progress = &row.plan["_receiver"];
+                assert!(progress.get("cut_not_ready_since_ms").is_none());
+                NOW.set(progress["retry_at_ms"].as_i64().unwrap());
+            }
+            for _ in 0..2 {
+                f.tick(&cut).await;
+            }
+            assert!(f.row(&cut).plan["participants"].is_array(), "{case}");
+
+            for _ in 0..30 {
+                f.participant.script(
+                    op,
+                    ParticipantEffect::Refuse(Refusal {
+                        code: code.into(),
+                        detail: None,
+                        message: None,
+                    }),
+                );
+            }
+            let started = NOW.get();
+            let mut refusals = 0;
+            loop {
+                f.tick(&cut).await;
+                let row = f.row(&cut);
+                assert_eq!(row.step, Step::PickedUp, "{case}");
+                let waited = NOW.get() - started;
+                if row.abort_requested.is_some() {
+                    assert!(waited >= DEADLINE, "{case}: aborted after {waited}");
+                    break;
+                }
+                assert!(waited < DEADLINE, "{case}: still retrying after {waited}");
+                refusals += 1;
+                let progress = &row.plan["_receiver"];
+                assert_eq!(progress["cut_not_ready_since_ms"], started, "{case}");
+                NOW.set(progress["retry_at_ms"].as_i64().unwrap());
+            }
+            assert!(refusals > 5, "{case}: {refusals} retries");
+            f.tick(&cut).await;
+
+            let failed = f.row(&cut);
+            assert_eq!(failed.step, Step::Aborted, "{case}");
+            assert_eq!(failed.reason.as_deref(), Some(code), "{case}");
+            let detail = failed.detail.unwrap();
+            assert_eq!(detail["module_id"], "runner", "{case}");
+            assert_eq!(detail["op"], op, "{case}");
+            assert_eq!(detail["note"], "cut was not ready within 15 minutes");
+            assert_eq!(
+                failed.plan["_receiver"]["restore"]["failed_step"], failed_step,
+                "{case}"
+            );
+            assert_eq!(f.door.restore(&cut).unwrap().phase, RestorePhase::Aborted);
+            // The Fonso still lives in the archive, which can be restored again.
+            assert_eq!(f.hub.backend.writes.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                f.hub.cached_residence().body.unwrap()["holder"]["archive_id"],
+                ARCHIVE
+            );
+            assert_ne!(f.admit(ARCHIVE, "again").await.unwrap(), cut, "{case}");
         }
     }
 }
