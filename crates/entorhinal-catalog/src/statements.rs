@@ -117,10 +117,25 @@ pub struct KeyCert {
     pub valid_from: String,
     pub valid_until: Option<String>,
 }
+pub(crate) const KEY_CERT_DOMAIN: &str = "ck-key-cert/v1";
+
 pub fn verify_key_cert(text: &str, sig: &str, root: &str) -> Result<KeyCert, Refusal> {
+    let ((), cert) = verify_key_cert_with(text, |text| {
+        if !verify_signature(root, KEY_CERT_DOMAIN, text, sig) {
+            return Err(Refusal::new(RefusalCode::SignatureInvalid));
+        }
+        Ok(())
+    })?;
+    Ok(cert)
+}
+
+pub(crate) fn verify_key_cert_with<T>(
+    text: &str,
+    verify_issuer: impl FnOnce(&str) -> Result<T, Refusal>,
+) -> Result<(T, KeyCert), Refusal> {
     let s = shape(
         text,
-        "ck-key-cert/v1",
+        KEY_CERT_DOMAIN,
         &["schema", "scope", "public_key", "valid_from", "valid_until"],
         &[],
         INVALID,
@@ -133,10 +148,9 @@ pub fn verify_key_cert(text: &str, sig: &str, root: &str) -> Result<KeyCert, Ref
     if !s["valid_until"].is_null() && timestamp(&s, "valid_until")? <= from {
         return Err(invalid("valid_until"));
     }
-    if !verify_signature(root, "ck-key-cert/v1", &canonical(&s)?, sig) {
-        return Err(Refusal::new(RefusalCode::SignatureInvalid));
-    }
-    serde_json::from_value(s).map_err(|_| invalid("json"))
+    let issuer = verify_issuer(&canonical(&s)?)?;
+    let cert = serde_json::from_value(s).map_err(|_| invalid("json"))?;
+    Ok((issuer, cert))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

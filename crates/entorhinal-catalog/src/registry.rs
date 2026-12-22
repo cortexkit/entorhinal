@@ -56,6 +56,29 @@ pub fn apply_registry_key(
     text: &str,
     signature: &str,
 ) -> Result<KeyApply, Refusal> {
+    apply_registry_key_with(
+        pin,
+        text,
+        |roots, root_id, canonical| {
+            let root = roots
+                .iter()
+                .find(|root| root_id == root.root_id)
+                .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
+            if !verify_signature(&root.public_key, KEY_DOMAIN, canonical, signature) {
+                return Err(Refusal::new(RefusalCode::SignatureInvalid));
+            }
+            Ok(())
+        },
+        |_| Ok(false),
+    )
+}
+
+pub(crate) fn apply_registry_key_with(
+    pin: &mut RegistryKeys,
+    text: &str,
+    verify_root: impl FnOnce(&[RegistryRoot], &str, &str) -> Result<(), Refusal>,
+    is_list_root: impl FnOnce(&str) -> Result<bool, Refusal>,
+) -> Result<KeyApply, Refusal> {
     let invalid = |field| Refusal::field(INVALID, field);
     let s = shape(
         text,
@@ -93,17 +116,15 @@ pub fn apply_registry_key(
     if s["registry"] != pin.registry {
         return Err(Refusal::field(RefusalCode::RecordMismatch, "registry"));
     }
-    let root = pin
-        .pinned_roots
-        .iter()
-        .find(|root| s["root_id"] == root.root_id)
-        .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
     let canonical = jcs::to_string(&s).map_err(|_| invalid("json"))?;
-    if !verify_signature(&root.public_key, KEY_DOMAIN, &canonical, signature) {
-        return Err(Refusal::new(RefusalCode::SignatureInvalid));
-    }
     let s: RegistryKeyStatement = serde_json::from_value(s).map_err(|_| invalid("json"))?;
+    verify_root(&pin.pinned_roots, &s.root_id, &canonical)?;
     let held = &pin.held_statements;
+    // A held online key may now appear in the fleet list; replay must not
+    // authorize its use in both roles.
+    if is_list_root(&s.public_key)? {
+        return Err(Refusal::field(RefusalCode::KeyConflict, "public_key"));
+    }
     if held.contains(&s) {
         return Ok(KeyApply::Duplicate);
     }

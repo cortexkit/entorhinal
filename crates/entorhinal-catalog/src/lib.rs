@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod defaults;
 pub mod github_skills;
 pub mod jcs;
+pub mod key_list;
 pub mod names;
 mod plugin;
 pub mod publish;
@@ -195,6 +196,14 @@ pub fn verify_signature(public_key: &str, domain: &str, canonical: &str, signatu
     else {
         return false;
     };
+    verify_signature_with_key(&key, domain, canonical, signature)
+}
+pub(crate) fn verify_signature_with_key(
+    key: &VerifyingKey,
+    domain: &str,
+    canonical: &str,
+    signature: &str,
+) -> bool {
     let Some(sig) = decode_hex::<64>(signature) else {
         return false;
     };

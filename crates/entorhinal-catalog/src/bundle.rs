@@ -1,6 +1,8 @@
 //! Offline starter containers reuse online ustar, record and certificate checks.
 //! No packages are returned until the entire container passes verification.
+use crate::key_list::{verify_key_cert_with_list, KeyUse};
 use crate::{archive, jcs, names, record, statements, status, Refusal, RefusalCode};
+use cortexkit_trust::VerifiedKeyList;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -104,11 +106,29 @@ pub struct Proof {
 }
 impl Proof {
     pub fn verify(&self, root: &str) -> Result<status::HeldStatus, BundleError> {
+        self.verify_with(|text, signature| statements::verify_key_cert(text, signature, root))
+    }
+
+    /// Re-authenticate this proof using the fleet's publisher certificate policy.
+    pub fn verify_with_list(
+        &self,
+        list: &VerifiedKeyList,
+        mode: KeyUse,
+    ) -> Result<status::HeldStatus, BundleError> {
+        self.verify_with(|text, signature| {
+            verify_key_cert_with_list(text, signature, list, mode).map(|(_, cert)| cert)
+        })
+    }
+
+    fn verify_with(
+        &self,
+        verify_cert: impl FnOnce(&str, &str) -> Result<statements::KeyCert, Refusal>,
+    ) -> Result<status::HeldStatus, BundleError> {
         let (document, key) = authenticate(
             self.document.as_bytes(),
             self.certificate.as_bytes(),
             &self.signature,
-            root,
+            verify_cert,
         )?;
         let entry = document
             .records
@@ -122,7 +142,7 @@ fn authenticate(
     document: &[u8],
     certificate: &[u8],
     signature: &str,
-    root: &str,
+    verify_cert: impl FnOnce(&str, &str) -> Result<statements::KeyCert, Refusal>,
 ) -> Result<(Document, statements::ScopeKey), BundleError> {
     let value = json(document)?;
     let document: Document =
@@ -131,10 +151,9 @@ fn authenticate(
         return Err(invalid("bundle.json").into());
     }
     let cert = json(certificate)?;
-    let key = statements::verify_key_cert(
+    let key = verify_cert(
         &canonical(&cert["statement"])?,
         cert["signature"].as_str().unwrap_or(""),
-        root,
     )?;
     if !statements::window_covers(
         &key.valid_from,
@@ -249,6 +268,26 @@ fn metadata(
 /// Production callers pass the trusted root embedded in the program, never a key
 /// supplied by the bundle itself.
 pub fn verify<'a>(bytes: &'a [u8], root: &str) -> Result<VerifiedBundle<'a>, BundleError> {
+    verify_with(bytes, |text, signature| {
+        statements::verify_key_cert(text, signature, root)
+    })
+}
+
+/// Verify a starter bundle with the fleet's active or explicitly approved historical issuer.
+pub fn verify_with_list<'a>(
+    archive_bytes: &'a [u8],
+    list: &VerifiedKeyList,
+    mode: KeyUse,
+) -> Result<VerifiedBundle<'a>, BundleError> {
+    verify_with(archive_bytes, |text, signature| {
+        verify_key_cert_with_list(text, signature, list, mode).map(|(_, cert)| cert)
+    })
+}
+
+fn verify_with(
+    bytes: &[u8],
+    verify_cert: impl FnOnce(&str, &str) -> Result<statements::KeyCert, Refusal>,
+) -> Result<VerifiedBundle<'_>, BundleError> {
     let members = archive::read_members(bytes)?;
     let member = |path: &str| {
         members
@@ -265,7 +304,7 @@ pub fn verify<'a>(bytes: &'a [u8], root: &str) -> Result<VerifiedBundle<'a>, Bun
         .get("bundle.sig")
         .and_then(|m| std::str::from_utf8(m.bytes).ok())
         .unwrap_or("");
-    let (document, key) = authenticate(document_bytes, certificate, signature, root)?;
+    let (document, key) = authenticate(document_bytes, certificate, signature, verify_cert)?;
     let mut expected = BTreeSet::from(["bundle.json", "bundle.cert.json", "bundle.sig"]);
     let mut packages = Vec::new();
     for entry in &document.records {
