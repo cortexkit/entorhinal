@@ -952,6 +952,167 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     publish("plugin-update-picks-note.json", records);
 }
 
+/// Service Connections' recorded checks for a Linear update that moves the
+/// server to another address and so ends every Fonso's access. `preselected`
+/// lists the Fonsos that have access now, for an app to tick when it opens the
+/// review; only submitted selections pick anything. Live check requests do not
+/// list `picks.preselected` in `accepts` yet, so the stand-in answers with
+/// replies recorded for requests that did. The published samples let the apps
+/// check that they can read such a review first.
+#[tokio::test]
+async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
+    const PREFIX: &str = "phone-plugin-update-picks-preselected";
+    const NEW_ADDRESS: &str = "https://new.example.test/mcp";
+    let sums = include_str!("../../../tests/fixtures/plugin-picks-preselected-v1/SHA256SUMS");
+    let recording = include_str!("../../../tests/fixtures/plugin-picks-preselected-v1/check.json");
+    assert_eq!(
+        sha256_hex(sums),
+        "116ff1a71d237dfa1692a87be55b2d19164d8920fa7744191f8cf057c16b6085"
+    );
+    assert_eq!(sums, format!("{}  check.json\n", sha256_hex(recording)));
+    let exchanges: Vec<Value> = serde_json::from_str(recording).unwrap();
+
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let registry = &f.registry;
+    let before = plugin_version(registry, LINEAR, VERSION, LINEAR_URL, None, None);
+    list_section_versions(registry, LINEAR, std::slice::from_ref(&before));
+    modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
+    let installed_review = result(app(&f, PREPARE, add(LINEAR)).await);
+    assert_eq!(installed_review["complete"], true, "{installed_review}");
+    assert_eq!(
+        result(app(&f, APPLY, apply(&installed_review, "hold-linear-v1")).await)["state"],
+        "applied"
+    );
+    modules
+        .plugin_check_replaces
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let after = plugin_version(registry, LINEAR, UPDATE, NEW_ADDRESS, None, None);
+    list_section_versions(registry, LINEAR, &[before, after]);
+
+    let route = bind(&f, 77, crate::tests::phone_stamp(None)).await;
+    let mut records = Vec::new();
+    let mut review_digests = Vec::new();
+    for (exchange, (case, accepts, preselected)) in exchanges.iter().zip([
+        (
+            "one_of_three",
+            json!(["picks.note", "picks.preselected"]),
+            Some(json!(["agent_0000000000000002"])),
+        ),
+        (
+            "all_three",
+            json!(["picks.note", "picks.preselected"]),
+            Some(json!([
+                "agent_0000000000000002",
+                "agent_0000000000000001",
+                "agent_0000000000000003"
+            ])),
+        ),
+        ("not_accepted", json!(["picks.note"]), None),
+    ]) {
+        assert_eq!(exchange["case"], case);
+        let check = exchange["reply"]["result"].clone();
+        let answer = check.clone();
+        modules.answer("plexus", move |_| answer.clone());
+        let mut recorder = SectionRecorder {
+            f: &f,
+            route,
+            prefix: PREFIX,
+            records: &mut records,
+        };
+        let review = recorder
+            .prepare(
+                &format!("{case}-prepare"),
+                section_change("update", LINEAR, UPDATE),
+            )
+            .await;
+        let read = recorder
+            .call(
+                &format!("{case}-get"),
+                GET,
+                json!({"review_id":review["review_id"]}),
+            )
+            .await;
+        assert_eq!(read, review, "{case}");
+
+        // The recording holds only the request members that Service Connections
+        // reads. The live request has the same values for them except for the
+        // plan, the test archives' digests and the reply members it accepts.
+        let mut sent = modules.checks("plexus").pop().unwrap();
+        let recorded = &exchange["request"]["params"];
+        assert_eq!(recorded["accepts"], accepts, "{case}");
+        assert_eq!(sent["accepts"], json!(["picks.note"]), "{case}");
+        sent["accepts"] = accepts;
+        sent["plan_id"] = recorded["plan_id"].clone();
+        for object in ["", "/packages/0", "/packages/0/replaces"] {
+            let members = recorded.pointer(object).unwrap();
+            let sent = sent.pointer_mut(object).unwrap().as_object_mut().unwrap();
+            sent.retain(|member, _| members.get(member).is_some());
+            for digest in ["archive_sha256", "manifest_sha256"] {
+                if let Some(member) = sent.get_mut(digest) {
+                    *member = members[digest].clone();
+                }
+            }
+        }
+        assert_eq!(&sent, recorded, "{case}");
+
+        let section = &review["picks"]["sections"][0];
+        assert_eq!(section.get("preselected"), preselected.as_ref(), "{case}");
+        let mut picks = check["card_picks"].clone();
+        picks["sections"][0]["package"] = json!(LINEAR);
+        picks["sections"][0]["version"] = json!(UPDATE);
+        assert_eq!(review["picks"], picks, "{case}");
+        assert_eq!(
+            review["sections"],
+            json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}]),
+            "{case}"
+        );
+        assert!(review.get("needs").is_none(), "{case}: {review}");
+        let row = &review["update"]["rows"][0];
+        assert_eq!(row["from"]["version"], VERSION, "{case}");
+        assert_eq!(row["to"]["version"], UPDATE, "{case}");
+        // Without the package members that the review adds to each section, the
+        // served picks have Service Connections' own recorded digest.
+        let offered = crate::catalog_consumer::review_v2::consumer_picks(&review["picks"]);
+        assert_eq!(
+            sha256_hex(entorhinal_catalog::jcs::to_string(&offered).unwrap()),
+            check["picks_digest"].as_str().unwrap(),
+            "{case}"
+        );
+        // Only `preselected` differs between these reviews of one update.
+        let digest = review["review_digest"].clone();
+        assert!(!review_digests.contains(&digest), "{case}");
+        review_digests.push(digest);
+    }
+    assert_eq!((exchanges.len(), review_digests.len()), (3, 3));
+    publish("plugin-update-picks-preselected.json", records);
+
+    // Approving a Fonso other than the preselected one picks only that one.
+    let check = exchanges[0]["reply"]["result"].clone();
+    let answer = check.clone();
+    modules.answer("plexus", move |_| answer.clone());
+    let change = section_change("update", LINEAR, UPDATE);
+    let review = result(on_route(&f, route, PREPARE, &change).await);
+    assert_eq!(review["review_digest"], review_digests[0]);
+    let selections = json!({"alfonsos":["agent_0000000000000003"]});
+    let mut args = apply(&review, PREFIX);
+    args["selections"] = selections.clone();
+    let applied = result(on_route(&f, route, APPLY_CHECKED, &args).await);
+    assert_eq!(applied["state"], "applied");
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let status = result(
+        f.op(
+            crate::tests::reserved("plexus"),
+            crate::catalog_card_status::METHOD,
+            json!({"card_id":card}),
+        )
+        .await,
+    );
+    assert_eq!(status["state"], "approved", "{status}");
+    assert_eq!(status["selections"], json!({"plexus":selections}));
+    assert_eq!(status["picks_digest"], check["picks_digest"]);
+}
+
 /// Service Connections refuses an update whose `replaces` pin disagrees with
 /// its install record, and asks for a retry when it cannot read the replaced
 /// package. The phone's prepare reports both as review refusals and leaves

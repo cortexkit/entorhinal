@@ -18,7 +18,7 @@ identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
-`plugin-update-picks-note.json`,
+`plugin-update-picks-note.json`, `plugin-update-picks-preselected.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
 `plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
 
@@ -250,6 +250,26 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   members this build accepts. A consumer adds a pick section `note` only when
   the request lists `picks.note`, because older builds refuse it.
   `connect_ref` is masked as in the other samples.
+- `plugin-update-picks-preselected.json`: a paired phone prepares and then reads
+  back (`catalog.review_get`) a Linear update from 1.0.0 to 2.0.0 that moves the
+  server to another address and so ends every Fonso's access. The replies are
+  [recorded Service Connections checks](../../crates/entorhinal-module/tests/fixtures/plugin-picks-preselected-v1/),
+  one per case:
+  - `one_of_three`: `picks.sections[0].preselected` has the one Fonso with access.
+  - `all_three`: it has all three, in the order of `options`, which is not id order.
+  - `not_accepted`: the member is absent, not `null` or an empty list.
+
+  `preselected` is an optional, non-empty list of at most `max` ids from the same
+  section's `options`, each once and in the order of `options`. An app ticks
+  these options when it opens the review, and the person can change them. Reading
+  the same open review again ticks nothing a second time. The list picks nothing
+  by itself: apply sends the options ticked at approval in `selections`, and
+  only those are stored. Both the review digest and `picks_digest` cover the list.
+
+  Check requests from this build still carry `accepts: ["picks.note"]` without
+  `picks.preselected`, so Service Connections does not send the list in live
+  reviews yet. For the first two cases, the test gives this build replies
+  recorded for requests that listed it.
 - `plugin-update-replaces-mismatch.json` and
   `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
   where Service Connections refuses the `replaces` pin with its tagged v2.5

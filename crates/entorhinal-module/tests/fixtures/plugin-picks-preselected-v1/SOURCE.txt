@@ -1,0 +1,6 @@
+Service Connections (PLEX), plexus repository
+Recording: plugin-picks-preselected-v1-pretag (export made before the upstream tag)
+SHA-256 of upstream SHA256SUMS: 116ff1a71d237dfa1692a87be55b2d19164d8920fa7744191f8cf057c16b6085
+
+README.md, SHA256SUMS and check.json are the upstream files, byte for byte.
+SOURCE.txt is local provenance.

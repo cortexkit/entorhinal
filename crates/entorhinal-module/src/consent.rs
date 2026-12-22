@@ -233,8 +233,9 @@ fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent:
     };
     card["card_picks"] = picks.card_picks.clone();
     // Cingulate's card decoder refuses section members it does not know, and a
-    // review v2 section may carry an explanatory `note`. The label still asks
-    // the question, and `picks_digest` keeps covering the consumer's picks.
+    // review v2 section may carry an explanatory `note` and a `preselected`
+    // list of the options an app ticks at first. The label still asks the
+    // question, and `picks_digest` keeps covering the consumer's picks.
     for section in card["card_picks"]["sections"]
         .as_array_mut()
         .into_iter()
@@ -242,6 +243,7 @@ fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent:
     {
         if let Some(section) = section.as_object_mut() {
             section.remove("note");
+            section.remove("preselected");
         }
     }
     card["picks_digest"] = json!(picks.picks_digest);
