@@ -4,7 +4,9 @@
 
 use std::process::Command;
 
-use cortexkit_test_support::ckdev_binary;
+use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_test_support::{ckdev_binary, ScratchDir};
+use entorhinal_core::{recorded_schema_version, RegistryStore};
 
 #[test]
 fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
@@ -181,4 +183,44 @@ fn manifest_declares_build_provenance() {
             "debug builds intentionally omit git provenance: {provenance}"
         );
     }
+}
+
+/// `ck upgrade --undo` compares the store version a release declares with the
+/// data on disk, so a release that declares an old number could put back a
+/// program that misreads newer data. The release script reads the number from
+/// Rust source text; compare it with what this build really writes.
+#[test]
+fn release_manifest_declares_the_store_version_this_build_writes() {
+    let scratch = ScratchDir::new("entorhinal-release-stores");
+    let path = scratch.path().join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: "entorhinal".into(),
+        storage_namespace: "default".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_str().unwrap().into(),
+        },
+    };
+    drop(RegistryStore::open(&descriptor).unwrap());
+    let written = recorded_schema_version(&rusqlite::Connection::open(&path).unwrap()).unwrap();
+
+    // Windows Python installs often have no `python3` name.
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/release/assets.py"
+    );
+    let output = Command::new(python)
+        .args([script, "stores"])
+        .output()
+        .expect("run scripts/release/assets.py with Python 3");
+    assert!(
+        output.status.success(),
+        "exit {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stores: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("assets.py stores prints JSON");
+    assert_eq!(stores, serde_json::json!({ "store.db": written }));
 }

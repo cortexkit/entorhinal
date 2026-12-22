@@ -5,9 +5,17 @@ The [Release workflow](../.github/workflows/release.yml) uses
 from a clean checkout. It publishes one ZIP and one SHA-256 sidecar for each of
 `darwin-arm64`, `linux-x64`, `linux-arm64`, `windows-x64`, and `windows-arm64`, plus
 `release-manifest.json` for `ck setup`. The ZIP holds only `ck-entorhinal` (or
-`ck-entorhinal.exe` on Windows). Placement creates the `ck-projects`,
+`ck-entorhinal.exe` on Windows) and `THIRD-PARTY-NOTICES.md`. Placement creates the `ck-projects`,
 `ck-workspaces`, `ck-agents`, `ck-roles`, and `ck-packages` links from the
 `cli_faces` list printed by `ck-entorhinal --manifest`.
+
+[`scripts/release/third_party_notices.py`](../scripts/release/third_party_notices.py)
+writes `THIRD-PARTY-NOTICES.md` for each target with the notices step shared by
+CortexKit releases, and checks the copy in the finished ZIP. List any bundled
+part that is not a Cargo dependency in `licenses/components.json`.
+
+`release-manifest.json` declares the format number of `store.db` under `stores`.
+`scripts/release/assets.py` reads it from `MIGRATIONS` in `entorhinal-core`.
 
 On macOS, the workflow signs `ck-entorhinal` with Developer ID, the hardened
 runtime, and the identifier `ck-entorhinal`. It needs no entitlements. The

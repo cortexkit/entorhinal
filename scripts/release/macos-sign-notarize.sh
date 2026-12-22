@@ -4,9 +4,10 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 
-source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target>}"
+source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target> <notices-file>}"
 asset_dir="${2:?asset directory is required}"
 target="${3:?darwin target is required}"
+notices="${4:?third-party notices file is required}"
 case "$target" in
     darwin-arm64) ;;
     *) echo "unsupported macOS release target: $target" >&2; exit 1 ;;
@@ -26,6 +27,10 @@ if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
     exit 1
 fi
 
+# Notarization covers the finished ZIP, so the license texts must exist before
+# signing starts.
+[[ -s "$notices" ]] || { echo "third-party notices file is missing or empty: $notices" >&2; exit 1; }
+
 binary="$source_dir/ck-entorhinal"
 # Entorhinal needs no entitlements. Set the identifier explicitly so it
 # remains stable regardless of the path used to sign or run the binary.
@@ -40,7 +45,7 @@ if [[ "$identifier" != ck-entorhinal || "$flags" != *\(*runtime*\) || -n "$entit
     exit 1
 fi
 
-python3 "$script_dir/assets.py" pack "$source_dir" "$asset_dir" "$target"
+python3 "$script_dir/assets.py" pack "$source_dir" "$asset_dir" "$target" --notices "$notices"
 archive="$asset_dir/ck-entorhinal-$target.zip"
 result=$(xcrun notarytool submit "$archive" \
     --key "$APP_STORE_CONNECT_API_KEY_PATH" \

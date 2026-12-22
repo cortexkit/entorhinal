@@ -5,20 +5,25 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+import warnings
+from zipfile import ZipFile, ZipInfo
 
-from scripts.release import assets
+from scripts.release import assets, third_party_notices
 
 
 REVISION = "a" * 40
 VERSION = "0.1.0"
 BINARY = "ck-entorhinal"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+NOTICES = "THIRD-PARTY-NOTICES.md"
+NOTICES_BYTES = b"# Third-party notices\n\nFixture license text.\n"
 PAGE = "module-entorhinal.md"
 PAGE_BYTES = b"# Entorhinal\n\nFixture module page.\n"
 READELF_2_28 = """\
@@ -42,9 +47,13 @@ class ReleaseAssets(unittest.TestCase):
         self.built = self.root / "built"
         self.page = self.root / "entorhinal.md"
         self.page.write_bytes(PAGE_BYTES)
+        # A different name on disk shows that packing sets the name in the ZIP.
+        self.notices = self.root / "generated-notices.md"
+        self.notices.write_bytes(NOTICES_BYTES)
 
     def pack(self, target):
-        assets.pack(argparse.Namespace(source=self.source, directory=self.built, target=target))
+        assets.pack(argparse.Namespace(source=self.source, directory=self.built, target=target,
+                                       notices=self.notices))
 
     def args(self, target):
         return argparse.Namespace(directory=self.built, target=target, revision=REVISION, version=VERSION)
@@ -104,6 +113,74 @@ else:
         with self.assertRaisesRegex(ValueError, "expected only a nonempty ck-entorhinal"):
             assets.verify_target(self.args("linux-x64"))
         self.assertEqual(list(self.built.glob("*.sha256")), [])
+
+    def test_pack_refuses_a_missing_or_empty_binary_or_notices_file(self):
+        binary = self.source / BINARY
+        cases = (
+            (binary, None), (binary, b""), (self.notices, None), (self.notices, b""),
+        )
+        for path, content in cases:
+            with self.subTest(path=path.name, content=content):
+                binary.write_bytes(b"fixture")
+                self.notices.write_bytes(NOTICES_BYTES)
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, f"{re.escape(path.name)}: missing or empty"):
+                    self.pack("linux-x64")
+                self.assertFalse(self.built.exists())
+
+    def test_pack_command_requires_notices(self):
+        result = subprocess.run(
+            [sys.executable, assets.__file__, "pack", str(self.source), str(self.built), "linux-x64"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("the following arguments are required: --notices", result.stderr)
+
+    def test_verify_and_assembly_refuse_any_other_zip_contents(self):
+        good = ((BINARY, b"fixture"), (NOTICES, NOTICES_BYTES))
+        cases = {
+            "no notices": good[:1],
+            "no binary": good[1:],
+            "empty notices": (good[0], (NOTICES, b"")),
+            "empty binary": ((BINARY, b""), good[1]),
+            "extra entry": (*good, ("README.md", b"extra")),
+            "repeated notices": (*good, good[1]),
+            "notices in a folder": (good[0], (f"docs/{NOTICES}", NOTICES_BYTES)),
+        }
+        self.make_inventory()
+        archive = self.built / f"{BINARY}-linux-x64.zip"
+        sidecar = archive.with_suffix(".zip.sha256")
+        for index, (label, entries) in enumerate(cases.items()):
+            with self.subTest(label):
+                with warnings.catch_warnings(), ZipFile(archive, "w") as zipped:
+                    warnings.simplefilter("ignore", UserWarning)
+                    for name, content in entries:
+                        info = ZipInfo(name)
+                        info.external_attr = (stat.S_IFREG | 0o755) << 16
+                        zipped.writestr(info, content)
+                sidecar.unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, f"expected only a nonempty {BINARY} and {NOTICES}"):
+                    assets.verify_target(self.args("linux-x64"))
+                self.assertFalse(sidecar.exists())
+                sidecar.write_bytes(assets.checksum(archive))
+                with self.assertRaisesRegex(ValueError, f"expected only a nonempty {BINARY} and {NOTICES}"):
+                    self.assemble(self.root / f"release-{index}", dry_run=True)
+
+    def test_verify_refuses_a_unix_binary_without_an_executable_mode(self):
+        self.build_fixture()
+        archive = self.built / f"{BINARY}-linux-x64.zip"
+        for mode in (stat.S_IFREG | 0o644, stat.S_IFLNK | 0o755):
+            with self.subTest(mode=oct(mode)):
+                with ZipFile(archive, "w") as zipped:
+                    info = ZipInfo(BINARY)
+                    info.external_attr = mode << 16
+                    zipped.writestr(info, b"fixture")
+                    zipped.writestr(NOTICES, NOTICES_BYTES)
+                with self.assertRaisesRegex(ValueError, "must be a regular executable"):
+                    assets.verify_target(self.args("linux-x64"))
 
     def test_windows_archives_are_checked_for_runtime_imports_before_they_run(self):
         for target in ("windows-x64", "windows-arm64"):
@@ -174,7 +251,8 @@ Version needs section '.gnu.version_r' contains 1 entry:
                 self.pack(target)
             archive = self.built / f"{BINARY}-{target}.zip"
             with ZipFile(archive) as zipped:
-                self.assertEqual(zipped.namelist(), [name])
+                self.assertEqual(zipped.namelist(), [name, NOTICES])
+                self.assertEqual(zipped.read(NOTICES), NOTICES_BYTES)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
 
@@ -194,7 +272,12 @@ Version needs section '.gnu.version_r' contains 1 entry:
             self.assemble(dry, dry_run=True)
         with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
             self.assemble(release)
-        manifest = {"binaries": {BINARY: {"reports": VERSION}}}
+        # The Rust test of the same command compares this number with a real store.
+        reported = subprocess.check_output([sys.executable, assets.__file__, "stores"], text=True)
+        stores = json.loads(reported)
+        self.assertEqual(list(stores), ["store.db"])
+        self.assertIs(type(stores["store.db"]), int)
+        manifest = {"binaries": {BINARY: {"reports": VERSION}}, "stores": stores}
         published = json.loads((release / "release-manifest.json").read_text())
         self.assertEqual(json.loads((dry / "release-manifest.json").read_text()), manifest)
         self.assertEqual(published, {**manifest, "requires_core": "1.2.3"})
@@ -258,3 +341,87 @@ Version needs section '.gnu.version_r' contains 1 entry:
             with self.assertRaisesRegex(ValueError, "docs/module/entorhinal.md is missing"):
                 self.assemble(self.root / "release", page=missing)
         self.assertFalse((self.root / "release").exists())
+
+    def migrations_source(self, versions, *, count=None):
+        source = self.root / "lib.rs"
+        entries = "".join(f"    Migration {{\n        version: {version},\n        statements: SQL,\n    }},\n"
+                          for version in versions)
+        source.write_text(f"const MIGRATIONS: [Migration; {len(versions) if count is None else count}] = [\n"
+                          f"{entries}];\n\nstruct Other {{\n    version: 999,\n}}\n", encoding="utf-8")
+        return source
+
+    def test_store_version_is_the_last_migration(self):
+        self.assertEqual(assets.store_versions(self.migrations_source([1, 2, 7])), {"store.db": 7})
+        self.assertEqual(assets.store_versions(self.migrations_source([2147483647])), {"store.db": 2147483647})
+
+    def test_malformed_or_missing_store_versions_are_refused(self):
+        cases = (
+            ([], None, "needs a version from 1 to 2147483647"),
+            ([0], None, "needs a version from 1 to 2147483647"),
+            ([1, 2147483648], None, "needs a version from 1 to 2147483647"),
+            ([1, "LATEST"], None, "expected 2 MIGRATIONS versions in rising order; read 1"),
+            ([1, "-2"], None, "expected 2 MIGRATIONS versions in rising order; read 1"),
+            ([1, 2], 3, "expected 3 MIGRATIONS versions in rising order; read 2"),
+            ([2, 1], None, "in rising order"),
+            ([1, 1], None, "in rising order"),
+        )
+        for versions, count, message in cases:
+            with self.subTest(versions=versions, count=count):
+                with self.assertRaisesRegex(ValueError, message):
+                    assets.store_versions(self.migrations_source(versions, count=count))
+        renamed = self.root / "renamed.rs"
+        renamed.write_text("const STEPS: [Migration; 0] = [\n];\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "expected one MIGRATIONS table; found 0"):
+            assets.store_versions(renamed)
+
+    def test_assembly_writes_nothing_without_a_store_version(self):
+        self.make_inventory()
+        refused = ValueError("no store version")
+        with patch.object(assets, "store_versions", side_effect=refused):
+            with self.assertRaisesRegex(ValueError, "no store version"):
+                self.assemble(self.root / "release", dry_run=True)
+        self.assertFalse((self.root / "release").exists())
+
+
+class ThirdPartyNotices(unittest.TestCase):
+    def test_only_linux_targets_name_glibc_and_zig(self):
+        for triple in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            self.assertEqual(third_party_notices.step_target(triple),
+                             ["--target", f"{triple}.2.28", "--linker", "zig"])
+        for triple in ("aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
+            self.assertEqual(third_party_notices.step_target(triple), ["--target", triple])
+
+    def test_runs_the_pinned_step_from_a_local_clone(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            commons = root / "commons"
+            step = commons / third_party_notices.STEP
+            step.mkdir(parents=True)
+            # The stand-in step records how it was started and what was checked out beside it.
+            (step / "notices.py").write_text('''import json, os, pathlib, sys
+checkout = pathlib.Path(__file__).resolve().parents[3]
+files = sorted(str(p.relative_to(checkout).as_posix()) for p in checkout.rglob("*")
+               if p.is_file() and ".git" not in p.relative_to(checkout).parts)
+pathlib.Path(sys.argv[-1]).write_text(json.dumps([os.getcwd(), sys.argv[1:], files]))
+''', encoding="utf-8")
+            (commons / "unrelated.txt").write_text("not needed\n", encoding="utf-8")
+            git = ["git", "-C", str(commons), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+            for command in (["init", "--quiet"], ["add", "."],
+                            ["-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "step"]):
+                subprocess.run([*git, *command], check=True)
+            revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+            inputs = ["--manifest-paths", "crates/entorhinal-module/Cargo.toml",
+                      "--target", "x86_64-unknown-linux-gnu.2.28", "--linker", "zig",
+                      "--program-name", "Agents and Projects"]
+            for mode, option in (("generate", "--output"), ("check", "--archive")):
+                record = root / f"{mode}.json"
+                args = third_party_notices.parse_args(
+                    [mode, "--target", "x86_64-unknown-linux-gnu", option, str(record)])
+                with patch.object(third_party_notices, "PIN", revision), patch.dict(
+                        os.environ, {"CORTEXKIT_COMMONS_REPOSITORY": str(commons)}):
+                    third_party_notices.run(args)
+                directory, arguments, files = json.loads(record.read_text(encoding="utf-8"))
+                self.assertEqual(Path(directory), third_party_notices.ROOT)
+                self.assertEqual(arguments, [mode, *inputs, option, str(record)])
+                self.assertEqual(files, [f"{third_party_notices.STEP}/notices.py"])

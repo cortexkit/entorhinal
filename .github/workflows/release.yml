@@ -143,6 +143,8 @@ jobs:
             windows-x64:X64:x86_64-pc-windows-msvc|windows-arm64:ARM64:aarch64-pc-windows-msvc) ;;
             *) echo "::error::$RELEASE_TARGET requires a native runner and Rust toolchain; found $RUNNER_ARCH / $host"; exit 1 ;;
           esac
+          # Every build here is native, so the license notices cover this target.
+          echo "RUST_TARGET=$host" >> "$GITHUB_ENV"
 
       - name: Require PowerShell 7.3+ on PATH
         if: matrix.target == 'windows-arm64'
@@ -217,6 +219,12 @@ jobs:
         if: runner.os == 'Linux'
         run: python scripts/release/assets.py check-glibc "$RELEASE_DIR/ck-entorhinal"
 
+      # Notarization covers the finished ZIP, so macOS needs the file before signing.
+      - name: Collect the license texts for the archive
+        run: |
+          python3 scripts/release/third_party_notices.py generate --target "$RUST_TARGET" \
+            --output target/release/THIRD-PARTY-NOTICES.md
+
       - name: Import Developer ID certificate
         if: runner.os == 'macOS'
         env:
@@ -250,7 +258,8 @@ jobs:
           umask 077
           printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$APP_STORE_CONNECT_API_KEY_PATH"
           unset APP_STORE_CONNECT_API_KEY
-          bash scripts/release/macos-sign-notarize.sh target/release target/release-assets "$RELEASE_TARGET"
+          bash scripts/release/macos-sign-notarize.sh target/release target/release-assets "$RELEASE_TARGET" \
+            target/release/THIRD-PARTY-NOTICES.md
 
       - name: Remove signing credentials
         if: always() && runner.os == 'macOS'
@@ -263,7 +272,14 @@ jobs:
 
       - name: Package the Linux or Windows archive
         if: runner.os != 'macOS'
-        run: python scripts/release/assets.py pack "$RELEASE_DIR" target/release-assets "$RELEASE_TARGET"
+        run: |
+          python scripts/release/assets.py pack "$RELEASE_DIR" target/release-assets "$RELEASE_TARGET" \
+            --notices target/release/THIRD-PARTY-NOTICES.md
+
+      - name: Check the license texts in the finished ZIP
+        run: |
+          python3 scripts/release/third_party_notices.py check --target "$RUST_TARGET" \
+            --archive "target/release-assets/ck-entorhinal-$RELEASE_TARGET.zip"
 
       - name: Verify the packaged binary and checksum the final ZIP
         run: |

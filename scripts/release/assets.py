@@ -16,10 +16,16 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 BINARY = "ck-entorhinal"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+NOTICES_NAME = "THIRD-PARTY-NOTICES.md"
 MODULE_PAGE_NAME = "module-entorhinal.md"
 MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
 TRIPLET = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 GLIBC_FLOOR = (2, 28)
+# The registry database, relative to Entorhinal's data folder. It is the only
+# SQLite file whose contents can't be rebuilt, so it is the only one declared.
+STORE_NAME = "store.db"
+MIGRATIONS_SOURCE = Path(__file__).resolve().parents[2] / "crates/entorhinal-core/src/lib.rs"
+MAX_STORE_VERSION = 2147483647
 
 
 def archive_path(directory, target):
@@ -32,10 +38,15 @@ def member_name(target):
 
 def pack(args):
     name = member_name(args.target)
+    # Check both files first, so that a refusal leaves no half-written ZIP behind.
+    for path in (args.source / name, args.notices):
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"{path}: missing or empty; the ZIP needs both {name} and {NOTICES_NAME}")
     args.directory.mkdir(parents=True, exist_ok=True)
     # The other CLI faces are placement links, not files in the archive.
     with ZipFile(archive_path(args.directory, args.target), "x", ZIP_DEFLATED) as archive:
         archive.write(args.source / name, arcname=name)
+        archive.write(args.notices, arcname=NOTICES_NAME)
 
 
 def checksum(archive):
@@ -49,8 +60,9 @@ def checksum(archive):
 def archive_member(archive, target):
     expected = member_name(target)
     entries = archive.infolist()
-    if len(entries) != 1 or entries[0].filename != expected or not entries[0].file_size:
-        raise ValueError(f"{archive.filename}: expected only a nonempty {expected} at the ZIP root")
+    if ([entry.filename for entry in entries] != [expected, NOTICES_NAME]
+            or not all(entry.file_size for entry in entries)):
+        raise ValueError(f"{archive.filename}: expected only a nonempty {expected} and {NOTICES_NAME} at the ZIP root")
     if not target.startswith("windows-"):
         mode = entries[0].external_attr >> 16
         if not stat.S_ISREG(mode) or not mode & stat.S_IXUSR:
@@ -135,6 +147,26 @@ def core_floor(dry_run):
     return floor
 
 
+def store_versions(source=MIGRATIONS_SOURCE):
+    """Read the format number of each declared store from the migrations that create it.
+
+    The assemble job has no Rust build to ask, and a number written here would go
+    stale with the next migration.
+    """
+    text = Path(source).read_text(encoding="utf-8")
+    tables = re.findall(r"^const MIGRATIONS: \[Migration; ([0-9]+)\] = \[\n(.*?)^\];", text, re.M | re.S)
+    if len(tables) != 1:
+        raise ValueError(f"{source}: expected one MIGRATIONS table; found {len(tables)}")
+    count, body = tables[0]
+    versions = [int(version) for version in re.findall(r"^\s*version: ([0-9]+),$", body, re.M)]
+    # A version this pattern can't read would otherwise publish an older number.
+    if len(versions) != int(count) or versions != sorted(set(versions)):
+        raise ValueError(f"{source}: expected {count} MIGRATIONS versions in rising order; read {len(versions)}")
+    if not versions or not 1 <= versions[0] <= versions[-1] <= MAX_STORE_VERSION:
+        raise ValueError(f"{source}: {STORE_NAME} needs a version from 1 to {MAX_STORE_VERSION}")
+    return {STORE_NAME: versions[-1]}
+
+
 def page_source(args):
     page = getattr(args, "page", None)
     if page is None:
@@ -148,6 +180,7 @@ def assemble(args):
     if not source.is_file():
         raise ValueError(f"{source}: docs/module/entorhinal.md is missing; the release must publish {MODULE_PAGE_NAME}")
     page_bytes = source.read_bytes()
+    stores = store_versions()
     archives = [archive_path(args.directory, target) for target in TARGETS]
     files = {path.name for path in archives} | {f"{path.name}.sha256" for path in archives}
     actual = {path.name for path in args.directory.iterdir()}
@@ -173,7 +206,7 @@ def assemble(args):
     (page_output.parent / f"{page_output.name}.sha256").write_bytes(checksum(page_output))
 
     # ck setup looks for reports in --version, not in --manifest.
-    manifest: dict[str, object] = {"binaries": {BINARY: {"reports": args.version}}}
+    manifest: dict[str, object] = {"binaries": {BINARY: {"reports": args.version}}, "stores": stores}
     if floor is not None:
         manifest["requires_core"] = floor
     (args.output / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -187,6 +220,8 @@ def main():
     packaging.add_argument("source", type=Path)
     packaging.add_argument("directory", type=Path)
     packaging.add_argument("target", choices=TARGETS)
+    packaging.add_argument("--notices", type=Path, required=True,
+                           help=f"license texts stored as {NOTICES_NAME}")
     binary_check = commands.add_parser("check-binary")
     binary_check.add_argument("executable", type=Path)
     binary_check.add_argument("version")
@@ -206,6 +241,7 @@ def main():
                             help="module page source staged as module-entorhinal.md")
     assembly.add_argument("--dry-run", action="store_true")
     commands.add_parser("check-floor")
+    commands.add_parser("stores", help="print the stores object of release-manifest.json")
     args = parser.parse_args()
     try:
         if args.command == "pack":
@@ -220,6 +256,8 @@ def main():
             assemble(args)
         elif args.command == "check-floor":
             print(f"requires_core: {core_floor(dry_run=False)}")
+        elif args.command == "stores":
+            print(json.dumps(store_versions()))
     except (BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"release assets: {error}\n")
 
