@@ -75,7 +75,7 @@ fn door_failure(op: &'static str, error: DoorError) -> Failure {
 }
 
 fn retryable(failure: &Failure) -> bool {
-    if failure.detail["op"] == "agent_data.import" && failure.code == "cut_import_pending" {
+    if failure.waits_for_cut() {
         return true;
     }
     if !failure.violation
@@ -225,13 +225,21 @@ impl Receiver {
             Err(error) if row.step.is_terminal() => {
                 Err(HandlerError::new(&error.code, error.detail.to_string()))
             }
-            Err(failure) => {
+            Err(mut failure) => {
+                // Before the residence write is planned, a cut that stays
+                // unreadable cancels the restore and keeps the archive.
+                let cut_expired = !aborting
+                    && row.abort_requested.is_none()
+                    && row.before_boundary()
+                    && row.claim_take_body.is_none()
+                    && progress.cut_wait_expired(&mut failure, now);
                 // Once the intent is durable the write might have landed. Only
                 // a confirmed loss may turn an uncertain claim into cleanup.
-                let retry = aborting
-                    || !row.before_boundary()
-                    || retryable(&failure)
-                    || (row.claim_take_body.is_some() && failure.code != "restore_lost");
+                let retry = !cut_expired
+                    && (aborting
+                        || !row.before_boundary()
+                        || retryable(&failure)
+                        || (row.claim_take_body.is_some() && failure.code != "restore_lost"));
                 let delay = if retry {
                     row.attempts = row.attempts.saturating_add(1);
                     if let Some(refusal) = &failure.refusal {
@@ -253,7 +261,13 @@ impl Receiver {
                     progress.retry_is_cleanup = aborting;
                     delay.min(POLL)
                 } else {
-                    let (code, detail) = terminal_error(failure);
+                    let (code, detail) = if cut_expired {
+                        // The participant's own detail is usually empty here;
+                        // keep which module and call never became ready.
+                        (failure.code, failure.detail)
+                    } else {
+                        terminal_error(failure)
+                    };
                     progress.restore.as_mut().unwrap().failed_step = Some(step.into());
                     row.abort_requested = Some(json!({"reason":code,"detail":detail}));
                     row.protection_ticket = None;

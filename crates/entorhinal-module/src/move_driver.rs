@@ -1105,6 +1105,24 @@ async fn reap_moves(worker: Worker) {
     }
 }
 
+/// How long a participant may keep answering that a cut is not readable yet
+/// before the driver stops retrying. The cut has already been taken over by
+/// then, so a longer wait means its ID is wrong or its data will never arrive.
+pub(crate) const CUT_NOT_READY_DEADLINE_MS: i64 = 15 * 60 * 1000;
+pub(crate) const CUT_NOT_READY_NOTE: &str = "cut was not ready within 15 minutes";
+
+/// Whether a participant's refusal says it cannot read the cut yet.
+/// `cut_import_pending` is Backup and Restore's own code for the same wait,
+/// which a participant may pass on unchanged.
+pub(crate) fn cut_not_ready(code: &str) -> bool {
+    matches!(code, "cut_not_ready" | "cut_import_pending")
+}
+
+/// Whether a wait that began at `since` has lasted until the deadline.
+pub(crate) fn cut_wait_expired(since: i64, now: i64) -> bool {
+    now.saturating_sub(since) >= CUT_NOT_READY_DEADLINE_MS
+}
+
 pub(crate) fn backoff(attempts: i64) -> Duration {
     Duration::from_secs(
         1u64.checked_shl(attempts.saturating_sub(1).clamp(0, 9) as u32)

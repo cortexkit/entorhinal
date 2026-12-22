@@ -31,9 +31,11 @@ use subc_client_rs::{CatalogList, SupervisorListResponse};
 
 use crate::{
     door_client::DoorError,
-    move_driver::{backoff, participant_action, Worker},
+    move_driver::{
+        backoff, cut_not_ready, cut_wait_expired, participant_action, Worker, CUT_NOT_READY_NOTE,
+    },
     move_receiver::carried_member,
-    participant_client::{AgentRef, ClientError, CutRequest, ParticipantClient, Refs},
+    participant_client::{AgentRef, ClientError, CutRequest, ParticipantClient, Refs, Refusal},
     participant_discovery::Participant,
     HandlerError,
 };
@@ -54,8 +56,22 @@ type RowKey = (String, String, String);
 enum Settle {
     /// Try the same import again later; the row's reason stays.
     Retry,
+    /// The module can't read the cut yet: try again later, until the deadline
+    /// makes this refusal the row's reason.
+    CutNotReady(WaitingRefusal),
     /// Keep the row waiting with this reason until the module changes.
     Wait(WaitingReason),
+}
+
+/// The timed retry of a transient failure.
+#[derive(Default)]
+struct Backoff {
+    attempts: i64,
+    /// When to try again, in ms.
+    retry_at: i64,
+    /// When the module first answered that it can't read the row's cut yet.
+    /// Any other failure ends that wait.
+    cut_not_ready_since: Option<i64>,
 }
 
 #[derive(Default)]
@@ -68,9 +84,8 @@ pub(crate) struct LateImports {
     /// and needs no retry). The row is looked at again only once it differs.
     settled: BTreeMap<RowKey, Option<String>>,
     /// Backoff for transient failures, per row (`""`), per discarded stream,
-    /// or for reading the daemon's lists (`daemon_lists`): (attempts, next try
-    /// in ms).
-    retry: BTreeMap<(RowKey, String), (i64, i64)>,
+    /// or for reading the daemon's lists (`daemon_lists`).
+    retry: BTreeMap<(RowKey, String), Backoff>,
     /// Discards refused for good, by stream, with the refusal code.
     held: BTreeMap<(RowKey, String), String>,
 }
@@ -180,6 +195,15 @@ fn settle(op: &str, error: ClientError) -> Settle {
     };
     match error {
         ClientError::OutcomeUnknown => Settle::Retry,
+        // `cut_import_pending` is Backup and Restore's code for the same wait.
+        // It isn't one of the participant contract's codes, so the client
+        // reports it as a violation.
+        ClientError::Refused(Refusal { code, message, .. })
+        | ClientError::ContractViolation { code, message, .. }
+            if op == "agent_data.import" && cut_not_ready(&code) =>
+        {
+            Settle::CutNotReady(WaitingRefusal { code, message })
+        }
         ClientError::Refused(refusal) if refusal.code == "incompatible_version" => {
             Settle::Wait(WaitingReason::FormatUnreadable)
         }
@@ -206,13 +230,39 @@ fn settle(op: &str, error: ClientError) -> Settle {
 
 impl LateImports {
     fn waiting_out(&self, id: &(RowKey, String), now: i64) -> bool {
-        self.retry.get(id).is_some_and(|(_, at)| now < *at)
+        self.retry.get(id).is_some_and(|retry| now < retry.retry_at)
     }
 
     fn back_off(&mut self, id: (RowKey, String), now: i64) {
-        let entry = self.retry.entry(id).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = now.saturating_add(backoff(entry.0).as_millis() as i64);
+        let retry = self.retry.entry(id).or_default();
+        retry.attempts = retry.attempts.saturating_add(1);
+        retry.retry_at = now.saturating_add(backoff(retry.attempts).as_millis() as i64);
+        retry.cut_not_ready_since = None;
+    }
+
+    /// Schedule another try for a row whose module can't read the cut yet.
+    /// Once it has said so until the deadline, return the reason to settle the
+    /// row with instead.
+    fn wait_for_cut(
+        &mut self,
+        id: (RowKey, String),
+        mut refusal: WaitingRefusal,
+        now: i64,
+    ) -> Option<WaitingReason> {
+        let since = self
+            .retry
+            .get(&id)
+            .and_then(|retry| retry.cut_not_ready_since)
+            .unwrap_or(now);
+        if cut_wait_expired(since, now) {
+            refusal
+                .message
+                .get_or_insert_with(|| CUT_NOT_READY_NOTE.into());
+            return Some(WaitingReason::ImportFailed { detail: refusal });
+        }
+        self.back_off(id.clone(), now);
+        self.retry.entry(id).or_default().cut_not_ready_since = Some(since);
+        None
     }
 
     /// The daemon's catalog changed: read its lists again on the next pass.
@@ -322,7 +372,7 @@ impl LateImports {
         self.retry
             .iter()
             .filter(|(id, _)| !self.held.contains_key(id))
-            .map(|(_, (_, at))| *at)
+            .map(|(_, retry)| retry.retry_at)
             .min()
             .map(|at| Duration::from_millis(at.saturating_sub(now).max(0) as u64))
     }
@@ -442,14 +492,21 @@ impl LateImports {
                 }
             },
         };
-        match outcome {
+        let settled = match outcome {
             Settle::Retry => {
-                self.back_off(retry_id, now);
+                self.back_off(retry_id.clone(), now);
+                None
+            }
+            Settle::CutNotReady(refusal) => self.wait_for_cut(retry_id.clone(), refusal, now),
+            Settle::Wait(reason) => Some(reason),
+        };
+        match settled {
+            None => {
                 worker
                     .sql(move |s| s.release_late_import(&agent, &module, &cut))
                     .await?;
             }
-            Settle::Wait(reason) => {
+            Some(reason) => {
                 self.retry.remove(&retry_id);
                 self.settled.insert(key, Some(fingerprint));
                 worker
@@ -566,7 +623,6 @@ fn queued_id(discard: &WaitingDiscard) -> (RowKey, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::participant_client::Refusal;
 
     /// A condition only the operator clears (an external resource missing)
     /// brings no catalog change, so a late import refused that way retries on
