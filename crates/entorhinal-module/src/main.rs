@@ -1786,13 +1786,14 @@ impl ModuleHandler for ProjectsHandler {
             .catalog
             .builtin_root_unavailable
             .load(Ordering::Relaxed);
-        let degraded = |summary| (HealthStatus::Degraded, Some(summary));
+        let default_install_failures = self.health.catalog.default_install_failures();
+        let degraded = |summary: &str| (HealthStatus::Degraded, Some(summary.to_owned()));
         let (status, summary) = if opening {
             degraded("Waiting for the previous run to release the Fonsos and Projects store.")
         } else if failed || !ready {
             (
                 HealthStatus::Failing,
-                Some("The Fonsos and Projects store isn't open."),
+                Some("The Fonsos and Projects store isn't open.".to_owned()),
             )
         } else if self.health.origin.is_foreign() {
             degraded("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
@@ -1813,6 +1814,10 @@ impl ModuleHandler for ProjectsHandler {
             degraded("Copying shared records to a new hub.")
         } else if registry_root_unavailable {
             degraded("The built-in package registry has no pinned operator root in this build.")
+        } else if let Some(summary) =
+            catalog_poll::default_install_summary(&default_install_failures)
+        {
+            (HealthStatus::Degraded, Some(summary))
         } else {
             (HealthStatus::Ok, None)
         };
@@ -1851,6 +1856,7 @@ impl ModuleHandler for ProjectsHandler {
                     "catalogBuiltinRootUnavailable": catalog["catalogBuiltinRootUnavailable"],
                     "catalogConsecutiveFailures": catalog["catalogConsecutiveFailures"],
                     "catalogScopesPolled": catalog["catalogScopesPolled"],
+                    "defaultInstallFailures": default_install_failures.len(),
                     "generation": self.health.generation.load(Ordering::Relaxed),
                     "resolveCount": self.health.resolve_count.load(Ordering::Relaxed),
                     "enumerateCount": self.health.enumerate_count.load(Ordering::Relaxed),
@@ -1901,7 +1907,7 @@ impl ModuleHandler for ProjectsHandler {
             metrics["providerCacheMisses"] = json!(providers.misses);
             metrics["providerWatchLive"] = json!(providers.watch_live);
         }
-        report.with_summary(summary.map(str::to_owned))
+        report.with_summary(summary)
     }
 
     fn config_declaration(&self) -> Option<subc_client_rs::config::ConfigDeclareRequest> {
@@ -3965,6 +3971,7 @@ fn install_store_with_time(
             }
             health.store_refusal.publish(None);
             health.store_failed.store(false, Ordering::Relaxed);
+            health.catalog.refresh_default_install_failures(&opened);
             *guard = Some(opened);
             health.store_ready.store(true, Ordering::Release);
             if let Some(opened) = guard.as_ref() {
@@ -3985,6 +3992,7 @@ fn install_store_with_time(
                 tracing::error!(target: "store", "{}", error.log);
             }
             health.store_refusal.publish(error.refusal);
+            health.catalog.set_default_install_failures(Vec::new());
             health.store_ready.store(false, Ordering::Relaxed);
             health.store_failed.store(true, Ordering::Relaxed);
             *guard = None;

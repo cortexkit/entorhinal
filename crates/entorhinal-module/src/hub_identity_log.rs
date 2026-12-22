@@ -2603,6 +2603,7 @@ fn refresh_committed(health: &HealthGauges, store: &RegistryStore) {
     if let Ok(generation) = store.generation() {
         health.generation.fetch_max(generation, Ordering::Relaxed);
     }
+    health.catalog.refresh_default_install_failures(store);
 }
 
 fn reject_rollback(previous: Option<u64>, next: Option<u64>) -> Result<(), HandlerError> {

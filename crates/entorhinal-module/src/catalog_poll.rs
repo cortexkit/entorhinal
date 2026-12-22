@@ -3,7 +3,9 @@ use crate::{
     catalog_agent, catalog_blob::CatalogError, catalog_trust::CatalogTrust,
     move_driver::SqlOperations, HandlerError, HealthGauges, ProjectsHandler,
 };
-use entorhinal_core::{project_pack::PackIdentity, RegistryStore};
+use entorhinal_core::{
+    catalog_default_install::Failure, project_pack::PackIdentity, RegistryStore,
+};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -73,6 +75,8 @@ pub(crate) struct Gauges {
     scopes: AtomicU64,
     pub(crate) kind_defaults_pending: AtomicU64,
     pub(crate) legacy_packs: AtomicU64,
+    // Memory-only snapshot refreshed after store commits; health never reads SQLite.
+    default_install_failures: Mutex<Vec<Failure>>,
     #[cfg(test)]
     completed_pack_pass: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<PackIdentity>>>>,
     #[cfg(test)]
@@ -109,6 +113,29 @@ impl Gauges {
             .replace(sender)
             .is_none());
         receiver
+    }
+
+    pub(crate) fn set_default_install_failures(&self, mut failures: Vec<Failure>) {
+        failures
+            .sort_by(|a, b| (&a.name, &a.version, &a.code).cmp(&(&b.name, &b.version, &b.code)));
+        *self
+            .default_install_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = failures;
+    }
+
+    pub(crate) fn default_install_failures(&self) -> Vec<Failure> {
+        self.default_install_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    // A failed read leaves the previous snapshot rather than failing the store operation.
+    pub(crate) fn refresh_default_install_failures(&self, store: &RegistryStore) {
+        if let Ok(failures) = store.default_install_failures() {
+            self.set_default_install_failures(failures);
+        }
     }
 
     pub(crate) fn report(&self) -> serde_json::Value {
@@ -157,6 +184,24 @@ impl Gauges {
         failures
     }
 }
+pub(crate) fn default_install_summary(failures: &[Failure]) -> Option<String> {
+    // `set_default_install_failures` keeps the list sorted by name first.
+    let first = failures.first()?;
+    if failures.len() == 1 {
+        Some(format!(
+            "Starter package {} could not be installed ({}).",
+            first.name, first.code
+        ))
+    } else {
+        Some(format!(
+            "{} starter packages could not be installed, including {} ({}).",
+            failures.len(),
+            first.name,
+            first.code
+        ))
+    }
+}
+
 fn delay(now: i64, offset: u64, failures: u64) -> Duration {
     let ms = if failures == 0 {
         HOUR_MS - (now.rem_euclid(HOUR_MS as i64) as u64 + HOUR_MS - offset) % HOUR_MS

@@ -7,7 +7,9 @@ use crate::catalog_installed::METHOD;
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::fake_registry::{FakeRegistry, Reply};
 use entorhinal_catalog::{archive, sha256_hex};
+use entorhinal_core::catalog_default_install::Failure;
 use entorhinal_core::catalog_install_target::InstalledBy;
+use subc_client_rs::{HealthStatus, ModuleHandler};
 
 const DIRECTORY: &str = "catalog-default-install-v1";
 const NAME: &str = "@cortexkit/persona-session";
@@ -301,4 +303,210 @@ async fn catalog_default_install_never_restores_a_manually_removed_root() {
         .await
         .unwrap();
     assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+}
+
+#[tokio::test]
+async fn default_install_health_degrades_on_recorded_failure_and_clears_on_clean_reconcile() {
+    let mut f = Fixture::new("default-install-health-degraded").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    serve_personas(&fake, false, &[NAME]);
+    signed_list(&fake, 2, &[NAME]);
+    poll(&f, &store).await.unwrap();
+
+    let before = f.handler.health().await;
+    assert_eq!(before.status, HealthStatus::Ok, "{before:?}");
+    assert!(before.summary.is_none(), "{before:?}");
+    assert_eq!(
+        before.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        0
+    );
+
+    let worker = f.handler.kind_default_work();
+    worker.reconcile_signed_installs().await.unwrap();
+
+    let report = f.handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded, "{report:?}");
+    assert_eq!(
+        report.summary.as_deref(),
+        Some("Starter package @cortexkit/persona-session could not be installed (key_unknown)."),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        1
+    );
+
+    // Higher-priority store, hub and move causes keep their own summary.
+    f.handler.health.move_errors.store(1, Ordering::Relaxed);
+    let move_report = f.handler.health().await;
+    assert_eq!(move_report.status, HealthStatus::Degraded);
+    assert_eq!(
+        move_report.summary.as_deref(),
+        Some("A Fonso move between computers hit an error.")
+    );
+    f.handler.health.move_errors.store(0, Ordering::Relaxed);
+
+    serve_personas(&fake, true, &[NAME]);
+    signed_list(&fake, 3, &[NAME]);
+    poll(&f, &store).await.unwrap();
+    worker.reconcile_signed_installs().await.unwrap();
+
+    let healthy = f.handler.health().await;
+    assert_eq!(healthy.status, HealthStatus::Ok, "{healthy:?}");
+    assert!(healthy.summary.is_none(), "{healthy:?}");
+    assert_eq!(
+        healthy.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        0
+    );
+
+    f.handler.catalog_sql.wait().await;
+}
+
+#[tokio::test]
+async fn default_install_health_summarizes_multiple_failures_sorted_by_name() {
+    let mut f = Fixture::new("default-install-health-multiple").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    // Serve the later package first so insertion order is not the sorted order.
+    serve_personas(&fake, false, &[SECOND, NAME]);
+    signed_entries(&fake, 2, &[(SECOND, VERSION), (NAME, VERSION)]);
+    poll(&f, &store).await.unwrap();
+    let pending = store.pending_default_installs().unwrap();
+    assert_eq!(pending[0].name, SECOND, "{pending:?}");
+
+    f.handler
+        .kind_default_work()
+        .reconcile_signed_installs()
+        .await
+        .unwrap();
+
+    let report = f.handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded, "{report:?}");
+    assert_eq!(
+        report.summary.as_deref(),
+        Some(
+            "2 starter packages could not be installed, including @cortexkit/persona-session (key_unknown)."
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        2
+    );
+
+    f.handler.catalog_sql.wait().await;
+}
+
+#[tokio::test]
+async fn default_install_health_manual_install_clears_failure_without_reconcile() {
+    let mut f = Fixture::new("default-install-health-manual").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    serve_signed_install_fixture(&fake, &[NAME]);
+    poll(&f, &store).await.unwrap();
+
+    store
+        .record_default_install_failures(&[Failure {
+            name: NAME.into(),
+            version: VERSION.into(),
+            code: "registry_timeout".into(),
+        }])
+        .unwrap();
+    f.handler
+        .health
+        .catalog
+        .refresh_default_install_failures(&store);
+    let failing = f.handler.health().await;
+    assert_eq!(failing.status, HealthStatus::Degraded, "{failing:?}");
+    assert_eq!(
+        failing.summary.as_deref(),
+        Some(
+            "Starter package @cortexkit/persona-session could not be installed (registry_timeout)."
+        )
+    );
+    assert_eq!(
+        failing.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        1
+    );
+
+    f.success(
+        DIRECT,
+        SET,
+        json!({"request_key":"manual-starter-install","add":[{"name":NAME,"version":VERSION}]}),
+    )
+    .await;
+
+    // No reconcile tick has run: the manual install itself clears health.
+    let healthy = f.handler.health().await;
+    assert_eq!(healthy.status, HealthStatus::Ok, "{healthy:?}");
+    assert!(healthy.summary.is_none(), "{healthy:?}");
+    assert_eq!(
+        healthy.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        0
+    );
+    let recorded_rows: i64 = Connection::open(store.store_folder().join("store.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM catalog_default_install_failure",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        recorded_rows, 1,
+        "the recorded row is only pruned at reconcile"
+    );
+    assert!(store
+        .catalog_install_generation_snapshot()
+        .unwrap()
+        .default_errors
+        .is_empty());
+
+    f.handler.catalog_sql.wait().await;
+}
+
+#[tokio::test]
+async fn default_install_health_store_install_loads_preexisting_failures() {
+    let mut f = Fixture::new("default-install-health-startup").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    serve_personas(&fake, true, &[NAME]);
+    signed_list(&fake, 2, &[NAME]);
+    poll(&f, &store).await.unwrap();
+
+    store
+        .record_default_install_failures(&[Failure {
+            name: NAME.into(),
+            version: VERSION.into(),
+            code: "publisher_trust_required".into(),
+        }])
+        .unwrap();
+
+    // A fresh handler has an empty cache and must seed it from store rows at install.
+    let fresh = ProjectsHandler::with_runtime("default-install-health-startup".into(), || 700);
+    install_store(
+        &fresh.store,
+        &fresh.health,
+        &fresh.catalog_sql,
+        Ok(store.clone()),
+    );
+
+    let report = fresh.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded, "{report:?}");
+    assert_eq!(
+        report.summary.as_deref(),
+        Some(
+            "Starter package @cortexkit/persona-session could not be installed (publisher_trust_required)."
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        1
+    );
+
+    fresh.catalog_sql.wait().await;
+    fresh.store.lock().unwrap().take();
+    f.handler.catalog_sql.wait().await;
 }

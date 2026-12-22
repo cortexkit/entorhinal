@@ -342,6 +342,7 @@ impl ProjectsHandler {
             let writer = timeout_at(deadline, self.writer.clone().lock_owned())
                 .await
                 .map_err(|_| crate::catalog_sql::expired("commit computer install"))?;
+            let health = self.health.clone();
             work.db_until(deadline, "write computer install", move |store| {
                 let _writer = writer;
                 if store.identity_log_status()?.state != "disabled" {
@@ -350,16 +351,20 @@ impl ProjectsHandler {
                         "install requires the installed hub log",
                     ));
                 }
-                membership.with(false, |membership| {
-                    Ok(proposal.apply_with_review_fence(
-                        &store.with_principal("entorhinal"),
-                        change,
-                        membership,
-                        Some(&approval),
-                        now,
-                        Some(clock),
-                    )?)
-                })
+                let reply = membership.with(false, |membership| {
+                    proposal
+                        .apply_with_review_fence(
+                            &store.with_principal("entorhinal"),
+                            change,
+                            membership,
+                            Some(&approval),
+                            now,
+                            Some(clock),
+                        )
+                        .map_err(HandlerError::from)
+                })?;
+                health.catalog.refresh_default_install_failures(&store);
+                Ok(reply)
             })
             .await?
         };

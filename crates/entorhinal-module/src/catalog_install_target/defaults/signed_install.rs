@@ -41,12 +41,17 @@ impl DefaultWork {
                 }),
             }
         }
+        let health = self.health.clone();
         let changed = self
             .sql
             .run(
                 Instant::now() + Duration::from_secs(3),
                 "record signed default install failures",
-                move |store| Ok(store.record_default_install_failures(&failures)?),
+                move |store| {
+                    let changed = store.record_default_install_failures(&failures)?;
+                    health.catalog.refresh_default_install_failures(store);
+                    Ok(changed)
+                },
             )
             .await?;
         if changed {
