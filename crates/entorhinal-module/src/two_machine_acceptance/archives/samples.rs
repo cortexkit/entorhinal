@@ -25,6 +25,7 @@ mod install_readiness;
 mod legacy_archive;
 mod move_record_gone;
 mod move_samples;
+mod move_watch_lag;
 mod paired_app_actions;
 mod project_computers;
 mod project_removal_receipt;

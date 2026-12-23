@@ -6,16 +6,16 @@ use crate::{
 };
 use entorhinal_core::move_store::{AgentMove, MoveSide};
 
-const CUT: &str = "11223344556677889900aabbccddeeff";
+pub(super) const CUT: &str = "11223344556677889900aabbccddeeff";
 
-struct ReapedMove {
+pub(super) struct ReapedMove {
     world: World,
     receiver: ArchiveMachine,
     staged_revision: u64,
 }
 
 impl ReapedMove {
-    async fn pick_up() -> (World, ArchiveMachine, ArchiveMachine) {
+    pub(super) async fn pick_up() -> (World, ArchiveMachine, ArchiveMachine) {
         let world = World::new().await;
         let source = world.machine(A, &["runner"]);
         let receiver = world.machine(B, &["runner"]);

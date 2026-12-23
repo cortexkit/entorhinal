@@ -200,6 +200,11 @@ impl Receiver {
             return Err(conflict());
         }
         if row.step == Step::Activated {
+            // This computer already wrote `Activated`, but its own watch can
+            // still show the record that write replaced.
+            if matches!(state, HubState::Handing | HubState::Handed) {
+                return Ok(POLL);
+            }
             if !matches!(state, HubState::Activated | HubState::Released) {
                 return Err(conflict());
             }
@@ -280,14 +285,19 @@ impl Receiver {
                 if matches!(state, HubState::Published | HubState::Staged)
                     && position != Some(MovePosition::Source)
                 {
-                    // The residence watch can run ahead of the move watch.
-                    if position == Some(MovePosition::Receiver) && state == HubState::Staged {
+                    // The residence watch can run ahead of the move watch. After a
+                    // restart between writing `Staged` and saving that step, the
+                    // move watch can even still show `Published`.
+                    if position == Some(MovePosition::Receiver) {
                         return Ok(POLL);
                     }
                     return Err(conflict());
                 }
             }
-            (Step::Staged, HubState::Staged) => {
+            // `Published` here is the record this computer replaced when it wrote
+            // `Staged`: its own watch has not caught up. The source may already
+            // have acted on `Staged` and handed over the residence.
+            (Step::Staged, HubState::Published | HubState::Staged) => {
                 if !matches!(
                     position,
                     Some(MovePosition::Source | MovePosition::Receiver)
@@ -386,8 +396,14 @@ impl Receiver {
                 return Ok(Duration::ZERO);
             }
             HubState::Published | HubState::Staged => {
-                if source_current && position != Some(MovePosition::Source) {
-                    return Err(conflict());
+                if source_current {
+                    match position {
+                        Some(MovePosition::Source) => {}
+                        // The source handed over before this computer's move watch
+                        // showed it. Wait for `Handed`, then return the residence.
+                        Some(MovePosition::Receiver) => return Ok(POLL),
+                        _ => return Err(conflict()),
+                    }
                 }
             }
             HubState::Handing => match position {
