@@ -1358,10 +1358,10 @@ pub(super) enum CallFailure {
         code: String,
         message: String,
     },
-    /// The person moving a Fonso must first add its project's folder on the
-    /// target computer. The message says how, so text output leaves out the
-    /// detail; `--json` output keeps it.
-    ProjectNotCheckedOut {
+    /// The message says how to add the missing project or workspace folder on
+    /// the target computer. Text output leaves out the detail; `--json` keeps it.
+    MissingTargetFolder {
+        code: String,
         message: String,
         detail: Value,
     },
@@ -1410,8 +1410,8 @@ impl CallFailure {
                 };
                 (EXIT_REFUSED, format!("{code}: {message}"))
             }
-            Self::ProjectNotCheckedOut { message, .. } => {
-                (EXIT_REFUSED, format!("project_not_checked_out: {message}"))
+            Self::MissingTargetFolder { code, message, .. } => {
+                (EXIT_REFUSED, format!("{code}: {message}"))
             }
             Self::ReviewChanged { message, review } => (
                 EXIT_REFUSED,
@@ -1424,9 +1424,13 @@ impl CallFailure {
     /// What a `--json` command prints: always with the refusal's detail.
     fn display_json(self) -> (u8, String) {
         match self {
-            Self::ProjectNotCheckedOut { message, detail } => (
+            Self::MissingTargetFolder {
+                code,
+                message,
+                detail,
+            } => (
                 EXIT_REFUSED,
-                format!("project_not_checked_out: {message}\n  detail: {detail}"),
+                format!("{code}: {message}\n  detail: {detail}"),
             ),
             other => other.display(),
         }
@@ -1473,8 +1477,11 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
                         review,
                     };
                 }
-                ("project_not_checked_out", Some(detail)) if !body.message.is_empty() => {
-                    return CallFailure::ProjectNotCheckedOut {
+                ("project_not_checked_out" | "workspace_not_checked_out", Some(detail))
+                    if !body.message.is_empty() =>
+                {
+                    return CallFailure::MissingTargetFolder {
+                        code: body.code,
                         message: body.message,
                         detail,
                     };
@@ -5611,28 +5618,38 @@ mod agent_tests {
 
     #[tokio::test]
     async fn agents_move_without_a_target_folder_prints_a_sentence_and_json_keeps_detail() {
-        let message = "Ada's project Field notes has no folder on Studio yet. Add one on Studio with: ck projects add-root pj-field <folder>";
-        let detail = json!({"project_id":"pj-field","project_name":"Field notes","peer":"02".repeat(16),"peer_name":"Studio"});
-        for (flags, expected) in [
-            (vec![], format!("project_not_checked_out: {message}")),
+        for (code, message, detail) in [
             (
-                vec!["--json"],
-                format!("project_not_checked_out: {message}\n  detail: {detail}"),
+                "project_not_checked_out",
+                "Ada's project Field notes has no folder on Studio yet. Add one on Studio with: ck projects add-root pj-field <folder>",
+                json!({"project_id":"pj-field","project_name":"Field notes","peer":"02".repeat(16),"peer_name":"Studio"}),
+            ),
+            (
+                "workspace_not_checked_out",
+                "Ada's workspace Field notes has no folder on Studio yet. Set one on Studio with: ck workspaces root wk-field <folder>",
+                json!({"workspace_id":"wk-field","workspace_name":"Field notes","peer":"02".repeat(16),"peer_name":"Studio"}),
             ),
         ] {
-            let script = Script::new(vec![
-                Ok(json!({"agent_id":ID})),
-                Err(call_failure(subc_client_rs::CallError::Module(
-                    subc_protocol::ErrorBody::new("project_not_checked_out", message)
-                        .with_detail(detail.clone()),
-                ))),
-            ]);
-            let mut args = vec!["move", "Ada", "--to", "Studio"];
-            args.extend(flags);
-            assert_eq!(
-                execute(&script, &args).await.unwrap_err(),
-                (EXIT_REFUSED, expected)
-            );
+            for (flags, expected) in [
+                (vec![], format!("{code}: {message}")),
+                (
+                    vec!["--json"],
+                    format!("{code}: {message}\n  detail: {detail}"),
+                ),
+            ] {
+                let script = Script::new(vec![
+                    Ok(json!({"agent_id":ID})),
+                    Err(call_failure(subc_client_rs::CallError::Module(
+                        subc_protocol::ErrorBody::new(code, message).with_detail(detail.clone()),
+                    ))),
+                ]);
+                let mut args = vec!["move", "Ada", "--to", "Studio"];
+                args.extend(flags);
+                assert_eq!(
+                    execute(&script, &args).await.unwrap_err(),
+                    (EXIT_REFUSED, expected)
+                );
+            }
         }
     }
 
