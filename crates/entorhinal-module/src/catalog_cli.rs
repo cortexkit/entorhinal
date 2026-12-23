@@ -591,6 +591,7 @@ fn write_update_changes(
             (_, true, false) => format!("{label} changed: {after}"),
             (_, false, true) => format!("{label} changed: {before} removed"),
             (_, false, false) => format!("{label} changed: {before} → {after}"),
+            (_, true, true) => format!("{label} {kind}"),
         };
         writeln!(output, "    {line}")?;
     }
