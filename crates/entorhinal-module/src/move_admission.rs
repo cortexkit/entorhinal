@@ -5,6 +5,7 @@ use super::{
     agent_ops::OperatorConfirmError,
     encode_result,
     hub_moves::{can_wait, Formats, Node, MOVE_WAITING_OP},
+    hub_residence::Residence,
     participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
     participant_discovery::{discover_participants, Participant},
     sessions::MoveLiveness,
@@ -12,7 +13,9 @@ use super::{
 };
 use cortexkit_role_agent_data::busy::BusyState;
 use entorhinal_core::{
+    agent::AgentRow,
     agent_waiting::WaitingRow,
+    folder_presence,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveSide, MoveStep},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
@@ -56,6 +59,35 @@ fn unknown_member_refusal(to: &str, known: Vec<String>) -> HandlerError {
         code: "unknown_member".into(),
         message,
         detail: Some(json!({"to": to, "known": known})),
+    }
+}
+
+/// A `project_not_checked_out` refusal that tells the operator how to add the
+/// missing folder. Names in the message have control characters escaped, since
+/// it is printed to a terminal; `detail` carries them as stored.
+fn project_not_checked_out_refusal(
+    agent_name: &str,
+    project_id: &str,
+    project_name: &str,
+    peer: &str,
+    peer_name: &str,
+) -> HandlerError {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    let computer = escape(peer_name);
+    HandlerError {
+        code: "project_not_checked_out".into(),
+        message: format!(
+            "{}'s project {} has no folder on {computer} yet. Add one on {computer} with: ck projects add-root {} <folder>",
+            escape(agent_name),
+            escape(project_name),
+            escape(project_id),
+        ),
+        detail: Some(json!({
+            "project_id": project_id,
+            "project_name": project_name,
+            "peer": peer,
+            "peer_name": peer_name,
+        })),
     }
 }
 
@@ -307,6 +339,8 @@ impl ProjectsHandler {
         if let Some(node) = &target {
             check_receiver_formats(&plan, node)?;
         }
+        self.move_target_folder(received, &hub, &agent, target.as_ref(), &peer, &peer_name)
+            .await?;
         let carried = carried_participants(&waiting_rows);
         // The modules the destination doesn't run whose data will wait there,
         // as the person is told before confirming. Unknown without its record.
@@ -371,10 +405,10 @@ impl ProjectsHandler {
                     ));
                 }
                 self.move_open_check(received, &request.agent_id).await?;
-                let readiness = hub
-                    .watched_node_readiness(&peer)
-                    .await?
-                    .and_then(|(_, readiness)| readiness);
+                let (target, readiness) = hub.watched_node_readiness(&peer).await?.unzip();
+                self.move_target_folder(received, &hub, &agent, target.as_ref(), &peer, &peer_name)
+                    .await?;
+                let readiness = readiness.flatten();
                 self.move_sql(received, move |handler| {
                     let selection = handler.with_store(RegistryStore::catalog_install_selection)?;
                     crate::move_readiness::check(&selection, readiness).map_err(Into::into)
@@ -460,6 +494,50 @@ impl ProjectsHandler {
             })
             .await?;
         reply(&row)
+    }
+
+    /// Refuse a move to a computer known to have no folder for the Fonso's
+    /// project, before anyone confirms it or the Fonso is frozen. A computer
+    /// publishes its folders only while every member lists
+    /// `folder_presence.set`, so in a fleet with an older member, or without
+    /// the target's node record, a missing row says nothing. The receiver
+    /// still aborts such a move itself when the folder is missing.
+    async fn move_target_folder(
+        &self,
+        received: Instant,
+        hub: &Residence,
+        agent: &AgentRow,
+        target: Option<&Node>,
+        peer: &str,
+        peer_name: &str,
+    ) -> Result<(), HandlerError> {
+        let Some(project_id) = agent.project_id.clone() else {
+            return Ok(());
+        };
+        if !target.is_some_and(|node| node.advertises(folder_presence::OP))
+            || !hub.fleet_advertises(folder_presence::OP).await?
+        {
+            return Ok(());
+        }
+        let machine = peer.to_owned();
+        let id = project_id.clone();
+        let project = self
+            .move_sql(received, move |handler| {
+                handler.with_store(|s| s.project_folder_presence_for_move(&id, &machine))
+            })
+            .await?;
+        match project {
+            Some(project) if !project.rootless && !project.present_on_machine => {
+                Err(project_not_checked_out_refusal(
+                    &agent.name,
+                    &project_id,
+                    &project.name,
+                    peer,
+                    peer_name,
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn move_replay(
@@ -1519,8 +1597,9 @@ mod tests {
         assert_eq!(f.store().list_agent_moves().unwrap(), vec![row]);
     }
 
-    async fn format_move(writer: Option<&str>, reader: Option<&str>) -> (Fixture, String) {
-        use crate::hub_residence::{install_observed_claim, install_observed_node};
+    /// A Fonso held here whose data participant writes format `writer`.
+    async fn held_fonso(writer: Option<&str>) -> (Fixture, String) {
+        use crate::hub_residence::install_observed_claim;
         use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
 
         let f = Fixture::new(true).await;
@@ -1537,7 +1616,13 @@ mod tests {
         f.discovery
             .participant
             .script("agent_data.describe", Effect::Reply(json!(description)));
+        (f, agent)
+    }
 
+    async fn format_move(writer: Option<&str>, reader: Option<&str>) -> (Fixture, String) {
+        use crate::hub_residence::install_observed_node;
+
+        let (f, agent) = held_fonso(writer).await;
         let mut target = json!({"module":"data","optional":false,"ref_kinds":["agent"]});
         if let Some(reader) = reader {
             target["formats"] = json!({"writes":{"agent":"data/1"},"reads":[reader]});
@@ -1666,6 +1751,204 @@ mod tests {
         );
         assert!(f.store().list_agent_moves().unwrap().is_empty());
         assert!(f.prompt.summaries.lock().unwrap().is_empty());
+    }
+
+    const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const THIRD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct FolderCase {
+        /// The target and the third computer list `folder_presence.set`.
+        target_lists_op: bool,
+        third_lists_op: bool,
+        rootless: bool,
+        /// Computers that published a folder for the project.
+        folders: &'static [&'static str],
+    }
+
+    const NO_FOLDER: FolderCase = FolderCase {
+        target_lists_op: true,
+        third_lists_op: true,
+        rootless: false,
+        folders: &[SOURCE, THIRD],
+    };
+
+    /// A Fonso named ENTO on project "Field notes" in a fleet of three.
+    async fn folder_move(case: &FolderCase) -> (Fixture, String) {
+        use crate::hub_residence::install_observed_node;
+        let (f, agent) = held_fonso(None).await;
+        for (computer, lists_op) in [
+            (SOURCE, true),
+            (TARGET, case.target_lists_op),
+            (THIRD, case.third_lists_op),
+        ] {
+            let ops = if lists_op {
+                vec![folder_presence::OP]
+            } else {
+                vec![]
+            };
+            install_observed_node(
+                &f.handler,
+                computer,
+                json!({"v":1,"box":computer,"engram_hub_cuts":true,"written_at":700,
+                    "participants":[{"module":"data","optional":false,"ref_kinds":["agent"]}],
+                    "shared_ops":ops,"install_pin_digest":null,
+                    "install_incarnation_digest":null,"install_trust_waiting":[]}),
+            )
+            .await;
+        }
+        f.store()
+            .apply_entry("fixture.folders", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO project(project_id,name,rootless) VALUES('pj-field','Field notes',?1)",
+                    [case.rootless],
+                )?;
+                tx.execute(
+                    "UPDATE agent SET role='head',project_id='pj-field' WHERE agent_id=?1",
+                    [&agent],
+                )?;
+                tx.execute(
+                    "INSERT INTO member_name(author,display_name) VALUES(?1,'Studio')",
+                    [TARGET],
+                )?;
+                for computer in case.folders {
+                    tx.execute(
+                        "INSERT INTO folder_presence VALUES(?1,'project','pj-field',NULL)",
+                        [computer],
+                    )?;
+                }
+                // A folder for something else on the target doesn't count.
+                tx.execute(
+                    "INSERT INTO folder_presence VALUES(?1,'workspace','pj-field',NULL)",
+                    [TARGET],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        (f, agent)
+    }
+
+    fn assert_no_folder_refusal(outcome: HandlerOutcome) {
+        let HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } = outcome
+        else {
+            panic!("expected a project_not_checked_out refusal: {outcome:?}");
+        };
+        assert_eq!(code, "project_not_checked_out");
+        assert_eq!(
+            message,
+            "ENTO's project Field notes has no folder on Studio yet. Add one on Studio with: ck projects add-root pj-field <folder>"
+        );
+        assert_eq!(
+            detail,
+            json!({"project_id":"pj-field","project_name":"Field notes","peer":TARGET,"peer_name":"Studio"})
+        );
+    }
+
+    #[tokio::test]
+    async fn move_without_a_project_folder_on_the_target_refuses_before_confirmation() {
+        let (f, agent) = folder_move(&NO_FOLDER).await;
+        for caller in [DIRECT, ORCH] {
+            assert_no_folder_refusal(f.move_(caller, &agent).await);
+        }
+        assert!(f.prompt.summaries.lock().unwrap().is_empty());
+        assert!(f.store().list_agent_moves().unwrap().is_empty());
+        assert!(f.discovery.participant.frozen().is_empty());
+        assert!(f
+            .discovery
+            .participant
+            .wire_calls()
+            .iter()
+            .all(|(op, _)| op == "agent_data.describe"));
+    }
+
+    #[tokio::test]
+    async fn move_proceeds_unless_the_target_is_known_to_lack_the_project_folder() {
+        for (name, case) in [
+            (
+                "folder on the target",
+                FolderCase {
+                    folders: &[TARGET],
+                    ..NO_FOLDER
+                },
+            ),
+            (
+                "rootless project",
+                FolderCase {
+                    rootless: true,
+                    ..NO_FOLDER
+                },
+            ),
+            (
+                "older target",
+                FolderCase {
+                    target_lists_op: false,
+                    ..NO_FOLDER
+                },
+            ),
+            // The target publishes no folders while any member can't read them.
+            (
+                "older third computer",
+                FolderCase {
+                    third_lists_op: false,
+                    folders: &[],
+                    ..NO_FOLDER
+                },
+            ),
+        ] {
+            let (f, agent) = folder_move(&case).await;
+            let outcome = f.move_(DIRECT, &agent).await;
+            assert!(
+                matches!(outcome, HandlerOutcome::Response(_)),
+                "{name}: {outcome:?}"
+            );
+            assert_eq!(result(outcome)["step"], "preparing", "{name}");
+            assert_eq!(f.prompt.summaries.lock().unwrap().len(), 1, "{name}");
+            assert_eq!(f.store().list_agent_moves().unwrap().len(), 1, "{name}");
+        }
+    }
+
+    /// Removes the target's folder while the person is confirming the move.
+    struct FolderRemoved(RegistryStore);
+
+    #[async_trait]
+    impl OperatorConfirmer for FolderRemoved {
+        async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+            self.0
+                .apply_entry("fixture.remove_folder", "{}", "fixture", None, |tx| {
+                    tx.execute("DELETE FROM folder_presence WHERE machine=?1", [TARGET])?;
+                    Ok(())
+                })
+                .unwrap();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn move_refuses_when_the_target_folder_is_removed_during_confirmation() {
+        let (mut f, agent) = folder_move(&FolderCase {
+            folders: &[TARGET],
+            ..NO_FOLDER
+        })
+        .await;
+        let confirmer = Arc::new(FolderRemoved(f.store()));
+        // The residence keeps weak handles to the handler's parts, not to the
+        // handler, so the fixture still owns it alone.
+        Arc::get_mut(&mut f.handler).unwrap().operator_confirmer = confirmer;
+        assert_no_folder_refusal(f.move_(DIRECT, &agent).await);
+        assert!(f.store().list_agent_moves().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_folder_refusal_escapes_control_characters_in_names() {
+        let refusal = project_not_checked_out_refusal("A\nB", "pj-field", "C\x1bD", TARGET, "E\rF");
+        assert_eq!(
+            refusal.message,
+            r"A\u{a}B's project C\u{1b}D has no folder on E\u{d}F yet. Add one on E\u{d}F with: ck projects add-root pj-field <folder>"
+        );
+        assert_eq!(refusal.detail.unwrap()["peer_name"], "E\rF");
     }
 
     #[tokio::test]
