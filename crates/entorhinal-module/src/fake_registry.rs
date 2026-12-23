@@ -49,8 +49,23 @@ impl Reply {
         }
     }
 }
+/// A published version whose status the fake changes on a valid signed request.
+#[derive(Clone)]
+pub struct StatusVersion {
+    pub record: serde_json::Value,
+    pub signer: ed25519_dalek::SigningKey,
+    pub publisher_keys: Vec<entorhinal_catalog::statements::ScopeKey>,
+}
+#[derive(Clone, Debug)]
+pub struct StatusWrite {
+    pub path: String,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
 pub struct FakeRegistry {
     pub url: String,
+    pub status_writes: Arc<Mutex<Vec<StatusWrite>>>,
+    statuses: Arc<Mutex<BTreeMap<String, StatusVersion>>>,
     pub replies: Arc<Mutex<BTreeMap<String, Reply>>>,
     pub calls: Arc<Mutex<Vec<String>>>,
     pub requests: Arc<Mutex<Vec<String>>>,
@@ -65,11 +80,16 @@ impl FakeRegistry {
         let request_texts = Arc::new(Mutex::new(vec![]));
         let received = request_texts.clone();
         let (routes, requests) = (replies.clone(), calls.clone());
+        let status_writes = Arc::new(Mutex::new(vec![]));
+        let statuses = Arc::new(Mutex::new(BTreeMap::new()));
+        let (writes, versions) = (status_writes.clone(), statuses.clone());
         let task = tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let routes = routes.clone();
                 let requests = requests.clone();
                 let received = received.clone();
+                let writes = writes.clone();
+                let versions = versions.clone();
                 tokio::spawn(async move {
                     let mut request = Vec::new();
                     loop {
@@ -88,13 +108,26 @@ impl FakeRegistry {
                             return;
                         }
                     }
+                    let write = if request.starts_with(b"POST ") {
+                        let Some(write) = read_status_write(&mut socket, &mut request).await else {
+                            return;
+                        };
+                        writes.lock().unwrap().push(write.clone());
+                        Some(write)
+                    } else {
+                        None
+                    };
                     let text = String::from_utf8_lossy(&request);
                     received.lock().unwrap().push(text.to_string());
                     let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
                     requests.lock().unwrap().push(path.clone());
-                    let reply = routes.lock().unwrap().get(&path).cloned().unwrap_or(Reply {
-                        status: 404,
-                        ..Reply::bytes(vec![])
+                    let served = routes.lock().unwrap().get(&path).cloned();
+                    let reply = served.unwrap_or_else(|| match write {
+                        Some(write) => apply_status_write(&write, &versions, &routes),
+                        None => Reply {
+                            status: 404,
+                            ..Reply::bytes(vec![])
+                        },
                     });
                     if let Some(entered) = &reply.entered {
                         entered.notify_one();
@@ -132,8 +165,17 @@ impl FakeRegistry {
             replies,
             calls,
             requests: request_texts,
+            status_writes,
+            statuses,
             task,
         }
+    }
+    /// Serve one version's signed status and accept valid requests to change
+    /// it. A reply registered for the request's path is served instead.
+    pub fn serve_status(&self, version: StatusVersion) {
+        let (package, path) = status_paths(&version.record);
+        self.serve(&package, versions_reply(&version));
+        self.statuses.lock().unwrap().insert(path, version);
     }
     pub fn serve(&self, path: &str, reply: Reply) {
         self.replies.lock().unwrap().insert(path.into(), reply);
@@ -251,6 +293,154 @@ impl FakeRegistry {
             ),
         );
     }
+}
+
+/// The versions path of a status record's package, and the path of its version.
+fn status_paths(record: &serde_json::Value) -> (String, String) {
+    let name = record["name"].as_str().unwrap().strip_prefix('@').unwrap();
+    let package = format!("/v1/packages/{name}");
+    let version = format!("{package}/{}", record["version"].as_str().unwrap());
+    (package, version)
+}
+
+pub(crate) fn signed_status(
+    record: &serde_json::Value,
+    signer: &ed25519_dalek::SigningKey,
+) -> serde_json::Value {
+    use ed25519_dalek::Signer;
+    let canonical = entorhinal_catalog::jcs::to_string(record).unwrap();
+    let signature = signer.sign(&entorhinal_catalog::signing_input(
+        "ck-status/v1",
+        &canonical,
+    ));
+    serde_json::json!({"record":record,"signature":entorhinal_catalog::hex(&signature.to_bytes())})
+}
+
+fn versions_reply(version: &StatusVersion) -> Reply {
+    Reply::bytes(
+        serde_json::json!({"name":version.record["name"],"versions":[{
+            "version":version.record["version"],
+            "status":signed_status(&version.record, &version.signer),
+        }]})
+        .to_string(),
+    )
+}
+
+pub(crate) fn refusal(status: u16, code: &str, message: &str) -> Reply {
+    Reply {
+        status,
+        ..Reply::bytes(
+            serde_json::json!({"error":{"code":code,"message":message,"detail":{}}}).to_string(),
+        )
+    }
+}
+
+/// Read the rest of a POST whose headers are already in `request`.
+async fn read_status_write(
+    socket: &mut tokio::net::TcpStream,
+    request: &mut Vec<u8>,
+) -> Option<StatusWrite> {
+    let headers = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8(request[..headers].to_vec()).ok()?;
+    let field = |name: &str| {
+        head.lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_owned())
+    };
+    let length: usize = field("content-length")?.parse().ok()?;
+    let held = request.len();
+    request.resize(headers + length, 0);
+    if held < request.len() {
+        socket.read_exact(&mut request[held..]).await.ok()?;
+    }
+    Some(StatusWrite {
+        path: head.split_whitespace().nth(1)?.into(),
+        content_type: field("content-type"),
+        body: request[headers..].to_vec(),
+    })
+}
+
+/// Apply a withdraw or unwithdraw request with the catalog crate's own rules,
+/// so a test passes only if the statement, key and signature are exact.
+fn apply_status_write(
+    write: &StatusWrite,
+    versions: &Mutex<BTreeMap<String, StatusVersion>>,
+    routes: &Mutex<BTreeMap<String, Reply>>,
+) -> Reply {
+    use entorhinal_catalog::{
+        statements::{apply_status_request, Action, RequestPath, VersionStatus},
+        RefusalCode,
+    };
+    const NOW: &str = "2026-06-01T00:00:00Z";
+    let malformed = || refusal(422, "statement_invalid", "malformed status request");
+    let Some((path, action)) = write.path.rsplit_once('/') else {
+        return malformed();
+    };
+    let action = match action {
+        "withdraw" => Action::Withdraw,
+        "unwithdraw" => Action::Unwithdraw,
+        _ => return malformed(),
+    };
+    let body = std::str::from_utf8(&write.body)
+        .ok()
+        .and_then(|text| entorhinal_catalog::jcs::parse_signed(text).ok());
+    let Some(body) = body.filter(|body| {
+        write.content_type.as_deref() == Some("application/json")
+            && body.as_object().is_some_and(|body| body.len() == 3)
+            && body["statement"].is_object()
+    }) else {
+        return malformed();
+    };
+    let (Some(public_key), Some(signature)) =
+        (body["public_key"].as_str(), body["signature"].as_str())
+    else {
+        return malformed();
+    };
+    let mut versions = versions.lock().unwrap();
+    let Some(version) = versions.get_mut(path) else {
+        return refusal(404, "not_found", "no such version");
+    };
+    let held: VersionStatus = serde_json::from_value(version.record.clone()).unwrap();
+    let request = RequestPath {
+        action,
+        name: version.record["name"].as_str().unwrap().into(),
+        version: version.record["version"].as_str().unwrap().into(),
+    };
+    let next = match apply_status_request(
+        &request,
+        &body["statement"].to_string(),
+        public_key,
+        signature,
+        &held,
+        &version.publisher_keys,
+        NOW,
+    ) {
+        Ok(next) => next,
+        Err(e) => {
+            let status = match e.code {
+                RefusalCode::StatusSequenceConflict | RefusalCode::ActionNotAllowed => 409,
+                RefusalCode::SignatureInvalid
+                | RefusalCode::KeyUnknown
+                | RefusalCode::KeyRevoked
+                | RefusalCode::KeyNotValid => 403,
+                _ => 422,
+            };
+            return refusal(status, e.code.as_str(), &e.to_string());
+        }
+    };
+    version.record["sequence"] = next.sequence.into();
+    version.record["state"] = serde_json::to_value(next.state).unwrap();
+    version.record["reason"] = body["statement"]["reason"].clone();
+    version.record["changed_at"] = NOW.into();
+    let (package, _) = status_paths(&version.record);
+    routes
+        .lock()
+        .unwrap()
+        .insert(package, versions_reply(version));
+    Reply::bytes(
+        serde_json::json!({"status":signed_status(&version.record, &version.signer)}).to_string(),
+    )
 }
 
 pub(crate) fn key_list(registry: &str, keys: &[serde_json::Value]) -> serde_json::Value {

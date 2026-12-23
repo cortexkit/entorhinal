@@ -529,6 +529,8 @@ async fn read_upload(socket: &mut TcpStream, header: &str) -> Upload {
 mod release_tests;
 #[path = "scopes_tests.rs"]
 mod scopes_tests;
+#[path = "status_change_tests.rs"]
+mod status_change_tests;
 fn success(upload: &Upload) -> Value {
     let record: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&upload.record).unwrap()).unwrap();

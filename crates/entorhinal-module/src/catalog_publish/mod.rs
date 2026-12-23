@@ -18,6 +18,7 @@ use tokio::time::{timeout_at, Instant};
 mod pack;
 mod release;
 mod scopes;
+mod status_change;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,10 @@ mod tests;
 pub const PUBLISH: &str = "catalog.publish";
 pub const PREVIEW_RELEASE: &str = "catalog.preview_release";
 pub const PUBLISH_RELEASE: &str = "catalog.publish_release";
+pub(crate) const WITHDRAW: &str = "catalog.withdraw";
+pub(crate) const UNWITHDRAW: &str = "catalog.unwithdraw";
+/// The writes that change an already published version's status.
+pub(crate) const STATUS_WRITES: &[&str] = &[WITHDRAW, UNWITHDRAW];
 pub(crate) use scopes::PUBLISHABLE_SCOPES;
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 pub(crate) use release::{admit_release, MAX_PACKAGES};
@@ -125,7 +130,7 @@ pub(crate) struct PublishReply {
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StatusReply {
+pub(crate) struct StatusReply {
     record: catalog::status::StatusRecord,
     signature: String,
 }
@@ -570,6 +575,18 @@ impl Publisher {
             .cloned()
     }
 }
+fn check_public_key(public: &CredentialPublicKey) -> Result<(), HandlerError> {
+    if public.algorithm != cortexkit_claustrum_client::PublicKeyAlgorithm::Ed25519
+        || !catalog::is_hex(&public.public_key_hex, 64)
+        || !catalog::is_hex(&public.key_id, 16)
+    {
+        return Err(error(
+            "signature_invalid",
+            "vault returned invalid public key",
+        ));
+    }
+    Ok(())
+}
 async fn prepare(
     vault: &SigningVault<'_>,
     path: PathBuf,
@@ -589,15 +606,7 @@ async fn prepare(
         verify(&signed, checked, public)?;
         return Ok(signed);
     }
-    if public.algorithm != cortexkit_claustrum_client::PublicKeyAlgorithm::Ed25519
-        || !catalog::is_hex(&public.public_key_hex, 64)
-        || !catalog::is_hex(&public.key_id, 16)
-    {
-        return Err(error(
-            "signature_invalid",
-            "vault returned invalid public key",
-        ));
-    }
+    check_public_key(public)?;
     let record = checked.record(&public.public_key_hex);
     let canonical = canonical_record(&record)?;
     let input = catalog::signing_input("ck-record/v1", &canonical);

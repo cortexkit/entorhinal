@@ -232,6 +232,32 @@ shortens the package list to fit and refuses with `operator_summary_too_long`
 only if the heading, digest and label alone exceed the operator summary limit.
 Single-package `catalog.publish` remains Direct only.
 
+## Withdrawing a published version
+
+| Operation | Mode | Admission and result |
+|---|---|---|
+| `catalog.withdraw {package, version, reason, registry?}` | Mutation | Direct only; not declared for Connected Devices. Asks for Verify it's you, then signs and sends the request to the registry. |
+| `catalog.unwithdraw {package, version, reason?, registry?}` | Mutation | Same admission. Makes a withdrawn version available again. `reason` may be omitted or `null`. |
+
+`package` is the canonical `@scope/name` and `version` an exact version of at
+most 64 bytes. `reason` is one line of plain text, at most 500 characters,
+without control or text-direction characters. `registry` may be omitted only
+when exactly one registry is configured. A bad field returns `invalid_params`
+with `detail: {field}`.
+
+Before asking for Verify it's you, the module reads the version from the
+registry and authenticates its signed status. It returns `not_found` for an
+unknown package or version, and `action_not_allowed` unless a withdraw starts
+from `available` or an unwithdraw from `withdrawn`. The prompt names the
+package, version and registry host in full and shortens only the reason.
+
+The result is `{name, version, registry, action, state, sequence,
+archive_sha256, reason, status}`, where `status` is the registry's new signed
+status, already verified. `status_sequence_conflict` means another change
+applied first. `status_unavailable` means nothing changed, and its message says
+how long to wait. An error message that says the outcome is unknown means the
+request may have applied; repeating the command checks the current status first.
+
 `expect` is an object with a `files` array of 1–64 entries. Each entry is either
 `{path, sha256}` or `{path, json}`; neither the object nor the entries accept
 unknown fields. Paths must be unique, relative to the package directory, and

@@ -268,7 +268,11 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
             "--default" | "--computer" | "--all" if face == Face::Catalog => {
                 args.push(argument.clone())
             }
-            "--reason" if face == Face::Roles => {
+            "--reason"
+                if face == Face::Roles
+                    || (face == Face::Catalog
+                        && matches!(verb.as_deref(), Some("withdraw" | "unwithdraw"))) =>
+            {
                 let Some(value) = rest.next() else {
                     return Invocation::Refuse("--reason needs a value".into());
                 };
@@ -456,7 +460,9 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
                             | "--manifest"
                     ),
                     Face::Roles => arg == "--reason",
-                    Face::Catalog => matches!(arg, "--scope" | "--root" | "--registry"),
+                    Face::Catalog => {
+                        matches!(arg, "--scope" | "--root" | "--registry" | "--reason")
+                    }
                     Face::Entorhinal | Face::Workspaces => false,
                 };
             if takes_value {
@@ -695,6 +701,9 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         }
         if matches!(command.verb.as_str(), "publish" | "publish-release") {
             return catalog::build_publish(command, cwd);
+        }
+        if matches!(command.verb.as_str(), "withdraw" | "unwithdraw") {
+            return catalog::build_status_change(command);
         }
         return catalog::build(command);
     }
@@ -2147,6 +2156,7 @@ fn call(
             ) || super::requires_folder_confirmation(method, &params)
                 || super::catalog_ops::WRITES.contains(&method)
                 || method == super::catalog_publish::PUBLISH
+                || super::catalog_publish::STATUS_WRITES.contains(&method)
             {
                 eprintln!("{AGENT_WRITE_NOTICE}");
             }
@@ -2213,6 +2223,13 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
     if method == super::catalog_seed::SEED {
         return subc_client_rs::CallOptions {
             timeout: Duration::from_secs(120),
+            ..subc_client_rs::CallOptions::default()
+        };
+    }
+    if super::catalog_publish::STATUS_WRITES.contains(&method) {
+        // The approval budget, then the registry's reply to the signed request.
+        return subc_client_rs::CallOptions {
+            timeout: super::catalog_publish::APPROVAL_BUDGET + Duration::from_secs(35),
             ..subc_client_rs::CallOptions::default()
         };
     }
@@ -2521,6 +2538,9 @@ fn render(command: &Command, value: &Value) {
             )
         ),
         (Face::Projects, "owned-remotes") => println!("{}", format_owned_remotes(value)),
+        (Face::Catalog, "withdraw" | "unwithdraw") => {
+            println!("{}", catalog::format_status_change(value));
+        }
         _ => println!(
             "{}",
             serde_json::to_string_pretty(value).unwrap_or_default()

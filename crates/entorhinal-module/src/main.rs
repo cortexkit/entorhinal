@@ -960,6 +960,8 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_hire::METHOD,
     catalog_publish::PUBLISH,
     catalog_publish::PUBLISH_RELEASE,
+    catalog_publish::WITHDRAW,
+    catalog_publish::UNWITHDRAW,
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
@@ -1109,6 +1111,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
                 | catalog_publish::PREVIEW_RELEASE
                 | catalog_publish::PUBLISH_RELEASE
         )
+        || catalog_publish::STATUS_WRITES.contains(&method)
         || method == catalog_seed::SEED
         || matches!(method, project_pack::PREVIEW_SEED | project_pack::SEED)
     {
@@ -2243,6 +2246,9 @@ impl ProjectsHandler {
         } else if request.method == catalog_publish::PUBLISH_RELEASE {
             self.catalog_publish_release(request.params, key, received)
                 .await
+        } else if catalog_publish::STATUS_WRITES.contains(&request.method.as_str()) {
+            Box::pin(self.catalog_change_status(&request.method, request.params, key, received))
+                .await
         } else if request.method == catalog_seed::SEED {
             self.catalog_seed(request.params, key, received).await
         } else if request.method == catalog_hire::METHOD {
@@ -2463,6 +2469,8 @@ impl ProjectsHandler {
             | catalog_publish::PUBLISH
             | catalog_publish::PREVIEW_RELEASE
             | catalog_publish::PUBLISH_RELEASE
+            | catalog_publish::WITHDRAW
+            | catalog_publish::UNWITHDRAW
             | catalog_seed::SEED
             | catalog_ops::READ_BLOB
             | catalog_member::READ_MEMBER
@@ -3344,6 +3352,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_publish::PUBLISHABLE_SCOPES, ManagementOperationKind::Query, "List the publisher scopes whose vault keys are current at this computer's mapped registries (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check package folders on this computer, returning a sorted package list and its digest (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm a previewed release on the asking device, then sign and upload its packages and report each outcome (Direct or an unclaimed paired Desktop or phone)."),
+                management_operation(catalog_publish::WITHDRAW, ManagementOperationKind::Mutate, "Withdraw a published package version from its registry with a published reason, after Verify it's you (Direct only)."),
+                management_operation(catalog_publish::UNWITHDRAW, ManagementOperationKind::Mutate, "Make a withdrawn package version available again in its registry, after Verify it's you (Direct only)."),
                 management_operation(catalog_seed::SEED, ManagementOperationKind::Mutate, "Verify an offline starter bundle and seed content and initial status only (Direct only, without Verify it's you)."),
                 management_operation(
                     "resolve",
@@ -4735,6 +4745,7 @@ mod tests {
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
                 || *method == catalog_publish::PUBLISH_RELEASE
+                || catalog_publish::STATUS_WRITES.contains(method)
                 || *method == catalog_seed::SEED
                 || *method == project_pack::SEED
             {
@@ -6803,6 +6814,8 @@ mod tests {
             ("catalog.install_status", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),
+            ("catalog.withdraw", "mutate"),
+            ("catalog.unwithdraw", "mutate"),
             ("catalog.publishable_scopes", "query"),
         ] {
             let matches: Vec<_> = operations.iter().filter(|op| op["name"] == name).collect();

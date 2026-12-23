@@ -75,6 +75,8 @@ ck packages registry list [--json]
 ck packages registry remove https://registry.example
 ck packages publish <package dir> --registry <url> --scope <name>
 ck packages publish-release <release dir> --registry <url> --scope <name>
+ck packages withdraw <name>@<version> --reason <text> [--registry <url>]
+ck packages unwithdraw <name>@<version> [--reason <text>] [--registry <url>]
 ```
 
 The CortexKit registry at `https://catalog.cortexkit.io` is built in: startup
@@ -250,6 +252,19 @@ undo successful ones. Rerunning the same CLI command with the same preview
 (or retrying with the same API request key) reuses saved signatures and skips
 uploads the module already recorded as successful, without Verify it's you again. If
 signing was interrupted, signing any missing statements requires fresh presence.
+
+### Withdrawing a version
+
+`ck packages withdraw` stops new installs of a published version; computers
+that already have it keep it. `ck packages unwithdraw` makes it available again.
+Both sign a `ck-status-request/v1` statement with the same publisher key as
+publishing, after Verify it's you. The statement names the version's archive
+digest and the sequence of its current status, which the module reads from the
+registry and authenticates first, so the registry refuses a request made
+against an older status. The reason becomes part of the signed status. Nothing
+is saved for a retry: repeating the command reads the current status again and
+asks again. `--registry` is needed only when more than one registry is
+configured.
 
 ### Registry mappings
 

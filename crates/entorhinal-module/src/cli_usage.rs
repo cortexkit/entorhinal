@@ -190,7 +190,8 @@ pub(super) fn face_rows(verbs: &[Verb]) -> String {
 }
 
 pub(super) fn catalog_usage(include_publish: bool) -> String {
-    let [registry, seed, install, update, remove, status, publish, publish_release] = CATALOG;
+    let [registry, seed, install, update, remove, status, publish, publish_release, withdraw, unwithdraw] =
+        CATALOG;
     let mut out = "ck packages — package registries and computer installs\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
     out.push_str(&face_rows(registry.children));
     out.push_str("\nRegistry writes ask you to verify it's you. Repin retains earlier keys; remove clears mappings and held state.\n\n");
@@ -205,6 +206,8 @@ pub(super) fn catalog_usage(include_publish: bool) -> String {
         out.push('\n');
         publish.face_rows(&mut out, "ck packages ");
         publish_release.face_rows(&mut out, "ck packages ");
+        withdraw.face_rows(&mut out, "ck packages ");
+        unwithdraw.face_rows(&mut out, "ck packages ");
     }
     out
 }
@@ -328,7 +331,7 @@ pub(super) const ROLES: &[Verb] = &[
     ),
 ];
 
-pub(super) const CATALOG: &[Verb; 8] = &[
+pub(super) const CATALOG: &[Verb; 10] = &[
     group("registry", "manage the machine's package registries", &[
         verb("add", "<url> (--scope <@scope>... | --default) [--root <root-id>:<64 hex>]...", "", "add a registry and pin its roots; omit roots only for the built-in registry"),
         verb("repin", "<url> --root <root-id>:<64 hex> [--root <root-id>:<64 hex>]...", "", "replace the registry's active root set after you verify it's you"),
@@ -342,4 +345,6 @@ pub(super) const CATALOG: &[Verb; 8] = &[
     verb("status", "--computer", "", "show local install generations and skipped packages"),
     verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after you verify it's you").without_json(),
     verb("publish-release", "<release-dir> --registry <url> --scope <name>", "", "preview a release and publish its packages after you verify it's you once").without_json(),
+    verb("withdraw", "<name>@<version> --reason <text> [--registry <url>]", "", "stop new installs of a published version after you verify it's you; the reason is published, and computers that already have the version keep it"),
+    verb("unwithdraw", "<name>@<version> [--reason <text>] [--registry <url>]", "", "make a withdrawn version available again after you verify it's you"),
 ];

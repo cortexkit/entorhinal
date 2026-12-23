@@ -6,7 +6,7 @@ use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
 use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
 use crate::catalog_install_target::SET;
-use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE};
+use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW};
 use serde_json::json;
 
 pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Value), String> {
@@ -49,6 +49,71 @@ pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Val
             "scope": scope,
         }),
     ))
+}
+
+pub(super) fn build_status_change(command: &Command) -> Result<(String, Value), String> {
+    let verb = &command.verb;
+    let (method, flags) = if verb == "withdraw" {
+        (WITHDRAW, "--reason <text> [--registry <url>]")
+    } else {
+        (UNWITHDRAW, "[--reason <text>] [--registry <url>]")
+    };
+    let fail =
+        || format!("{verb} needs <name>@<version> {flags}, for example @scope/plugin-tools@1.0.0");
+    let mut subject = None;
+    let mut reason = None;
+    let mut registry = None;
+    let mut args = command.args.iter();
+    while let Some(arg) = args.next() {
+        let (slot, value) = match arg.as_str() {
+            "--reason" => (&mut reason, args.next()),
+            "--registry" => (&mut registry, args.next()),
+            flag if flag.starts_with('-') => return Err(fail()),
+            _ => (&mut subject, Some(arg)),
+        };
+        if slot.is_some() {
+            return Err(fail());
+        }
+        *slot = Some(value.ok_or_else(fail)?);
+    }
+    let (name, version) = split_subject(subject.ok_or_else(fail)?);
+    let version = version.ok_or_else(fail)?;
+    if !entorhinal_catalog::names::map_name(name).is_ok_and(|n| n.canonical == name)
+        || version
+            .parse::<entorhinal_catalog::semver::Version>()
+            .is_err()
+    {
+        return Err(fail());
+    }
+    if verb == "withdraw" && reason.is_none() {
+        return Err("withdraw needs --reason <text>".into());
+    }
+    let mut params = json!({"package": name, "version": version});
+    if let Some(reason) = reason {
+        if reason.trim().is_empty() {
+            return Err("--reason needs a non-empty value".into());
+        }
+        params["reason"] = json!(reason);
+    }
+    if let Some(registry) = registry {
+        params["registry"] = json!(registry);
+    }
+    Ok((method.into(), params))
+}
+
+pub(super) fn format_status_change(value: &Value) -> String {
+    let verb = if value["action"] == "withdraw" {
+        "Withdrawn"
+    } else {
+        "Restored"
+    };
+    format!(
+        "{verb} {}@{} on {} (sequence {})",
+        super::text(&value["name"]),
+        super::text(&value["version"]),
+        super::text(&value["registry"]),
+        super::text(&value["sequence"]),
+    )
 }
 
 pub(super) async fn execute_release(
@@ -1006,6 +1071,133 @@ mod tests {
             assert_eq!(params("acme"), with_prefix);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn status_change_cli_parses_names_reasons_and_registries() {
+        let build = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+            match parse(Face::Catalog, &args) {
+                Invocation::Command(command) => crate::cli::build(&command),
+                Invocation::Refuse(message) => Err(message),
+                _ => panic!("expected a command: {args:?}"),
+            }
+        };
+        let subject = "@cortexkit/ability-install-check@1.0.0";
+        assert_eq!(
+            build(&["withdraw", subject, "--reason", "-1 result", "--json"]).unwrap(),
+            (
+                WITHDRAW.into(),
+                json!({"package":"@cortexkit/ability-install-check","version":"1.0.0",
+                    "reason":"-1 result"})
+            )
+        );
+        assert_eq!(
+            build(&[
+                "withdraw",
+                "--registry",
+                "https://registry.example",
+                "--reason",
+                "broken",
+                subject
+            ])
+            .unwrap()
+            .1["registry"],
+            "https://registry.example"
+        );
+        assert_eq!(
+            build(&["unwithdraw", subject]).unwrap(),
+            (
+                UNWITHDRAW.into(),
+                json!({"package":"@cortexkit/ability-install-check","version":"1.0.0"})
+            )
+        );
+        assert_eq!(
+            build(&["unwithdraw", subject, "--reason", "fixed"])
+                .unwrap()
+                .1["reason"],
+            "fixed"
+        );
+        for verb in ["withdraw", "unwithdraw"] {
+            for bad in [
+                "@scope/name",
+                "@scope/name@",
+                "@1.0.0",
+                "@@1.0.0",
+                "name@1.0.0",
+                "@scope/name@latest",
+            ] {
+                let error = build(&[verb, bad, "--reason", "broken"]).unwrap_err();
+                assert!(
+                    error.starts_with(&format!("{verb} needs <name>@<version>")),
+                    "{bad}: {error}"
+                );
+            }
+            for bad in [
+                &[verb][..],
+                &[verb, "--reason", "broken"],
+                &[verb, subject, subject, "--reason", "broken"],
+                &[verb, subject, "--reason", "a", "--reason", "b"],
+                &[verb, subject, "--reason", "a", "--scope", "@scope"],
+                &[verb, subject, "--reason", "  "],
+                &[verb, subject, "--reason"],
+            ] {
+                assert!(build(bad).is_err(), "{bad:?}");
+            }
+            assert_eq!(
+                crate::cli::placement_call_options(if verb == "withdraw" {
+                    WITHDRAW
+                } else {
+                    UNWITHDRAW
+                })
+                .timeout,
+                std::time::Duration::from_secs(95)
+            );
+        }
+        assert_eq!(
+            build(&["withdraw", subject]).unwrap_err(),
+            "withdraw needs --reason <text>"
+        );
+    }
+
+    #[test]
+    fn status_change_cli_help_and_output() {
+        for (verb, synopsis) in [
+            (
+                "withdraw",
+                "ck packages withdraw <name>@<version> --reason <text> [--registry <url>]",
+            ),
+            (
+                "unwithdraw",
+                "ck packages unwithdraw <name>@<version> [--reason <text>] [--registry <url>]",
+            ),
+        ] {
+            assert!(cli_usage::catalog_usage(true).contains(synopsis));
+            // The verb is found even after a reason that is itself a verb.
+            for args in [
+                vec![verb, "--help"],
+                vec!["--reason", "publish", verb, "--help"],
+            ] {
+                let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+                let Invocation::Report(help) = parse(Face::Catalog, &args) else {
+                    panic!("expected help");
+                };
+                assert!(help.starts_with(&format!("usage: {synopsis}\n")), "{help}");
+                assert!(help.contains("--json"));
+            }
+        }
+        let mut reply = json!({"name":"@scope/name","version":"1.0.0","action":"withdraw",
+            "registry":"https://registry.example","sequence":2});
+        assert_eq!(
+            format_status_change(&reply),
+            "Withdrawn @scope/name@1.0.0 on https://registry.example (sequence 2)"
+        );
+        reply["action"] = json!("unwithdraw");
+        reply["sequence"] = json!(3);
+        assert_eq!(
+            format_status_change(&reply),
+            "Restored @scope/name@1.0.0 on https://registry.example (sequence 3)"
+        );
     }
 
     #[test]

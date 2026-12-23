@@ -1981,6 +1981,8 @@ mod tests {
             crate::catalog_seed::SEED,
             "catalog.registry_add",
             "catalog.publish",
+            "catalog.withdraw",
+            "catalog.unwithdraw",
             crate::catalog_publish::PUBLISH_RELEASE,
             "catalog.hire_prepare",
             "catalog.registry_repin",
