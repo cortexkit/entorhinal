@@ -66,16 +66,19 @@ fn invalid(field: &str) -> Refusal {
     Refusal::field(INVALID, field)
 }
 
+/// Whether ECMAScript's `String.prototype.trim` removes this character. Rust's
+/// `str::trim` differs: it removes U+0085 and keeps U+FEFF.
+pub(crate) fn is_trim_whitespace(ch: char) -> bool {
+    matches!(ch,
+        '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+        | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
 // Match the catalog reference for defaults display text and persona option
 // titles: reject controls, line separators and bidirectional formatting
 // characters anywhere, and ECMAScript trim whitespace at the edges.
 pub fn is_display_text(text: &str, max_bytes: usize) -> bool {
-    let trim_whitespace = |ch| {
-        matches!(ch,
-            '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-        )
-    };
     !text.is_empty()
         && text.len() <= max_bytes
         && !text.chars().any(|ch| {
@@ -85,7 +88,7 @@ pub fn is_display_text(text: &str, max_bytes: usize) -> bool {
                     | '\u{2066}'..='\u{2069}'
                 )
         })
-        && text == text.trim_matches(trim_whitespace)
+        && text == text.trim_matches(is_trim_whitespace)
 }
 
 fn check_display_map(

@@ -281,7 +281,9 @@ pub(crate) fn check_skill_package(
     }
     let description = front_matter_text(DOC, &mut front, "description")?;
     // Trimming only decides emptiness; the limit counts the text as written.
-    if description.trim().is_empty() || description.chars().count() > SKILL_DESCRIPTION_MAX_CHARS {
+    if description.chars().all(crate::defaults::is_trim_whitespace)
+        || description.chars().count() > SKILL_DESCRIPTION_MAX_CHARS
+    {
         return Err(DOC.invalid("/description", Reason::LengthOutOfRange));
     }
     Ok(())
