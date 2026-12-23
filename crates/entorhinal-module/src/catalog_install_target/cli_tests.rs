@@ -247,14 +247,12 @@ async fn catalog_install_target_cli_prints_replacement_without_approving_again()
 
 #[tokio::test]
 async fn catalog_install_target_cli_remove_keeps_final_replies_without_a_review() {
-    let mut f = Fixture::new().await;
-    let plugin = configure(&mut f);
-    *plugin.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Plain install"});
-    let confirm = Arc::new(Confirm::default());
-    f.tools.handler.operator_confirmer = confirm.clone();
-    let served = Served::new(&f);
     // Removal still uses SET and returns a final reply without a review; install
-    // now always prepares and applies a v2 review.
+    // now always prepares and applies a v2 review. Seed PLUGIN as installed so
+    // removing it is a real change rather than a no-op.
+    let (f, plugin, confirm) = installed_plugin().await;
+    *plugin.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Plain install"});
+    let served = Served::new(&f);
     let mut output = Vec::new();
     let result = served
         .execute(&["remove", "--computer", PLUGIN], &mut output)
