@@ -1,5 +1,8 @@
 use super::*;
-use entorhinal_catalog::{names, semver::Version};
+use entorhinal_catalog::{
+    names,
+    semver::{Range, Version},
+};
 use entorhinal_core::{
     catalog_agent::CatalogPin,
     catalog_updates::{
@@ -14,7 +17,7 @@ use std::{
 };
 
 const MAX_PACKAGES: usize = 64;
-const MAX_VERSIONS: usize = 4;
+const MAX_VERSIONS: usize = 16;
 const UPDATE_BUDGET: Duration = Duration::from_secs(30);
 
 fn storage(error: impl std::fmt::Display) -> CatalogError {
@@ -200,24 +203,46 @@ impl Fetch<'_> {
     ) -> Result<(Vec<Arc<UpdateCandidate>>, BTreeSet<String>), Unproved> {
         let mut candidates = Vec::new();
         let mut truncated = BTreeSet::new();
-        let mut seen = BTreeSet::from([offer.pin.name.clone()]);
-        let mut queue: VecDeque<_> = offer.manifest.requires.packages.keys().cloned().collect();
-        while let Some(name) = queue.pop_front() {
-            if !seen.insert(name.clone()) {
+        let edges = |candidate: &UpdateCandidate| candidate.manifest.requires.packages.clone();
+        let mut queue: VecDeque<_> = edges(offer).into_iter().collect();
+        let mut seen = BTreeSet::new();
+        let mut checked = BTreeMap::<String, BTreeSet<String>>::new();
+        // The resolver only picks a version inside every requested range, so
+        // versions outside them neither need a fetch nor make a search partial.
+        // Different dependents can ask for different ranges of one package.
+        while let Some((name, text)) = queue.pop_front() {
+            if name == offer.pin.name || !seen.insert((name.clone(), text.clone())) {
                 continue;
             }
-            let listing = self.listing(&name).await?;
-            if listing.len() > MAX_VERSIONS {
-                truncated.insert(name.clone());
-            }
-            let versions: Vec<_> = listing
+            let Ok(range) = text.parse::<Range>() else {
+                continue;
+            };
+            let checked = checked.entry(name.clone()).or_default();
+            let versions: Vec<_> = self
+                .listing(&name)
+                .await?
                 .iter()
-                .take(MAX_VERSIONS)
+                .filter(|(version, text)| range.satisfies(version) && !checked.contains(text))
                 .map(|(_, text)| text.clone())
                 .collect();
-            for version in versions {
-                if let Some(candidate) = self.candidate(&name, &version).await? {
-                    queue.extend(candidate.manifest.requires.packages.keys().cloned());
+            let room = MAX_VERSIONS - checked.len();
+            if versions.len() > room {
+                truncated.insert(name.clone());
+            }
+            for version in versions.into_iter().take(room) {
+                let candidate = match self.candidate(&name, &version).await {
+                    Ok(candidate) => candidate,
+                    // Other packages in this poll already used up the fetches
+                    // for this one. The versions checked so far may still fit.
+                    Err(Unproved::Bound(names)) => {
+                        truncated.extend(names);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                checked.insert(version);
+                if let Some(candidate) = candidate {
+                    queue.extend(edges(&candidate));
                     candidates.push(candidate);
                 }
             }

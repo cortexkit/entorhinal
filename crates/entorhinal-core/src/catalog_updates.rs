@@ -279,10 +279,12 @@ impl<'a> Fit<'a> {
             }
         }
         let id = PackIdentity::from_pin(pin);
+        // Withdrawing a version stops computers from moving to it. One that
+        // already has it keeps it, so it must not hold back other packages.
         Ok(
             crate::catalog_trust::effective_status(self.conn, &id)?.is_some_and(|status| {
                 !status_blocks(&status)
-                    && status["state"] != "withdrawn"
+                    && (candidate.is_none() || status["state"] != "withdrawn")
                     && status["archive_sha256"] == id.archive_sha256
                     && status["publisher_key"] == id.publisher_fingerprint
             }),
@@ -346,6 +348,18 @@ impl<'a> Fit<'a> {
                             (&pin.name, &pin.version),
                             (pin, &self.lock.manifests[&pin.name]),
                         );
+                    }
+                } else if let Some(manifest) = self
+                    .lock
+                    .manifests
+                    .get(&pin.name)
+                    .filter(|_| &pin.name != subject)
+                {
+                    // Only the updated package brought this dependency in, so
+                    // it may move, but its installed version stays a choice
+                    // even if a withdrawal removed it from the candidates.
+                    if self.eligible(pin, None)? {
+                        inputs.insert((&pin.name, &pin.version), (pin, manifest));
                     }
                 }
             }

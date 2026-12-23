@@ -2,7 +2,7 @@
 use crate::catalog_agent::{read_pins, CatalogPin, CatalogSpec};
 use crate::{RegistryError, RegistryStore};
 use entorhinal_catalog::resolver::{self, BodyRef, RefField, RegistryVersion, Resolution};
-use entorhinal_catalog::status::StatusRecord;
+use entorhinal_catalog::status::{State, StatusRecord};
 use entorhinal_catalog::{
     github_skills::GithubSkillRef,
     record::{Manifest, VerifiedPackage},
@@ -24,7 +24,7 @@ pub fn resolve_install_roots(
     held: &BTreeMap<String, String>,
     caps: &[String],
 ) -> Result<BTreeMap<String, String>, resolver::ResolveError> {
-    use entorhinal_catalog::{record::Requires, status::State};
+    use entorhinal_catalog::record::Requires;
 
     // Resolve the packages together without treating the fleet as a single
     // agent. Individual persona references still have their role checked.
@@ -267,11 +267,18 @@ impl RegistryStore {
                         if versions.first().is_some_and(|version| version.kind != m.kind) {
                             return Err(name_kind_mismatch());
                         }
+                        // A withdrawn version can't be newly picked, but an agent
+                        // already pinned to it keeps it while other packages change.
+                        let status = match held.state {
+                            State::Revoked if !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) => State::Available,
+                            State::Withdrawn if pins.iter().any(|p| p.name == r.name && p.version == r.version) => State::Available,
+                            state => state,
+                        };
                         versions.push(RegistryVersion {
                             version: r.version.clone(),
                             kind: m.kind,
                             role,
-                            status: if held.state == entorhinal_catalog::status::State::Revoked && !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) { entorhinal_catalog::status::State::Available } else { held.state },
+                            status,
                             requires: m.requires.clone(),
                             refs: persona_refs(m),
                         });
@@ -316,7 +323,7 @@ impl RegistryStore {
                                 if let resolver::ResolveError::NoMatchingVersion { package: name, ranges } = &e {
                                     let ranges = ranges.iter().map(|r| r.range.parse::<entorhinal_catalog::semver::Range>().expect("validated dependency range")).collect::<Vec<_>>();
                                     let matching = registry.get(name).into_iter().flatten().filter(|v| ranges.iter().all(|range| range.satisfies(&v.version.parse().expect("verified version")))).collect::<Vec<_>>();
-                                    if !matching.iter().any(|v| v.status == entorhinal_catalog::status::State::Available) {
+                                    if !matching.iter().any(|v| v.status == State::Available) {
                                         if let Some(s) = matching.iter().filter_map(|v| news.get(&(name.clone(),v.version.clone()))).find(|s| crate::catalog_agent::status_blocks(s)) {
                                             return CatalogResolveError::Refusal(json!({"code":if s["state"] == "tombstoned" {"version_tombstoned"} else {"version_revoked"},"name":s["name"],"version":s["version"],"reason":s["reason"]}));
                                         }
@@ -372,5 +379,190 @@ impl RegistryStore {
             })
             .map_err(CatalogResolveError::Store)?;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog::CatalogWriteError,
+        catalog_agent::{
+            tests::{agent, pin},
+            PinWriteRequest,
+        },
+        catalog_pin_source::{CatalogDigests, PinSource},
+        catalog_trust::{CatalogStatus, TrustWrite},
+        mutations::tests::Fixture,
+    };
+
+    const A: &str = "@acme/a";
+    const B: &str = "@acme/b";
+    const C: &str = "@acme/c";
+    const D: &str = "@acme/d";
+
+    fn candidate(name: &str, version: &str) -> VerifiedPackage {
+        VerifiedPackage {
+            record: serde_json::from_value(json!({
+                "schema":"ck-record/v1","name":name,"version":version,
+                "manifest_sha256":"11".repeat(32),"archive_sha256":"22".repeat(32),
+                "archive_bytes":1,"public_key":"44".repeat(32),"log_head":null,
+            }))
+            .unwrap(),
+            manifest: serde_json::from_value(json!({
+                "schema":"ck-package/v1","name":name,"version":version,"kind":"skill",
+                "summary":"stand-in","license":"MIT","source":"https://example.invalid/",
+                "requires":{"capabilities":[],"packages":{}},"files":[],"body":{},
+            }))
+            .unwrap(),
+            canonical_record: String::new(),
+            bundled_skills: vec![],
+        }
+    }
+
+    fn set_status(store: &RegistryStore, name: &str, version: &str, state: &str, sequence: u64) {
+        let time = "2026-01-01T00:00:00Z";
+        let canonical = json!({
+            "schema":"ck-status/v1","registry_key_id":"test","name":name,"version":version,
+            "archive_sha256":"22".repeat(32),
+            "publisher_key":key_fingerprint(&"44".repeat(32)).unwrap(),
+            "sequence":sequence,"state":state,"reason":"notice","compromise_from":null,
+            "published_at":time,"changed_at":time,
+        })
+        .to_string();
+        store
+            .catalog_trust_transaction::<_, CatalogWriteError>("@acme", |registry, _, _| {
+                Ok((
+                    (),
+                    TrustWrite {
+                        statuses: vec![CatalogStatus {
+                            name: name.into(),
+                            version: version.into(),
+                            registry_url: registry.url.clone(),
+                            sequence,
+                            changed_at: time.into(),
+                            published_at: time.into(),
+                            signer_index: 0,
+                            canonical,
+                            signature: "test".into(),
+                            starter_proof: None,
+                        }],
+                        ..Default::default()
+                    },
+                ))
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn catalog_resolution_keeps_a_held_withdrawn_pin_but_never_picks_another() {
+        let f = Fixture::new("resolve-held-withdrawn");
+        let store = &f.store;
+        store
+            .catalog_registry_add(
+                "https://catalog.example",
+                &["@acme".into()],
+                false,
+                &[entorhinal_catalog::registry::RegistryRoot {
+                    root_id: "root-test".into(),
+                    public_key: "11".repeat(32),
+                }],
+                1,
+            )
+            .unwrap();
+        let agent = agent(store);
+        let held = |name| {
+            let mut pin = pin(name, "1.0.0", true);
+            pin.source = PinSource::Catalog(CatalogDigests {
+                manifest_sha256: "11".repeat(32),
+                archive_sha256: "22".repeat(32),
+                publisher_fingerprint: key_fingerprint(&"44".repeat(32)).unwrap(),
+            });
+            pin
+        };
+        // Current stores no longer have per-agent pins, but the resolver still
+        // reads them. Recreate the tables as the last schema that had them.
+        store
+            .apply_entry("fixture.agent-pins", "{}", "test", None, |tx| {
+                tx.execute_batch(
+                    "CREATE TABLE catalog_pin_set(agent_id TEXT PRIMARY KEY, pin_digest TEXT NOT NULL);
+                     CREATE TABLE catalog_pin(agent_id TEXT NOT NULL, name TEXT NOT NULL,
+                         version TEXT NOT NULL, kind TEXT NOT NULL, manifest_sha256 TEXT NOT NULL,
+                         archive_sha256 TEXT NOT NULL, publisher_fingerprint TEXT NOT NULL,
+                         root INTEGER NOT NULL, range TEXT, role TEXT,
+                         PRIMARY KEY(agent_id,name));",
+                )
+            })
+            .unwrap();
+        store
+            .with_principal("test")
+            .catalog_set_pins(
+                PinWriteRequest {
+                    agent_id: agent.clone(),
+                    pins: vec![held(A), held(B)],
+                    request_key: None,
+                },
+                1,
+            )
+            .unwrap();
+        let mut candidates = Vec::new();
+        for (name, version, state) in [
+            (A, "1.0.0", "withdrawn"),
+            (B, "1.0.0", "available"),
+            (B, "1.1.0", "available"),
+            (B, "1.2.0", "withdrawn"),
+            (C, "1.0.0", "available"),
+            (D, "1.0.0", "withdrawn"),
+        ] {
+            set_status(store, name, version, state, 1);
+            candidates.push(candidate(name, version));
+        }
+        let spec = |package: &str, range: &str| CatalogSpec {
+            package: package.into(),
+            range: range.into(),
+        };
+        let resolve = |subject| {
+            store
+                .catalog_resolve(&agent, subject, &candidates, &[])
+                .map(|resolved| {
+                    resolved
+                        .closure
+                        .into_iter()
+                        .map(|pin| (pin.name, pin.version))
+                        .collect::<Vec<_>>()
+                })
+        };
+        let versions = |rows: &[(&str, &str)]| {
+            rows.iter()
+                .map(|(name, version)| ((*name).to_owned(), (*version).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let refused = |subject| match resolve(subject) {
+            Err(CatalogResolveError::Refusal(detail)) => detail["code"].clone(),
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+
+        assert_eq!(
+            resolve(CatalogSubject::Upgrade(spec(B, "^1"))).unwrap(),
+            versions(&[(A, "1.0.0"), (B, "1.1.0")])
+        );
+        assert_eq!(
+            resolve(CatalogSubject::Install(spec(C, "^1"))).unwrap(),
+            versions(&[(A, "1.0.0"), (B, "1.0.0"), (C, "1.0.0")])
+        );
+        assert_eq!(
+            refused(CatalogSubject::Install(spec(D, "^1"))),
+            "no_matching_version"
+        );
+        assert_eq!(
+            refused(CatalogSubject::Upgrade(spec(B, "=1.2.0"))),
+            "no_matching_version"
+        );
+
+        set_status(store, A, "1.0.0", "tombstoned", 2);
+        assert_eq!(
+            refused(CatalogSubject::Upgrade(spec(B, "^1"))),
+            "version_tombstoned"
+        );
     }
 }
