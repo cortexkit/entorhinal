@@ -1597,8 +1597,9 @@ mod tests {
         assert_eq!(f.store().list_agent_moves().unwrap(), vec![row]);
     }
 
-    async fn format_move(writer: Option<&str>, reader: Option<&str>) -> (Fixture, String) {
-        use crate::hub_residence::{install_observed_claim, install_observed_node};
+    /// A Fonso held here whose data participant writes format `writer`.
+    async fn held_fonso(writer: Option<&str>) -> (Fixture, String) {
+        use crate::hub_residence::install_observed_claim;
         use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
 
         let f = Fixture::new(true).await;
@@ -1615,7 +1616,13 @@ mod tests {
         f.discovery
             .participant
             .script("agent_data.describe", Effect::Reply(json!(description)));
+        (f, agent)
+    }
 
+    async fn format_move(writer: Option<&str>, reader: Option<&str>) -> (Fixture, String) {
+        use crate::hub_residence::install_observed_node;
+
+        let (f, agent) = held_fonso(writer).await;
         let mut target = json!({"module":"data","optional":false,"ref_kinds":["agent"]});
         if let Some(reader) = reader {
             target["formats"] = json!({"writes":{"agent":"data/1"},"reads":[reader]});
@@ -1768,7 +1775,7 @@ mod tests {
     /// A Fonso named ENTO on project "Field notes" in a fleet of three.
     async fn folder_move(case: &FolderCase) -> (Fixture, String) {
         use crate::hub_residence::install_observed_node;
-        let (f, agent) = format_move(None, None).await;
+        let (f, agent) = held_fonso(None).await;
         for (computer, lists_op) in [
             (SOURCE, true),
             (TARGET, case.target_lists_op),
