@@ -866,6 +866,14 @@ impl Residence {
             if where_changed || next_ready != ready {
                 self.resync_where();
             }
+            if next_ready && !ready {
+                // The watch can catch up before the identity log does after a
+                // restart or an outage. The move that `finish_initial_watch`
+                // woke then found the hub not ready, so wake it again now.
+                if let Some(wake) = self.move_wake.upgrade() {
+                    wake.hub_changed();
+                }
+            }
             ready = next_ready;
         }
     }
@@ -2227,5 +2235,129 @@ impl ProjectsHandler {
             _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),
             result = service.write_take(&input, &digest, Some(plan), bound.min(Instant::now() + BUDGET)) => result,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod move_wake_tests {
+    use super::*;
+    use crate::{hub_moves::SeenMove, hub_transport::test_kv_feed, move_driver::MoveSignals};
+    use cortexkit_claustrum_client::ClaustrumCredentialResolver;
+    use futures_util::{stream, StreamExt};
+    use std::sync::atomic::AtomicBool;
+
+    /// Cache a move record as this computer's watch accepts it, on the
+    /// residence `install_observed_claim` installed.
+    pub(crate) async fn install_observed_move(handler: &ProjectsHandler, seen: &SeenMove) {
+        let key = crate::hub_moves::move_key(&seen.body.cut_id);
+        let keys = Arc::new(hub_write::tests::TestKeys::new());
+        let signer = ClaustrumCredentialResolver::with_target(keys.clone(), 0);
+        let header = crate::fleet_record::Header {
+            kind: "move".into(),
+            key: key.clone(),
+            writer: seen.writer.clone(),
+            writer_ep: seen.writer_ep,
+            entry_id: seen.body.cut_id.clone(),
+        };
+        let body = json!(seen.body);
+        let bytes = crate::fleet_record::prepare(&signer, keys.as_ref(), &header, &body)
+            .await
+            .unwrap()
+            .into_bytes();
+        handler
+            .with_store(|s| Ok(s.clone()))
+            .unwrap()
+            .record_hub_kv(
+                &key,
+                seen.revision,
+                Some((bytes.as_slice(), Some(&body))),
+                (handler.clock)(),
+            )
+            .unwrap();
+        let residence = handler.residence().unwrap();
+        residence
+            .watched
+            .write()
+            .unwrap()
+            .revisions
+            .insert(key, seen.revision);
+    }
+
+    /// Lose the hub watch, and return what it had seen for [`reconnect`].
+    pub(crate) fn disconnect(residence: &Residence) -> HashMap<String, u64> {
+        let seen = residence.watched.read().unwrap().revisions.clone();
+        residence.reset_role_watch();
+        seen
+    }
+
+    /// Replay the same records and finish catching up, as a reconnected watch.
+    pub(crate) fn reconnect(residence: &Residence, seen: HashMap<String, u64>) {
+        residence.watched.write().unwrap().revisions = seen;
+        residence.finish_initial_watch();
+    }
+
+    struct LateImage(AtomicBool);
+
+    impl SnapshotClaims for LateImage {
+        fn claim(&self, _: &str) -> Option<(Option<String>, i64)> {
+            None
+        }
+        fn hub_ready(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    async fn hub_changed(signals: &mut MoveSignals) -> bool {
+        let woken = tokio::time::timeout(Duration::from_secs(5), signals.notified()).await;
+        signals.take_hub_change() && woken.is_ok()
+    }
+
+    /// The watch can catch up before the rest of the hub state does. Moves
+    /// woken by the catch-up are then still refused, so they need another wake
+    /// when the residence becomes ready.
+    #[tokio::test(start_paused = true)]
+    async fn hub_residence_wakes_moves_when_it_becomes_ready_after_catching_up() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("residence-ready-wake");
+        let handler = ProjectsHandler::with_runtime("ready-wake".into(), || 0);
+        *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+        install_observed_claim(&handler, "agent_0000000000000042", &"b".repeat(32));
+        let installed = handler.residence().unwrap();
+        let image = Arc::new(LateImage(AtomicBool::new(false)));
+        let residence = Arc::new(Residence {
+            backend: installed.backend.clone(),
+            snapshot: image.clone(),
+            box_id: installed.box_id.clone(),
+            base: 0,
+            sql: HubSql::new(&handler.store, handler.hub_sql.clone()),
+            health: handler.health.clone(),
+            commits: handler.commits.clone(),
+            watched: RwLock::default(),
+            node_overflow: Mutex::default(),
+            clock: handler.clock,
+            role_leases: Arc::downgrade(&handler.role_leases),
+            link: Notify::new(),
+            move_wake: Arc::downgrade(&handler.move_wake),
+            watches: Arc::downgrade(&handler.watches),
+        });
+        let mut signals = handler.move_wake.subscribe();
+        let feed = test_kv_feed(handler.health.clone(), || {
+            stream::iter([(1, KvDelivery::CaughtUp)]).chain(stream::pending())
+        });
+        let watch = tokio::spawn(residence.clone().watch(feed));
+        assert!(hub_changed(&mut signals).await, "caught up");
+        assert!(!residence.ready());
+
+        image.0.store(true, Ordering::Release);
+        handler.commits.notify_waiters();
+        assert!(hub_changed(&mut signals).await, "became ready");
+        assert!(residence.ready());
+
+        watch.abort();
+        let _ = watch.await;
+        drop((residence, installed));
+        handler.hub_residence.lock().unwrap().take();
+        handler.hub_sql.wait().await;
+        handler.store.lock().unwrap().take();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

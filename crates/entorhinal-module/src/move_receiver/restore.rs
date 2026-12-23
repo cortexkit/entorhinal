@@ -200,6 +200,9 @@ impl Receiver {
             .map_err(|error| HandlerError::new("plan_malformed", error.to_string()))?
             .unwrap_or_default();
         progress.restore.get_or_insert_with(Progress::default);
+        self.skip_hub_wait(&mut row, &mut progress)
+            .await
+            .map_err(|e| HandlerError::new(&e.code, e.detail.to_string()))?;
         let aborting = row.before_boundary() && row.abort_requested.is_some();
         let now = (self.worker.clock)();
         if (!aborting || progress.retry_is_cleanup) && now < progress.retry_at_ms {
@@ -241,7 +244,7 @@ impl Receiver {
                         || retryable(&failure)
                         || (row.claim_take_body.is_some() && failure.code != "restore_lost"));
                 let delay = if retry {
-                    row.attempts = row.attempts.saturating_add(1);
+                    let delay = progress.retry(&mut row, &failure, aborting, now);
                     if let Some(refusal) = &failure.refusal {
                         let op = match refusal.op {
                             Some(op) => op,
@@ -256,9 +259,6 @@ impl Receiver {
                             refusal.detail.as_ref().unwrap_or(&Value::Null),
                         );
                     }
-                    let delay = backoff(row.attempts);
-                    progress.retry_at_ms = now.saturating_add(delay.as_millis() as i64);
-                    progress.retry_is_cleanup = aborting;
                     delay.min(POLL)
                 } else {
                     let (code, detail) = if cut_expired {
