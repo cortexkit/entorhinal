@@ -36,7 +36,7 @@ reads use `catalog-install-target-v1`.
 | `role.json` | Amendment 1: complete `ck.json` texts pin the `@cortexkit` publisher restriction, the role's single worker contract, tool tags, listed prompt, and empty package dependencies. |
 | `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth shapes including the `api_key`-required `key_provider` (1-64 bytes of `a-z 0-9 _ - .`), action counts, listed files, and skill and flow dependencies. Amendment 8 adds a connector with `tools: "from_server"` and no action counts, and its refusals. |
 | `github-skills.json` | GitHub skill references, persona v2 and plugin manifests, and folder listings with their content hashes and unsupported-source refusals. |
-| `skill-retired.json` | Amendment 7: an otherwise valid skill publish refused after the switch, and an accepted persona v2 manifest naming a catalog skill. |
+| `skill-package.json` | Amendment 19: complete `skill` packages and their `SKILL.md` files pin accepted publishes (script and reference members, the unprefixed-name exception, description and front-matter size limits), 36.2 publish refusals, the three `ck.json` refusals, and an accepted persona v2 manifest naming a catalog skill. |
 | `ability-package.json` | Amendments 3 and 11: complete `ck.json` texts and guide bytes pin ability publishes, namespace and guide refusals, and the `ability` member of a browse entry. |
 | `card-proof.json` | Amendment 2: unsigned method-result samples pin flow `card_facts` pass-through, the 16 KiB limit, and the five `catalog.card_status` answer shapes. |
 | `card-picks.json` | The automation pack's install-card pick lists, approval and decline answers, refusals, approved status, and Basal's binding request. |
@@ -255,19 +255,63 @@ listing, including its final newline, and its `content_sha256`.
 `symlink_entry`, `submodule_entry`, `control_byte_in_path` (LF) and
 `delete_byte_in_path` (DEL) are refused as `skill_source_unsupported`.
 
-## Amendment 7 retired skill kind
+## Amendment 19 skill packages
 
-`skill-retired.json` is generated here and covers two cases:
+`skill-package.json` (schema `ck-catalog-v1/skill-package`) is generated here and
+replaces `skill-retired.json`: skill packages in the standard folder are
+accepted again, `kind_retired` is no longer sent, and the earlier retirement of
+the `skill` kind is withdrawn. The cases are replayed at publish; tag
+`ck-catalog-v1-skill-packages`.
 
-| Case | What it checks |
+Each skill case carries `manifest_text` (the exact `ck.json` bytes), `members`
+(every archive member other than `ck.json` as `{path, content}` with UTF-8
+`content`, whose byte lengths and SHA-256 digests equal `ck.json`'s `files`), and
+`expect`. An accepted case has `expect` `{ok: true}`. A `SKILL.md` refusal has
+`expect` `{ok: false, status: 422, error: {code: "manifest_invalid", detail}}`
+with `detail` exactly `{document, field, reason}`: `document` is `"SKILL.md"` and
+`field` is an RFC 6901 pointer (`""` for the whole document). A refusal of
+`ck.json` itself uses the same `expect` wrapper, with `detail` `{field}` in
+dotted notation only. Compare status, code and detail, never a message.
+
+Unless a row says otherwise, a skill case is `@example/skill-greeting` `1.0.0`
+with `body` `{entry: "SKILL.md", audience: "user", scripts: []}`, empty
+`requires.packages`, `requires.capabilities` `[]`, a `title` and `summary`, and
+`members` `SKILL.md` (front matter `name: greeting` and a non-empty
+`description`), `scripts/greet.sh` and `references/phrases.md`. `title` is the
+display name, `summary` says what the skill does and front-matter `description`
+says when to use it, so the three texts differ.
+Every refusal differs from that layout in exactly one fault; `files` always
+match `members`, so `files_mismatch` never comes first. These are publish checks
+run after the replay answer: an identical re-send of a version accepted earlier
+keeps its replay answer.
+
+| Cases | Expected publish outcome |
 | --- | --- |
-| `retired_skill_publish` | The synthetic `ck.json` and its listed files are otherwise valid. After the switch, publishing the skill returns HTTP 422 with `code: "kind_retired"`, `detail.field: "kind"` and `detail.kind: "skill"`. |
-| `persona_names_catalog_skill` | Manifest validation still accepts a catalog skill reference in `body.skills` with a matching declaration in `requires.packages`. The case does not resolve or fetch the skill. |
+| `valid_skill` | Accepted: `SKILL.md`, one file in `scripts/` and one in `references/` (not named in `body.scripts`), `body` as above. |
+| `valid_unprefixed_name` | Accepted: later version `1.1.0` of `@example/mutation-proof`, a name published without `skill-`. Front-matter `name` is `mutation-proof`, the whole short name (a `skill-` name uses the short name without `skill-`). |
+| `valid_description_1024_code_points` | Accepted: `description` is exactly 1,024 Unicode code points as written (`é`, then `😀` above U+FFFF, then `x` padding). Its UTF-16 length is 1,025 and its UTF-8 length 1,028, so a reader counting UTF-16 units or bytes refuses it. |
+| `valid_front_matter_8192_bytes` | Accepted: exactly 8,192 bytes between the opening and closing `---` lines, padded by one YAML comment over valid metadata. |
+| `name_missing` | `SKILL.md`, `""`, `member_missing`. |
+| `name_not_string` | `SKILL.md`, `/name`, `wrong_type` (`name: 1`). |
+| `name_catalog_mismatch` | `SKILL.md`, `/name`, `catalog_mismatch` (`name: other-greeting` instead of `greeting`). |
+| `description_missing` | `SKILL.md`, `""`, `member_missing`. |
+| `description_not_string` | `SKILL.md`, `/description`, `wrong_type` (`description: 1`). |
+| `description_empty` | `SKILL.md`, `/description`, `length_out_of_range` (`description: "   "`, empty after trimming). Trimming only decides emptiness; length is counted on the value as written. |
+| `description_1025_code_points` | `SKILL.md`, `/description`, `length_out_of_range` (1,025 code points with the same leading `é😀` and `x` padding). |
+| `no_front_matter`, `front_matter_alias`, `front_matter_anchor`, `front_matter_custom_tag`, `front_matter_duplicate_key`, `front_matter_list` | `SKILL.md`, `""`, `front_matter_invalid`. The plugin vectors' broken-front-matter faults: no front matter, alias `*example`, anchor `&example`, custom tag `!example`, a duplicate `name` key, and a top-level sequence. |
+| `front_matter_8193_bytes` | `SKILL.md`, `""`, `too_large` (8,193 bytes between the `---` lines, one comment byte more than `valid_front_matter_8192_bytes`). |
+| `entry_not_skill_md` | `ck.json` refusal: `manifest_invalid` at `body.entry` (`references/phrases.md`, a listed member, instead of `SKILL.md`). |
+| `scripts_not_empty` | `ck.json` refusal: `manifest_invalid` at `body.scripts` (`[{path: "scripts/greet.sh", runs_with: "bash"}]`, a listed file and otherwise valid script entry). Scripts in `scripts/` are ordinary files and grant no right to run. |
+| `requires_packages_not_empty` | `ck.json` refusal: `manifest_invalid` at `requires.packages` (`{"@example/skill-notes": "^1"}`). `requires.capabilities` may still name capability tokens. |
+| `persona_names_catalog_skill` | Accepted (`{ok: true}`), unchanged from Amendment 7: a persona v2 body naming catalog skill `@example/skill-notes` with a matching `requires.packages` range, and no `members` list. It is not resolved or fetched. |
 
-To build the skill archive, use `manifest_text` as `ck.json` and the UTF-8
-`content` of each member at its listed `path`. The vector specifies the expected
-reply. CLOUD records its handler's real reply against `retired_skill_publish`,
-following the pattern in `refusals/refusals.json`.
+One rule stays covered by the plugin vectors rather than repeated here: invalid
+UTF-8 in `SKILL.md` (`agent-plugins-v1/invalid-skill-not-utf8`) is refused
+`front_matter_invalid` at `""`, and `members` above carry UTF-8 text. `generate.ts`
+checks every case with its reference checker and stops on any mismatch with
+`expect`; `generate.test.ts` also runs the one shared front-matter checker over
+all `agent-plugins-v1` skill files and checks it reproduces every plugin skill
+front-matter outcome (with `folder_mismatch` for a bundled skill's name mismatch).
 
 ## Amendment 8 connectors with tools from the server
 
@@ -359,6 +403,46 @@ non-OAuth methods, non-arrays, empty arrays and more than 64 entries. Invalid
 entries and duplicates name the indexed entry; shape and count checks precede
 entry checks, which precede duplicate checks. The limits and precedence cases
 also pin these boundaries and ordering.
+
+## Amendment 16 app commands in abilities
+
+`app-commands-v1/` is Cerebellum's app-command review set, copied byte for byte
+from the `cerebellum` repository at revision `642453dfb51d` (source tree
+`25682853` of `crates/cerebellum-ability/tests/vectors/app-commands-v1`), with its own
+`README.md`, `registry.json` (the host command list) and a `SHA256SUMS` over its
+101 files. It holds 38 cases: 23 manifest cases, 6 join cases and 9 draft cases.
+The `-r3` tag corrects the capability tag in two review-only examples
+(`invalid-join-name`, `invalid-manifest-protected-name`) so it matches the
+package name; earlier tags keep their bytes.
+The registry checks the command declaration and the `ability.json`/`ck.json`
+join at preview and publish, refused `manifest_invalid` with
+`detail` `{document, field, reason}`. The draft cases test Cerebellum's command
+decoder only. `generate.ts` doesn't produce this set; its own `SHA256SUMS`
+pins it.
+
+`ability-package.json` includes `ability_with_manifest_join`, whose `ability_file` supplies the exact ordinary manifest bytes for a matching ability publish.
+
+### App commands v2 (Amendment 16, section 33.5)
+
+For section 33.5 of the CK catalog contract v1, `app-commands-v2/` is copied
+byte for byte from Cerebellum's
+`app-commands-v2` tag at commit `196e9a79c8f9cef071b5f3a1444a63bca8f2834e`.
+Its `SHA256SUMS` has SHA-256
+`f0910fe2c9f331690833172e5b017ce20a1e25837c88f4704e7976a95cd2a771` and
+pins the corpus, including its 22 case folders. The v1 corpus remains unchanged;
+its two-identical-entries refusal is superseded by v2's `binding_duplicate`.
+
+## Amendment 17 plugins on the Agent Plugins standard
+
+`agent-plugins-v1/` holds 110 whole packages (8 accepted, 102 refused) for
+plugins that carry an Agent Plugins 1.1.0 folder: `plugin.json`, at most one
+remote `streamable-http` server in `mcp.json` with the `io.cortexkit` server
+extension, bundled `skills/`, and no hooks. `body.connector` is gone. Any
+publisher may publish a plugin with a server. Each refusal has one fault,
+except for the r5 case that checks which of two faults is reported first;
+archive documents refuse with `{document, field, reason}`, `ck.json` faults
+with `{field}`. See that folder's README for the layout and outcome shapes,
+and its `SHA256SUMS` for the pinned bytes.
 
 ## Persona v1 inheritance
 
@@ -572,8 +656,8 @@ the check fails if either list is stale.
 | role.json | `16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae` |
 | plugin.json | `6cdb50f86dedf95e32845a955e3b188cc68c914d1d5e34429b1681432b3aca28` |
 | github-skills.json | `fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e` |
-| skill-retired.json | `eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f` |
-| ability-package.json | `d909e1ec93fee67f94b9f71eb1b1a7355ebdb6016ad0e45d863c2fa9a60c6477` |
+| skill-package.json | `3cb24fe7f4b4d92b51135817b0b28a8fde8f8b034c34be116be995ebf46c2e8d` |
+| ability-package.json | `44ee53ce09bfa54005a7a941c5efb5bb982fcc2aefadbd53727144d81acb331a` |
 | card-proof.json | `9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1` |
 | card-picks.json | `73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884` |
 | record.json | `8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9` |

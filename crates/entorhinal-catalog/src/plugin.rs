@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 
 mod server;
 
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 const DOCUMENT_MAX_BYTES: usize = 64 * 1024;
 const FRONT_MATTER_MAX_BYTES: usize = 8_192;
+const SKILL_DESCRIPTION_MAX_CHARS: usize = 1_024;
 const REVIEW_MAX_SKILLS: usize = 64;
 pub(crate) const KEY_PROVIDER_MAX_BYTES: usize = 64;
 
@@ -247,11 +249,61 @@ fn manifest_document(manifest: &Manifest, bytes: Option<&[u8]>) -> Result<(), Re
 
 pub(crate) fn skill_folder(path: &str) -> Option<&str> {
     let (folder, file) = path.strip_prefix("skills/")?.split_once('/')?;
-    (!folder.is_empty() && file == "SKILL.md").then_some(folder)
+    (!folder.is_empty() && file == SKILL_FILE).then_some(folder)
 }
 
 fn skill_name(path: &str, bytes: &[u8], folder: &str) -> Result<String, Refusal> {
     let doc = Document(path);
+    let name = front_matter_text(doc, &mut skill_document(doc, bytes)?, "name")?;
+    if name != folder {
+        return Err(doc.invalid("/name", Reason::FolderMismatch));
+    }
+    Ok(name)
+}
+
+/// Check the `SKILL.md` at the archive root of a `kind: "skill"` package.
+/// This is a publish check only: versions published before it existed must
+/// stay readable, so record verification does not run it.
+pub(crate) fn check_skill_package(
+    manifest: &Manifest,
+    members: &BTreeMap<String, &[u8]>,
+) -> Result<(), Refusal> {
+    const DOC: Document<'_> = Document(SKILL_FILE);
+    let bytes = members
+        .get(SKILL_FILE)
+        .ok_or_else(|| DOC.invalid("", Reason::MemberMissing))?;
+    let mut front = skill_document(DOC, bytes)?;
+    let name = front_matter_text(DOC, &mut front, "name")?;
+    let slug = manifest.name.rsplit_once('/').map(|(_, slug)| slug);
+    // A package first published without the `skill-` prefix keeps its whole name.
+    if slug.map(|slug| slug.strip_prefix("skill-").unwrap_or(slug)) != Some(name.as_str()) {
+        return Err(DOC.invalid("/name", Reason::CatalogMismatch));
+    }
+    let description = front_matter_text(DOC, &mut front, "description")?;
+    // Trimming only decides emptiness; the limit counts the text as written.
+    if description.trim().is_empty() || description.chars().count() > SKILL_DESCRIPTION_MAX_CHARS {
+        return Err(DOC.invalid("/description", Reason::LengthOutOfRange));
+    }
+    Ok(())
+}
+
+fn front_matter_text(
+    doc: Document<'_>,
+    front: &mut BTreeMap<YamlAtom, YamlAtom>,
+    key: &str,
+) -> Result<String, Refusal> {
+    match front.remove(&YamlAtom::Text(key.into())) {
+        Some(YamlAtom::Text(text)) => Ok(text),
+        Some(YamlAtom::Other(_)) => Err(doc.invalid(child("", key), Reason::WrongType)),
+        None => Err(doc.invalid("", Reason::MemberMissing)),
+    }
+}
+
+/// Read the front matter of any `SKILL.md`, bundled in a plugin or packaged alone.
+fn skill_document(
+    doc: Document<'_>,
+    bytes: &[u8],
+) -> Result<BTreeMap<YamlAtom, YamlAtom>, Refusal> {
     let invalid = || doc.invalid("", Reason::FrontMatterInvalid);
     let (opening, rest) = std::str::from_utf8(bytes)
         .ok()
@@ -266,25 +318,16 @@ fn skill_name(path: &str, bytes: &[u8], folder: &str) -> Result<String, Refusal>
             if end > FRONT_MATTER_MAX_BYTES {
                 return Err(doc.invalid("", Reason::TooLarge));
             }
-            let mut front = skill_front_matter(&rest[..end]).ok_or_else(invalid)?;
-            let name = front
-                .remove(&YamlAtom::Text("name".into()))
-                .ok_or_else(|| doc.invalid("", Reason::MemberMissing))?;
-            let YamlAtom::Text(name) = name else {
-                return Err(doc.invalid("/name", Reason::WrongType));
-            };
-            if name != folder {
-                return Err(doc.invalid("/name", Reason::FolderMismatch));
-            }
-            return Ok(name);
+            return skill_front_matter(&rest[..end]).ok_or_else(invalid);
         }
         end += line.len();
     }
     Err(invalid())
 }
 
-// Only the string key and value of `name` matter. Other YAML keys can be
-// composite, so converting front matter to JSON would reject valid mappings.
+// Only the string values of the `name` and `description` keys matter. Other
+// YAML keys can be composite, so converting front matter to JSON would reject
+// valid mappings.
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged)]
 enum YamlAtom {
