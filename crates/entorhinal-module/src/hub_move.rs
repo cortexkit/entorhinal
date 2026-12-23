@@ -269,6 +269,7 @@ impl ProjectsHandler {
 
     pub(super) fn hub_move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        self.wake_uninstalled_catch_up();
         let saved =
             self.with_store(|store| store.hub_move_status(self.hub_move_clock_ms(store)?))?;
         let hub = &self.health.hub;

@@ -271,6 +271,7 @@ struct Apply {
 impl ProjectsHandler {
     pub(super) fn hub_join_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        self.wake_uninstalled_catch_up();
         let movement = &self.health.hub.movement;
         let (pending, done) =
             self.with_store(|store| Ok((store.pending_hub_join()?, store.hub_join_result()?)))?;
