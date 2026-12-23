@@ -668,7 +668,11 @@ trusted-desktop bypass.
 The terminal shows any install or update review on stderr (as JSON with `--json`)
 before Verify it's you on the computer. An update review lists what changes or
 stays installed, including dependencies, and how many uses the update affects.
-A single-package review with choices must be approved in the Alfonso app. The
+Flow facts print as compact summaries (access, update rows, warnings, and script
+SHA-256) rather than inline script text. Add `--show-source` to
+`install --computer` (or `update` / `remove --computer`) to also read and print
+the full flow script from `catalog.review_source`, verified against that
+SHA-256, before confirming. A single-package review with choices must be approved in the Alfonso app. The
 terminal cannot approve a batch with choices, and batches are not available in
 the app. If the review changes, the command shows the replacement and exits
 without approving it; rerun the command to continue. The apply result goes to stdout.

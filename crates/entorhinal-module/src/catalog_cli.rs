@@ -4,7 +4,7 @@ use super::{
 };
 use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
-use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
+use crate::catalog_install_target::review_v2::{APPLY, PREPARE, SOURCE};
 use crate::catalog_install_target::SET;
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW};
 use serde_json::json;
@@ -191,7 +191,7 @@ pub(crate) async fn execute_computer_edit(
     output: &mut impl std::io::Write,
 ) -> Result<Value, (u8, String)> {
     let _ = writeln!(output, "{AGENT_WRITE_NOTICE}");
-    let update = method == PREPARE;
+    let review_v2 = method == PREPARE;
     let review = caller
         .call(
             method,
@@ -201,14 +201,19 @@ pub(crate) async fn execute_computer_edit(
         .await
         .map_err(CallFailure::display)?;
     if review["state"] != "review" {
-        if update {
-            return Err((EXIT_TRANSPORT, "invalid package review response".into()));
+        // A settled or no-op reply already finished (or had nothing to write)
+        // and must be returned as-is rather than rejected or applied again.
+        if !review_v2 || review.get("noop").is_some() || review["state"] == "applied" {
+            return Ok(review);
         }
-        return Ok(review);
+        return Err((EXIT_TRANSPORT, "invalid package review response".into()));
     }
 
     let print_error = |error| (EXIT_TRANSPORT, format!("print package review: {error}"));
     write_computer_review(output, &review, command.json).map_err(print_error)?;
+    if command.show_source {
+        write_review_sources(caller, output, &review).await?;
+    }
     output.flush().map_err(print_error)?;
     let selections = if let Some(picks) = review.get("picks") {
         Some(empty_selections(picks).ok_or_else(|| {
@@ -243,7 +248,7 @@ pub(crate) async fn execute_computer_edit(
     if let Some(selections) = selections {
         approval["selections"] = selections;
     }
-    let (method, params) = if update {
+    let (method, params) = if review_v2 {
         let id = review["review_id"]
             .as_str()
             .filter(|value| !value.is_empty())
@@ -279,6 +284,9 @@ pub(crate) async fn execute_computer_edit(
     {
         Err(CallFailure::ReviewChanged { message, review }) => {
             write_computer_review(output, &review, command.json).map_err(print_error)?;
+            if command.show_source {
+                write_review_sources(caller, output, &review).await?;
+            }
             output.flush().map_err(print_error)?;
             Err((
                 EXIT_REFUSED,
@@ -287,6 +295,87 @@ pub(crate) async fn execute_computer_edit(
         }
         other => other.map_err(CallFailure::display),
     }
+}
+
+/// Reads each flow script a review names through `catalog.review_source` and
+/// prints it only after its bytes match the review's SHA-256. Used by
+/// `--show-source` so the compact summary can leave scripts out by default.
+async fn write_review_sources(
+    caller: &impl CliCaller,
+    output: &mut impl std::io::Write,
+    review: &Value,
+) -> Result<(), (u8, String)> {
+    let print_error = |error| (EXIT_TRANSPORT, format!("print package source: {error}"));
+    let review_id = review["review_id"].as_str().unwrap_or("");
+    let mut seen = std::collections::BTreeSet::new();
+    for section in review["sections"].as_array().into_iter().flatten() {
+        for fact in section["facts"].as_array().into_iter().flatten() {
+            let Some(source) = fact["flow"].get("source").filter(|s| s.is_object()) else {
+                continue;
+            };
+            let source_ref = source["source_ref"].as_str().unwrap_or("");
+            let expected_sha = source["sha256"].as_str().unwrap_or("");
+            let label = format!(
+                "{} {}",
+                super::text(&fact["package"]),
+                super::text(&fact["version"])
+            );
+            let bytes = if !review_id.is_empty() && !source_ref.is_empty() {
+                if !seen.insert(source_ref.to_owned()) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                loop {
+                    let offset = bytes.len() as u64;
+                    let chunk = caller
+                        .call(
+                            SOURCE,
+                            json!({"review_id":review_id,"source_ref":source_ref,"offset":offset}),
+                            super::placement_call_options(SOURCE),
+                        )
+                        .await
+                        .map_err(CallFailure::display)?;
+                    use base64::Engine as _;
+                    let part = base64::engine::general_purpose::STANDARD
+                        .decode(chunk["bytes"].as_str().unwrap_or(""))
+                        .map_err(|_| (EXIT_TRANSPORT, "invalid package source chunk".into()))?;
+                    let total = chunk["total"]
+                        .as_u64()
+                        .ok_or_else(|| (EXIT_TRANSPORT, "invalid package source chunk".into()))?;
+                    if part.is_empty() && (bytes.len() as u64) < total {
+                        return Err((EXIT_TRANSPORT, "incomplete package source".into()));
+                    }
+                    bytes.extend_from_slice(&part);
+                    if bytes.len() as u64 >= total {
+                        if bytes.len() as u64 != total {
+                            return Err((
+                                EXIT_TRANSPORT,
+                                "package source length did not match".into(),
+                            ));
+                        }
+                        break;
+                    }
+                }
+                bytes
+            } else if let Some(inline) = source["text"].as_str() {
+                inline.as_bytes().to_vec()
+            } else {
+                continue;
+            };
+            if !expected_sha.is_empty() && entorhinal_catalog::sha256_hex(&bytes) != expected_sha {
+                return Err((
+                    EXIT_TRANSPORT,
+                    "package source did not match the reviewed SHA-256".into(),
+                ));
+            }
+            let mut script = String::from_utf8_lossy(&bytes).into_owned();
+            script.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+            writeln!(output, "\nScript for {label} (SHA-256 {expected_sha}):")
+                .map_err(print_error)?;
+            writeln!(output, "{script}").map_err(print_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn empty_selections(picks: &Value) -> Option<Value> {
@@ -399,7 +488,11 @@ fn write_computer_review(
     }
     for section in review["sections"].as_array().into_iter().flatten() {
         writeln!(output, "{}:", text(&section["label"]))?;
-        if let Some(content) = section.get("value").or_else(|| section.get("text")) {
+        if let Some(content) = section
+            .get("value")
+            .filter(|value| !value.is_null())
+            .or_else(|| section.get("text").filter(|value| !value.is_null()))
+        {
             writeln!(output, "{}", text(content))?;
         }
         // Structured review sections (review v2) carry typed facts per package;
@@ -408,8 +501,98 @@ fn write_computer_review(
             write_review_fact(output, fact, &text)?;
         }
     }
+    for warning in review["warnings"].as_array().into_iter().flatten() {
+        writeln!(output, "Warning: {}", text(warning))?;
+    }
     for need in blocking_needs(review) {
         writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
+    }
+    Ok(())
+}
+
+fn change_value(value: &Value, text: &impl Fn(&Value) -> String) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(inner) => inner.clone(),
+        // Action update rows carry structured before/after values whose title
+        // is what a person recognises.
+        Value::Object(map) => map
+            .get("title")
+            .or_else(|| map.get("label"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| text(value)),
+        other => text(other),
+    }
+}
+
+fn write_change_list(
+    output: &mut impl std::io::Write,
+    items: &Value,
+    label: &str,
+    text: &impl Fn(&Value) -> String,
+) -> std::io::Result<()> {
+    for item in items.as_array().into_iter().flatten() {
+        let value = item
+            .get("label")
+            .filter(|v| v.is_string())
+            .or_else(|| item.get("scope").filter(|v| v.is_string()))
+            .unwrap_or(item);
+        writeln!(output, "    {label}: {}", change_value(value, text))?;
+    }
+    Ok(())
+}
+
+/// Prints human-readable update lines from a `flow.update`, `fact["update"]`,
+/// or a compact view carrying `changes` / `rows` / `added` / `removed` directly.
+fn write_update_changes(
+    output: &mut impl std::io::Write,
+    update: &Value,
+    text: &impl Fn(&Value) -> String,
+) -> std::io::Result<()> {
+    if !update.is_object() {
+        return Ok(());
+    }
+    for (key, label) in [
+        ("changes", "Changes"),
+        ("whats_new", "What's new"),
+        ("what's new", "What's new"),
+    ] {
+        match update.get(key) {
+            Some(summary @ Value::String(s)) if !s.trim().is_empty() => {
+                writeln!(output, "    {label}: {}", text(summary))?;
+            }
+            Some(items @ Value::Array(_)) => {
+                write_change_list(output, items, label, text)?;
+            }
+            _ => {}
+        }
+    }
+    write_change_list(output, &update["added"], "Added", text)?;
+    write_change_list(output, &update["removed"], "Removed", text)?;
+    write_change_list(output, &update["added_scopes"], "Added scope", text)?;
+    write_change_list(output, &update["removed_scopes"], "Removed scope", text)?;
+    for row in update["rows"].as_array().into_iter().flatten() {
+        if !row["label"].is_string() {
+            if row.is_string() {
+                writeln!(output, "    Change: {}", text(row))?;
+            }
+            continue;
+        }
+        let label = text(&row["label"]);
+        let kind = row["change"].as_str().unwrap_or("changed");
+        let before = change_value(&row["before"], text);
+        let after = change_value(&row["after"], text);
+        let line = match (kind, before.is_empty(), after.is_empty()) {
+            ("added", _, false) => format!("{label} added: {after}"),
+            ("removed", false, _) => format!("{label} removed: {before}"),
+            ("added", _, true) => format!("{label} added"),
+            ("removed", true, _) => format!("{label} removed"),
+            (_, true, false) => format!("{label} changed: {after}"),
+            (_, false, true) => format!("{label} changed: {before} removed"),
+            (_, false, false) => format!("{label} changed: {before} → {after}"),
+        };
+        writeln!(output, "    {line}")?;
     }
     Ok(())
 }
@@ -456,6 +639,19 @@ fn write_review_fact(
                 writeln!(output, "    {}", text(row))?;
             }
         }
+        write_update_changes(output, flow, text)?;
+        write_update_changes(output, &flow["update"], text)?;
+        if let Some(source) = flow.get("source").filter(|s| s.is_object()) {
+            if let Some(sha256) = source["sha256"].as_str().filter(|s| !s.is_empty()) {
+                let bytes = source["bytes"]
+                    .as_u64()
+                    .map_or_else(|| text(&source["bytes"]), |n| n.to_string());
+                writeln!(
+                    output,
+                    "    Source: {bytes} bytes, SHA-256 {sha256} (rerun with --show-source to print the full script matching this SHA-256)"
+                )?;
+            }
+        }
     } else if let Some(connector) = fact.get("connector").filter(|c| c.is_object()) {
         let tools = if connector["tools"] == "from_server" {
             "tools listed by the server".to_owned()
@@ -475,6 +671,7 @@ fn write_review_fact(
     } else {
         writeln!(output, "  {package}")?;
     }
+    write_update_changes(output, &fact["update"], text)?;
     let warnings = fact["warnings"]
         .as_array()
         .into_iter()
@@ -550,6 +747,12 @@ pub(super) async fn execute_remove(
 
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
+    if command.show_source
+        && !(matches!(command.verb.as_str(), "install" | "update" | "remove")
+            && command.args.first().map(String::as_str) == Some("--computer"))
+    {
+        return Err(fail());
+    }
     if command.verb == "status" {
         return match command.args.as_slice() {
             [flag] if flag == "--computer" => Ok((
@@ -629,18 +832,18 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
                 json!({"review":"v2","change":{"update":{"name":name,"version":version}}}),
             ));
         }
-        let (add, remove) = if command.verb == "install" {
+        if command.verb == "install" {
             let mut add = json!({"name":name});
             if let Some(version) = version {
                 add["version"] = json!(version);
             }
-            (vec![add], vec![])
-        } else {
-            (vec![], vec![name])
-        };
+            // Prepare a v2 review so the terminal shows compact flow views
+            // (summaries, warnings, and script hashes) instead of inline script text.
+            return Ok((PREPARE.into(), json!({"review":"v2","change":{"add":add}})));
+        }
         return Ok((
             SET.into(),
-            json!({"request_key":super::project_request_key()?,"add":add,"remove":remove}),
+            json!({"request_key":super::project_request_key()?,"add":[],"remove":[name]}),
         ));
     }
     if command.verb != "registry" {
