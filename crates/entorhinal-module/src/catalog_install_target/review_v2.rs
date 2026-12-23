@@ -623,7 +623,7 @@ impl Work {
             candidates: &facts.candidates,
             requires: &facts.requires,
         };
-        // Include each edited root and its dependencies. A shared dependency
+        // Include each updated package and its dependencies. A shared dependency
         // can also change the closure of a root not named in the batch.
         let mut reached = reached_packages(change.subject(), &facts.requires);
         if let ReviewChange::Update(ReviewUpdate::Roots(updates)) = change {

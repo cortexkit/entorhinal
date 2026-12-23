@@ -653,8 +653,8 @@ installed/approved/ready/active/degraded states.
 `ck packages remove --computer @scope/plugin-name` change the computer install
 target. To change the version of an already-installed package, use
 `ck packages update --computer @scope/plugin-name@1.2.3 [--json]` with an exact
-version. To update selected roots together, pass more than one `name@version`
-after `--computer`, up to 16 distinct names. The same commands work for roles
+version. To update several installed packages together, pass more than one
+`name@version` after `--computer`, up to 16 distinct names. The same commands work for roles
 and abilities. Install and update both use
 [install review v2](#install-review-v2) (`catalog.review_prepare` with
 `review: "v2"` and `catalog.review_apply`) to prepare and apply the change.
@@ -700,11 +700,16 @@ the incompatible ranges. Every dependency that moves appears in the review's
 consumer checks, with `replaces` for consumers that ask for it. See the
 [flow patch review](../test-vectors/catalog-review-v2/dependency-flow-update.json).
 
-A batch resolves every named selected root at its requested exact version in
-one resolution. Other roots stay exact and the shared-dependency rule still
-applies. A remaining pin conflict refuses with the same `pin_conflict` detail.
-The batch has one review, one computer confirmation and one install-generation
-change. See the [served batch update](../test-vectors/catalog-review-v2/multi-update-direct.json).
+A batch resolves every named package at its requested exact version in one
+resolution. Like a single update, it accepts selected roots and dependencies,
+in any mix: updating a dependency does not make it a selected root, and a name
+outside the install set refuses `not_a_root`. Installed packages that the batch
+does not name must accept every requested dependency version; packages named in
+the batch are checked by the ranges of their new versions. Other roots stay
+exact and the shared-dependency rule still applies. A remaining pin conflict
+refuses with the same `pin_conflict` detail. The batch has one review, one
+computer confirmation and one install-generation change. See the
+[served batch update](../test-vectors/catalog-review-v2/multi-update-direct.json).
 
 Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or

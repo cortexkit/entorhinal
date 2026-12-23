@@ -158,12 +158,17 @@ impl Work {
         .await
     }
 
+    /// Names of the packages that the roots outside `updated` still hold.
+    /// `dependency_updates` are the requested versions of the `updated`
+    /// packages that are not roots; a held package whose range rejects one
+    /// refuses. Packages in `updated` are not walked: their new releases
+    /// replace the held ranges, and the resolver checks those.
     pub(super) async fn held_by_other_roots(
         &self,
         old: &InstallSelection,
         roots: &BTreeMap<String, String>,
         updated: &BTreeSet<&str>,
-        dependency_update: Option<(&str, &semver::Version)>,
+        dependency_updates: &BTreeMap<&str, semver::Version>,
         deadline: Instant,
     ) -> Result<BTreeSet<String>, HandlerError> {
         let mut kept = BTreeSet::new();
@@ -193,8 +198,8 @@ impl Work {
                 .await?;
             // A dependency update must fit the installed dependent, even if a
             // different release of that dependent could take the requested version.
-            if let Some((name, version)) = dependency_update {
-                if let Some(range) = requires.get(name) {
+            for (name, version) in dependency_updates {
+                if let Some(range) = requires.get(*name) {
                     if !range
                         .parse::<semver::Range>()
                         .is_ok_and(|r| r.satisfies(version))

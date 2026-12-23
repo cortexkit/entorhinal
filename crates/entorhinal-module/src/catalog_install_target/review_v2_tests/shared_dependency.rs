@@ -414,7 +414,7 @@ async fn catalog_review_v2_updates_interlocked_roots_in_one_generation() {
 }
 
 #[tokio::test]
-async fn catalog_review_v2_batch_update_validates_roots_and_route() {
+async fn catalog_review_v2_batch_update_validates_names_and_route() {
     let V2 { f, .. } = installed_sessions(&[WEB]).await;
     let too_many: Vec<_> = (0..17).map(|i| format!("@example/root-{i}")).collect();
     let mut range = multi_update(&[WEB]);
@@ -438,9 +438,10 @@ async fn catalog_review_v2_batch_update_validates_roots_and_route() {
         assert_eq!(error["code"], "invalid_params", "{error}");
         assert_eq!(error["detail"]["field"], "change.update");
     }
-    let error = refusal(app(&f, PREPARE, params).await);
+    let error = refusal(app(&f, PREPARE, multi_update(&[WEB, "@example/uninstalled"])).await);
     assert_eq!(error["code"], "not_a_root", "{error}");
-    assert_eq!(error["detail"]["package"], CODE);
+    assert_eq!(error["message"], "only an installed package can be updated");
+    assert_eq!(error["detail"]["package"], "@example/uninstalled");
 }
 
 #[tokio::test]
@@ -459,6 +460,130 @@ async fn catalog_review_v2_batch_update_keeps_other_roots_exact() {
         json!({"code":"pin_conflict","package":BASE,
         "pinned_version":"1.0.1","range":"=1.0.0","requested_by":format!("{CODE}@1.0.0")})
     );
+}
+
+/// Installs `roots` at 1.0.0 from the interlocked releases, whose 1.0.0 ranges
+/// accept only 1.0.0 of their dependency, then publishes every 1.0.1.
+async fn interlocked_sessions(roots: &[&str]) -> V2 {
+    let v2 = v2_fixture().await;
+    v2.modules
+        .plugin_check_replaces
+        .store(true, Ordering::Relaxed);
+    v2.modules.answer("plexus", plexus);
+    offer_interlocked(&v2.f.registry, false);
+    for (root, generation) in roots.iter().zip(["install-first", "install-second"]) {
+        install(&v2.f, root, generation).await;
+    }
+    offer_interlocked(&v2.f.registry, true);
+    v2
+}
+
+fn roots_of(f: &Fixture) -> Vec<String> {
+    let selection = f.store().catalog_install_selection().unwrap();
+    let marked: Vec<_> = selection
+        .closure
+        .iter()
+        .filter(|pin| pin.root)
+        .map(|pin| pin.name.clone())
+        .collect();
+    let pinned: Vec<_> = selection.pins.into_iter().map(|pin| pin.name).collect();
+    assert_eq!(marked, pinned, "pins and closure must agree on the roots");
+    pinned
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_moves_a_root_with_its_dependencies() {
+    let V2 { f, confirm, .. } = interlocked_sessions(&[WEB]).await;
+    assert_eq!(roots_of(&f), [WEB]);
+    let before = installed(&f);
+    // The held releases refuse each other's new versions, so only a batch
+    // that replaces them together resolves. A dependency is named first.
+    let error = refusal(app(&f, PREPARE, update(CODE, "1.0.1")).await);
+    assert_eq!(error["code"], "pin_conflict", "{error}");
+    let review = result(app(&f, PREPARE, multi_update(&[CODE, WEB, BASE])).await);
+    assert_eq!(review["complete"], true, "{review}");
+    assert_eq!(installed(&f), before);
+    assert_eq!(review["subject"]["name"], CODE);
+    assert_eq!(review["update"]["package"], CODE);
+    let packages = review["packages"].as_array().unwrap();
+    let rows = review["update"]["rows"].as_array().unwrap();
+    let facts = review["sections"][0]["facts"].as_array().unwrap();
+    assert_eq!((packages.len(), rows.len(), facts.len()), (3, 3, 3));
+    for (i, name) in [BASE, CODE, WEB].into_iter().enumerate() {
+        assert_eq!(packages[i]["name"], name);
+        assert_eq!(packages[i]["status"], "updated");
+        assert_eq!(packages[i]["from_version"], "1.0.0");
+        assert_eq!(packages[i]["version"], "1.0.1");
+        assert_eq!(rows[i]["package"], name);
+        assert!(facts.iter().any(|fact| fact["package"] == name
+            && fact["version"] == "1.0.1"
+            && fact["update"]["from_version"] == "1.0.0"));
+    }
+    let applied = result(app(&f, APPLY, apply(&review, "update-mixed")).await);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    assert_eq!(
+        confirm.calls.lock().unwrap().last().unwrap().1,
+        "Update 3 packages?"
+    );
+    assert_eq!(
+        installed(&f),
+        [BASE, CODE, WEB].map(|name| (name.to_owned(), "1.0.1".into()))
+    );
+    assert_eq!(roots_of(&f), [WEB]);
+    activate(&f, "mixed-batch").await;
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_refuses_a_dependency_another_root_rejects() {
+    let V2 { f, .. } = interlocked_sessions(&[CHAT, WEB]).await;
+    let before = installed(&f);
+    let error = refusal(app(&f, PREPARE, multi_update(&[WEB, CODE, BASE])).await);
+    assert_eq!(
+        error["detail"],
+        json!({"code":"pin_conflict","package":BASE,"pinned_version":"1.0.1",
+            "range":"=1.0.0","requested_by":format!("{CHAT}@1.0.0")}),
+        "{error}"
+    );
+    assert_eq!(error["code"], "pin_conflict");
+    assert_eq!(installed(&f), before);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_never_moves_a_requested_dependency_elsewhere() {
+    let V2 { f, .. } = interlocked_sessions(&[WEB]).await;
+    let before = installed(&f);
+    // The new web release accepts only the held code, not the requested one.
+    list(
+        &f.registry,
+        WEB,
+        &[
+            ("1.0.0", &[(CODE, "=1.0.0")]),
+            ("1.0.1", &[(CODE, "=1.0.0")]),
+        ],
+    );
+    let error = refusal(app(&f, PREPARE, multi_update(&[WEB, CODE, BASE])).await);
+    assert_eq!(
+        error["detail"],
+        json!({"code":"pin_conflict","package":CODE,"pinned_version":"1.0.1",
+            "range":"=1.0.0","requested_by":format!("{WEB}@1.0.1")}),
+        "{error}"
+    );
+    assert_eq!(installed(&f), before);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_refuses_a_dependency_that_would_leave() {
+    let V2 { f, .. } = interlocked_sessions(&[WEB]).await;
+    let before = installed(&f);
+    // The new web release no longer needs code.
+    list(
+        &f.registry,
+        WEB,
+        &[("1.0.0", &[(CODE, "=1.0.0")]), ("1.0.1", &[])],
+    );
+    let error = refusal(app(&f, PREPARE, multi_update(&[WEB, CODE])).await);
+    assert_eq!(error["code"], "install_lock_mismatch", "{error}");
+    assert_eq!(installed(&f), before);
 }
 
 const FLOW_KEEPS: &str = "@cortexkit/flow-board-tidy";
@@ -904,6 +1029,85 @@ async fn catalog_review_v2_dependency_update_applies_without_changing_the_person
             .root
     );
     publish("dependency-flow-update.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_batch_update_moves_persona_flows_without_selecting_them() {
+    let V2 { f, modules, .. } = installed_persona().await;
+    let rows: Vec<_> = ["1.0.0", "1.0.1"]
+        .into_iter()
+        .map(|version| {
+            flow_release(
+                &f.registry,
+                REMIND_AT,
+                version,
+                "flow.js",
+                &remind_at_script(),
+                None,
+            )
+        })
+        .collect();
+    list_section_versions(&f.registry, REMIND_AT, &rows);
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            for entry in reply["flows"].as_array_mut().unwrap() {
+                if entry["version"] == "1.0.1" {
+                    entry["flow"]["update"] = json!({"from_version":1,"changes":null,"rows":[]});
+                }
+            }
+        }),
+    );
+    let before = f.store().catalog_install_selection().unwrap();
+    let review = result(app(&f, PREPARE, multi_update(&[BOARD_TIDY, REMIND_AT])).await);
+    assert_eq!(review["complete"], true, "{review}");
+    let find = |rows: &Value, field: &str, name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[field] == name)
+            .unwrap_or_else(|| panic!("{name} missing from {rows}"))
+            .clone()
+    };
+    let basal = find(&review["sections"], "module_id", "basal");
+    for name in [BOARD_TIDY, REMIND_AT] {
+        let row = find(&review["packages"], "name", name);
+        assert_eq!(row["status"], "updated", "{row}");
+        assert_eq!(row["from_version"], "1.0.0", "{row}");
+        assert_eq!(row["version"], "1.0.1", "{row}");
+        assert_eq!(row["parents"], json!([CTO]), "{row}");
+        let changed = find(&review["update"]["rows"], "package", name);
+        assert_eq!(changed["from"]["version"], "1.0.0", "{changed}");
+        assert_eq!(changed["to"]["version"], "1.0.1", "{changed}");
+        assert_eq!(find(&basal["facts"], "package", name)["version"], "1.0.1");
+    }
+    let applied = result(app(&f, APPLY, apply(&review, "update-persona-flows")).await);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    let after = f.store().catalog_install_selection().unwrap();
+    assert_eq!(after.pins, before.pins);
+    assert_eq!(roots_of(&f), [CTO]);
+    for name in [BOARD_TIDY, REMIND_AT] {
+        assert_eq!(version_of(&f, name), "1.0.1");
+    }
+
+    // One excluded version refuses the whole batch.
+    let error = refusal(
+        app(
+            &f,
+            PREPARE,
+            json!({"change":{"update":[
+                {"name":REMIND_AT,"version":"1.0.1"},
+                {"name":BOARD_TIDY,"version":"2.0.0"},
+            ]},"review":"v2"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        error["detail"],
+        json!({"code":"pin_conflict","package":BOARD_TIDY,"pinned_version":"2.0.0",
+            "range":"^1.0.0","requested_by":format!("{CTO}@1.0.0")}),
+        "{error}"
+    );
 }
 
 #[tokio::test]
