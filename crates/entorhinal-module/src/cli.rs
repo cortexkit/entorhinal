@@ -1350,8 +1350,21 @@ fn is_agent_id(token: &str) -> bool {
 
 #[derive(Debug)]
 pub(super) enum CallFailure {
-    Refused { code: String, message: String },
-    ReviewChanged { message: String, review: Value },
+    Refused {
+        code: String,
+        message: String,
+    },
+    /// The person moving a Fonso must first add its project's folder on the
+    /// target computer. The message says how, so text output leaves out the
+    /// detail; `--json` output keeps it.
+    ProjectNotCheckedOut {
+        message: String,
+        detail: Value,
+    },
+    ReviewChanged {
+        message: String,
+        review: Value,
+    },
     Transport(String),
     Unknown(String),
 }
@@ -1384,11 +1397,25 @@ impl CallFailure {
                 };
                 (EXIT_REFUSED, format!("{code}: {message}"))
             }
+            Self::ProjectNotCheckedOut { message, .. } => {
+                (EXIT_REFUSED, format!("project_not_checked_out: {message}"))
+            }
             Self::ReviewChanged { message, review } => (
                 EXIT_REFUSED,
                 format!("review_changed: {message}\n  detail: {review}"),
             ),
             Self::Transport(message) | Self::Unknown(message) => (EXIT_TRANSPORT, message),
+        }
+    }
+
+    /// What a `--json` command prints: always with the refusal's detail.
+    fn display_json(self) -> (u8, String) {
+        match self {
+            Self::ProjectNotCheckedOut { message, detail } => (
+                EXIT_REFUSED,
+                format!("project_not_checked_out: {message}\n  detail: {detail}"),
+            ),
+            other => other.display(),
         }
     }
 }
@@ -1413,6 +1440,12 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
                     return CallFailure::ReviewChanged {
                         message: body.message,
                         review,
+                    };
+                }
+                ("project_not_checked_out", Some(detail)) if !body.message.is_empty() => {
+                    return CallFailure::ProjectNotCheckedOut {
+                        message: body.message,
+                        detail,
                     };
                 }
                 (_, Some(detail)) if body.message.is_empty() => format!("detail: {detail}"),
@@ -2015,7 +2048,11 @@ async fn execute_agents(
     }).await.map_err(|failure| {
         let uncertain = matches!(&failure, CallFailure::Unknown(_)) || matches!(&failure, CallFailure::Refused { code, .. } if code == "engram_outcome_unknown" || code == "hub_write_unsettled");
         let interrupted_retire = method == "agent.dispose_many" && matches!(&failure, CallFailure::Refused { code, .. } if code == "operator_approval_stale");
-        let (exit, mut message) = failure.display();
+        let (exit, mut message) = if command.json {
+            failure.display_json()
+        } else {
+            failure.display()
+        };
         if uncertain || interrupted_retire { message.push_str(&format!("\n{retry}")); }
         (exit, message)
     })
@@ -5429,6 +5466,33 @@ mod agent_tests {
             assert!(message.starts_with(code));
             assert_eq!(message.lines().count(), 1);
             assert!(message.len() > code.len() + 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn agents_move_without_a_target_folder_prints_a_sentence_and_json_keeps_detail() {
+        let message = "Ada's project Field notes has no folder on Studio yet. Add one on Studio with: ck projects add-root pj-field <folder>";
+        let detail = json!({"project_id":"pj-field","project_name":"Field notes","peer":"02".repeat(16),"peer_name":"Studio"});
+        for (flags, expected) in [
+            (vec![], format!("project_not_checked_out: {message}")),
+            (
+                vec!["--json"],
+                format!("project_not_checked_out: {message}\n  detail: {detail}"),
+            ),
+        ] {
+            let script = Script::new(vec![
+                Ok(json!({"agent_id":ID})),
+                Err(call_failure(subc_client_rs::CallError::Module(
+                    subc_protocol::ErrorBody::new("project_not_checked_out", message)
+                        .with_detail(detail.clone()),
+                ))),
+            ]);
+            let mut args = vec!["move", "Ada", "--to", "Studio"];
+            args.extend(flags);
+            assert_eq!(
+                execute(&script, &args).await.unwrap_err(),
+                (EXIT_REFUSED, expected)
+            );
         }
     }
 
