@@ -119,6 +119,8 @@ pub(super) struct Change {
     remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<InstallUpdate>,
+    /// A batch of exact updates to installed packages, whether selected roots
+    /// or dependencies.
     #[serde(skip)]
     update_roots: Vec<ExactUpdate>,
     #[serde(default, skip_serializing)]
@@ -1843,62 +1845,42 @@ impl Work {
             .update
             .as_ref()
             .filter(|update| !update.name.starts_with(GITHUB));
-        let mut dependency_update = None;
-        if let Some(update) = catalog_update {
-            let subject = update::installed(old, &update.name)?;
-            let version = update.version.as_deref().expect("decoded catalog update");
-            if !subject.root {
-                dependency_update = Some((update.name.as_str(), version));
-            }
-            let dependency_version = dependency_update
-                .map(|(_, version)| version.parse().expect("decoded catalog update"));
-            let kept = self
-                .held_by_other_roots(
-                    old,
-                    &roots,
-                    &BTreeSet::from([update.name.as_str()]),
-                    dependency_version
-                        .as_ref()
-                        .map(|version| (update.name.as_str(), version)),
-                    deadline,
-                )
-                .await?;
-            held.retain(|name, _| kept.contains(name));
-            if subject.root {
-                roots.insert(update.name.clone(), format!("={version}"));
+        // The exact catalog versions asked for, from a single update or a batch.
+        let requested: Vec<(&str, &str)> = catalog_update
+            .map(|update| {
+                let version = update.version.as_deref().expect("decoded catalog update");
+                (update.name.as_str(), version)
+            })
+            .into_iter()
+            .chain(
+                batch
+                    .iter()
+                    .map(|update| (update.name.as_str(), update.version.as_str())),
+            )
+            .collect();
+        // The requested packages that are installed only as dependencies. They
+        // must not become selected roots.
+        let mut dependency_updates = BTreeMap::new();
+        for (name, version) in &requested {
+            if !update::installed(old, name)?.root {
+                let version: semver::Version = version.parse().expect("decoded catalog update");
+                dependency_updates.insert(*name, version);
             }
         }
-        if !batch.is_empty() {
-            for update in batch {
-                if !roots.contains_key(&update.name) {
-                    return Err(HandlerError {
-                        code: "not_a_root".into(),
-                        message: "only an installed selected root can be updated in a batch".into(),
-                        detail: Some(json!({"package":update.name})),
-                    });
-                }
-            }
-            let updated = batch.iter().map(|update| update.name.as_str()).collect();
+        if !requested.is_empty() {
+            let updated = requested.iter().map(|(name, _)| *name).collect();
             let kept = self
-                .held_by_other_roots(old, &roots, &updated, None, deadline)
+                .held_by_other_roots(old, &roots, &updated, &dependency_updates, deadline)
                 .await?;
             held.retain(|name, _| kept.contains(name));
-            for update in batch {
-                roots.insert(update.name.clone(), format!("={}", update.version));
-            }
         }
         let mut versions = held.clone();
-        if let Some(update) = catalog_update {
-            versions.insert(
-                update.name.clone(),
-                update.version.clone().expect("decoded catalog update"),
-            );
+        for (name, version) in &requested {
+            versions.insert((*name).to_owned(), (*version).to_owned());
+            if !dependency_updates.contains_key(name) {
+                roots.insert((*name).to_owned(), format!("={version}"));
+            }
         }
-        versions.extend(
-            batch
-                .iter()
-                .map(|update| (update.name.clone(), update.version.clone())),
-        );
         for add in change
             .add
             .iter()
@@ -1978,16 +1960,14 @@ impl Work {
                     }
                 }
             }
-            // The requested release is exact without becoming a root. Report a
-            // range conflict against it as a pin conflict, but never release it.
-            if let Some((name, version)) = dependency_update {
-                fixed.insert(name.into(), version.into());
-            }
-            // Exact selected roots are also fixed for range-conflict reporting.
+            // A requested dependency release is exact without becoming a root.
+            // Report a range conflict against it as a pin conflict, but never
+            // release it. The selected roots of a batch are reported the same way.
             fixed.extend(
-                batch
+                requested
                     .iter()
-                    .map(|update| (update.name.clone(), update.version.clone())),
+                    .filter(|(name, _)| !batch.is_empty() || dependency_updates.contains_key(name))
+                    .map(|(name, version)| ((*name).to_owned(), (*version).to_owned())),
             );
             let error = match resolve(
                 &roots,
@@ -2010,10 +1990,10 @@ impl Work {
                 .map(str::to_owned);
             match package {
                 Some(package)
-                    if (catalog_update.is_some() || !batch.is_empty())
+                    if !requested.is_empty()
                         && error.code == "pin_conflict"
                         && fixed.contains_key(&package)
-                        && !dependency_update.is_some_and(|(name, _)| name == package)
+                        && !dependency_updates.contains_key(package.as_str())
                         && !roots.contains_key(&package) =>
                 {
                     released.insert(package, error);
@@ -2028,16 +2008,16 @@ impl Work {
                 _ => return Err(error),
             }
         };
-        if let Some((name, version)) = dependency_update {
-            if !closure
-                .iter()
-                .any(|pin| pin.name == name && pin.version == version)
-            {
-                return Err(HandlerError::new(
-                    "install_lock_mismatch",
-                    "the requested dependency would not be part of the resolved install set",
-                ));
-            }
+        if requested.iter().any(|(name, version)| {
+            dependency_updates.contains_key(name)
+                && !closure
+                    .iter()
+                    .any(|pin| pin.name == *name && pin.version == *version)
+        }) {
+            return Err(HandlerError::new(
+                "install_lock_mismatch",
+                "the requested dependency would not be part of the resolved install set",
+            ));
         }
         let github_edges = github.extend_closure(&mut closure, &candidates)?;
         let requires = requirements(&closure, &candidates, github_edges);
