@@ -169,9 +169,20 @@ impl ProjectsHandler {
         }
         let fresh = sql
             .run(deadline, "check_enable_preconditions", move |store| {
+                let empty = store.enable_registry_is_empty()?;
+                // Unattended setup and upgrade retries pass only_if_empty so a
+                // non-empty local registry is always left for an explicit
+                // `ck projects log enable` confirmation, before preconditions
+                // that depend on without_agents or agent.cutover can refuse.
+                if only_if_empty && !empty {
+                    return Err(HandlerError::new(
+                        "enable_needs_confirmation",
+                        "local registry is not empty; run `ck projects log enable` to confirm",
+                    ));
+                }
                 store.check_enable_preconditions(0)?;
                 store.check_agent_import_preconditions(without_agents)?;
-                Ok(store.enable_registry_is_empty()?)
+                Ok(empty)
             })
             .await?;
         // A brand-new computer starts its registry without a second prompt,
@@ -181,15 +192,6 @@ impl ProjectsHandler {
         // nothing. Any other start keeps the presence prompt; joining an
         // existing log never prompts.
         if !fresh {
-            // Unattended setup and upgrade retries must not show a presence
-            // prompt or overwrite a non-empty local registry: they retry with
-            // only_if_empty and leave confirmation to an explicit operator run.
-            if only_if_empty {
-                return Err(HandlerError::new(
-                    "enable_needs_confirmation",
-                    "local registry is not empty; run `ck projects log enable` to confirm",
-                ));
-            }
             let mut confirmation =
                 agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
             if !self.route_admissions().contains_key(&key) {
@@ -468,6 +470,40 @@ mod tests {
         add_fonso(&store);
         let machine = Machine::new(store, 0);
         assert_refused_unchanged(&machine, &file, json!({"only_if_empty": true})).await;
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_refuses_fonso_without_agents_before_preconditions() {
+        // ck setup and ck upgrade pass without_agents: true alongside
+        // only_if_empty: true. A local agent (Fonso) and the agent-import marker
+        // (agent.cutover) must still refuse with enable_needs_confirmation before
+        // check_agent_import_preconditions can return invalid_request.
+        let file = StoreFile::new("enable-only-if-empty-fonso-without-agents");
+        let store = file.open();
+        mark_cutover(&store);
+        add_fonso(&store);
+        let machine = Machine::new(store, 0);
+        assert_refused_unchanged(
+            &machine,
+            &file,
+            json!({"without_agents": true, "only_if_empty": true}),
+        )
+        .await;
+        drop(machine);
+
+        // Agents without the agent-import marker (agent.cutover) likewise refuse
+        // before check_enable_preconditions can return authority_not_cut_over.
+        let unmarked = StoreFile::new("enable-only-if-empty-fonso-unmarked");
+        let store = unmarked.open();
+        add_fonso(&store);
+        let machine = Machine::new(store, 0);
+        assert_refused_unchanged(
+            &machine,
+            &unmarked,
+            json!({"without_agents": true, "only_if_empty": true}),
+        )
+        .await;
+        assert_refused_unchanged(&machine, &unmarked, json!({"only_if_empty": true})).await;
     }
 
     #[tokio::test]
