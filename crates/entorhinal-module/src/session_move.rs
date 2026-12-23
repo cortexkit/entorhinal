@@ -369,7 +369,13 @@ impl SessionMove {
                     return Err(HandlerError::new("invalid_state", "cut is not prepared"));
                 }
                 if state.step == "prepared" {
-                    self.cover(&state.item).await?;
+                    // The checkpoint reaches `prepared` before `prepare` uploads,
+                    // so a crash or failed `prepare` can leave bytes unadmitted.
+                    // Uploading again finishes an incomplete upload, or verifies
+                    // the prefix the door already holds. Once the step is
+                    // `exported`, `prepare` never uploads again.
+                    self.upload(&self.directory(id)?.join("payload"), &state.item)
+                        .await?;
                     state.step = "exported".into();
                     self.save(id, &state)?;
                 }
@@ -581,25 +587,11 @@ impl SessionMove {
         Ok(())
     }
 
-    async fn cover(&self, item: &CutItem) -> Result<(), HandlerError> {
-        let cover = self
-            .door
-            .session("session.cover", json!({"sessionRef":item.session_ref}))
-            .await
-            .map_err(unavailable)?;
-        if cover["durableOffset"].as_u64() != Some(item.end_offset)
-            || cover["cloudOffset"].as_u64().unwrap_or(0) < item.end_offset
-        {
-            return Err(unavailable(
-                "session bindings stream is not covered in the cloud yet",
-            ));
-        }
-        Ok(())
-    }
-
     /// Admit the stream kept at `path` through the session door in calls of
     /// at most [`CALL_CAP`] bytes. A resend after a lost reply finds the door
     /// ahead of it, confirms the admitted prefix is the same bytes, and goes on.
+    /// Only local durability is required: a hub move needs no cloud backup, and
+    /// `cut.seal` checks local durability again before publishing the cut.
     async fn upload(&self, path: &Path, item: &CutItem) -> Result<(), HandlerError> {
         let mut file = File::open(path).map_err(unavailable)?;
         let mut offset = 0;
@@ -618,7 +610,10 @@ impl SessionMove {
                 )
                 .await
             {
-                Ok(reply) if reply["durableOffset"].as_u64() == Some(offset + n as u64) => {}
+                Ok(reply)
+                    if reply["durableOffset"]
+                        .as_u64()
+                        .is_some_and(|d| d >= offset + n as u64) => {}
                 Err(crate::door_client::DoorError::Refused { code, detail, .. })
                     if code == "offset_mismatch"
                         && detail
@@ -651,7 +646,13 @@ impl SessionMove {
             }
             offset += n as u64;
         }
-        self.cover(item).await
+        if offset != item.end_offset {
+            return Err(unavailable(format!(
+                "session bindings payload is {offset} bytes, expected {}",
+                item.end_offset
+            )));
+        }
+        Ok(())
     }
 
     /// Read the cut's stream back in calls of at most [`CALL_CAP`] bytes,
@@ -785,4 +786,192 @@ pub(crate) fn staged_bindings(
         }));
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{archive_tests, execute_participant, session_ref, CutItem, KIND, STREAM};
+    use crate::{
+        door_client::{SealRequest, SealState},
+        fake_door::{Effect, FakeDoor},
+        log_client::TransportError,
+    };
+    use entorhinal_core::move_store::MoveSide;
+    use serde_json::{json, Value};
+
+    const CUT: &str = "30303030303030303030303030303030";
+
+    fn request() -> Value {
+        json!({"refs":[{"ref_kind":KIND,"ref":archive_tests::AGENT}],"cutId":CUT})
+    }
+
+    async fn call(
+        handler: &crate::ProjectsHandler,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, crate::HandlerError> {
+        execute_participant(&handler.session_move_context(), method, params).await
+    }
+
+    fn assert_no_session_cover(door: &FakeDoor) {
+        assert!(
+            door.session_calls()
+                .iter()
+                .all(|(op, _)| op != "session.cover"),
+            "session.cover must never be called: {:?}",
+            door.session_calls()
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_move_without_cloud_backup_never_calls_session_cover() {
+        let door = FakeDoor::new([1; 16]);
+        door.set_cloud_backup(false);
+        // Without cloud backup, the session door answers `session.admit` with
+        // the local durable end and `cloudOffset: 0, cloudBackup: false`.
+        let probe = door
+            .client()
+            .session(
+                "session.admit",
+                json!({"sessionRef":"ff".repeat(16),"fromOffset":0,"bytes":"00"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            probe,
+            json!({"durableOffset":1,"cloudOffset":0,"cloudBackup":false})
+        );
+        // Fail any `session.cover` call outright so relying on it cannot pass.
+        door.script("session.cover", Effect::Refuse("unavailable".into()));
+
+        let source = archive_tests::handler("session-move-hub-no-cloud-source", &door);
+        let store = source.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&archive_tests::row(
+                CUT,
+                MoveSide::Source,
+                None,
+                json!({"agent_id":archive_tests::AGENT}),
+            ))
+            .unwrap();
+
+        let prepared = call(&source, "agent_data.prepare", request())
+            .await
+            .expect("prepare without cloud backup");
+        let item = &prepared["items"][0];
+        assert!(item["endOffset"].as_u64().unwrap() > 0);
+        let exported = call(&source, "agent_data.export", request())
+            .await
+            .expect("export without cloud backup");
+        assert_eq!(exported["items"][0]["sessionRef"], item["sessionRef"]);
+        assert_eq!(exported["items"][0]["endOffset"], item["endOffset"]);
+        assert_eq!(
+            call(&source, "agent_data.status", request()).await.unwrap(),
+            json!({"step":"exported"})
+        );
+        assert_no_session_cover(&door);
+
+        // Hub seal checks local stream durability and digest, then seals the
+        // cut for the receiver without any cloud upload.
+        let sealed = door
+            .client()
+            .seal(&SealRequest {
+                cut_id: CUT.into(),
+                items: vec![CutItem {
+                    session_ref: item["sessionRef"].as_str().unwrap().into(),
+                    stream: STREAM.into(),
+                    end_offset: item["endOffset"].as_u64().unwrap(),
+                    digest: item["digest"].as_str().unwrap().into(),
+                    floor: None,
+                }],
+                receiver: Some("02".repeat(16)),
+                archive: None,
+            })
+            .await
+            .expect("hub seal with locally durable streams");
+        assert_eq!(sealed.state, SealState::Sealed);
+        assert!(sealed.manifest_sha256.is_some() && sealed.sealed_key.is_some());
+        assert_no_session_cover(&door);
+    }
+
+    #[tokio::test]
+    async fn export_finishes_upload_after_failed_prepare_without_cloud_backup() {
+        let door = FakeDoor::new([1; 16]);
+        door.set_cloud_backup(false);
+        let source = archive_tests::handler("session-move-export-uploads", &door);
+        let store = source.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&archive_tests::row(
+                CUT,
+                MoveSide::Source,
+                None,
+                json!({"agent_id":archive_tests::AGENT}),
+            ))
+            .unwrap();
+
+        // The checkpoint is saved as `prepared` before uploading, so a failure
+        // before the door admits anything leaves `prepared` with an empty stream.
+        door.script("session.admit", Effect::FailBefore(TransportError::NoReply));
+        let error = call(&source, "agent_data.prepare", request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        let session_move = source.session_move_context();
+        assert_eq!(session_move.load(CUT).unwrap().unwrap().step, "prepared");
+
+        let exported = call(&source, "agent_data.export", request())
+            .await
+            .expect("export finishes the interrupted upload itself");
+        let end_offset = exported["items"][0]["endOffset"].as_u64().unwrap();
+        assert!(end_offset > 0);
+        assert_eq!(session_move.load(CUT).unwrap().unwrap().step, "exported");
+        let read = door
+            .client()
+            .session(
+                "session.read",
+                json!({"sessionRef":session_ref(archive_tests::AGENT, CUT),
+                    "fromOffset":0,"limit":1048576}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["streamEnd"].as_u64(), Some(end_offset));
+        assert_no_session_cover(&door);
+    }
+
+    #[tokio::test]
+    async fn upload_refuses_a_payload_shorter_than_end_offset() {
+        let door = FakeDoor::new([1; 16]);
+        door.set_cloud_backup(false);
+        let source = archive_tests::handler("session-move-short-payload", &door);
+        let store = source.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&archive_tests::row(
+                CUT,
+                MoveSide::Source,
+                None,
+                json!({"agent_id":archive_tests::AGENT}),
+            ))
+            .unwrap();
+        call(&source, "agent_data.prepare", request())
+            .await
+            .unwrap();
+
+        let session_move = source.session_move_context();
+        let path = session_move.directory(CUT).unwrap().join("payload");
+        let mut state = session_move.load(CUT).unwrap().unwrap();
+        state.item.end_offset += 1;
+        let error = session_move.upload(&path, &state.item).await.unwrap_err();
+        assert_eq!(error.code, "unavailable");
+
+        // A payload file truncated on disk fails the length check the same way,
+        // and the cut is not marked exported.
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        let error = call(&source, "agent_data.export", request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(session_move.load(CUT).unwrap().unwrap().step, "prepared");
+        assert_no_session_cover(&door);
+    }
 }

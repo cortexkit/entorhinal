@@ -110,6 +110,9 @@ struct State {
     /// Waiting streams already discarded, so a repeat answers the same floor.
     discarded: BTreeMap<(String, String, String), u64>,
     discard_calls: Vec<Value>,
+    /// Without cloud backup, `session.admit` and `session.cover` still report
+    /// local durability but answer `cloudOffset: 0` and `cloudBackup: false`.
+    no_cloud_backup: bool,
 }
 
 #[derive(Clone)]
@@ -146,6 +149,12 @@ impl FakeDoor {
             ),
             item,
         );
+    }
+
+    /// Turn cloud backup on or off for this door. Streams are kept locally
+    /// either way; only the reported cloud coverage changes.
+    pub(crate) fn set_cloud_backup(&self, enabled: bool) {
+        self.state.lock().unwrap().no_cloud_backup = !enabled;
     }
 
     pub(crate) fn script(&self, op: &str, effect: Effect) {
@@ -492,11 +501,19 @@ fn session(
             state
                 .streams
                 .insert((author.into(), session.into(), item.stream.clone()), item);
-            Ok(json!({"durableOffset":end,"cloudOffset":end}))
+            if state.no_cloud_backup {
+                Ok(json!({"durableOffset":end,"cloudOffset":0,"cloudBackup":false}))
+            } else {
+                Ok(json!({"durableOffset":end,"cloudOffset":end}))
+            }
         }
         "session.cover" => {
             let end = state.payloads.get(&key).map_or(0, Vec::len);
-            Ok(json!({"durableOffset":end,"cloudOffset":end}))
+            if state.no_cloud_backup {
+                Ok(json!({"durableOffset":end,"cloudOffset":0,"cloudBackup":false}))
+            } else {
+                Ok(json!({"durableOffset":end,"cloudOffset":end}))
+            }
         }
         "session.read" => {
             let mut source_cut = None;
@@ -2191,6 +2208,43 @@ mod release_tests {
         assert_eq!(first.outcome, ReleaseOutcome::Published);
         assert_eq!(receiver.client().release(&request).await.unwrap(), first);
         assert_eq!(door.release_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn session_admit_and_cover_report_zero_cloud_offset_without_cloud_backup() {
+        const SESSION: &str = "11111111111111111111111111111111";
+        let door = FakeDoor::new([1; 16]);
+        door.set_cloud_backup(false);
+        let admitted = door
+            .client()
+            .session(
+                "session.admit",
+                json!({"sessionRef":SESSION,"fromOffset":0,"bytes":encode_hex(b"hello")}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            admitted,
+            json!({"durableOffset":5,"cloudOffset":0,"cloudBackup":false})
+        );
+        let cover = door
+            .client()
+            .session("session.cover", json!({"sessionRef":SESSION}))
+            .await
+            .unwrap();
+        assert_eq!(
+            cover,
+            json!({"durableOffset":5,"cloudOffset":0,"cloudBackup":false})
+        );
+
+        // Turning cloud backup back on restores cloud coverage reporting.
+        door.set_cloud_backup(true);
+        let cover = door
+            .client()
+            .session("session.cover", json!({"sessionRef":SESSION}))
+            .await
+            .unwrap();
+        assert_eq!(cover, json!({"durableOffset":5,"cloudOffset":5}));
     }
 }
 
