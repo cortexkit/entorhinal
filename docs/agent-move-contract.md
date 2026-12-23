@@ -139,7 +139,7 @@ scoped route is refused first (`flow_scope_not_admitted`).
 
 | Caller | Rule |
 |---|---|
-| `Direct` (`ck agents move`) | The operator approves the exact move at Verify it's you. After approval the claim, the open-move slot and idleness are checked again. |
+| `Direct` (`ck agents move`) | The operator approves the exact move at Verify it's you. After approval the claim, the open-move slot, the project folder and idleness are checked again. |
 | The sole provider of `agent-orchestrator/v1` | Accepted without a local Verify it's you. That module relays moves the operator confirmed on the phone; entorhinal checks only that the caller is the resolved provider. |
 | `reserved:engram` | Accepted only while this machine's lid-close setting is on (`caller_forbidden` otherwise). |
 
@@ -173,7 +173,19 @@ on refusal:
    A missing or stale node record or an undeclared format leaves compatibility
    unconfirmed, not verified. The move can still start, and the receiver's
    `import` checks whether it can read the data.
-10. Idle: every carried session must read `gone` in session liveness, or `idle`
+10. Project folder: a Fonso with a project, other than a rootless one, needs a
+   folder for it on the receiver. Computers share which projects they have
+   folders for in the identity log (`folder_presence.set`). If the receiver has
+   none, refuse with `project_not_checked_out` and
+   `detail: {project_id, project_name, peer, peer_name}`. The message names the
+   Fonso, project and computer, and the command to run there:
+   `ck projects add-root <project_id> <folder>`. This is checked again after
+   Verify it's you. Computers publish their folders only while every current
+   member lists `folder_presence.set` in its node record, so a missing one
+   proves nothing if any member, or the receiver's own record, does not list
+   it. The move then starts, and the receiver aborts it with
+   `project_not_checked_out` if it has no folder.
+11. Idle: every carried session must read `gone` in session liveness, or `idle`
    when the session's recorded runner is itself a participant in this move
    holding that reference (its `prepare` refuses while a turn runs and freezes
    the session before answering). A host that is not a participant, such as an
@@ -185,7 +197,7 @@ on refusal:
    busy reply for a reference, entorhinal copies it unchanged into that
    reference's entry under `detail`. The key is omitted when the participant
    does not send it.
-11. The checkpoint is inserted at `preparing` in one transaction that re-checks
+12. The checkpoint is inserted at `preparing` in one transaction that re-checks
    the slot and cap and fences new session registrations for the Fonso
    (`agent_moving` in [session-liveness-contract.md](session-liveness-contract.md)).
 
@@ -194,7 +206,10 @@ The reply is `{cut_id, step}`.
 Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
 `hub_move_admission_idle_session_requires_its_freezing_runner`,
 `plain_move_format_mismatch_refuses_before_freeze`,
-`plain_move_format_matching_or_undeclared_proceeds`.
+`plain_move_format_matching_or_undeclared_proceeds`,
+`move_without_a_project_folder_on_the_target_refuses_before_confirmation`,
+`move_proceeds_unless_the_target_is_known_to_lack_the_project_folder`,
+`move_refuses_when_the_target_folder_is_removed_during_confirmation`.
 
 ## 5. Crash and retry
 

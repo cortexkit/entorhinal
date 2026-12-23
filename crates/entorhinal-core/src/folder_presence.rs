@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -193,7 +193,45 @@ fn is_local(conn: &Connection, machine: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// What this computer knows about a project's folders on the computer a Fonso
+/// is moving to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectMovePresence {
+    /// The project's display name, or its id when it has none.
+    pub name: String,
+    pub rootless: bool,
+    pub present_on_machine: bool,
+}
+
 impl RegistryStore {
+    /// Whether `machine` has published a folder for the project. `None` when
+    /// the project is not registered. An absent row proves nothing by itself:
+    /// a computer publishes its folders only once every member of the fleet
+    /// can read [`OP`].
+    pub fn project_folder_presence_for_move(
+        &self,
+        project_id: &str,
+        machine: &str,
+    ) -> Result<Option<ProjectMovePresence>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(NULLIF(name,''),project_id),rootless,EXISTS(
+                    SELECT 1 FROM folder_presence
+                    WHERE machine=?1 AND subject_kind='project' AND subject_id=?2)
+                 FROM project WHERE project_id=?2",
+                [machine, project_id],
+                |r| {
+                    Ok(ProjectMovePresence {
+                        name: r.get(0)?,
+                        rootless: r.get(1)?,
+                        present_on_machine: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
     pub fn folder_presence_changes(
         &self,
         machine: &str,
