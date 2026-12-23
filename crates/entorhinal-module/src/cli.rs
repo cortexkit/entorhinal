@@ -1431,6 +1431,110 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
     }
 }
 
+#[cfg(test)]
+mod refusal_detail_tests {
+    use super::*;
+    use subc_control::operator_prompt;
+
+    fn refused(code: &str, message: &str, detail: Option<Value>) -> (u8, String) {
+        let mut body = subc_protocol::ErrorBody::new(code, message);
+        body.detail = detail;
+        call_failure(subc_client_rs::CallError::Module(body)).display()
+    }
+
+    #[test]
+    fn presence_refusal_with_known_reason_prints_shared_sentence_not_json() {
+        for reason in ["operator_prompt_setup_required", "root_user", "no_presence"] {
+            let detail = json!({"reason": reason, "debug_trace": {"internal": [1, 2, 3]}});
+            let expected = operator_prompt::refusal_sentence_in(Some(&detail)).unwrap();
+            let (exit, text) = refused(
+                "operator_presence_unavailable",
+                "This computer's daemon can't ask you to verify it's you.",
+                Some(detail),
+            );
+            assert_eq!(exit, EXIT_REFUSED);
+            assert_eq!(text, format!("operator_presence_unavailable: {expected}"));
+            assert!(!text.contains("detail:"), "raw detail label leaked: {text}");
+            assert!(!text.contains('{'), "raw detail JSON leaked: {text}");
+            assert!(
+                !text.contains("debug_trace"),
+                "raw detail fields leaked: {text}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "operator_presence_unavailable",
+                "",
+                Some(json!({"reason":"operator_prompt_setup_required"})),
+            )
+            .1,
+            format!(
+                "operator_presence_unavailable: {}",
+                operator_prompt::SETUP_REQUIRED_REFUSAL
+            )
+        );
+    }
+
+    #[test]
+    fn presence_refusal_with_unknown_or_null_detail_falls_back_without_json() {
+        let (exit, text) = refused(
+            "operator_presence_unavailable",
+            "Presence check could not run here.",
+            Some(json!({"reason":"unreleased_future_reason","policy":"strict-json"})),
+        );
+        assert_eq!(exit, EXIT_REFUSED);
+        assert_eq!(
+            text,
+            "operator_presence_unavailable: Presence check could not run here."
+        );
+        assert!(!text.contains("detail:"));
+        assert!(!text.contains("strict-json"));
+        assert!(!text.contains('{'));
+
+        for detail in [
+            None,
+            Some(Value::Null),
+            Some(json!({})),
+            Some(json!("text")),
+        ] {
+            let (exit, text) = refused("operator_presence_unavailable", "", detail);
+            assert_eq!(
+                (exit, text.as_str()),
+                (
+                    EXIT_REFUSED,
+                    format!(
+                        "operator_presence_unavailable: {}",
+                        crate::agent_ops::CONFIRMATION_UNAVAILABLE_MESSAGE
+                    )
+                    .as_str()
+                )
+            );
+            assert!(!text.contains("detail:") && !text.contains("null"));
+        }
+    }
+
+    #[test]
+    fn other_refusals_keep_detail_and_review_changed_payload() {
+        let (_, text) = refused(
+            "hub_move_refused",
+            "move could not be admitted",
+            Some(json!({"participant":"broca","route":"local"})),
+        );
+        assert!(text.contains("detail:") && text.contains("broca"), "{text}");
+
+        let (exit, text) = refused(
+            "review_changed",
+            "show the new review",
+            Some(json!({"review_id":"review-2"})),
+        );
+        assert_eq!(exit, EXIT_REFUSED);
+        assert!(
+            text.contains("detail:") && text.contains("review-2"),
+            "{text}"
+        );
+    }
+}
+
 /// This seam takes the actual SDK options, so fixtures observe the timeout
 /// passed to transport rather than a second copy of the timeout policy.
 #[async_trait::async_trait]

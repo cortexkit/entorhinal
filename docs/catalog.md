@@ -655,9 +655,9 @@ target. To change the version of an already-installed package, use
 `ck packages update --computer @scope/plugin-name@1.2.3 [--json]` with an exact
 version. To update selected roots together, pass more than one `name@version`
 after `--computer`, up to 16 distinct names. The same commands work for roles
-and abilities. Install uses
-`catalog.install_target_set`, which requires an operator-opened `Direct` route.
-Update uses [install review v2](#install-review-v2) to prepare and apply the change.
+and abilities. Install and update both use
+[install review v2](#install-review-v2) (`catalog.review_prepare` with
+`review: "v2"` and `catalog.review_apply`) to prepare and apply the change.
 Entorhinal verifies the proposal before asking
 for Verify it's you, releases the store and writer lock while waiting, and
 checks the selection and trust facts again before committing. A new approval

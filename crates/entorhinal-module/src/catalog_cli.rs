@@ -768,6 +768,304 @@ mod tests {
         assert!(!out.contains("can_read"), "raw JSON printed: {out}");
     }
 
+    #[test]
+    fn review_prints_compact_flow_summary_with_update_warnings_and_source() {
+        let sha = "24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c";
+        let review = json!({
+            "subject": {"name": "@example/flow-board-tidy", "version": "2.0.0", "kind": "flow"},
+            "warnings": ["top-level review warning"],
+            "packages": [],
+            "sections": [
+                {"label": "Flows (Automations)", "facts": [{
+                    "package": "@example/flow-board-tidy", "version": "2.0.0", "status": "updated",
+                    "warnings": ["fact-level flow warning"],
+                    "flow": {
+                        "title": "Tidy this agent's board",
+                        "purpose": "Keep the board tidy.",
+                        "runs": "Every weekday at 9 a.m.",
+                        "explanation": "Reads and archives done cards.",
+                        "can_read": ["Project board"],
+                        "can_change": [],
+                        "extra": [],
+                        "warnings": ["Widens web access to new.example"],
+                        "source": {"bytes": 20033, "language": "javascript", "sha256": sha, "source_ref": "src-1"},
+                        "update": {
+                            "from_version": 1,
+                            "changes": "Allow requests to the new endpoint.",
+                            "rows": [
+                                {"label": "Can change", "change": "added", "before": null, "after": "Web requests to new.example (POST)"},
+                                {"label": "Runs", "change": "changed", "before": "Every minute", "after": "Every 5 minutes"},
+                                {"label": "Reaches the web", "change": "removed", "before": "old.example (GET)", "after": null}
+                            ]
+                        }
+                    }
+                }]},
+                {"label": "Plugins (Service Connections)", "facts": [{
+                    "package": "@example/plugin-linear", "version": "2.0.0", "status": "updated",
+                    "connector": {"name": "Linear", "url": "https://mcp.linear.app/mcp", "reads": 1, "writes": 1},
+                    "update": {
+                        "from_version": "1.0.0", "keeps_access": false,
+                        "rows": [{"label": "send_email", "change": "added", "before": null, "after": {"title": "Send mail"}}],
+                        "added_scopes": ["mail.send"]
+                    },
+                    "warnings": ["Sends data to Linear"]
+                }]},
+                {"label": "Personas (Agent Coordination)", "text": "Adds @example/persona-cto."},
+                {"label": "Legacy Section", "value": "Legacy section text fallback"}
+            ]
+        });
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for expected in [
+            "Can change: nothing",
+            "Widens web access to new.example",
+            "fact-level flow warning",
+            "top-level review warning",
+            "Sends data to Linear",
+            "Allow requests to the new endpoint.",
+            "Can change",
+            "Web requests to new.example (POST)",
+            "added",
+            "Every minute",
+            "Every 5 minutes",
+            "changed",
+            "old.example (GET)",
+            "removed",
+            "Send mail",
+            "mail.send",
+            "Source: 20033 bytes, SHA-256 24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c",
+            "--show-source",
+            "Personas (Agent Coordination):\nAdds @example/persona-cto.",
+            "Legacy Section:\nLegacy section text fallback",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(!out.contains("can_read"), "raw flow JSON printed: {out}");
+        assert!(
+            !out.contains("source_ref"),
+            "raw source JSON printed: {out}"
+        );
+    }
+
+    struct FlowInstallCaller {
+        calls: Mutex<Vec<(String, Value)>>,
+        script: &'static [u8],
+        sha: String,
+    }
+
+    #[async_trait::async_trait]
+    impl CliCaller for FlowInstallCaller {
+        async fn call(
+            &self,
+            method: &str,
+            params: Value,
+            _: subc_client_rs::CallOptions,
+        ) -> Result<Value, CallFailure> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params.clone()));
+            match method {
+                PREPARE => Ok(json!({
+                    "state": "review",
+                    "review_id": "review-123",
+                    "review_digest": "ab".repeat(32),
+                    "subject": {"name": "@example/flow-watch", "version": "1.0.0", "kind": "flow"},
+                    "packages": [{"name": "@example/flow-watch", "version": "1.0.0", "status": "added"}],
+                    "sections": [{
+                        "label": "Flows (Automations)",
+                        "facts": [{
+                            "package": "@example/flow-watch", "version": "1.0.0", "status": "added",
+                            "flow": {
+                                "title": "Watch", "purpose": "Watch.", "runs": "Hourly", "explanation": "Checks.",
+                                "can_read": [], "can_change": ["Web requests"], "extra": [], "warnings": [],
+                                "source": {"bytes": self.script.len(), "language": "javascript", "sha256": self.sha, "source_ref": "src-1"}
+                            }
+                        }]
+                    }]
+                })),
+                crate::catalog_install_target::review_v2::SOURCE => {
+                    assert_eq!(params["review_id"], "review-123");
+                    assert_eq!(params["source_ref"], "src-1");
+                    let offset = params["offset"].as_u64().unwrap_or(0) as usize;
+                    // Serve small 5-byte chunks so multi-chunk assembly is exercised.
+                    let end = (offset + 5).min(self.script.len());
+                    use base64::Engine as _;
+                    Ok(json!({
+                        "bytes": base64::engine::general_purpose::STANDARD.encode(&self.script[offset..end]),
+                        "offset": offset,
+                        "total": self.script.len(),
+                        "sha256": self.sha,
+                    }))
+                }
+                APPLY => {
+                    assert!(params["request_key"]
+                        .as_str()
+                        .is_some_and(|k| !k.is_empty()));
+                    assert_eq!(params["review_id"], "review-123");
+                    Ok(json!({"state": "applied", "generation": 4}))
+                }
+                other => panic!("unexpected method {other}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn install_computer_is_compact_by_default_and_show_source_prints_script() {
+        const SCRIPT: &[u8] =
+            b"// full flow script that must not print by default\nexport const step = 1;\n";
+        let sha = entorhinal_catalog::sha256_hex(SCRIPT);
+
+        // Default install review prints compact facts, never the full script.
+        let (method, params) =
+            command(&["install", "--computer", "@example/flow-watch@1.0.0"]).unwrap();
+        assert_eq!(method, PREPARE);
+        let caller = FlowInstallCaller {
+            calls: Mutex::default(),
+            script: SCRIPT,
+            sha: sha.clone(),
+        };
+        let Invocation::Command(cmd) = parse(
+            Face::Catalog,
+            &["install", "--computer", "@example/flow-watch@1.0.0"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("expected install command");
+        };
+        let mut out = Vec::new();
+        let applied = execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(applied["state"], "applied");
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains(&format!("SHA-256 {sha}")), "{shown}");
+        assert!(!shown.contains("export const step = 1;"), "{shown}");
+        assert!(shown.contains("Verify it's you on this computer"));
+        {
+            let calls = caller.calls.lock().unwrap();
+            let methods: Vec<_> = calls.iter().map(|(m, _)| m.as_str()).collect();
+            assert_eq!(methods, vec![PREPARE, APPLY]);
+        }
+
+        // With --show-source, the exact reviewed script is fetched and shown
+        // (verified against its SHA-256) before confirmation.
+        let argv: Vec<String> = [
+            "install",
+            "--computer",
+            "@example/flow-watch@1.0.0",
+            "--show-source",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let Invocation::Command(cmd) = parse(Face::Catalog, &argv) else {
+            panic!("expected install --show-source to parse");
+        };
+        let (method, params) = build(&cmd).unwrap();
+        assert_eq!(method, PREPARE);
+        assert_eq!(
+            params,
+            json!({"review":"v2","change":{"add":{"name":"@example/flow-watch","version":"1.0.0"}}})
+        );
+        let caller = FlowInstallCaller {
+            calls: Mutex::default(),
+            script: SCRIPT,
+            sha,
+        };
+        let mut out = Vec::new();
+        execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        let script_at = shown
+            .find("export const step = 1;")
+            .expect("full script printed with --show-source");
+        let confirm_at = shown.find("Verify it's you on this computer").unwrap();
+        assert!(
+            script_at < confirm_at,
+            "script must print before prompt: {shown}"
+        );
+        let calls = caller.calls.lock().unwrap();
+        assert_eq!(calls[0].0, PREPARE);
+        assert_eq!(calls.last().unwrap().0, APPLY);
+        assert!(calls[1..calls.len() - 1]
+            .iter()
+            .all(|(m, _)| m == crate::catalog_install_target::review_v2::SOURCE));
+    }
+
+    #[tokio::test]
+    async fn install_prepare_accepts_non_review_noop_reply_without_applying() {
+        struct NoopCaller {
+            calls: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl CliCaller for NoopCaller {
+            async fn call(
+                &self,
+                method: &str,
+                _: Value,
+                _: subc_client_rs::CallOptions,
+            ) -> Result<Value, CallFailure> {
+                self.calls.lock().unwrap().push(method.to_owned());
+                Ok(json!({"noop": true, "generation": 7}))
+            }
+        }
+        let (method, params) = command(&["install", "--computer", "@example/flow-watch"]).unwrap();
+        let Invocation::Command(cmd) = parse(
+            Face::Catalog,
+            &["install", "--computer", "@example/flow-watch"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("expected install command");
+        };
+        let caller = NoopCaller {
+            calls: Mutex::default(),
+        };
+        let mut out = Vec::new();
+        let reply = execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .expect("noop reply is a settled result, not an invalid review");
+        assert_eq!(reply, json!({"noop": true, "generation": 7}));
+        assert_eq!(
+            caller.calls.lock().unwrap().as_slice(),
+            &[PREPARE.to_owned()]
+        );
+    }
+
+    #[test]
+    fn recorded_v2_flow_update_review_renders_compactly() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-vectors/catalog-review-v2/multi-update-flows.json"
+        );
+        let rows: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let review = &rows[0]["reply_bytes"];
+        let review: Value = serde_json::from_str(review.as_str().unwrap()).unwrap();
+        let result = &review["result"];
+        assert_eq!(result["state"], "review");
+        let mut out = Vec::new();
+        write_computer_review(&mut out, result, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for expected in [
+            "Can change:",
+            "Allow requests to the new endpoint.",
+            "Web requests to new.example (POST)",
+            "Source: 20033 bytes, SHA-256 24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c",
+            "Source: 75 bytes, SHA-256 7a1f0c709de7f790120bdc31f99eadd20eef2e225d41685e5af14872c14a360c",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(
+            !out.contains("source_ref") && !out.contains("can_read"),
+            "{out}"
+        );
+    }
+
     fn command(args: &[&str]) -> Result<(String, Value), String> {
         match parse(
             Face::Catalog,
@@ -864,17 +1162,25 @@ mod tests {
         }
         let (method, install) =
             command(&["install", "--computer", "@scope/plugin-tools@1.2.3"]).unwrap();
-        assert_eq!(method, crate::catalog_install_target::SET);
+        assert_eq!(method, PREPARE);
         assert_eq!(
-            install["add"],
-            json!([{"name":"@scope/plugin-tools","version":"1.2.3"}])
+            install,
+            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools","version":"1.2.3"}}})
         );
-        assert_eq!(install["remove"], json!([]));
+        let (method, install_latest) =
+            command(&["install", "--computer", "@scope/plugin-tools"]).unwrap();
+        assert_eq!(method, PREPARE);
+        assert_eq!(
+            install_latest,
+            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools"}}})
+        );
         let (method, remove) = command(&["remove", "--computer", "@scope/plugin-tools"]).unwrap();
         assert_eq!(method, crate::catalog_install_target::SET);
         assert_eq!(remove["remove"], json!(["@scope/plugin-tools"]));
         assert_eq!(remove["add"], json!([]));
-        assert_ne!(install["request_key"], remove["request_key"]);
+        assert!(remove["request_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty()));
         assert!(command(&["remove", "--computer", "@scope/plugin-tools@1.2.3"]).is_err());
         assert!(command(&["install", "@scope/plugin-tools"]).is_err());
     }
