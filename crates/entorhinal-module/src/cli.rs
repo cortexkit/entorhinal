@@ -166,6 +166,7 @@ pub struct Command {
     connection: Option<PathBuf>,
     args: Vec<String>,
     json: bool,
+    show_source: bool,
 }
 
 /// Parse argv WITHOUT acting on it.
@@ -239,6 +240,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
     let mut connection = None;
     let mut args = Vec::new();
     let mut json = false;
+    let mut show_source = false;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -268,6 +270,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
             "--default" | "--computer" | "--all" if face == Face::Catalog => {
                 args.push(argument.clone())
             }
+            "--show-source" if face == Face::Catalog => show_source = true,
             "--reason"
                 if face == Face::Roles
                     || (face == Face::Catalog
@@ -402,6 +405,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 connection,
                 args,
                 json,
+                show_source,
             })
         }
     }
@@ -1377,10 +1381,19 @@ impl CallFailure {
                     }
                     _ => "",
                 };
+                let message = if code == "operator_presence_unavailable" {
+                    match message.split_once("\n  detail:") {
+                        Some((head, _)) => head,
+                        None if message.starts_with("detail:") => "",
+                        None => message.as_str(),
+                    }
+                } else {
+                    message.as_str()
+                };
                 let message = if message.is_empty() {
                     explanation
                 } else {
-                    &message
+                    message
                 };
                 (EXIT_REFUSED, format!("{code}: {message}"))
             }
@@ -1408,6 +1421,24 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
             // module and its route or reply). Print it with the message so the
             // operator doesn't have to dig through logs.
             let detail = body.detail.filter(|d| !d.is_null());
+            if body.code == "operator_presence_unavailable" {
+                // Presence refusals carry a machine `{reason}` object in detail.
+                // Show the shared human sentence for that reason, or the
+                // daemon's message / default, and never the raw detail JSON.
+                let message = subc_control::operator_prompt::refusal_sentence_in(detail.as_ref())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        if body.message.is_empty() {
+                            crate::agent_ops::CONFIRMATION_UNAVAILABLE_MESSAGE.to_owned()
+                        } else {
+                            body.message
+                        }
+                    });
+                return CallFailure::Refused {
+                    code: body.code,
+                    message,
+                };
+            }
             let message = match (body.code.as_str(), detail) {
                 ("review_changed", Some(review)) => {
                     return CallFailure::ReviewChanged {
@@ -1428,6 +1459,110 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
             CallFailure::Unknown(format!("call: {error}"))
         }
         _ => CallFailure::Transport(format!("call: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod refusal_detail_tests {
+    use super::*;
+    use subc_control::operator_prompt;
+
+    fn refused(code: &str, message: &str, detail: Option<Value>) -> (u8, String) {
+        let mut body = subc_protocol::ErrorBody::new(code, message);
+        body.detail = detail;
+        call_failure(subc_client_rs::CallError::Module(body)).display()
+    }
+
+    #[test]
+    fn presence_refusal_with_known_reason_prints_shared_sentence_not_json() {
+        for reason in ["operator_prompt_setup_required", "root_user", "no_presence"] {
+            let detail = json!({"reason": reason, "debug_trace": {"internal": [1, 2, 3]}});
+            let expected = operator_prompt::refusal_sentence_in(Some(&detail)).unwrap();
+            let (exit, text) = refused(
+                "operator_presence_unavailable",
+                "This computer's daemon can't ask you to verify it's you.",
+                Some(detail),
+            );
+            assert_eq!(exit, EXIT_REFUSED);
+            assert_eq!(text, format!("operator_presence_unavailable: {expected}"));
+            assert!(!text.contains("detail:"), "raw detail label leaked: {text}");
+            assert!(!text.contains('{'), "raw detail JSON leaked: {text}");
+            assert!(
+                !text.contains("debug_trace"),
+                "raw detail fields leaked: {text}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "operator_presence_unavailable",
+                "",
+                Some(json!({"reason":"operator_prompt_setup_required"})),
+            )
+            .1,
+            format!(
+                "operator_presence_unavailable: {}",
+                operator_prompt::SETUP_REQUIRED_REFUSAL
+            )
+        );
+    }
+
+    #[test]
+    fn presence_refusal_with_unknown_or_null_detail_falls_back_without_json() {
+        let (exit, text) = refused(
+            "operator_presence_unavailable",
+            "Presence check could not run here.",
+            Some(json!({"reason":"unreleased_future_reason","policy":"strict-json"})),
+        );
+        assert_eq!(exit, EXIT_REFUSED);
+        assert_eq!(
+            text,
+            "operator_presence_unavailable: Presence check could not run here."
+        );
+        assert!(!text.contains("detail:"));
+        assert!(!text.contains("strict-json"));
+        assert!(!text.contains('{'));
+
+        for detail in [
+            None,
+            Some(Value::Null),
+            Some(json!({})),
+            Some(json!("text")),
+        ] {
+            let (exit, text) = refused("operator_presence_unavailable", "", detail);
+            assert_eq!(
+                (exit, text.as_str()),
+                (
+                    EXIT_REFUSED,
+                    format!(
+                        "operator_presence_unavailable: {}",
+                        crate::agent_ops::CONFIRMATION_UNAVAILABLE_MESSAGE
+                    )
+                    .as_str()
+                )
+            );
+            assert!(!text.contains("detail:") && !text.contains("null"));
+        }
+    }
+
+    #[test]
+    fn other_refusals_keep_detail_and_review_changed_payload() {
+        let (_, text) = refused(
+            "hub_move_refused",
+            "move could not be admitted",
+            Some(json!({"participant":"broca","route":"local"})),
+        );
+        assert!(text.contains("detail:") && text.contains("broca"), "{text}");
+
+        let (exit, text) = refused(
+            "review_changed",
+            "show the new review",
+            Some(json!({"review_id":"review-2"})),
+        );
+        assert_eq!(exit, EXIT_REFUSED);
+        assert!(
+            text.contains("detail:") && text.contains("review-2"),
+            "{text}"
+        );
     }
 }
 
@@ -3288,6 +3423,7 @@ mod tests {
             connection: None,
             args: args[1..].iter().map(|a| a.to_string()).collect(),
             json: false,
+            show_source: false,
         };
 
         let (method, params) = build(&cmd(&["list"])).unwrap();
@@ -3305,6 +3441,7 @@ mod tests {
             connection: None,
             args: args[1..].iter().map(|a| a.to_string()).collect(),
             json: false,
+            show_source: false,
         };
         let dir = std::env::temp_dir();
         let canonical = crate::tests::canonical_test_path(&dir);
@@ -3920,6 +4057,7 @@ mod tests {
                 connection: None,
                 args: vec![value.to_string()],
                 json: false,
+                show_source: false,
             };
             build(&command).unwrap().1["canonicalRoot"]
                 .as_str()
@@ -3976,6 +4114,7 @@ mod tests {
                 connection: None,
                 args: argv[1..].iter().map(|a| a.to_string()).collect(),
                 json: false,
+                show_source: false,
             };
             let error = build(&cmd).expect_err("must refuse");
             assert!(error.contains(expected), "{argv:?} said: {error}");
@@ -4036,6 +4175,7 @@ mod tests {
                     connection: None,
                     args: Vec::new(),
                     json: mode == "json",
+                    show_source: false,
                 },
                 &serde_json::to_value(reply).unwrap(),
             );
@@ -5618,6 +5758,7 @@ mod launch_path_tests {
             args: args.iter().map(|arg| (*arg).into()).collect(),
             connection: None,
             json: false,
+            show_source: false,
         }
     }
 

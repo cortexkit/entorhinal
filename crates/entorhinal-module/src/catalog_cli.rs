@@ -4,7 +4,7 @@ use super::{
 };
 use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
-use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
+use crate::catalog_install_target::review_v2::{APPLY, PREPARE, SOURCE};
 use crate::catalog_install_target::SET;
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW};
 use serde_json::json;
@@ -191,7 +191,7 @@ pub(crate) async fn execute_computer_edit(
     output: &mut impl std::io::Write,
 ) -> Result<Value, (u8, String)> {
     let _ = writeln!(output, "{AGENT_WRITE_NOTICE}");
-    let update = method == PREPARE;
+    let review_v2 = method == PREPARE;
     let review = caller
         .call(
             method,
@@ -201,14 +201,19 @@ pub(crate) async fn execute_computer_edit(
         .await
         .map_err(CallFailure::display)?;
     if review["state"] != "review" {
-        if update {
-            return Err((EXIT_TRANSPORT, "invalid package review response".into()));
+        // A settled or no-op reply already finished (or had nothing to write)
+        // and must be returned as-is rather than rejected or applied again.
+        if !review_v2 || review.get("noop").is_some() || review["state"] == "applied" {
+            return Ok(review);
         }
-        return Ok(review);
+        return Err((EXIT_TRANSPORT, "invalid package review response".into()));
     }
 
     let print_error = |error| (EXIT_TRANSPORT, format!("print package review: {error}"));
     write_computer_review(output, &review, command.json).map_err(print_error)?;
+    if command.show_source {
+        write_review_sources(caller, output, &review).await?;
+    }
     output.flush().map_err(print_error)?;
     let selections = if let Some(picks) = review.get("picks") {
         Some(empty_selections(picks).ok_or_else(|| {
@@ -243,7 +248,7 @@ pub(crate) async fn execute_computer_edit(
     if let Some(selections) = selections {
         approval["selections"] = selections;
     }
-    let (method, params) = if update {
+    let (method, params) = if review_v2 {
         let id = review["review_id"]
             .as_str()
             .filter(|value| !value.is_empty())
@@ -279,6 +284,9 @@ pub(crate) async fn execute_computer_edit(
     {
         Err(CallFailure::ReviewChanged { message, review }) => {
             write_computer_review(output, &review, command.json).map_err(print_error)?;
+            if command.show_source {
+                write_review_sources(caller, output, &review).await?;
+            }
             output.flush().map_err(print_error)?;
             Err((
                 EXIT_REFUSED,
@@ -287,6 +295,87 @@ pub(crate) async fn execute_computer_edit(
         }
         other => other.map_err(CallFailure::display),
     }
+}
+
+/// Reads each flow script a review names through `catalog.review_source` and
+/// prints it only after its bytes match the review's SHA-256. Used by
+/// `--show-source` so the compact summary can leave scripts out by default.
+async fn write_review_sources(
+    caller: &impl CliCaller,
+    output: &mut impl std::io::Write,
+    review: &Value,
+) -> Result<(), (u8, String)> {
+    let print_error = |error| (EXIT_TRANSPORT, format!("print package source: {error}"));
+    let review_id = review["review_id"].as_str().unwrap_or("");
+    let mut seen = std::collections::BTreeSet::new();
+    for section in review["sections"].as_array().into_iter().flatten() {
+        for fact in section["facts"].as_array().into_iter().flatten() {
+            let Some(source) = fact["flow"].get("source").filter(|s| s.is_object()) else {
+                continue;
+            };
+            let source_ref = source["source_ref"].as_str().unwrap_or("");
+            let expected_sha = source["sha256"].as_str().unwrap_or("");
+            let label = format!(
+                "{} {}",
+                super::text(&fact["package"]),
+                super::text(&fact["version"])
+            );
+            let bytes = if !review_id.is_empty() && !source_ref.is_empty() {
+                if !seen.insert(source_ref.to_owned()) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                loop {
+                    let offset = bytes.len() as u64;
+                    let chunk = caller
+                        .call(
+                            SOURCE,
+                            json!({"review_id":review_id,"source_ref":source_ref,"offset":offset}),
+                            super::placement_call_options(SOURCE),
+                        )
+                        .await
+                        .map_err(CallFailure::display)?;
+                    use base64::Engine as _;
+                    let part = base64::engine::general_purpose::STANDARD
+                        .decode(chunk["bytes"].as_str().unwrap_or(""))
+                        .map_err(|_| (EXIT_TRANSPORT, "invalid package source chunk".into()))?;
+                    let total = chunk["total"]
+                        .as_u64()
+                        .ok_or_else(|| (EXIT_TRANSPORT, "invalid package source chunk".into()))?;
+                    if part.is_empty() && (bytes.len() as u64) < total {
+                        return Err((EXIT_TRANSPORT, "incomplete package source".into()));
+                    }
+                    bytes.extend_from_slice(&part);
+                    if bytes.len() as u64 >= total {
+                        if bytes.len() as u64 != total {
+                            return Err((
+                                EXIT_TRANSPORT,
+                                "package source length did not match".into(),
+                            ));
+                        }
+                        break;
+                    }
+                }
+                bytes
+            } else if let Some(inline) = source["text"].as_str() {
+                inline.as_bytes().to_vec()
+            } else {
+                continue;
+            };
+            if !expected_sha.is_empty() && entorhinal_catalog::sha256_hex(&bytes) != expected_sha {
+                return Err((
+                    EXIT_TRANSPORT,
+                    "package source did not match the reviewed SHA-256".into(),
+                ));
+            }
+            let mut script = String::from_utf8_lossy(&bytes).into_owned();
+            script.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+            writeln!(output, "\nScript for {label} (SHA-256 {expected_sha}):")
+                .map_err(print_error)?;
+            writeln!(output, "{script}").map_err(print_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn empty_selections(picks: &Value) -> Option<Value> {
@@ -399,7 +488,11 @@ fn write_computer_review(
     }
     for section in review["sections"].as_array().into_iter().flatten() {
         writeln!(output, "{}:", text(&section["label"]))?;
-        if let Some(content) = section.get("value").or_else(|| section.get("text")) {
+        if let Some(content) = section
+            .get("value")
+            .filter(|value| !value.is_null())
+            .or_else(|| section.get("text").filter(|value| !value.is_null()))
+        {
             writeln!(output, "{}", text(content))?;
         }
         // Structured review sections (review v2) carry typed facts per package;
@@ -408,8 +501,99 @@ fn write_computer_review(
             write_review_fact(output, fact, &text)?;
         }
     }
+    for warning in review["warnings"].as_array().into_iter().flatten() {
+        writeln!(output, "Warning: {}", text(warning))?;
+    }
     for need in blocking_needs(review) {
         writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
+    }
+    Ok(())
+}
+
+fn change_value(value: &Value, text: &impl Fn(&Value) -> String) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(inner) => inner.clone(),
+        // Action update rows carry structured before/after values whose title
+        // is what a person recognises.
+        Value::Object(map) => map
+            .get("title")
+            .or_else(|| map.get("label"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| text(value)),
+        other => text(other),
+    }
+}
+
+fn write_change_list(
+    output: &mut impl std::io::Write,
+    items: &Value,
+    label: &str,
+    text: &impl Fn(&Value) -> String,
+) -> std::io::Result<()> {
+    for item in items.as_array().into_iter().flatten() {
+        let value = item
+            .get("label")
+            .filter(|v| v.is_string())
+            .or_else(|| item.get("scope").filter(|v| v.is_string()))
+            .unwrap_or(item);
+        writeln!(output, "    {label}: {}", change_value(value, text))?;
+    }
+    Ok(())
+}
+
+/// Prints human-readable update lines from a `flow.update`, `fact["update"]`,
+/// or a compact view carrying `changes` / `rows` / `added` / `removed` directly.
+fn write_update_changes(
+    output: &mut impl std::io::Write,
+    update: &Value,
+    text: &impl Fn(&Value) -> String,
+) -> std::io::Result<()> {
+    if !update.is_object() {
+        return Ok(());
+    }
+    for (key, label) in [
+        ("changes", "Changes"),
+        ("whats_new", "What's new"),
+        ("what's new", "What's new"),
+    ] {
+        match update.get(key) {
+            Some(summary @ Value::String(s)) if !s.trim().is_empty() => {
+                writeln!(output, "    {label}: {}", text(summary))?;
+            }
+            Some(items @ Value::Array(_)) => {
+                write_change_list(output, items, label, text)?;
+            }
+            _ => {}
+        }
+    }
+    write_change_list(output, &update["added"], "Added", text)?;
+    write_change_list(output, &update["removed"], "Removed", text)?;
+    write_change_list(output, &update["added_scopes"], "Added scope", text)?;
+    write_change_list(output, &update["removed_scopes"], "Removed scope", text)?;
+    for row in update["rows"].as_array().into_iter().flatten() {
+        if !row["label"].is_string() {
+            if row.is_string() {
+                writeln!(output, "    Change: {}", text(row))?;
+            }
+            continue;
+        }
+        let label = text(&row["label"]);
+        let kind = row["change"].as_str().unwrap_or("changed");
+        let before = change_value(&row["before"], text);
+        let after = change_value(&row["after"], text);
+        let line = match (kind, before.is_empty(), after.is_empty()) {
+            ("added", _, false) => format!("{label} added: {after}"),
+            ("removed", false, _) => format!("{label} removed: {before}"),
+            ("added", _, true) => format!("{label} added"),
+            ("removed", true, _) => format!("{label} removed"),
+            (_, true, false) => format!("{label} changed: {after}"),
+            (_, false, true) => format!("{label} changed: {before} removed"),
+            (_, false, false) => format!("{label} changed: {before} → {after}"),
+            (_, true, true) => format!("{label} {kind}"),
+        };
+        writeln!(output, "    {line}")?;
     }
     Ok(())
 }
@@ -456,6 +640,19 @@ fn write_review_fact(
                 writeln!(output, "    {}", text(row))?;
             }
         }
+        write_update_changes(output, flow, text)?;
+        write_update_changes(output, &flow["update"], text)?;
+        if let Some(source) = flow.get("source").filter(|s| s.is_object()) {
+            if let Some(sha256) = source["sha256"].as_str().filter(|s| !s.is_empty()) {
+                let bytes = source["bytes"]
+                    .as_u64()
+                    .map_or_else(|| text(&source["bytes"]), |n| n.to_string());
+                writeln!(
+                    output,
+                    "    Source: {bytes} bytes, SHA-256 {sha256} (rerun with --show-source to print the full script matching this SHA-256)"
+                )?;
+            }
+        }
     } else if let Some(connector) = fact.get("connector").filter(|c| c.is_object()) {
         let tools = if connector["tools"] == "from_server" {
             "tools listed by the server".to_owned()
@@ -475,6 +672,7 @@ fn write_review_fact(
     } else {
         writeln!(output, "  {package}")?;
     }
+    write_update_changes(output, &fact["update"], text)?;
     let warnings = fact["warnings"]
         .as_array()
         .into_iter()
@@ -550,6 +748,12 @@ pub(super) async fn execute_remove(
 
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
+    if command.show_source
+        && !(matches!(command.verb.as_str(), "install" | "update" | "remove")
+            && command.args.first().map(String::as_str) == Some("--computer"))
+    {
+        return Err(fail());
+    }
     if command.verb == "status" {
         return match command.args.as_slice() {
             [flag] if flag == "--computer" => Ok((
@@ -629,18 +833,18 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
                 json!({"review":"v2","change":{"update":{"name":name,"version":version}}}),
             ));
         }
-        let (add, remove) = if command.verb == "install" {
+        if command.verb == "install" {
             let mut add = json!({"name":name});
             if let Some(version) = version {
                 add["version"] = json!(version);
             }
-            (vec![add], vec![])
-        } else {
-            (vec![], vec![name])
-        };
+            // Prepare a v2 review so the terminal shows compact flow views
+            // (summaries, warnings, and script hashes) instead of inline script text.
+            return Ok((PREPARE.into(), json!({"review":"v2","change":{"add":add}})));
+        }
         return Ok((
             SET.into(),
-            json!({"request_key":super::project_request_key()?,"add":add,"remove":remove}),
+            json!({"request_key":super::project_request_key()?,"add":[],"remove":[name]}),
         ));
     }
     if command.verb != "registry" {
@@ -768,6 +972,304 @@ mod tests {
         assert!(!out.contains("can_read"), "raw JSON printed: {out}");
     }
 
+    #[test]
+    fn review_prints_compact_flow_summary_with_update_warnings_and_source() {
+        let sha = "24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c";
+        let review = json!({
+            "subject": {"name": "@example/flow-board-tidy", "version": "2.0.0", "kind": "flow"},
+            "warnings": ["top-level review warning"],
+            "packages": [],
+            "sections": [
+                {"label": "Flows (Automations)", "facts": [{
+                    "package": "@example/flow-board-tidy", "version": "2.0.0", "status": "updated",
+                    "warnings": ["fact-level flow warning"],
+                    "flow": {
+                        "title": "Tidy this agent's board",
+                        "purpose": "Keep the board tidy.",
+                        "runs": "Every weekday at 9 a.m.",
+                        "explanation": "Reads and archives done cards.",
+                        "can_read": ["Project board"],
+                        "can_change": [],
+                        "extra": [],
+                        "warnings": ["Widens web access to new.example"],
+                        "source": {"bytes": 20033, "language": "javascript", "sha256": sha, "source_ref": "src-1"},
+                        "update": {
+                            "from_version": 1,
+                            "changes": "Allow requests to the new endpoint.",
+                            "rows": [
+                                {"label": "Can change", "change": "added", "before": null, "after": "Web requests to new.example (POST)"},
+                                {"label": "Runs", "change": "changed", "before": "Every minute", "after": "Every 5 minutes"},
+                                {"label": "Reaches the web", "change": "removed", "before": "old.example (GET)", "after": null}
+                            ]
+                        }
+                    }
+                }]},
+                {"label": "Plugins (Service Connections)", "facts": [{
+                    "package": "@example/plugin-linear", "version": "2.0.0", "status": "updated",
+                    "connector": {"name": "Linear", "url": "https://mcp.linear.app/mcp", "reads": 1, "writes": 1},
+                    "update": {
+                        "from_version": "1.0.0", "keeps_access": false,
+                        "rows": [{"label": "send_email", "change": "added", "before": null, "after": {"title": "Send mail"}}],
+                        "added_scopes": ["mail.send"]
+                    },
+                    "warnings": ["Sends data to Linear"]
+                }]},
+                {"label": "Personas (Agent Coordination)", "text": "Adds @example/persona-cto."},
+                {"label": "Legacy Section", "value": "Legacy section text fallback"}
+            ]
+        });
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for expected in [
+            "Can change: nothing",
+            "Widens web access to new.example",
+            "fact-level flow warning",
+            "top-level review warning",
+            "Sends data to Linear",
+            "Allow requests to the new endpoint.",
+            "Can change",
+            "Web requests to new.example (POST)",
+            "added",
+            "Every minute",
+            "Every 5 minutes",
+            "changed",
+            "old.example (GET)",
+            "removed",
+            "Send mail",
+            "mail.send",
+            "Source: 20033 bytes, SHA-256 24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c",
+            "--show-source",
+            "Personas (Agent Coordination):\nAdds @example/persona-cto.",
+            "Legacy Section:\nLegacy section text fallback",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(!out.contains("can_read"), "raw flow JSON printed: {out}");
+        assert!(
+            !out.contains("source_ref"),
+            "raw source JSON printed: {out}"
+        );
+    }
+
+    struct FlowInstallCaller {
+        calls: Mutex<Vec<(String, Value)>>,
+        script: &'static [u8],
+        sha: String,
+    }
+
+    #[async_trait::async_trait]
+    impl CliCaller for FlowInstallCaller {
+        async fn call(
+            &self,
+            method: &str,
+            params: Value,
+            _: subc_client_rs::CallOptions,
+        ) -> Result<Value, CallFailure> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params.clone()));
+            match method {
+                PREPARE => Ok(json!({
+                    "state": "review",
+                    "review_id": "review-123",
+                    "review_digest": "ab".repeat(32),
+                    "subject": {"name": "@example/flow-watch", "version": "1.0.0", "kind": "flow"},
+                    "packages": [{"name": "@example/flow-watch", "version": "1.0.0", "status": "added"}],
+                    "sections": [{
+                        "label": "Flows (Automations)",
+                        "facts": [{
+                            "package": "@example/flow-watch", "version": "1.0.0", "status": "added",
+                            "flow": {
+                                "title": "Watch", "purpose": "Watch.", "runs": "Hourly", "explanation": "Checks.",
+                                "can_read": [], "can_change": ["Web requests"], "extra": [], "warnings": [],
+                                "source": {"bytes": self.script.len(), "language": "javascript", "sha256": self.sha, "source_ref": "src-1"}
+                            }
+                        }]
+                    }]
+                })),
+                crate::catalog_install_target::review_v2::SOURCE => {
+                    assert_eq!(params["review_id"], "review-123");
+                    assert_eq!(params["source_ref"], "src-1");
+                    let offset = params["offset"].as_u64().unwrap_or(0) as usize;
+                    // Serve small 5-byte chunks so multi-chunk assembly is exercised.
+                    let end = (offset + 5).min(self.script.len());
+                    use base64::Engine as _;
+                    Ok(json!({
+                        "bytes": base64::engine::general_purpose::STANDARD.encode(&self.script[offset..end]),
+                        "offset": offset,
+                        "total": self.script.len(),
+                        "sha256": self.sha,
+                    }))
+                }
+                APPLY => {
+                    assert!(params["request_key"]
+                        .as_str()
+                        .is_some_and(|k| !k.is_empty()));
+                    assert_eq!(params["review_id"], "review-123");
+                    Ok(json!({"state": "applied", "generation": 4}))
+                }
+                other => panic!("unexpected method {other}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn install_computer_is_compact_by_default_and_show_source_prints_script() {
+        const SCRIPT: &[u8] =
+            b"// full flow script that must not print by default\nexport const step = 1;\n";
+        let sha = entorhinal_catalog::sha256_hex(SCRIPT);
+
+        // Default install review prints compact facts, never the full script.
+        let (method, params) =
+            command(&["install", "--computer", "@example/flow-watch@1.0.0"]).unwrap();
+        assert_eq!(method, PREPARE);
+        let caller = FlowInstallCaller {
+            calls: Mutex::default(),
+            script: SCRIPT,
+            sha: sha.clone(),
+        };
+        let Invocation::Command(cmd) = parse(
+            Face::Catalog,
+            &["install", "--computer", "@example/flow-watch@1.0.0"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("expected install command");
+        };
+        let mut out = Vec::new();
+        let applied = execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(applied["state"], "applied");
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains(&format!("SHA-256 {sha}")), "{shown}");
+        assert!(!shown.contains("export const step = 1;"), "{shown}");
+        assert!(shown.contains("Verify it's you on this computer"));
+        {
+            let calls = caller.calls.lock().unwrap();
+            let methods: Vec<_> = calls.iter().map(|(m, _)| m.as_str()).collect();
+            assert_eq!(methods, vec![PREPARE, APPLY]);
+        }
+
+        // With --show-source, the exact reviewed script is fetched and shown
+        // (verified against its SHA-256) before confirmation.
+        let argv: Vec<String> = [
+            "install",
+            "--computer",
+            "@example/flow-watch@1.0.0",
+            "--show-source",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let Invocation::Command(cmd) = parse(Face::Catalog, &argv) else {
+            panic!("expected install --show-source to parse");
+        };
+        let (method, params) = build(&cmd).unwrap();
+        assert_eq!(method, PREPARE);
+        assert_eq!(
+            params,
+            json!({"review":"v2","change":{"add":{"name":"@example/flow-watch","version":"1.0.0"}}})
+        );
+        let caller = FlowInstallCaller {
+            calls: Mutex::default(),
+            script: SCRIPT,
+            sha,
+        };
+        let mut out = Vec::new();
+        execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        let script_at = shown
+            .find("export const step = 1;")
+            .expect("full script printed with --show-source");
+        let confirm_at = shown.find("Verify it's you on this computer").unwrap();
+        assert!(
+            script_at < confirm_at,
+            "script must print before prompt: {shown}"
+        );
+        let calls = caller.calls.lock().unwrap();
+        assert_eq!(calls[0].0, PREPARE);
+        assert_eq!(calls.last().unwrap().0, APPLY);
+        assert!(calls[1..calls.len() - 1]
+            .iter()
+            .all(|(m, _)| m == crate::catalog_install_target::review_v2::SOURCE));
+    }
+
+    #[tokio::test]
+    async fn install_prepare_accepts_non_review_noop_reply_without_applying() {
+        struct NoopCaller {
+            calls: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl CliCaller for NoopCaller {
+            async fn call(
+                &self,
+                method: &str,
+                _: Value,
+                _: subc_client_rs::CallOptions,
+            ) -> Result<Value, CallFailure> {
+                self.calls.lock().unwrap().push(method.to_owned());
+                Ok(json!({"noop": true, "generation": 7}))
+            }
+        }
+        let (method, params) = command(&["install", "--computer", "@example/flow-watch"]).unwrap();
+        let Invocation::Command(cmd) = parse(
+            Face::Catalog,
+            &["install", "--computer", "@example/flow-watch"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("expected install command");
+        };
+        let caller = NoopCaller {
+            calls: Mutex::default(),
+        };
+        let mut out = Vec::new();
+        let reply = execute_computer_edit(&caller, &cmd, &method, params, &mut out)
+            .await
+            .expect("noop reply is a settled result, not an invalid review");
+        assert_eq!(reply, json!({"noop": true, "generation": 7}));
+        assert_eq!(
+            caller.calls.lock().unwrap().as_slice(),
+            &[PREPARE.to_owned()]
+        );
+    }
+
+    #[test]
+    fn recorded_v2_flow_update_review_renders_compactly() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-vectors/catalog-review-v2/multi-update-flows.json"
+        );
+        let rows: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let review = &rows[0]["reply_bytes"];
+        let review: Value = serde_json::from_str(review.as_str().unwrap()).unwrap();
+        let result = &review["result"];
+        assert_eq!(result["state"], "review");
+        let mut out = Vec::new();
+        write_computer_review(&mut out, result, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for expected in [
+            "Can change:",
+            "Allow requests to the new endpoint.",
+            "Web requests to new.example (POST)",
+            "Source: 20033 bytes, SHA-256 24c0034600c59abbf747a307e16e975f19fc93f02a0b0e0753d482361864f23c",
+            "Source: 75 bytes, SHA-256 7a1f0c709de7f790120bdc31f99eadd20eef2e225d41685e5af14872c14a360c",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(
+            !out.contains("source_ref") && !out.contains("can_read"),
+            "{out}"
+        );
+    }
+
     fn command(args: &[&str]) -> Result<(String, Value), String> {
         match parse(
             Face::Catalog,
@@ -864,17 +1366,25 @@ mod tests {
         }
         let (method, install) =
             command(&["install", "--computer", "@scope/plugin-tools@1.2.3"]).unwrap();
-        assert_eq!(method, crate::catalog_install_target::SET);
+        assert_eq!(method, PREPARE);
         assert_eq!(
-            install["add"],
-            json!([{"name":"@scope/plugin-tools","version":"1.2.3"}])
+            install,
+            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools","version":"1.2.3"}}})
         );
-        assert_eq!(install["remove"], json!([]));
+        let (method, install_latest) =
+            command(&["install", "--computer", "@scope/plugin-tools"]).unwrap();
+        assert_eq!(method, PREPARE);
+        assert_eq!(
+            install_latest,
+            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools"}}})
+        );
         let (method, remove) = command(&["remove", "--computer", "@scope/plugin-tools"]).unwrap();
         assert_eq!(method, crate::catalog_install_target::SET);
         assert_eq!(remove["remove"], json!(["@scope/plugin-tools"]));
         assert_eq!(remove["add"], json!([]));
-        assert_ne!(install["request_key"], remove["request_key"]);
+        assert!(remove["request_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty()));
         assert!(command(&["remove", "--computer", "@scope/plugin-tools@1.2.3"]).is_err());
         assert!(command(&["install", "@scope/plugin-tools"]).is_err());
     }

@@ -96,7 +96,7 @@ fn facts_review(section: &str) -> Value {
 }
 
 #[tokio::test]
-async fn catalog_install_target_cli_approves_review_with_same_edit_and_prompts() {
+async fn catalog_install_target_cli_install_prepares_and_applies_review_with_prompt() {
     let mut f = Fixture::new().await;
     let plugin = configure(&mut f);
     *plugin.check_reply.lock().unwrap() = facts_review("Review the bundled skill");
@@ -125,25 +125,32 @@ async fn catalog_install_target_cli_approves_review_with_same_edit_and_prompts()
         .await
         .unwrap();
     let calls = served.calls.lock().unwrap();
-    assert_eq!(
-        calls.len(),
-        2,
-        "expected a review call followed by approval"
-    );
+    assert_eq!(calls.len(), 2, "expected a prepare call followed by apply");
     let (method, edit, review) = &calls[0];
-    assert_eq!(method, SET);
+    assert_eq!(method, PREPARE);
     assert_eq!(review["state"], "review");
-    assert_eq!(edit["add"], json!([{"name":PLUGIN,"version":"1.0.0"}]));
-    assert!(edit["request_key"]
+    assert_eq!(
+        edit,
+        &json!({"review":"v2","change":{"add":{"name":PLUGIN,"version":"1.0.0"}}})
+    );
+    let (apply, approval, applied) = &calls[1];
+    assert_eq!(apply, APPLY);
+    assert!(approval["request_key"]
         .as_str()
         .is_some_and(|key| !key.is_empty()));
-    let mut approved_edit = edit.clone();
-    approved_edit["approve"] = json!({"review_digest":review["review_digest"]});
-    assert_eq!(calls[1], (SET.into(), approved_edit, result.clone()));
+    assert_eq!(
+        approval,
+        &json!({
+            "request_key":approval["request_key"],
+            "review_id":review["review_id"],
+            "review_digest":review["review_digest"],
+        })
+    );
+    assert_eq!(applied, &result);
+    assert_eq!(result["state"], "applied");
     assert!(result["generation"]
         .as_u64()
         .is_some_and(|generation| generation > 0));
-    assert_eq!(result["noop"], false);
     assert_eq!(confirm.0.lock().unwrap().len(), 1);
 }
 
@@ -168,7 +175,7 @@ async fn catalog_install_target_cli_required_choices_need_the_app_without_approv
     let [(method, _, review)] = calls.as_slice() else {
         panic!("the review must be the only call");
     };
-    assert_eq!(method, SET);
+    assert_eq!(method, PREPARE);
     assert!(review["picks"].is_object());
     let output = std::str::from_utf8(&output).unwrap();
     assert!(output.contains(&format!("{review:#}")));
@@ -190,12 +197,11 @@ async fn catalog_install_target_cli_install_can_decline_all_optional_choices() {
     let [(preview, _, review), (apply, approval, _)] = calls.as_slice() else {
         panic!("expected a review call followed by one approval");
     };
-    assert_eq!((preview.as_str(), apply.as_str()), (SET, SET));
-    assert_eq!(
-        approval["approve"],
-        json!({"review_digest":review["review_digest"],"selections":{"alfonsos":[]}})
-    );
-    assert_eq!(result["noop"], false);
+    assert_eq!((preview.as_str(), apply.as_str()), (PREPARE, APPLY));
+    assert_eq!(approval["selections"], json!({"alfonsos":[]}));
+    assert_eq!(approval["review_digest"], review["review_digest"]);
+    assert!(approval.get("approve").is_none());
+    assert_eq!(result["state"], "applied");
     assert_eq!(confirm.0.lock().unwrap().len(), 1);
 }
 
@@ -240,30 +246,28 @@ async fn catalog_install_target_cli_prints_replacement_without_approving_again()
 }
 
 #[tokio::test]
-async fn catalog_install_target_cli_keeps_final_replies_without_a_review() {
-    let mut f = Fixture::new().await;
-    let plugin = configure(&mut f);
+async fn catalog_install_target_cli_remove_keeps_final_replies_without_a_review() {
+    // Removal still uses SET and returns a final reply without a review; install
+    // now always prepares and applies a v2 review. Seed PLUGIN as installed so
+    // removing it is a real change rather than a no-op.
+    let (f, plugin, confirm) = installed_plugin().await;
     *plugin.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Plain install"});
-    let confirm = Arc::new(Confirm::default());
-    f.tools.handler.operator_confirmer = confirm.clone();
     let served = Served::new(&f);
-    for (index, verb) in ["install", "remove"].into_iter().enumerate() {
-        let mut output = Vec::new();
-        let result = served
-            .execute(&[verb, "--computer", PLUGIN], &mut output)
-            .await
-            .unwrap();
-        let calls = served.calls.lock().unwrap();
-        assert_eq!(calls.len(), index + 1);
-        assert_eq!(calls[index].0, SET);
-        assert!(calls[index].1.get("approve").is_none());
-        assert_eq!(result, calls[index].2);
-        assert_eq!(result["noop"], false);
-        assert!(!std::str::from_utf8(&output)
-            .unwrap()
-            .contains("Package review:"));
-    }
-    assert_eq!(confirm.0.lock().unwrap().len(), 2);
+    let mut output = Vec::new();
+    let result = served
+        .execute(&["remove", "--computer", PLUGIN], &mut output)
+        .await
+        .unwrap();
+    let calls = served.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, SET);
+    assert!(calls[0].1.get("approve").is_none());
+    assert_eq!(result, calls[0].2);
+    assert_eq!(result["noop"], false);
+    assert!(!std::str::from_utf8(&output)
+        .unwrap()
+        .contains("Package review:"));
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -510,7 +514,7 @@ async fn catalog_install_target_cli_install_connection_needs_the_app() {
     let [(method, _, review)] = calls.as_slice() else {
         panic!("expected only a review call");
     };
-    assert_eq!(method, SET);
+    assert_eq!(method, PREPARE);
     assert_eq!(review["needs"][0]["resource"], LINEAR_MCP);
     let output = std::str::from_utf8(&output).unwrap();
     assert!(!output.contains("Verify it's you on this computer"));
