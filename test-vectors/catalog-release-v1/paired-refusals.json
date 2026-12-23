@@ -10,7 +10,7 @@
   },
   "request": {
     "registry": "https://registry.example",
-    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_digest": "6a8bfc4b6300cfcca71fc624404d874a7d4e781dd47582133aa28a1eeefc9531",
     "release_dir": "/path/on/receiving-computer/release",
     "request_key": "release-1",
     "scope": "@example"
@@ -27,7 +27,7 @@
   },
   "request": {
     "registry": "https://registry.example",
-    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_digest": "6a8bfc4b6300cfcca71fc624404d874a7d4e781dd47582133aa28a1eeefc9531",
     "release_dir": "/path/on/receiving-computer/release",
     "request_key": "release-1",
     "scope": "@example"
@@ -58,7 +58,7 @@
   },
   "request": {
     "registry": "https://registry.example",
-    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_digest": "6a8bfc4b6300cfcca71fc624404d874a7d4e781dd47582133aa28a1eeefc9531",
     "release_dir": "/path/on/receiving-computer/release",
     "request_key": "release-1",
     "scope": "@example"
@@ -89,7 +89,7 @@
   },
   "request": {
     "registry": "https://registry.example",
-    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_digest": "6a8bfc4b6300cfcca71fc624404d874a7d4e781dd47582133aa28a1eeefc9531",
     "release_dir": "/path/on/receiving-computer/release",
     "request_key": "release-1",
     "scope": "@example"
@@ -120,7 +120,7 @@
   },
   "request": {
     "registry": "https://registry.example",
-    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_digest": "6a8bfc4b6300cfcca71fc624404d874a7d4e781dd47582133aa28a1eeefc9531",
     "release_dir": "/path/on/receiving-computer/release",
     "request_key": "release-1",
     "scope": "@example"

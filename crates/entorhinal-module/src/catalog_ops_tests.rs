@@ -369,7 +369,9 @@ async fn catalog_member_v1_records_match_published_files() {
     use crate::served_vectors;
     let f = member_consumer();
     let archive = member_archive(GUIDE);
-    entorhinal_catalog::publish::check(&archive, "@example").unwrap();
+    // Skill publish rules postdate these member samples; only archive validity is needed here.
+    let members = entorhinal_catalog::archive::read(&archive).unwrap();
+    assert_eq!(members.get(GUIDE_PATH).copied(), Some(GUIDE));
     let digest = BlobStore::new(&f.root).unwrap().publish(&archive).unwrap();
     // Consumers can inspect the archive before any installation is recorded.
     let mut records = Vec::new();
@@ -484,11 +486,10 @@ impl crate::catalog_consumer::ConsumerDiscovery for ManifestCheckDiscovery {
 #[tokio::test]
 async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch() {
     use crate::{catalog_consumer, catalog_member::READ_MEMBER, served_vectors::published_file};
-    use entorhinal_catalog::{archive, publish, sha256_hex, Kind};
+    use entorhinal_catalog::{archive, sha256_hex, Kind};
     use entorhinal_core::catalog_agent::{CatalogPin, PreparedPackage, PreparedPlan};
     let (fixture, daemon) = member_consumer_for(catalog_consumer::SKILL);
     let archive = member_archive(GUIDE);
-    publish::check(&archive, "@example").unwrap();
     let manifest = archive::read(&archive).unwrap()["ck.json"];
     let archive_sha256 = BlobStore::new(&fixture.root)
         .unwrap()
@@ -599,7 +600,7 @@ async fn catalog_member_rejects_missing_or_corrupted_blobs() {
     // Extra zero padding leaves the members valid but changes the archive digest.
     let mut altered_archive = archive;
     altered_archive.extend([0; 512]);
-    entorhinal_catalog::publish::check(&altered_archive, "@example").unwrap();
+    entorhinal_catalog::archive::read(&altered_archive).unwrap();
     std::fs::write(
         entorhinal_core::catalog_blob::blob_root(&f.root).join(digest),
         altered_archive,

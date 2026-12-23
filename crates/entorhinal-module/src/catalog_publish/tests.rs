@@ -35,6 +35,65 @@ fn vectors() -> Value {
     ))
     .unwrap()
 }
+
+/// Front-matter `name` for a package: its slug without an optional `skill-` prefix.
+/// The value is double-quoted so numeric-looking slugs such as `00` stay YAML strings.
+fn skill_markdown(package_name: &str) -> String {
+    let slug = package_name
+        .rsplit_once('/')
+        .map_or(package_name, |(_, slug)| slug);
+    let skill_name = slug.strip_prefix("skill-").unwrap_or(slug);
+    format!(
+        "---\nname: {}\ndescription: \"A concise skill description.\"\n---\n\n# {slug}\n\nRead me.\n",
+        serde_json::to_string(skill_name).unwrap()
+    )
+}
+
+fn write_skill_md_and_entry(dir: &Path, manifest: &mut Value, package_name: &str) {
+    let skill = skill_markdown(package_name);
+    let entry = json!({
+        "path": "SKILL.md",
+        "sha256": catalog::sha256_hex(skill.as_bytes()),
+        "bytes": skill.len(),
+    });
+    let files = manifest["files"].as_array_mut().unwrap();
+    if let Some(existing) = files.iter_mut().find(|file| file["path"] == "SKILL.md") {
+        *existing = entry;
+    } else {
+        files.push(entry);
+    }
+    std::fs::write(dir.join("SKILL.md"), skill).unwrap();
+}
+
+/// Rename a staged skill package and keep `SKILL.md` front matter and `files` in sync.
+fn set_skill_package_name(dir: &Path, name: &str) {
+    let manifest_path = dir.join("ck.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["name"] = json!(name);
+    write_skill_md_and_entry(dir, &mut manifest, name);
+    std::fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// Write a skill package that satisfies the current skill publish rules.
+fn write_skill_package(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let v = vectors();
+    let upstream = v["packages"]["skill"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["path"] == "ck.json")
+        .unwrap();
+    let mut manifest: Value = serde_json::from_str(upstream["content"].as_str().unwrap()).unwrap();
+    manifest["name"] = json!(name);
+    manifest["body"]["entry"] = json!("SKILL.md");
+    manifest["body"]["scripts"] = json!([]);
+    manifest["requires"]["packages"] = json!({});
+    manifest["files"] = json!([]);
+    write_skill_md_and_entry(dir, &mut manifest, name);
+    std::fs::write(dir.join("ck.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
 struct FakeVault {
     key: SigningKey,
     caller: String,
@@ -242,15 +301,7 @@ impl Fixture {
             )
             .unwrap();
         let package = root.join("package");
-        std::fs::create_dir_all(&package).unwrap();
-        for member in vectors()["packages"]["skill"]["members"]
-            .as_array()
-            .unwrap()
-        {
-            let path = package.join(member["path"].as_str().unwrap());
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, member["content"].as_str().unwrap()).unwrap();
-        }
+        write_skill_package(&package, "@example/hello-skill");
         let package = PathBuf::from(
             entorhinal_core::RegistryStore::canonical_mutation_root(package.to_str().unwrap())
                 .unwrap(),
@@ -498,18 +549,34 @@ fn success(upload: &Upload) -> Value {
 #[tokio::test]
 async fn publish_happy_path() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let v = vectors();
+    // The recorded skill predates the skill publish rules (it bundles a script and
+    // SKILL.md has no front matter). Publish the recorded module flow instead, which
+    // still passes `publish::check` and packs in the same member order, so exact
+    // uploaded, signed and canonical bytes can be compared to the upstream vector.
+    let old_skill = STANDARD
+        .decode(v["packages"]["skill"]["archive_base64"].as_str().unwrap())
+        .unwrap();
+    assert!(catalog::publish::check(&old_skill, "@example").is_err());
+    std::fs::remove_file(f.package.join("SKILL.md")).unwrap();
+    for member in v["packages"]["flow_module"]["members"].as_array().unwrap() {
+        std::fs::write(
+            f.package.join(member["path"].as_str().unwrap()),
+            member["content"].as_str().unwrap(),
+        )
+        .unwrap();
+    }
     let registry = f.registry(vec![Response::Success]).await;
     let reply = f.call().await.unwrap();
-    assert_eq!(reply["record"]["name"], "@example/hello-skill");
+    assert_eq!(reply["record"]["name"], "@example/hello-module-flow");
     assert_eq!(f.vault.audited.lock().unwrap().len(), 1);
     let uploads = registry.uploads.lock().unwrap();
     assert_eq!(uploads.len(), 1);
     assert_eq!(
         uploads[0].path,
-        "PUT /v1/packages/example/hello-skill/1.0.0 HTTP/1.1"
+        "PUT /v1/packages/example/hello-module-flow/1.0.0 HTTP/1.1"
     );
     assert_eq!(uploads[0].content_type, "application/x-tar");
-    let v = vectors();
     assert_eq!(
         reply["status"]["record"]["publisher_key"],
         v["keys"]["trusted"]["fingerprint"]
@@ -517,20 +584,32 @@ async fn publish_happy_path() {
     assert_eq!(
         uploads[0].body,
         STANDARD
-            .decode(v["packages"]["skill"]["archive_base64"].as_str().unwrap())
+            .decode(
+                v["packages"]["flow_module"]["archive_base64"]
+                    .as_str()
+                    .unwrap()
+            )
             .unwrap()
     );
+    let flow_row = v["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["package"] == "flow_module")
+        .unwrap();
     assert_eq!(
         URL_SAFE_NO_PAD.decode(&uploads[0].record).unwrap(),
-        v["valid"][0]["canonical"].as_str().unwrap().as_bytes()
+        flow_row["canonical"].as_str().unwrap().as_bytes()
     );
-    assert_eq!(uploads[0].signature, v["valid"][0]["signature"]);
+    assert_eq!(uploads[0].signature, flow_row["signature"]);
     let summary = &f.prompt.calls.lock().unwrap()[0].1;
     for part in [
-        "@example/hello-skill",
+        "@example/hello-module-flow",
         "1.0.0",
-        "skill",
-        v["packages"]["skill"]["archive_sha256"].as_str().unwrap(),
+        "flow",
+        v["packages"]["flow_module"]["archive_sha256"]
+            .as_str()
+            .unwrap(),
     ] {
         assert!(summary.contains(part), "missing {part}");
     }
@@ -550,10 +629,7 @@ async fn catalog_publish_uses_cortexkit_and_registered_vault_key_ids() {
             Ok(()),
         );
         let registry = f.registry(vec![Response::Success]).await;
-        let manifest = f.package.join("ck.json");
-        let mut value: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-        value["name"] = json!(format!("{scope}/skill-tool"));
-        std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+        set_skill_package_name(&f.package, &format!("{scope}/skill-tool"));
         let mut params = f.params();
         params["scope"] = json!(scope);
         f.handler
@@ -630,12 +706,17 @@ async fn publish_vectors_exact_vault_bytes() {
         .signing_vault(&credential)
         .await
         .unwrap();
+    let mut signed_count = 0;
     for row in v["valid"].as_array().unwrap() {
         let package = row["package"].as_str().unwrap();
         let archive = STANDARD
             .decode(v["packages"][package]["archive_base64"].as_str().unwrap())
             .unwrap();
-        let checked = catalog::publish::check(&archive, "@example").unwrap();
+        // Skip recorded packages that no longer pass publish checks (the pre-rule
+        // skill); every passing row must still produce the exact recorded bytes.
+        let Ok(checked) = catalog::publish::check(&archive, "@example") else {
+            continue;
+        };
         let path = storage::path(&f.root, REGISTRY, "@example", &checked.archive_sha256);
         let cached = storage::load(&path).unwrap();
         let signed = prepare(&vault, path, cached, &checked, &f.handler.catalog_sql)
@@ -648,7 +729,12 @@ async fn publish_vectors_exact_vault_bytes() {
             catalog::hex(f.vault.audited.lock().unwrap().last().unwrap()),
             row["signing_input_hex"]
         );
+        signed_count += 1;
     }
+    assert!(
+        signed_count > 0,
+        "no recorded package passed publish::check"
+    );
 }
 #[tokio::test]
 async fn publish_local_checks_before_card_or_vault() {
@@ -758,11 +844,9 @@ async fn publish_complete_summary_never_truncated() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Success]).await;
     // The full confirmation exceeds 200 characters even with a legal name and version.
+    let long_name = format!("@example/{}", "a".repeat(catalog::names::PACKAGE_NAME_MAX));
+    set_skill_package_name(&f.package, &long_name);
     f.edit_manifest(|manifest| {
-        manifest["name"] = json!(format!(
-            "@example/{}",
-            "a".repeat(catalog::names::PACKAGE_NAME_MAX)
-        ));
         manifest["version"] = json!(format!("1.0.0-{}", "a".repeat(58)));
     });
     let error = f.call().await.unwrap_err();
