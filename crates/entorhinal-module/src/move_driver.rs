@@ -428,9 +428,12 @@ impl MoveWake {
     }
 
     pub(crate) fn subscribe(self: &Arc<Self>) -> MoveSignals {
+        let mut reconnect = self.reconnect.subscribe();
+        let handled = *reconnect.borrow_and_update();
         MoveSignals {
             wake: self.clone(),
-            reconnect: self.reconnect.subscribe(),
+            reconnect,
+            handled,
         }
     }
 }
@@ -438,6 +441,8 @@ impl MoveWake {
 pub(crate) struct MoveSignals {
     wake: Arc<MoveWake>,
     reconnect: tokio::sync::watch::Receiver<u64>,
+    /// The hub generation when a wake-up was last handled.
+    handled: u64,
 }
 
 impl MoveSignals {
@@ -449,10 +454,17 @@ impl MoveSignals {
     }
 
     pub(crate) fn handled(&mut self) {
+        self.take_hub_change();
+    }
+
+    /// Like [`Self::handled`], and also returns whether the hub changed since
+    /// the previous call of either.
+    pub(crate) fn take_hub_change(&mut self) -> bool {
         // Mark the latest reconnect generation before polling, even if a timer
         // or local notification selected the poll. A replacement during the poll
         // then leaves a newer, unseen generation for the next notified() call.
-        self.reconnect.borrow_and_update();
+        let generation = *self.reconnect.borrow_and_update();
+        std::mem::replace(&mut self.handled, generation) != generation
     }
 
     #[cfg(test)]
@@ -1121,6 +1133,44 @@ pub(crate) fn cut_not_ready(code: &str) -> bool {
 /// Whether a wait that began at `since` has lasted until the deadline.
 pub(crate) fn cut_wait_expired(since: i64, now: i64) -> bool {
     now.saturating_sub(since) >= CUT_NOT_READY_DEADLINE_MS
+}
+
+/// Whether a move held with this code is waiting for the hub connection or for
+/// this computer's view of the hub to catch up. Such a hold can end as soon as
+/// the hub is ready again, so its retry must not sleep through that.
+pub(crate) fn waits_for_hub(code: &str) -> bool {
+    matches!(
+        code,
+        "hub_not_ready"
+            | "hub_unavailable"
+            | "hub_membership_stale"
+            | "hub_bucket_reset"
+            | "hub_write_unsettled"
+    )
+}
+
+/// Remembers that the hub may have come back while a move was sleeping until
+/// its next retry.
+#[derive(Default)]
+pub(crate) struct HubReady {
+    pending: bool,
+}
+
+impl HubReady {
+    pub(crate) fn note(&mut self) {
+        self.pending = true;
+    }
+
+    /// Whether to retry now a move whose last failure had this code, instead
+    /// of waiting for its deadline. A change that arrives before the hub is
+    /// ready stays pending: retrying then would only fail again.
+    pub(crate) fn ends_wait(&mut self, worker: &Worker, code: Option<&str>) -> bool {
+        if !self.pending || !worker.hub().is_some_and(|hub| hub.ready()) {
+            return false;
+        }
+        self.pending = false;
+        code.is_some_and(waits_for_hub)
+    }
 }
 
 pub(crate) fn backoff(attempts: i64) -> Duration {

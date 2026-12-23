@@ -11,7 +11,7 @@ use crate::{
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
         backoff, digest_reason, hold_module, participant_action, skipped_streams, HoldLog,
-        PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
+        HubReady, PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
     },
     participant_client::{
         AgentRef, ClientError, CutRequest, ParticipantClient, Refs, ReleaseRequest,
@@ -120,6 +120,10 @@ struct RetryStreak {
     op: String,
     module_id: Option<String>,
     failures: i64,
+    /// The last failure's code. Rows written before this field existed decode
+    /// as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
 impl RetryStreak {
@@ -487,6 +491,7 @@ pub(crate) struct Source {
     abort_held: bool,
     refusals: RefusalLog,
     holds: HoldLog,
+    hub_ready: HubReady,
 }
 
 impl Source {
@@ -500,6 +505,7 @@ impl Source {
             abort_held: false,
             refusals: RefusalLog::default(),
             holds: HoldLog::default(),
+            hub_ready: HubReady::default(),
         }
     }
 
@@ -512,13 +518,18 @@ impl Source {
 
     pub(crate) async fn run(mut self) {
         let mut signals = self.worker.wake.subscribe();
+        // The saved deadline can come from before a restart, and the hub may
+        // have become ready before this task subscribed.
+        self.hub_ready.note();
         let mut delay = Duration::ZERO;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {},
                 _ = signals.notified() => {},
             }
-            signals.handled();
+            if signals.take_hub_change() {
+                self.hub_ready.note();
+            }
             if self.worker.store.upgrade().is_none() {
                 return;
             }
@@ -550,6 +561,24 @@ impl Source {
             row.plan["_cut_release"] = json!({"state":"pending","attempts":0,"retry_at_ms":0});
         }
         self.worker.save(row, clear).await?;
+        Ok(())
+    }
+
+    /// Drop the retry deadline of a move that was waiting for the hub once the
+    /// hub is ready again. The deadline is saved as cleared, so a step that
+    /// succeeds without a checkpoint of its own does not wait for it later.
+    async fn skip_hub_wait(&mut self, row: &mut AgentMove, plan: &mut Plan) -> Result<(), Failure> {
+        let code = plan
+            .source
+            .retry_streak
+            .as_ref()
+            .and_then(|streak| streak.code.as_deref())
+            .or_else(|| row.hold.as_ref().and_then(|hold| hold["code"].as_str()));
+        if self.hub_ready.ends_wait(&self.worker, code) && plan.source.retry_at_ms != 0 {
+            plan.source.retry_at_ms = 0;
+            plan.source.retry_streak = None;
+            self.save(row, plan, false).await?;
+        }
         Ok(())
     }
 
@@ -661,6 +690,9 @@ impl Source {
         if self.abort_held {
             return Ok(Some(POLL));
         }
+        self.skip_hub_wait(&mut row, &mut plan)
+            .await
+            .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
         let aborting = row.abort_requested.is_some()
             && if archive {
                 row.before_boundary()
@@ -929,6 +961,7 @@ impl Source {
                         && streak.matches(&failure.op, failure.module.as_deref())
                 })
                 .map_or(1, |streak| streak.failures.saturating_add(1)),
+            code: Some(failure.code.clone()),
         });
         // Waiting for an archive write to finish is polling, not a failure.
         let delay = backoff(
@@ -3460,5 +3493,86 @@ mod tests {
         let saved: Plan = serde_json::from_value(f.row().plan).unwrap();
         assert_eq!(saved.source.enforced.get("a"), Some(&false), "{name}");
         assert_eq!(saved.source.enforced.get("b"), Some(&true), "{name}");
+    }
+
+    /// The receiver finished while this computer's hub was away. The source
+    /// must notice when the hub is back, not when a long retry comes due.
+    #[tokio::test(start_paused = true)]
+    async fn source_waiting_for_its_target_retries_as_soon_as_the_hub_is_ready() {
+        use crate::hub_residence::{
+            install_observed_claim,
+            move_wake_tests::{disconnect, install_observed_move, reconnect},
+        };
+        const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const AWAY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        thread_local! {
+            static START: tokio::time::Instant = tokio::time::Instant::now();
+        }
+        fn clock() -> i64 {
+            1_000 + START.with(|start| start.elapsed().as_millis() as i64)
+        }
+
+        let mut f = Fixture::new();
+        let handler = crate::ProjectsHandler::with_runtime("source-hub".into(), clock);
+        *handler.store.lock().unwrap() = f.slot.lock().unwrap().clone();
+        let mut row = f.row();
+        install_observed_claim(&handler, &row.agent_id, AWAY);
+        row.step = Step::Published;
+        row.seal_sent = true;
+        row.plan["from"] = json!(HERE);
+        row.plan["to"] = json!(AWAY);
+        let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+        plan.source.sealed_cut = Some(crate::door_client::SealedCut {
+            manifest_sha256: "manifest".into(),
+            sealed_key: "sealed-key".into(),
+        });
+        row.plan = json!(plan);
+        assert!(f
+            .slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .update_agent_move(&row)
+            .unwrap());
+        let mut body = plan
+            .hub_record(&row.cut_id)
+            .unwrap_or_else(|error| panic!("hub record: {}", error.code));
+        body.state = HubState::Released;
+        install_observed_move(
+            &handler,
+            &SeenMove {
+                body,
+                revision: 2,
+                writer: HERE.into(),
+                writer_ep: 0,
+            },
+        )
+        .await;
+        f.worker.clock = clock;
+        f.worker.wake = handler.move_wake.clone();
+        let residence = handler.residence().unwrap();
+        f.worker.wake.attach_hub(Some(&residence));
+
+        let seen = disconnect(&residence);
+        let driver = tokio::spawn(f.source().run());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let held = f.row();
+        assert_eq!(held.step, Step::Published);
+        assert_eq!(held.hold.as_ref().unwrap()["code"], "hub_not_ready");
+        let wait = held.plan["_source"]["retry_at_ms"].as_i64().unwrap() - clock();
+        assert!(wait > 60_000, "{wait}");
+
+        reconnect(&residence, seen);
+        tokio::time::timeout(Duration::from_millis(500), driver)
+            .await
+            .expect("the source is still held with the hub ready")
+            .unwrap();
+        assert_eq!(f.row().step, Step::Released);
+
+        drop(residence);
+        handler.hub_residence.lock().unwrap().take();
+        handler.hub_sql.wait().await;
+        handler.store.lock().unwrap().take();
     }
 }

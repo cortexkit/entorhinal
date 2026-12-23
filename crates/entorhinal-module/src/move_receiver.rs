@@ -6,7 +6,7 @@ use crate::{
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
         backoff, cut_not_ready, cut_wait_expired, digest_reason, hold_module, participant_action,
-        skipped_streams, HoldLog, PeerRefusal, RefusalLog, SkippedStreams, Worker,
+        skipped_streams, HoldLog, HubReady, PeerRefusal, RefusalLog, SkippedStreams, Worker,
         CUT_NOT_READY_NOTE, POLL,
     },
     participant_client::{AgentRef, ClientError, CutRequest, ImportReply, ParticipantClient, Refs},
@@ -40,6 +40,8 @@ mod hub;
 mod restore;
 
 const MOVE_RECORD_GONE: &str = "move_record_gone";
+/// The longest wait between checks of a Fonso that is still working here.
+const AGENT_BUSY_RETRY: Duration = Duration::from_secs(10);
 
 fn error(code: &str) -> HandlerError {
     HandlerError::new(code, code)
@@ -131,6 +133,10 @@ struct Progress {
     /// A forward retry must not delay a newly requested abort.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retry_is_cleanup: bool,
+    /// The failures in a row behind `retry_at_ms`. Rows written before this
+    /// field existed decode as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_streak: Option<RetryStreak>,
     #[serde(default)]
     pending: Option<PendingCall>,
     #[serde(default)]
@@ -184,6 +190,20 @@ struct Progress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut_not_ready_call: Option<PendingCall>,
 }
+
+/// How many times in a row the same call failed the same way. The retry delay
+/// grows with this count and not with the row's `attempts`, which counts every
+/// failure of the step: a new cause must not inherit an earlier one's delay.
+#[derive(Clone, Serialize, Deserialize)]
+struct RetryStreak {
+    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    op: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    module_id: Option<String>,
+    failures: i64,
+}
+
 /// One participant's reported drops: `sessionRef` to reason to count.
 type ImportDrops = BTreeMap<String, BTreeMap<String, u64>>;
 impl Progress {
@@ -206,6 +226,40 @@ impl Progress {
             .filter(|p| p.optional && self.skips(&p.module_id))
             .map(|p| p.module_id.clone())
             .collect()
+    }
+    /// Count one more failure and set the deadline for the next try.
+    fn retry(
+        &mut self,
+        row: &mut AgentMove,
+        failure: &Failure,
+        cleanup: bool,
+        now: i64,
+    ) -> Duration {
+        row.attempts = row.attempts.saturating_add(1);
+        let mut streak = RetryStreak {
+            code: failure.code.clone(),
+            op: failure.detail["op"].as_str().map(str::to_owned),
+            module_id: failure.detail["module_id"].as_str().map(str::to_owned),
+            failures: 1,
+        };
+        if let Some(last) = self.retry_streak.as_ref().filter(|last| {
+            cleanup == self.retry_is_cleanup
+                && last.code == streak.code
+                && last.op == streak.op
+                && last.module_id == streak.module_id
+        }) {
+            streak.failures = last.failures.saturating_add(1);
+        }
+        let mut delay = backoff(streak.failures);
+        if streak.code == "agent_busy" {
+            // Nothing wakes the move when the session ends its turn, so a
+            // long delay would keep an idle Fonso waiting.
+            delay = delay.min(AGENT_BUSY_RETRY);
+        }
+        self.retry_streak = Some(streak);
+        self.retry_at_ms = now.saturating_add(delay.as_millis() as i64);
+        self.retry_is_cleanup = cleanup;
+        delay
     }
     fn clear_cut_wait(&mut self) {
         self.cut_not_ready_since_ms = None;
@@ -519,6 +573,7 @@ pub(crate) struct Receiver {
     abort_held: bool,
     refusals: RefusalLog,
     holds: HoldLog,
+    hub_ready: HubReady,
 }
 impl Receiver {
     pub(crate) fn new(worker: Worker, cut: String, liveness: Arc<Mutex<LivenessState>>) -> Self {
@@ -530,6 +585,7 @@ impl Receiver {
             abort_held: false,
             refusals: RefusalLog::default(),
             holds: HoldLog::default(),
+            hub_ready: HubReady::default(),
         }
     }
     /// Resume participant aborts after an operator repairs corrupted undo bytes.
@@ -541,10 +597,15 @@ impl Receiver {
     }
     pub(crate) async fn run(mut self) {
         let mut signals = self.worker.wake.subscribe();
+        // The saved deadline can come from before a restart, and the hub may
+        // have become ready before this task subscribed.
+        self.hub_ready.note();
         let mut delay = Duration::ZERO;
         loop {
             tokio::select! { _ = tokio::time::sleep(delay) => {}, _ = signals.notified() => {} }
-            signals.handled();
+            if signals.take_hub_change() {
+                self.hub_ready.note();
+            }
             if self.worker.store.upgrade().is_none() {
                 return;
             }
@@ -569,6 +630,25 @@ impl Receiver {
         row.plan["_receiver"] = serde_json::to_value(progress)
             .map_err(|e| Failure::hold("plan_malformed", json!({"error":e.to_string()})))?;
         self.worker.save(row, false).await?;
+        Ok(())
+    }
+    /// Drop the retry deadline of a move that was waiting for the hub once the
+    /// hub is ready again. The deadline is saved as cleared, so a step that
+    /// succeeds without a checkpoint of its own does not wait for it later.
+    async fn skip_hub_wait(
+        &mut self,
+        row: &mut AgentMove,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
+        let code = match &progress.retry_streak {
+            Some(streak) => Some(streak.code.as_str()),
+            None => row.hold.as_ref().and_then(|hold| hold["code"].as_str()),
+        };
+        if self.hub_ready.ends_wait(&self.worker, code) && progress.retry_at_ms != 0 {
+            progress.retry_at_ms = 0;
+            progress.retry_streak = None;
+            self.save(row, progress).await?;
+        }
         Ok(())
     }
     async fn client(&mut self, module: &str) -> Result<ParticipantClient, Failure> {
@@ -807,6 +887,7 @@ impl Receiver {
         row.hold = None;
         progress.retry_at_ms = 0;
         progress.retry_is_cleanup = false;
+        progress.retry_streak = None;
         progress.clear_cut_wait();
     }
 
@@ -897,6 +978,7 @@ impl Receiver {
                 self.save(&mut row, &progress).await?;
                 return Ok(Duration::ZERO);
             }
+            self.skip_hub_wait(&mut row, &mut progress).await?;
             let now = (self.worker.clock)();
             if (!aborting || progress.retry_is_cleanup) && now < progress.retry_at_ms {
                 return Ok(Duration::from_millis((progress.retry_at_ms - now) as u64).min(POLL));
@@ -1005,6 +1087,7 @@ impl Receiver {
                 if f.violation {
                     progress.contract_violation = Some(f.detail.clone());
                 }
+                let mut delay = Duration::ZERO;
                 if let Some(reason) = f.reason.as_ref() {
                     if progress.hub_decision == Some(Decision::Abort) {
                         let op = f.detail["op"].as_str().unwrap_or("unknown");
@@ -1035,25 +1118,18 @@ impl Receiver {
                         // The move is already aborting, so the next pass
                         // repeats the same cleanup calls. Back off as any
                         // other retry does (1 s doubling to 5 minutes); the
-                        // attempt count and deadline are saved below, so a
+                        // failure count and deadline are saved below, so a
                         // restart keeps waiting. Reaching a new step resets
                         // both.
-                        row.attempts += 1;
-                        progress.retry_at_ms = (self.worker.clock)()
-                            .saturating_add(backoff(row.attempts).as_millis() as i64);
-                        progress.retry_is_cleanup = true;
+                        delay = progress.retry(&mut row, &f, true, (self.worker.clock)());
                     } else {
                         progress.retry_at_ms = 0;
                     }
                 } else {
-                    row.attempts += 1;
-                    let delay = backoff(row.attempts);
-                    progress.retry_at_ms =
-                        (self.worker.clock)().saturating_add(delay.as_millis() as i64);
                     // A forward checkpoint can pick up a concurrent abort
                     // request without having tried cleanup yet.
-                    progress.retry_is_cleanup =
-                        aborting || progress.hub_decision == Some(Decision::Abort);
+                    let cleanup = aborting || progress.hub_decision == Some(Decision::Abort);
+                    delay = progress.retry(&mut row, &f, cleanup, (self.worker.clock)());
                     self.holds.held(
                         &row,
                         f.detail["op"].as_str().unwrap_or("unknown"),
@@ -1087,13 +1163,7 @@ impl Receiver {
                 self.save(&mut row, &progress)
                     .await
                     .map_err(|e| HandlerError::new(&e.code, e.detail.to_string()))?;
-                Ok(Some(
-                    if f.reason.is_some() && progress.hub_decision != Some(Decision::Abort) {
-                        Duration::ZERO
-                    } else {
-                        backoff(row.attempts).min(POLL)
-                    },
-                ))
+                Ok(Some(delay.min(POLL)))
             }
         }
     }
@@ -2667,5 +2737,237 @@ mod tests {
             serde_json::to_value(&carried).unwrap()["streams"][0]["end"],
             37
         );
+    }
+
+    const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const AWAY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn simulated_clock() -> i64 {
+        thread_local! {
+            static START: tokio::time::Instant = tokio::time::Instant::now();
+        }
+        1_000 + START.with(|start| start.elapsed().as_millis() as i64)
+    }
+
+    /// A move that `AWAY` published to this computer, with its sealed cut and
+    /// a hub that is ready.
+    async fn published_move(participants: Value) -> (Fixture, crate::ProjectsHandler) {
+        use crate::{
+            door_client::{CutItem, SealRequest, SealedCut},
+            hub_moves::Move,
+            hub_residence::{install_observed_claim, move_wake_tests::install_observed_move},
+        };
+
+        let mut plan = plan(participants);
+        plan.from = AWAY.into();
+        plan.to = HERE.into();
+        let mut f = Fixture::new(&plan);
+        let handler = crate::ProjectsHandler::with_runtime("receiver-hub".into(), simulated_clock);
+        let store = f.slot.lock().unwrap().clone().unwrap();
+        store
+            .apply_entry("fixture.agent", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES('agent_0123456789abcdef','Agent','R','assistant',1,1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .apply_entry("agent.cutover", "{}", "fixture", None, |_| Ok(()))
+            .unwrap();
+        *handler.store.lock().unwrap() = Some(store.clone());
+        install_observed_claim(&handler, &plan.agent_id, AWAY);
+        let seen = SeenMove {
+            body: Move::published(
+                &plan,
+                1,
+                SealedCut {
+                    manifest_sha256: "opaque-manifest".into(),
+                    sealed_key: "opaque-key".into(),
+                },
+            ),
+            revision: 2,
+            writer: AWAY.into(),
+            writer_ep: 0,
+        };
+        install_observed_move(&handler, &seen).await;
+
+        let source = FakeDoor::new([0xbb; 16]);
+        let item = CutItem {
+            session_ref: "11".repeat(16),
+            stream: "reserved:present".into(),
+            end_offset: 42,
+            digest: "a".repeat(64),
+            floor: None,
+        };
+        source.set_stream(item.clone());
+        source
+            .client()
+            .seal_hub(&SealRequest {
+                cut_id: plan.cut_id.clone(),
+                items: vec![item],
+                receiver: Some(HERE.into()),
+                archive: None,
+            })
+            .await
+            .unwrap();
+        f.worker.door = source.for_author([0xaa; 16]).client();
+        f.worker.clock = simulated_clock;
+        f.worker.wake = handler.move_wake.clone();
+        f.worker.wake.attach_hub(handler.residence().as_ref());
+        f.row.plan["_hub_move"] = json!(seen);
+        assert!(store.update_agent_move(&f.row).unwrap());
+        (f, handler)
+    }
+
+    async fn close(handler: crate::ProjectsHandler) {
+        handler.hub_residence.lock().unwrap().take();
+        handler.hub_sql.wait().await;
+        handler.store.lock().unwrap().take();
+    }
+
+    /// How long the saved row still waits before its next try.
+    fn retry_in(row: &AgentMove) -> i64 {
+        row.plan["_receiver"]["retry_at_ms"].as_i64().unwrap() - simulated_clock()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_busy_backoff_is_capped_and_a_new_cause_starts_over() {
+        use crate::hub_residence::move_wake_tests::disconnect;
+
+        let (mut f, handler) = published_move(json!([{"module_id":"present",
+            "refs":[{"ref_kind":"session","ref":"r"}],"external":[]}]))
+        .await;
+        f.worker.discovery = Arc::new(BusyDiscovery {
+            daemon: f.daemon.clone(),
+            participant: Arc::new(FakeParticipant::new(
+                &["session"],
+                vec![AgentRef::new("session", "r")],
+            )),
+        });
+        f.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .apply_entry("fixture.binding", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms) VALUES('session','r','agent_0123456789abcdef','host','s','/project','move',1000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let cut = f.row.cut_id.clone();
+
+        for (attempt, seconds) in [1, 2, 4, 8, 10, 10, 10, 10, 10, 10, 10, 10]
+            .into_iter()
+            .enumerate()
+        {
+            // A new receiver each time, so the count has to survive restarts.
+            let delay = f.receiver().tick().await.unwrap();
+            assert_eq!(delay, Some(Duration::from_secs(seconds)), "{attempt}");
+            let row = f.worker.row(&cut).await.unwrap();
+            assert_eq!(row.hold.as_ref().unwrap()["code"], "agent_busy");
+            assert_eq!(row.attempts, attempt as i64 + 1);
+            assert_eq!(retry_in(&row), seconds as i64 * 1_000, "{attempt}");
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+
+        disconnect(&handler.residence().unwrap());
+        for seconds in [1, 2] {
+            f.receiver().tick().await.unwrap();
+            let row = f.worker.row(&cut).await.unwrap();
+            assert_eq!(row.hold.as_ref().unwrap()["code"], "hub_not_ready");
+            assert_eq!(retry_in(&row), seconds * 1_000);
+        }
+        assert_eq!(f.worker.row(&cut).await.unwrap().attempts, 14);
+        close(handler).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_held_on_the_hub_retries_as_soon_as_the_hub_is_ready() {
+        use crate::hub_residence::move_wake_tests::{disconnect, reconnect};
+
+        for restarted in [false, true] {
+            let (f, handler) = published_move(json!([])).await;
+            let cut = f.row.cut_id.clone();
+            let residence = handler.residence().unwrap();
+            let seen = disconnect(&residence);
+            let mut driver = tokio::spawn(f.receiver().run());
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            let row = f.worker.row(&cut).await.unwrap();
+            assert_eq!(row.step, Step::PickedUp);
+            assert_eq!(row.hold.as_ref().unwrap()["code"], "hub_not_ready");
+            assert!(retry_in(&row) > 60_000, "{}", retry_in(&row));
+
+            if restarted {
+                // The hub is ready before the new receiver starts listening,
+                // so only the saved deadline tells it that it was waiting.
+                driver.abort();
+                let _ = driver.await;
+                reconnect(&residence, seen);
+                driver = tokio::spawn(f.receiver().run());
+            } else {
+                reconnect(&residence, seen);
+            }
+            let ready = tokio::time::Instant::now();
+            while f.worker.row(&cut).await.unwrap().step == Step::PickedUp {
+                assert!(
+                    ready.elapsed() < Duration::from_millis(500),
+                    "still held with the hub ready (restarted: {restarted})"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(f.worker.row(&cut).await.unwrap().step, Step::Imported);
+            driver.abort();
+            let _ = driver.await;
+            drop(residence);
+            close(handler).await;
+        }
+    }
+
+    #[test]
+    fn receiver_progress_without_a_retry_streak_decodes_and_starts_one() {
+        let mut row = Fixture::new(&plan(json!([]))).row.clone();
+        row.attempts = 12;
+        let mut progress: Progress = serde_json::from_value(json!({"retry_at_ms":5})).unwrap();
+        assert!(json!(progress).get("retry_streak").is_none());
+        let hold = |code: &str, detail| Failure::hold(code, detail);
+        let mut retry =
+            |failure: &Failure, cleanup| progress.retry(&mut row, failure, cleanup, 0).as_secs();
+        let busy = hold("busy", json!({"module_id":"a","op":"agent_data.import"}));
+        assert_eq!(retry(&busy, false), 1);
+        assert_eq!(retry(&busy, false), 2);
+        // Another module, operation, code or cleanup is another cause.
+        for (failure, cleanup) in [
+            (
+                hold("busy", json!({"module_id":"b","op":"agent_data.import"})),
+                false,
+            ),
+            (
+                hold("busy", json!({"module_id":"b","op":"agent_data.diverged"})),
+                false,
+            ),
+            (
+                hold(
+                    "unavailable",
+                    json!({"module_id":"b","op":"agent_data.diverged"}),
+                ),
+                false,
+            ),
+            (
+                hold(
+                    "unavailable",
+                    json!({"module_id":"b","op":"agent_data.diverged"}),
+                ),
+                true,
+            ),
+        ] {
+            assert_eq!(retry(&failure, cleanup), 1);
+            assert_eq!(retry(&failure, cleanup), 2);
+        }
+        assert_eq!(row.attempts, 22);
     }
 }
