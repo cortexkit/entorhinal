@@ -97,7 +97,7 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: verify
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ (matrix.target == 'linux-arm64' || matrix.target == 'windows-arm64') && 60 || 45 }}
+    timeout-minutes: ${{ matrix.target == 'windows-arm64' && 90 || (matrix.target == 'linux-arm64' && 60 || 45) }}
     strategy:
       fail-fast: false
       matrix:
