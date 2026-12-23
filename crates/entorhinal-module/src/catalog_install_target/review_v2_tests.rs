@@ -36,6 +36,8 @@ mod plugin_picks;
 mod replaces;
 #[path = "review_v2_tests/shared_dependency.rs"]
 mod shared_dependency;
+#[path = "review_v2_tests/withdrawn.rs"]
+mod withdrawn;
 
 type Answer = Arc<dyn Fn(&Value) -> Vec<u8> + Send + Sync>;
 

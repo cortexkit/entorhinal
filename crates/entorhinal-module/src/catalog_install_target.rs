@@ -980,6 +980,7 @@ fn resolve(
     caps: &[String],
     statuses: &[Value],
     locked: Option<LockedResolution<'_>>,
+    installed: &BTreeMap<String, String>,
     held_versions: &BTreeMap<String, String>,
     waived: &BTreeMap<String, String>,
     platform: &str,
@@ -987,6 +988,21 @@ fn resolve(
     if roots.is_empty() {
         return Ok(vec![]);
     }
+    let (subjects, held) = locked.as_ref().map_or_else(
+        || (roots.keys().cloned().collect(), BTreeMap::new()),
+        |locked| {
+            (
+                vec![],
+                locked
+                    .selection
+                    .closure
+                    .iter()
+                    .filter(|p| p.source.catalog().is_some())
+                    .map(|p| (p.name.clone(), p.version.clone()))
+                    .collect(),
+            )
+        },
+    );
     let mut registry = BTreeMap::<_, Vec<_>>::new();
     for ((name, version), (package, _)) in candidates {
         let manifest = &package.manifest;
@@ -1007,7 +1023,13 @@ fn resolve(
             .find(|r| r["name"] == *name && r["version"] == *version)
             .and_then(|r| r["state"].as_str())
         {
-            Some("withdrawn") => State::Withdrawn,
+            // A withdrawn version can't be newly picked, but the install set
+            // keeps one it already has while other packages change.
+            Some("withdrawn")
+                if installed.get(name) != Some(version) && held.get(name) != Some(version) =>
+            {
+                State::Withdrawn
+            }
             Some("tombstoned") => State::Tombstoned,
             _ => State::Available,
         };
@@ -1023,21 +1045,6 @@ fn resolve(
                 refs: entorhinal_core::catalog_resolution::persona_refs(manifest),
             });
     }
-    let (subjects, held) = locked.as_ref().map_or_else(
-        || (roots.keys().cloned().collect(), BTreeMap::new()),
-        |locked| {
-            (
-                vec![],
-                locked
-                    .selection
-                    .closure
-                    .iter()
-                    .filter(|p| p.source.catalog().is_some())
-                    .map(|p| (p.name.clone(), p.version.clone()))
-                    .collect(),
-            )
-        },
-    );
     let picks = resolve_install_roots(registry, roots, &subjects, &held, caps)
         .map_err(|error| held_conflict(error, held_versions))?;
     picks
@@ -1814,6 +1821,9 @@ impl Work {
             .clone()
             .map(|p| (p.name.clone(), p.version.clone()))
             .collect();
+        // An update stops holding the updated package and dependencies only it
+        // uses, but their installed versions remain installed until it applies.
+        let installed = held.clone();
         let mut roots: BTreeMap<_, _> = old
             .pins
             .iter()
@@ -1985,6 +1995,7 @@ impl Work {
                 &caps,
                 &self.statuses(&candidates).await?,
                 None,
+                &installed,
                 &fixed,
                 &waived,
                 self.platform,
@@ -2276,6 +2287,7 @@ impl Work {
                 selection: &selection,
                 skipped: &skipped,
             }),
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             self.platform,

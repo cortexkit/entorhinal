@@ -11,7 +11,12 @@ const WEB: &str = "@example/persona-session-code-web";
 const STRICT: &str = "@example/persona-session-strict";
 
 /// A signed plugin release that requires `requires` and nothing else.
-fn release(registry: &FakeRegistry, name: &str, version: &str, requires: &[(&str, &str)]) -> Value {
+pub(super) fn release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    requires: &[(&str, &str)],
+) -> Value {
     let readme = format!("{name} {version}\n");
     let packages: serde_json::Map<_, _> = requires
         .iter()
@@ -34,7 +39,7 @@ fn release(registry: &FakeRegistry, name: &str, version: &str, requires: &[(&str
 }
 
 /// Lists `releases` of `name`; each release is a version and its requirements.
-fn list(registry: &FakeRegistry, name: &str, releases: &[(&str, &[(&str, &str)])]) {
+pub(super) fn list(registry: &FakeRegistry, name: &str, releases: &[(&str, &[(&str, &str)])]) {
     let rows: Vec<_> = releases
         .iter()
         .map(|(version, requires)| release(registry, name, version, requires))
@@ -45,7 +50,7 @@ fn list(registry: &FakeRegistry, name: &str, releases: &[(&str, &[(&str, &str)])
 /// Plexus answers v2 facts, carrying `update.from_version` for each package
 /// it was asked to compare with an installed release, and plain text to the
 /// generation check.
-fn plexus(params: &Value) -> Value {
+pub(super) fn plexus(params: &Value) -> Value {
     if params["review"] != "compact/v2" {
         return json!({"ok":true,"card_section":"Session stand-ins"});
     }
@@ -65,12 +70,12 @@ fn plexus(params: &Value) -> Value {
     json!({"ok":true,"review":"compact/v2","facts":facts})
 }
 
-fn update(name: &str, version: &str) -> Value {
+pub(super) fn update(name: &str, version: &str) -> Value {
     json!({"change":{"update":{"name":name,"version":version}},"review":"v2"})
 }
 
 /// Prepares and activates the applied selection, so the next review can apply.
-async fn activate(f: &Fixture, generation: &'static str) {
+pub(super) async fn activate(f: &Fixture, generation: &'static str) {
     prepare_generation(f, generation).await;
     let acked = result(
         f.op(
@@ -83,7 +88,7 @@ async fn activate(f: &Fixture, generation: &'static str) {
     assert_eq!(acked["generation"]["state"], "active", "{acked}");
 }
 
-async fn install(f: &Fixture, name: &str, generation: &'static str) {
+pub(super) async fn install(f: &Fixture, name: &str, generation: &'static str) {
     let review = result(app(f, PREPARE, add(name)).await);
     assert_eq!(review["complete"], true, "{review}");
     let key = format!("install-{name}");
@@ -94,7 +99,7 @@ async fn install(f: &Fixture, name: &str, generation: &'static str) {
     activate(f, generation).await;
 }
 
-async fn apply_update(f: &Fixture, name: &str, version: &str, generation: &'static str) {
+pub(super) async fn apply_update(f: &Fixture, name: &str, version: &str, generation: &'static str) {
     let review = result(app(f, PREPARE, update(name, version)).await);
     assert_eq!(review["complete"], true, "{review}");
     let key = format!("update-{name}-{version}");
@@ -105,7 +110,7 @@ async fn apply_update(f: &Fixture, name: &str, version: &str, generation: &'stat
     activate(f, generation).await;
 }
 
-fn version_of(f: &Fixture, name: &str) -> String {
+pub(super) fn version_of(f: &Fixture, name: &str) -> String {
     installed(f)
         .into_iter()
         .find(|(package, _)| package == name)

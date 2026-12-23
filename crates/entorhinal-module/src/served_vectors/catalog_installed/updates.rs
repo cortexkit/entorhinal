@@ -589,7 +589,7 @@ async fn record_incomplete_check(f: &Setup, records: &mut Vec<String>, root: Cat
         listing(r, name, &[release(r, name, "1.0.0", dependency, false)]);
         pins.push(f.verify(name, "1.0.0", true).await);
     }
-    let versions: Vec<_> = (2..=6)
+    let versions: Vec<_> = (2..=18)
         .map(|major| release(r, FALLBACK, &format!("{major}.0.0"), None, major > 2))
         .collect();
     listing(r, FALLBACK, &versions);
@@ -1096,7 +1096,7 @@ async fn catalog_installed_update_skips_a_revoked_release() {
 async fn catalog_installed_update_does_not_exceed_the_version_bound() {
     let f = Setup::new().await;
     let r = &f.registry;
-    let versions: Vec<_> = (1..=6)
+    let versions: Vec<_> = (1..=18)
         .map(|major| release(r, THIRD_PARTY, &format!("{major}.0.0"), None, major > 2))
         .collect();
     listing(r, THIRD_PARTY, &versions);
@@ -1112,4 +1112,220 @@ async fn catalog_installed_update_does_not_exceed_the_version_bound() {
         .unwrap()
         .iter()
         .any(|path| path == "/v1/packages/example/maintained/2.0.0/ck.json"));
+}
+
+/// Withdraws an already verified release and saves its new status.
+async fn withdraw_held(f: &Setup, name: &str, mut entry: Value) {
+    let mut status = entry["status"]["record"].clone();
+    status["state"] = json!("withdrawn");
+    status["reason"] = json!("publisher withdrew this version");
+    status["sequence"] = json!(status["sequence"].as_u64().unwrap() + 1);
+    entry["status"] = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
+    listing(&f.registry, name, &[entry]);
+    let pin = f.verify(name, "1.0.0", false).await;
+    assert_eq!(
+        f.store().catalog_pin_statuses(&[pin]).unwrap()[0]["state"],
+        "withdrawn"
+    );
+}
+
+#[tokio::test]
+async fn catalog_updates_withdrawn_root_blocks_no_other_offer() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let kept = release(r, KEEPER, "1.0.0", None, false);
+    listing(r, KEEPER, std::slice::from_ref(&kept));
+    listing(
+        r,
+        THIRD_PARTY,
+        &[
+            release(r, THIRD_PARTY, "1.0.0", None, false),
+            release(r, THIRD_PARTY, "1.1.0", None, false),
+            release(r, THIRD_PARTY, "1.2.0", None, true),
+        ],
+    );
+    let pins = vec![
+        f.verify(KEEPER, "1.0.0", true).await,
+        f.verify(THIRD_PARTY, "1.0.0", true).await,
+    ];
+    replace_pins(&f.store(), pins, "withdrawn-root");
+    withdraw_held(&f, KEEPER, kept).await;
+    f.poll().await;
+    let result = check_inventory(&f, &mut vec![], "withdrawn-root").await;
+    assert_eq!(result["updates"]["complete"], true);
+    let rows = &result["packages"];
+    assert_eq!(row(rows, THIRD_PARTY)["update"]["version"], "1.1.0");
+    assert!(row(rows, KEEPER).get("update").is_none());
+
+    // A blocking status still holds back every offer until the package leaves.
+    let db = rusqlite::Connection::open(f.store().store_folder().join("store.db")).unwrap();
+    for state in ["revoked", "tombstoned"] {
+        db.execute(
+            "UPDATE catalog_status SET canonical=json_set(canonical,'$.state',?1,
+                 '$.compromise_from',json_extract(canonical,'$.published_at'))
+             WHERE name=?2",
+            [state, KEEPER],
+        )
+        .unwrap();
+        let result = check_inventory(&f, &mut vec![], state).await;
+        assert!(
+            row(&result["packages"], THIRD_PARTY)
+                .get("update")
+                .is_none(),
+            "{state}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_updates_offer_keeps_its_own_withdrawn_dependency() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let dependency = release(r, DEPENDENCY, "1.0.0", None, false);
+    listing(r, DEPENDENCY, std::slice::from_ref(&dependency));
+    let requires = Some((DEPENDENCY, "^1.0.0"));
+    listing(
+        r,
+        TRANSITIVE,
+        &[
+            release(r, TRANSITIVE, "1.0.0", requires, false),
+            release(r, TRANSITIVE, "1.1.0", requires, false),
+        ],
+    );
+    let pins = vec![
+        f.verify(TRANSITIVE, "1.0.0", true).await,
+        f.verify(DEPENDENCY, "1.0.0", false).await,
+    ];
+    replace_pins(&f.store(), pins, "withdrawn-dependency");
+    withdraw_held(&f, DEPENDENCY, dependency).await;
+    f.poll().await;
+    let result = check_inventory(&f, &mut vec![], "withdrawn-dependency").await;
+    assert_eq!(
+        row(&result["packages"], TRANSITIVE)["update"]["version"],
+        "1.1.0"
+    );
+}
+
+fn fetched(f: &Setup, name: &str, version: &str) -> bool {
+    let path = format!("/v1/packages/{}/{version}/ck.json", &name[1..]);
+    f.registry.calls.lock().unwrap().contains(&path)
+}
+
+#[tokio::test]
+async fn catalog_poll_updates_bound_counts_only_versions_in_the_required_range() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let versions: Vec<_> = (0..20)
+        .map(|patch| release(r, DEPENDENCY, &format!("1.0.{patch}"), None, false))
+        .collect();
+    listing(r, DEPENDENCY, &versions);
+    listing(
+        r,
+        KEEPER,
+        &[
+            release(r, KEEPER, "1.0.0", None, false),
+            release(r, KEEPER, "2.0.0", None, false),
+        ],
+    );
+    listing(
+        r,
+        NEW_DEPENDENCY,
+        &[release(r, NEW_DEPENDENCY, "1.0.0", None, false)],
+    );
+    // The new release cannot fit: another selected root stays at 1.0.0.
+    listing(
+        r,
+        CONFLICT,
+        &[
+            release(
+                r,
+                CONFLICT,
+                "1.0.0",
+                Some((NEW_DEPENDENCY, "=1.0.0")),
+                false,
+            ),
+            release_requiring(
+                r,
+                CONFLICT,
+                "1.1.0",
+                &[(DEPENDENCY, "^1.0.18"), (KEEPER, "=2.0.0")],
+                &[DEPENDENCY],
+                false,
+            ),
+        ],
+    );
+    let pins = vec![
+        f.verify(CONFLICT, "1.0.0", true).await,
+        f.verify(KEEPER, "1.0.0", true).await,
+        f.verify(NEW_DEPENDENCY, "1.0.0", false).await,
+    ];
+    replace_pins(&f.store(), pins, "many-dependency-releases");
+    f.poll().await;
+    let result = check_inventory(&f, &mut vec![], "many-dependency-releases").await;
+    assert_eq!(result["updates"]["complete"], true, "{result}");
+    assert!(result["updates"].get("failed").is_none(), "{result}");
+    assert!(row(&result["packages"], CONFLICT).get("update").is_none());
+    for (patch, wanted) in [(19, true), (18, true), (17, false), (0, false)] {
+        assert_eq!(
+            fetched(&f, DEPENDENCY, &format!("1.0.{patch}")),
+            wanted,
+            "1.0.{patch}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_poll_updates_visits_each_range_of_a_shared_dependency() {
+    let f = Setup::new().await;
+    let r = &f.registry;
+    listing(
+        r,
+        DEPENDENCY,
+        &[
+            release(r, DEPENDENCY, "1.0.0", None, false),
+            release(r, DEPENDENCY, "2.0.0", None, false),
+            release(r, DEPENDENCY, "3.0.0", None, false),
+        ],
+    );
+    listing(
+        r,
+        NEW_DEPENDENCY,
+        &[
+            release(
+                r,
+                NEW_DEPENDENCY,
+                "1.0.0",
+                Some((DEPENDENCY, "=1.0.0")),
+                false,
+            ),
+            release(
+                r,
+                NEW_DEPENDENCY,
+                "1.1.0",
+                Some((DEPENDENCY, "=2.0.0")),
+                false,
+            ),
+        ],
+    );
+    listing(r, KEEPER, &[release(r, KEEPER, "1.0.0", None, false)]);
+    let needs = [(NEW_DEPENDENCY, "^1.0.0")];
+    listing(
+        r,
+        TRANSITIVE,
+        &[
+            release(r, TRANSITIVE, "1.0.0", Some((KEEPER, "=1.0.0")), false),
+            release_requiring(r, TRANSITIVE, "1.1.0", &needs, &[], false),
+        ],
+    );
+    let pins = vec![
+        f.verify(TRANSITIVE, "1.0.0", true).await,
+        f.verify(KEEPER, "1.0.0", false).await,
+    ];
+    replace_pins(&f.store(), pins, "two-dependency-ranges");
+    f.poll().await;
+    let result = check_inventory(&f, &mut vec![], "two-dependency-ranges").await;
+    for (version, wanted) in [("1.0.0", true), ("2.0.0", true), ("3.0.0", false)] {
+        assert_eq!(fetched(&f, DEPENDENCY, version), wanted, "{version}");
+    }
+    assert_eq!(result["updates"]["complete"], true);
 }
