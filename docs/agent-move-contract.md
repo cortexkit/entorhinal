@@ -173,18 +173,26 @@ on refusal:
    A missing or stale node record or an undeclared format leaves compatibility
    unconfirmed, not verified. The move can still start, and the receiver's
    `import` checks whether it can read the data.
-10. Project folder: a Fonso with a project, other than a rootless one, needs a
-   folder for it on the receiver. Computers share which projects they have
-   folders for in the identity log (`folder_presence.set`). If the receiver has
-   none, refuse with `project_not_checked_out` and
-   `detail: {project_id, project_name, peer, peer_name}`. The message names the
-   Fonso, project and computer, and the command to run there:
-   `ck projects add-root <project_id> <folder>`. This is checked again after
-   Verify it's you. Computers publish their folders only while every current
-   member lists `folder_presence.set` in its node record, so a missing one
-   proves nothing if any member, or the receiver's own record, does not list
-   it. The move then starts, and the receiver aborts it with
-   `project_not_checked_out` if it has no folder.
+10. Project / workspace folder: a Fonso with a non-rootless project needs a
+    folder for it on the receiver. A workspace head needs a folder for its
+    workspace. Computers share which projects and workspaces they have folders
+    for in the identity log (`folder_presence.set`). If the receiver is known
+    to lack the folder, refuse before confirmation or freezing:
+    - `project_not_checked_out`, with
+      `detail: {project_id, project_name, peer, peer_name}`. The message names
+      the Fonso, project and computer, and the command to run there:
+      `ck projects add-root <project_id> <folder>`.
+    - `workspace_not_checked_out`, with
+      `detail: {workspace_id, workspace_name, peer, peer_name}`. The message
+      names the Fonso, workspace and computer, and the command to run there:
+      `ck workspaces root <workspace_id> <folder>`.
+
+    Both checks run again after Verify it's you. Computers publish their
+    folders only while every current member lists `folder_presence.set` in its
+    node record, so a missing folder row proves nothing if any member,
+    including the receiver, does not list it. Admission skips the check in
+    that case; the receiver can still abort with `project_not_checked_out` if
+    it lacks a required project folder.
 11. Idle: every carried session must read `gone` in session liveness, or `idle`
    when the session's recorded runner is itself a participant in this move
    holding that reference (its `prepare` refuses while a turn runs and freezes

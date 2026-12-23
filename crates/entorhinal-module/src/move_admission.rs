@@ -91,6 +91,32 @@ fn project_not_checked_out_refusal(
     }
 }
 
+fn workspace_not_checked_out_refusal(
+    agent_name: &str,
+    workspace_id: &str,
+    workspace_name: &str,
+    peer: &str,
+    peer_name: &str,
+) -> HandlerError {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    let computer = escape(peer_name);
+    HandlerError {
+        code: "workspace_not_checked_out".into(),
+        message: format!(
+            "{}'s workspace {} has no folder on {computer} yet. Set one on {computer} with: ck workspaces root {} <folder>",
+            escape(agent_name),
+            escape(workspace_name),
+            escape(workspace_id),
+        ),
+        detail: Some(json!({
+            "workspace_id": workspace_id,
+            "workspace_name": workspace_name,
+            "peer": peer,
+            "peer_name": peer_name,
+        })),
+    }
+}
+
 fn move_summary(name: &str, id: &str, peer: &str) -> String {
     use entorhinal_core::prompt_text::quote_verbatim as quote;
     format!(
@@ -497,11 +523,11 @@ impl ProjectsHandler {
     }
 
     /// Refuse a move to a computer known to have no folder for the Fonso's
-    /// project, before anyone confirms it or the Fonso is frozen. A computer
-    /// publishes its folders only while every member lists
+    /// project or workspace, before anyone confirms it or the Fonso is frozen.
+    /// A computer publishes its folders only while every member lists
     /// `folder_presence.set`, so in a fleet with an older member, or without
     /// the target's node record, a missing row says nothing. The receiver
-    /// still aborts such a move itself when the folder is missing.
+    /// still checks for a missing project folder itself.
     async fn move_target_folder(
         &self,
         received: Instant,
@@ -511,33 +537,49 @@ impl ProjectsHandler {
         peer: &str,
         peer_name: &str,
     ) -> Result<(), HandlerError> {
-        let Some(project_id) = agent.project_id.clone() else {
+        if agent.project_id.is_none() && agent.workspace_id.is_none() {
             return Ok(());
-        };
+        }
         if !target.is_some_and(|node| node.advertises(folder_presence::OP))
             || !hub.fleet_advertises(folder_presence::OP).await?
         {
             return Ok(());
         }
         let machine = peer.to_owned();
-        let id = project_id.clone();
-        let project = self
-            .move_sql(received, move |handler| {
-                handler.with_store(|s| s.project_folder_presence_for_move(&id, &machine))
-            })
-            .await?;
-        match project {
-            Some(project) if !project.rootless && !project.present_on_machine => {
-                Err(project_not_checked_out_refusal(
+        if let Some(project_id) = agent.project_id.as_deref() {
+            let id = project_id.to_owned();
+            let project = self
+                .move_sql(received, move |handler| {
+                    handler.with_store(|s| s.project_folder_presence_for_move(&id, &machine))
+                })
+                .await?;
+            if let Some(project) = project.filter(|p| !p.rootless && !p.present_on_machine) {
+                return Err(project_not_checked_out_refusal(
                     &agent.name,
-                    &project_id,
+                    project_id,
                     &project.name,
                     peer,
                     peer_name,
-                ))
+                ));
             }
-            _ => Ok(()),
+        } else if let Some(workspace_id) = agent.workspace_id.as_deref() {
+            let id = workspace_id.to_owned();
+            let workspace = self
+                .move_sql(received, move |handler| {
+                    handler.with_store(|s| s.workspace_folder_presence_for_move(&id, &machine))
+                })
+                .await?;
+            if let Some(workspace) = workspace.filter(|w| !w.present_on_machine) {
+                return Err(workspace_not_checked_out_refusal(
+                    &agent.name,
+                    workspace_id,
+                    &workspace.name,
+                    peer,
+                    peer_name,
+                ));
+            }
         }
+        Ok(())
     }
 
     async fn move_replay(
@@ -1761,7 +1803,7 @@ mod tests {
         target_lists_op: bool,
         third_lists_op: bool,
         rootless: bool,
-        /// Computers that published a folder for the project.
+        /// Computers that published a folder for the project or workspace.
         folders: &'static [&'static str],
     }
 
@@ -1772,8 +1814,7 @@ mod tests {
         folders: &[SOURCE, THIRD],
     };
 
-    /// A Fonso named ENTO on project "Field notes" in a fleet of three.
-    async fn folder_move(case: &FolderCase) -> (Fixture, String) {
+    async fn folder_move_fleet(case: &FolderCase) -> (Fixture, String) {
         use crate::hub_residence::install_observed_node;
         let (f, agent) = held_fonso(None).await;
         for (computer, lists_op) in [
@@ -1796,6 +1837,12 @@ mod tests {
             )
             .await;
         }
+        (f, agent)
+    }
+
+    /// A Fonso named ENTO on project "Field notes" in a fleet of three.
+    async fn folder_move(case: &FolderCase) -> (Fixture, String) {
+        let (f, agent) = folder_move_fleet(case).await;
         f.store()
             .apply_entry("fixture.folders", "{}", "fixture", None, |tx| {
                 tx.execute(
@@ -1827,6 +1874,39 @@ mod tests {
         (f, agent)
     }
 
+    async fn workspace_folder_move(case: &FolderCase) -> (Fixture, String) {
+        let (f, agent) = folder_move_fleet(case).await;
+        f.store()
+            .apply_entry("fixture.folders", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO workspace(workspace_id,name) VALUES('wk-field','Field notes')",
+                    [],
+                )?;
+                tx.execute(
+                    "UPDATE agent SET role='workspace_head',workspace_id='wk-field' WHERE agent_id=?1",
+                    [&agent],
+                )?;
+                tx.execute(
+                    "INSERT INTO member_name(author,display_name) VALUES(?1,'Studio')",
+                    [TARGET],
+                )?;
+                for computer in case.folders {
+                    tx.execute(
+                        "INSERT INTO folder_presence VALUES(?1,'workspace','wk-field',NULL)",
+                        [computer],
+                    )?;
+                }
+                // A project folder with the same id doesn't count as a workspace folder.
+                tx.execute(
+                    "INSERT INTO folder_presence VALUES(?1,'project','wk-field',NULL)",
+                    [TARGET],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        (f, agent)
+    }
+
     fn assert_no_folder_refusal(outcome: HandlerOutcome) {
         let HandlerOutcome::ErrorWithDetail {
             code,
@@ -1847,6 +1927,26 @@ mod tests {
         );
     }
 
+    fn assert_no_workspace_folder_refusal(outcome: HandlerOutcome) {
+        let HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } = outcome
+        else {
+            panic!("expected a workspace_not_checked_out refusal: {outcome:?}");
+        };
+        assert_eq!(code, "workspace_not_checked_out");
+        assert_eq!(
+            message,
+            "ENTO's workspace Field notes has no folder on Studio yet. Set one on Studio with: ck workspaces root wk-field <folder>"
+        );
+        assert_eq!(
+            detail,
+            json!({"workspace_id":"wk-field","workspace_name":"Field notes","peer":TARGET,"peer_name":"Studio"})
+        );
+    }
+
     #[tokio::test]
     async fn move_without_a_project_folder_on_the_target_refuses_before_confirmation() {
         let (f, agent) = folder_move(&NO_FOLDER).await;
@@ -1862,6 +1962,23 @@ mod tests {
             .wire_calls()
             .iter()
             .all(|(op, _)| op == "agent_data.describe"));
+    }
+
+    #[tokio::test]
+    async fn move_without_a_workspace_folder_on_the_target_refuses_before_confirmation() {
+        let (f, agent) = workspace_folder_move(&NO_FOLDER).await;
+        for caller in [DIRECT, ORCH] {
+            assert_no_workspace_folder_refusal(f.move_(caller, &agent).await);
+            assert!(f.prompt.summaries.lock().unwrap().is_empty());
+            assert!(f.store().list_agent_moves().unwrap().is_empty());
+            assert!(f.discovery.participant.frozen().is_empty());
+            assert!(f
+                .discovery
+                .participant
+                .wire_calls()
+                .iter()
+                .all(|(op, _)| op == "agent_data.describe"));
+        }
     }
 
     #[tokio::test]
@@ -1910,15 +2027,59 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn move_proceeds_unless_the_target_is_known_to_lack_the_workspace_folder() {
+        for (name, case) in [
+            (
+                "folder on the target",
+                FolderCase {
+                    folders: &[TARGET],
+                    ..NO_FOLDER
+                },
+            ),
+            (
+                "older target",
+                FolderCase {
+                    target_lists_op: false,
+                    ..NO_FOLDER
+                },
+            ),
+            (
+                "older third computer",
+                FolderCase {
+                    third_lists_op: false,
+                    folders: &[],
+                    ..NO_FOLDER
+                },
+            ),
+        ] {
+            let (f, agent) = workspace_folder_move(&case).await;
+            let outcome = f.move_(DIRECT, &agent).await;
+            assert!(
+                matches!(outcome, HandlerOutcome::Response(_)),
+                "{name}: {outcome:?}"
+            );
+            assert_eq!(result(outcome)["step"], "preparing", "{name}");
+            assert_eq!(f.prompt.summaries.lock().unwrap().len(), 1, "{name}");
+            assert_eq!(f.store().list_agent_moves().unwrap().len(), 1, "{name}");
+        }
+    }
+
     /// Removes the target's folder while the person is confirming the move.
-    struct FolderRemoved(RegistryStore);
+    struct FolderRemoved(RegistryStore, &'static str);
 
     #[async_trait]
     impl OperatorConfirmer for FolderRemoved {
         async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
             self.0
                 .apply_entry("fixture.remove_folder", "{}", "fixture", None, |tx| {
-                    tx.execute("DELETE FROM folder_presence WHERE machine=?1", [TARGET])?;
+                    assert_eq!(
+                        tx.execute(
+                            "DELETE FROM folder_presence WHERE machine=?1 AND subject_kind=?2",
+                            [TARGET, self.1],
+                        )?,
+                        1,
+                    );
                     Ok(())
                 })
                 .unwrap();
@@ -1933,12 +2094,26 @@ mod tests {
             ..NO_FOLDER
         })
         .await;
-        let confirmer = Arc::new(FolderRemoved(f.store()));
+        let confirmer = Arc::new(FolderRemoved(f.store(), "project"));
         // The residence keeps weak handles to the handler's parts, not to the
         // handler, so the fixture still owns it alone.
         Arc::get_mut(&mut f.handler).unwrap().operator_confirmer = confirmer;
         assert_no_folder_refusal(f.move_(DIRECT, &agent).await);
         assert!(f.store().list_agent_moves().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn move_refuses_when_the_target_workspace_folder_is_removed_during_confirmation() {
+        let (mut f, agent) = workspace_folder_move(&FolderCase {
+            folders: &[TARGET],
+            ..NO_FOLDER
+        })
+        .await;
+        let confirmer = Arc::new(FolderRemoved(f.store(), "workspace"));
+        Arc::get_mut(&mut f.handler).unwrap().operator_confirmer = confirmer;
+        assert_no_workspace_folder_refusal(f.move_(DIRECT, &agent).await);
+        assert!(f.store().list_agent_moves().unwrap().is_empty());
+        assert!(f.discovery.participant.frozen().is_empty());
     }
 
     #[test]
@@ -1949,6 +2124,20 @@ mod tests {
             r"A\u{a}B's project C\u{1b}D has no folder on E\u{d}F yet. Add one on E\u{d}F with: ck projects add-root pj-field <folder>"
         );
         assert_eq!(refusal.detail.unwrap()["peer_name"], "E\rF");
+    }
+
+    #[test]
+    fn missing_workspace_folder_refusal_escapes_control_characters_in_message_only() {
+        let refusal =
+            workspace_not_checked_out_refusal("A\nB", "wk-\tfield", "C\x1bD", TARGET, "E\rF");
+        assert_eq!(
+            refusal.message,
+            r"A\u{a}B's workspace C\u{1b}D has no folder on E\u{d}F yet. Set one on E\u{d}F with: ck workspaces root wk-\u{9}field <folder>"
+        );
+        assert_eq!(
+            refusal.detail.unwrap(),
+            json!({"workspace_id":"wk-\tfield","workspace_name":"C\x1bD","peer":TARGET,"peer_name":"E\rF"})
+        );
     }
 
     #[tokio::test]

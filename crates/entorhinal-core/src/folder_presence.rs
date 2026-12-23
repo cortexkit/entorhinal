@@ -203,6 +203,14 @@ pub struct ProjectMovePresence {
     pub present_on_machine: bool,
 }
 
+/// What this computer knows about a workspace's folder on the move target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMovePresence {
+    /// The workspace's display name, or its id when it has none.
+    pub name: String,
+    pub present_on_machine: bool,
+}
+
 impl RegistryStore {
     /// Whether `machine` has published a folder for the project. `None` when
     /// the project is not registered. An absent row proves nothing by itself:
@@ -225,6 +233,32 @@ impl RegistryStore {
                         name: r.get(0)?,
                         rootless: r.get(1)?,
                         present_on_machine: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Whether `machine` has published a folder for the workspace. `None`
+    /// when the workspace is not registered. An absent folder row is only
+    /// meaningful if every member of the fleet can read [`OP`].
+    pub fn workspace_folder_presence_for_move(
+        &self,
+        workspace_id: &str,
+        machine: &str,
+    ) -> Result<Option<WorkspaceMovePresence>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(NULLIF(name,''),workspace_id), EXISTS(
+                    SELECT 1 FROM folder_presence
+                    WHERE machine=?1 AND subject_kind='workspace' AND subject_id=?2)
+                 FROM workspace WHERE workspace_id=?2",
+                [machine, workspace_id],
+                |r| {
+                    Ok(WorkspaceMovePresence {
+                        name: r.get(0)?,
+                        present_on_machine: r.get(1)?,
                     })
                 },
             )
