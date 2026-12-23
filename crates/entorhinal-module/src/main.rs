@@ -6333,6 +6333,7 @@ mod tests {
                     workspace_id: None,
                     last_route_activity_ms: None,
                     root_records: None,
+                    shared_repositories: vec![],
                 },
                 entorhinal_core::ProjectView {
                     project_id: "p2".into(),
@@ -6345,6 +6346,7 @@ mod tests {
                     workspace_id: None,
                     last_route_activity_ms: None,
                     root_records: None,
+                    shared_repositories: vec![],
                 },
             ],
         };

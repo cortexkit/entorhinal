@@ -507,6 +507,15 @@ local checkout does not get the marker, and historical projects are not
 reclassified. `resolve` and the folder-based `context.project` cannot find
 rootless projects, but reads by project ID can.
 
+Each project in `enumerate` includes `sharedRepositories`: a sorted,
+deduplicated list of lowercase GitHub `owner/repo` keys reported by another
+computer and not already covered by a registered checkout on this computer.
+A project can list these repositories even when `roots` is empty. Label keys
+are excluded, and a key stops appearing once no other computer reports a
+checkout for it. The field is `[]` when no repositories qualify; only older
+builds omit it. `resolve_remote` still looks up live owned remotes on this
+computer only.
+
 Rootless registration creates no shared root keys. The rootless marker is
 permanent: `register` with folders against such a project, `add_root`, and
 `attach_root` refuse `project_rootless`. A rooted project never becomes

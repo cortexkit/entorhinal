@@ -2451,6 +2451,112 @@ async fn shared_folder_removal_matches_published_file() {
 }
 
 #[tokio::test]
+async fn enumerate_shared_repositories_matches_published_file() {
+    use entorhinal_core::{folder_presence, remote_apply::RemoteEntry};
+
+    const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PEER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut f = Place::new("shared-repositories").await;
+    let store = f.store();
+    store.check_store_origin(Some(LOCAL), 1).unwrap();
+    store
+        .apply_entry("identity_log.enable", "{}", "fixture", None, |tx| {
+            tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+    let atlas = f.folder("atlas", true);
+    let field_notes = f.folder("field-notes", true);
+    for (root, repository) in [(&atlas, "Octo/Atlas"), (&field_notes, "Octo/Field-Notes")] {
+        std::fs::write(
+            Path::new(root).join(".git/config"),
+            format!("[remote \"origin\"]\n\turl = https://github.com/{repository}.git\n"),
+        )
+        .unwrap();
+    }
+    f.seed(PROJECT, "Atlas", None, &[&atlas]);
+    f.seed(UNPLACED, "Field Notes", None, &[&field_notes]);
+    super::seed_project_without_local_checkout(&f.fixture.handler, "pj-plexus", "Plexus", None);
+    store
+        .apply_entry("root_key.assign", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "INSERT INTO project_root_key (project_id,kind,root_key,created_at) VALUES
+                    (?1,'remote','octo/atlas-docs',1), ('pj-plexus','remote','cortexkit/plexus',1)",
+                [PROJECT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let apply_peer_presence = |position, subjects: Value| {
+        store
+            .apply_remote_entry(
+                &RemoteEntry {
+                    position,
+                    entry_id: format!("{position:032x}"),
+                    author: PEER.into(),
+                    signer: PEER.into(),
+                    key_id: "fixture-version".into(),
+                    envelope_version: 1,
+                    kind: "change".into(),
+                    entry: serde_json::to_vec(
+                        &json!({"op":folder_presence::OP,"machine":PEER,"subjects":subjects}),
+                    )
+                    .unwrap(),
+                },
+                Some(LOCAL),
+            )
+            .unwrap();
+    };
+    apply_peer_presence(
+        1,
+        json!([
+            {"subject_kind":"project","subject_id":PROJECT,"keys":["octo/atlas","octo/atlas-docs"]},
+            {"subject_kind":"project","subject_id":"pj-plexus","keys":["cortexkit/plexus"]}
+        ]),
+    );
+    let reply = f
+        .record("peer-checkouts", DIRECT, "enumerate", json!({}), None)
+        .await;
+    let projects = reply["result"]["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["projectId"], PROJECT);
+    assert_eq!(projects[0]["roots"], json!([atlas]));
+    assert_eq!(
+        projects[0]["sharedRepositories"],
+        json!(["octo/atlas-docs"])
+    );
+    assert_eq!(projects[1]["projectId"], UNPLACED);
+    assert_eq!(projects[1]["roots"], json!([field_notes]));
+    assert_eq!(projects[1]["sharedRepositories"], json!([]));
+    assert_eq!(projects[2]["projectId"], "pj-plexus");
+    assert_eq!(projects[2]["roots"], json!([]));
+    assert_eq!(
+        projects[2]["sharedRepositories"],
+        json!(["cortexkit/plexus"])
+    );
+
+    apply_peer_presence(
+        2,
+        json!([{"subject_kind":"project","subject_id":PROJECT,"keys":["octo/atlas"]}]),
+    );
+    let reply = f
+        .record(
+            "after-peer-removes-atlas-docs",
+            DIRECT,
+            "enumerate",
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!(
+        reply["result"]["projects"][0]["sharedRepositories"],
+        json!([])
+    );
+    f.publish("shared-repositories.json");
+}
+
+#[tokio::test]
 async fn domain_writes_match_published_file() {
     const SET_DOMAIN: &str = "project.set_domain";
     let mut f = Place::new("served-projects-place-domain").await;
