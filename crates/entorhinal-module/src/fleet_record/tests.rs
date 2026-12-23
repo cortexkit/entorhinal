@@ -435,7 +435,7 @@ async fn hub_join_vault_requests_use_excluded_and_wrap_for_wire_shapes() {
         },
         Call::Epoch {
             request: r#"{"method":"fleet.epoch_wrap_for","params":{"member_id":"fed-computer:peer"}}"#.into(),
-            response: r#"{"result":{"wrap":{"ct":"ciphertext","enc":"encapsulation","from":"fed-computer:self","to":"fed-computer:peer","v":1}}}"#.into(),
+            response: r#"{"result":{"wrap":{"ct":"ciphertext","enc":"encapsulation","from":"fed-computer:self","to":"fed-computer:peer","v":"ck-fleet-epoch-wrap/v1"}}}"#.into(),
         },
     ]);
     let epoch_vault = vault.epoch_vault();
@@ -466,6 +466,194 @@ async fn hub_join_vault_requests_use_excluded_and_wrap_for_wire_shapes() {
         control.wrap_for("fed-computer:peer").await.unwrap()["ct"],
         "ciphertext"
     );
+    vault.done();
+}
+
+fn fleet_epoch_v1_cases() -> Value {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/fleet-epoch-v1/cases.json"
+    ))
+    .unwrap()
+}
+
+fn epoch_call(method: &str, params: Value, result: Value) -> Call {
+    Call::Epoch {
+        request: json!({"method": method, "params": params}).to_string(),
+        response: json!({"result": result}).to_string(),
+    }
+}
+
+#[tokio::test]
+async fn fleet_record_epoch_control_replays_claustrum_fleet_epoch_vectors() {
+    // Recorded vault replies from cortexkit/claustrum at tag
+    // fleet-epoch-vectors-v1.2 (see tests/fixtures/fleet-epoch-v1/SOURCE.txt).
+    // Wraps must pass through `wrap_for` and into `import` unchanged, with the
+    // exact `v` string Claustrum's `fleet.epoch_import` expects.
+    let vectors = fleet_epoch_v1_cases();
+    let wraps = vectors["wraps"].as_array().unwrap();
+    let wrap_names: Vec<&str> = wraps.iter().map(|sample| text(sample, "name")).collect();
+    assert_eq!(
+        wrap_names,
+        ["rotation", "one-key-join", "multi-key-join"],
+        "fixture must keep every pinned wrap sample"
+    );
+
+    let mut calls = Vec::new();
+    for sample in wraps {
+        let wrap = &sample["wrap"];
+        calls.push(epoch_call(
+            "fleet.epoch_wrap_for",
+            json!({"member_id": wrap["to"]}),
+            json!({"wrap": wrap}),
+        ));
+    }
+    let statuses = vectors["statuses"].as_array().unwrap();
+    for sample in statuses {
+        calls.push(epoch_call(
+            "fleet.epoch_status",
+            json!({}),
+            sample["response"].clone(),
+        ));
+    }
+    let imports: Vec<(&str, &Value, &Value)> = vectors["import_responses"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, expected)| {
+            let name = key.replace('_', "-");
+            let sample = wraps
+                .iter()
+                .find(|sample| text(sample, "name") == name)
+                .unwrap_or_else(|| panic!("no wrap sample for import response {key}"));
+            calls.push(epoch_call(
+                "fleet.epoch_import",
+                json!({"wrap": sample["wrap"]}),
+                expected.clone(),
+            ));
+            (key.as_str(), &sample["wrap"], expected)
+        })
+        .collect();
+
+    let vault = VaultScript::new(calls);
+    let epoch_vault = vault.epoch_vault();
+    let control = epoch_vault.control().unwrap();
+
+    for sample in wraps {
+        let wrap = &sample["wrap"];
+        let got = control.wrap_for(text(wrap, "to")).await.unwrap();
+        assert_eq!(
+            &got,
+            wrap,
+            "wrap {} changed in transit",
+            text(sample, "name")
+        );
+    }
+
+    for sample in statuses {
+        let expected = &sample["response"];
+        let status = control.status().await.unwrap();
+        assert_eq!(
+            status.current,
+            expected["current"].as_u64(),
+            "status {}",
+            text(sample, "name")
+        );
+        assert_eq!(
+            status.held,
+            serde_json::from_value::<Vec<u64>>(expected["held"].clone()).unwrap(),
+            "status {}",
+            text(sample, "name")
+        );
+        if expected["pending"].is_null() {
+            assert!(
+                status.pending.is_none(),
+                "status {} should have no pending mint",
+                text(sample, "name")
+            );
+        } else {
+            let pending = status.pending.expect("pending mint in status");
+            assert_eq!(
+                pending.epoch,
+                expected["pending"]["epoch"].as_u64().unwrap()
+            );
+            assert_eq!(pending.mint_id, text(&expected["pending"], "mint_id"));
+        }
+        assert_eq!(
+            status.sealing_blocked_by,
+            serde_json::from_value::<Vec<String>>(expected["sealing_blocked_by"].clone()).unwrap(),
+            "status {}",
+            text(sample, "name")
+        );
+    }
+
+    for (key, wrap, expected) in imports {
+        let imported = control.import(wrap).await.unwrap();
+        assert_eq!(
+            imported.already_held,
+            expected["already_held"].as_bool().unwrap(),
+            "import {key}"
+        );
+        assert_eq!(
+            imported.epochs,
+            serde_json::from_value::<Vec<u64>>(expected["epochs"].clone()).unwrap(),
+            "import {key}"
+        );
+    }
+    vault.done();
+}
+
+#[tokio::test]
+async fn fleet_record_wrap_for_rejects_wrong_version_and_unknown_wrap_fields() {
+    let vectors = fleet_epoch_v1_cases();
+    let member_id = "fed-computer:00000000000000000000000000000002";
+    let valid = &vectors["wraps"][0]["wrap"];
+    let mut invalid_wraps = Vec::new();
+
+    // The old integer `v: 1` never matched Claustrum's string tag, and an extra
+    // key inside `wrap` makes `fleet.epoch_import` reject the whole wrap.
+    let mut integer_version = valid.clone();
+    integer_version["v"] = json!(1);
+    invalid_wraps.push(("integer v", integer_version));
+
+    let mut wrong_tag = valid.clone();
+    wrong_tag["v"] = json!("v1");
+    invalid_wraps.push(("wrong version tag", wrong_tag));
+
+    let mut extra_field = valid.clone();
+    extra_field["mint_id"] = json!("extra");
+    invalid_wraps.push(("extra wrap field", extra_field));
+
+    for field in ["ct", "enc", "from", "to"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        invalid_wraps.push(("missing wrap field", missing));
+
+        let mut empty = valid.clone();
+        empty[field] = json!("");
+        invalid_wraps.push(("empty wrap field", empty));
+
+        let mut non_string = valid.clone();
+        non_string[field] = json!(7);
+        invalid_wraps.push(("non-string wrap field", non_string));
+    }
+
+    invalid_wraps.push(("non-object wrap", json!([1, 2, 3])));
+    invalid_wraps.push(("null wrap", Value::Null));
+
+    let vault = VaultScript::new(invalid_wraps.iter().map(|(_, wrap)| {
+        epoch_call(
+            "fleet.epoch_wrap_for",
+            json!({"member_id": member_id}),
+            json!({"wrap": wrap}),
+        )
+    }));
+    let epoch_vault = vault.epoch_vault();
+    let control = epoch_vault.control().unwrap();
+    for (label, _) in &invalid_wraps {
+        let error = control.wrap_for(member_id).await.unwrap_err();
+        assert_eq!(error.code, "invalid_reply", "{label}");
+        assert_eq!(error.message, "invalid fleet join wrap", "{label}");
+    }
     vault.done();
 }
 

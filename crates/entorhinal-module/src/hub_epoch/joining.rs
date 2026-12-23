@@ -127,8 +127,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         }
         for peer in self.join_peers(deadline).await? {
             if let Err(error) = self.serve_join(&peer, deadline).await {
-                tracing::debug!(
+                tracing::warn!(
                     code = error.code,
+                    message = error.message,
                     box_id = peer.box_id,
                     "fleet join response deferred"
                 );

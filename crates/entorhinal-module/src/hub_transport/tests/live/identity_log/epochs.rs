@@ -192,7 +192,9 @@ impl EpochControl for Vault {
         state.joins_served.push(member_id.into());
         let keys: Vec<_> = state.held.iter().map(|e| (*e, "x".repeat(96))).collect();
         let ct = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&keys).unwrap());
-        Ok(json!({"v":1,"ct":ct,"enc":"fixture","from":self.own,"to":member_id}))
+        Ok(
+            json!({"v":"ck-fleet-epoch-wrap/v1","ct":ct,"enc":"fixture","from":self.own,"to":member_id}),
+        )
     }
 }
 

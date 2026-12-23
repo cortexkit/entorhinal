@@ -1221,7 +1221,7 @@ async fn hub_join_rejects_a_paired_responder_absent_from_the_target_log() {
     })
     .await;
     let outsider = Arc::new(outsider_keys());
-    let wrap = json!({"v":1,"from":C,"to":format!("fed-computer:{A}"),"enc":"fixture","ct":URL_SAFE_NO_PAD.encode(br#"[[1,"fixture"]]"#)});
+    let wrap = json!({"v":"ck-fleet-epoch-wrap/v1","from":C,"to":format!("fed-computer:{A}"),"enc":"fixture","ct":URL_SAFE_NO_PAD.encode(br#"[[1,"fixture"]]"#)});
     let bytes = serde_json::to_vec(&wrap).unwrap();
     let sha256 = entorhinal_catalog::sha256_hex(&bytes);
     let manifest = format!("wrapjoin.{A}.{first}");

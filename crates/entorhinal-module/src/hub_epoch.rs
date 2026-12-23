@@ -1108,7 +1108,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                         Ok::<_, HandlerError>(())
                     };
                     if let Err(error) = work.await {
-                        tracing::debug!(code = error.code, box_id = peer.as_deref().unwrap_or(&self.reader.own_box), "fleet join reconciliation deferred");
+                        tracing::warn!(code = error.code, message = error.message, box_id = peer.as_deref().unwrap_or(&self.reader.own_box), "fleet join reconciliation deferred");
                         if !matches!(error.code.as_str(), "record_invalid" | "signature_invalid" | "member_episode_invalid") {
                             joins.pending.insert(peer, JoinJob {
                                 at: Instant::now() + job.backoff,

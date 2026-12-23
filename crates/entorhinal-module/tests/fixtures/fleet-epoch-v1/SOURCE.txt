@@ -1,0 +1,5 @@
+repo: cortexkit/claustrum
+tag: fleet-epoch-vectors-v1.2
+commit: 560db645e55eea46d4f64462f4baaf7c8137ee43
+path: crates/credentials-module/tests/fixtures/fleet-epoch-v1/cases.json
+sha256: 7ca3e4a71bd1cb9bef883e17a4f8ae32cd50f4be3f511fa3f38d227e4cd05f04

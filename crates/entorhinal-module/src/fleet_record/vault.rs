@@ -202,11 +202,17 @@ impl EpochControl for SubcEpochVault {
         let Wrapped { wrap } = self
             .request("fleet.epoch_wrap_for", json!({"member_id": member_id}))
             .await?;
-        if wrap["v"] != 1
-            || ["ct", "enc", "from", "to"]
-                .iter()
-                .any(|field| !wrap[*field].as_str().is_some_and(|s| !s.is_empty()))
-        {
+        // Claustrum tags wraps with the string "ck-fleet-epoch-wrap/v1" and
+        // `fleet.epoch_import` refuses wraps with missing or extra fields, so
+        // pass `wrap` through unchanged only when its 5-field shape matches.
+        let valid = wrap.as_object().is_some_and(|fields| {
+            fields.len() == 5
+                && wrap["v"] == "ck-fleet-epoch-wrap/v1"
+                && ["ct", "enc", "from", "to"]
+                    .iter()
+                    .all(|field| wrap[*field].as_str().is_some_and(|s| !s.is_empty()))
+        });
+        if !valid {
             return Err(invalid_reply("invalid fleet join wrap"));
         }
         Ok(wrap)
