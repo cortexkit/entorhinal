@@ -435,11 +435,7 @@ fn write_computer_review(
     let packages = review["packages"].as_array().map_or(&[][..], Vec::as_slice);
     let update_roots = review["change"]["update"].as_array();
     if let Some(roots) = update_roots {
-        writeln!(
-            output,
-            "Package review: update {} selected roots",
-            roots.len()
-        )?;
+        writeln!(output, "Package review: update {} packages", roots.len())?;
     } else {
         let publisher = review.get("publisher").or_else(|| {
             packages
@@ -1334,7 +1330,7 @@ mod tests {
         write_computer_review(&mut out, &review, false).unwrap();
         let out = String::from_utf8(out).unwrap();
         for line in [
-            "Package review: update 2 selected roots",
+            "Package review: update 2 packages",
             "updated @example/a: 1.0.0 → 1.2.3",
             "Publisher: @example (one)",
             "updated @example/b: 1.0.0 → 2.0.0",

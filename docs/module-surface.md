@@ -1028,11 +1028,11 @@ naming the dependent; a name outside the install set refuses `not_a_root`.
 The review lists the dependency as `status: "updated"` with `from_version`.
 
 Only unscoped local `Direct` can prepare or use `change: {update: [{name,
-version}, ...]}`. The array contains 1–16 distinct installed selected catalog
-roots with exact versions; other names refuse `not_a_root` with
-`detail.package`. Paired desktops and phones refuse the array form with
+version}, ...]}`. The array contains 1–16 distinct installed catalog
+packages, roots or dependencies, with exact versions; other names refuse
+`not_a_root` with `detail.package`. Updated dependencies do not become roots. Paired desktops and phones refuse the array form with
 `invalid_params` and `detail.field: "change.update"`. The review's `subject`
-and `update.package` name the first root; its packages, sections, update rows
+and `update.package` name the first package; its packages, sections, update rows
 and use counts cover all changes. The same apply operation and request-key
 replay apply to the whole batch, with at most one Verify it's you. Trusted local
 Alfonso Desktop can skip it when every update is certified by CortexKit and
