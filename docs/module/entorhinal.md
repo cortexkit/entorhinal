@@ -1,13 +1,12 @@
 # Fonsos and Projects
 
-A Fonso is your long-lived AI partner.
-
 Fonsos and Projects keeps the list of your projects, workspaces and Fonsos on
-each of your computers. It knows which project a folder belongs to, which
-folders you have approved for Fonsos to work in, and which computer each Fonso
-lives on. When you share through your hub, it keeps that list the same on all
-your computers, and it moves a Fonso from one computer to another when you ask.
-It also keeps the packages your Fonsos install. Its module id is `entorhinal`.
+each of your computers. A Fonso is your long-lived AI partner: Fonsos and
+Projects knows which project a folder belongs to, which folders you have
+approved for Fonsos to work in, and which computer each Fonso lives on. When
+you share through your hub, it keeps that list the same on all your computers,
+and it moves a Fonso from one computer to another when you ask. It also keeps
+the packages your Fonsos install. Its module id is `entorhinal`.
 
 ## What it does
 
@@ -55,8 +54,8 @@ Other modules rely on it:
 
 ## How to use it
 
-Every command talks to the module through the CortexKit daemon. Folders can be
-relative paths. Many changes ask you to verify it's you first; see
+Every command talks to the module through the CortexKit service. Folders can
+be relative paths. Many changes ask you to verify it's you first; see
 [Security](#security).
 
 ### Register a project folder and approve it
@@ -65,10 +64,12 @@ relative paths. Many changes ask you to verify it's you first; see
 ck projects register my-app ~/src/my-app
 ```
 
-Verify it's you. The project gets its id. If the folder is a Git checkout,
-it is approved for Fonsos on this computer at the same time. A folder that
-can't be bound (for example, one that isn't a Git checkout) is still
-registered, but left unapproved, and the reply says why.
+Verify it's you. The project gets its id. If the folder is a Git checkout's
+top-level folder or a plain folder of its own, it is linked to the project
+and approved for Fonsos on this computer at the same time. A folder that
+can't be linked to a project (for example, a subfolder inside a Git checkout
+or an unreadable folder) is still registered, but left unapproved, and the
+reply says why.
 
 To approve a project's folders later, or several projects at once:
 
@@ -252,7 +253,7 @@ records as they were.
   workspace's approved folder.
 - **Publishing packages.** `ck packages publish` signs a package with a key held
   by Credential Vault. Fonsos and Projects never holds the signing key.
-- **Verify it's you.** Before many changes, the CortexKit daemon asks you to
+- **Verify it's you.** Before many changes, the CortexKit service asks you to
   verify it's you. How it asks differs by platform, for example:
   - macOS: Touch ID, or your account password when Touch ID isn't available.
   - Windows: Windows Hello.
@@ -270,23 +271,24 @@ records as they were.
 ### What it can reach
 
 - It opens no network ports of its own. Other modules and the `ck` commands
-  reach it only through the CortexKit daemon.
+  reach it only through the CortexKit service.
 - The only network connections it makes itself are HTTPS requests to the
   package registries you added. It checks every request and redirect against
   the registry's address.
 - It talks to your hub, Credential Vault, Backup and Restore and Approvals
-  through the daemon.
+  through the service.
 - It reads each registered folder's Git metadata to identify the checkout and
   its remotes. It runs no other programs.
-- When it binds a folder, it writes one small file,
+- When it binds a Git checkout, it writes one small file,
   `cortexkit-root-incarnation`, inside that checkout's Git folder. This is how
-  it notices that a checkout was replaced. It is never part of your tracked
-  files.
+  it notices that a checkout was replaced, and it is never part of your tracked
+  files. For a plain folder, it records the folder's file identity in its own
+  database instead.
 
 ### What it stores and where
 
-- One database on this computer, in a folder the CortexKit daemon chooses. The
-  folder and its files can be opened only by your user account.
+- One database on this computer, in a folder the CortexKit service chooses.
+  The folder and its files can be opened only by your user account.
 - Package files are kept next to the database and checked again every time they
   are read.
 - Folder paths, folder approvals, workspace folders, standing permissions, hire
@@ -295,10 +297,9 @@ records as they were.
 ### What's shared between your computers
 
 When sharing is on, these are shared through your hub: projects,
-workspaces and their documents, which workspace each project is in, repository
-keys (a name for each project folder
-that is the same on every computer, such as `owner/repo` from its GitHub
-remote), project memory packs, Fonsos and their names,
+workspaces, which workspace each project is in, repository keys (a name for
+each project folder that is the same on every computer, such as `owner/repo`
+from its GitHub remote), project memory packs, Fonsos and their names,
 computer names, the packages each Fonso has installed, and your profile. Each
 record is signed and encrypted. Every computer checks a record before it uses
 it. Nothing received from another computer can approve a folder or grant a
@@ -332,15 +333,14 @@ covers them.
 
 ### Known limits
 
-- It trusts the CortexKit daemon to identify callers and to ask you to verify
-  it's you. A
-  compromised daemon could make it accept any change.
+- It trusts the CortexKit service to identify callers and to ask you to verify
+  it's you. A compromised CortexKit service could make it accept any change.
 - Another program running as your user account can open the database or the
   checkout marker file directly. The checks guard against mistakes by other
   modules, not against your own account.
 - The database must be on a local disk. Network shares are not supported.
-- It can't tell when the daemon's machine id file was copied together with the
-  database.
+- It can't tell when the CortexKit service's machine id file was copied
+  together with the database.
 - Once sharing is on, there is no way to turn it off.
 - A retired Fonso can't be brought back.
 
@@ -353,9 +353,9 @@ commands: `ck agents lid-close-moves`,
 
 ## Commands
 
-Every command accepts `--subc <path>` (the daemon connection file; the usual
-one is found automatically) and `--json` (the raw reply instead of the formatted
-text). `--help` explains a command without running it.
+Every command accepts `--subc <path>` (the service connection file; the usual
+one is found automatically) and `--json` (the raw reply instead of the
+formatted text). `--help` explains a command without running it.
 
 ### `ck projects`
 

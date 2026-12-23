@@ -23,6 +23,71 @@ if [[ -z "$version" ]]; then
     | release_python -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "entorhinal-module"))')
 fi
 
+host=$(rustc --print host-tuple)
+sysroot=$(rustc --print sysroot)
+[[ -n "${CARGO_HOME:-}" || -n "${HOME:-}" ]] || die "CARGO_HOME or HOME must be set"
+cargo_home=${CARGO_HOME:-${HOME}/.cargo}
+
+# Panic messages and C assertion strings carry source paths. Rename the build
+# computer's folders in them so no runner or user path ships in the binary.
+remap_script=scripts/release/remap_paths.py
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    command -v cygpath >/dev/null || die "cygpath is required for Windows release path remapping"
+    root_arg=$(cygpath -w "$(pwd -P)" | tr -d '\r')
+    cargo_home_arg=$(cygpath -w "$cargo_home" | tr -d '\r')
+    sysroot_arg=$(cygpath -w "$sysroot" | tr -d '\r')
+    ;;
+  *)
+    root_arg=$(pwd -P)
+    cargo_home_arg=$cargo_home
+    sysroot_arg=$sysroot
+    ;;
+esac
+remap_flags=$(release_python "$remap_script" rustflags "$root_arg" "$cargo_home_arg" "$sysroot_arg") || \
+  die "failed to compute release path remapping flags"
+[[ -n "$remap_flags" ]] || die "remap_paths.py produced no path remapping flags"
+
+# RUSTFLAGS in the environment would replace .cargo/config.toml's +crt-static
+# flag on Windows. CARGO_TARGET_<TRIPLE>_RUSTFLAGS joins with it instead.
+target_rustflags_var="CARGO_TARGET_$(printf '%s' "$host" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
+if [[ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]]; then
+  unit_sep=$(printf '\037')
+  encoded_remap=$(printf '%s' "$remap_flags" | tr ' ' '\037')
+  CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS}${unit_sep}${encoded_remap}"
+  export CARGO_ENCODED_RUSTFLAGS
+elif [[ -n "${RUSTFLAGS:-}" ]]; then
+  RUSTFLAGS="$RUSTFLAGS $remap_flags"
+  export RUSTFLAGS
+else
+  export "$target_rustflags_var=$remap_flags"
+fi
+
+case "$host" in
+  *-pc-windows-msvc)
+    # Extract registry sources so Cargo's metadata names the aws-lc-sys folder.
+    cargo fetch --locked --target "$host"
+    win_cargo_home=$(cygpath -w "$cargo_home" | tr -d '\r')
+    aws_manifest=$(cargo metadata --locked --format-version 1 \
+      | release_python -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "aws-lc-sys"))')
+    aws_dir=$(release_python -c 'import os,sys; print(os.path.dirname(sys.argv[1]))' "$aws_manifest")
+    aws_dir_win=$(cygpath -w "$aws_dir" | tr -d '\r')
+
+    # aws-lc-sys replaces CFLAGS with AWS_LC_SYS_CFLAGS for its own C sources and
+    # converts its source folder to 8.3 short names on Windows; giving it flags
+    # for its whole source folder removes the AWS-LC~ name along with CARGO_HOME.
+    CFLAGS=$(release_python "$remap_script" cflags "$host" "$win_cargo_home")
+    AWS_LC_SYS_CFLAGS=$(release_python "$remap_script" aws-lc-cflags "$host" "$aws_dir_win")
+    export CFLAGS AWS_LC_SYS_CFLAGS
+    # Git Bash must pass these values to Cargo and the C compilers unchanged.
+    msysexcl="CFLAGS;AWS_LC_SYS_CFLAGS;$target_rustflags_var;CARGO_ENCODED_RUSTFLAGS;RUSTFLAGS"
+    if [[ -n "${MSYS2_ENV_CONV_EXCL:-}" ]]; then
+      msysexcl="$MSYS2_ENV_CONV_EXCL;$msysexcl"
+    fi
+    export MSYS2_ENV_CONV_EXCL="$msysexcl"
+    ;;
+esac
+
 echo "building at $revision"
 build=(build --release --locked)
 release_dir=target/release

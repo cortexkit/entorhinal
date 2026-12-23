@@ -1499,8 +1499,10 @@ async fn hub_residence_watch_refuses_forged_forced_values_and_continues_other_ke
         error(where_(&rig.b.handler, agent)),
         "claim_integrity_failed"
     );
-    rig.kv.purge_expect_revision(&key, Some(c)).await.unwrap();
-    let tombstone = rig.kv.entry(&key).await.unwrap().unwrap().revision;
+    rig.kv.delete_expect_revision(&key, Some(c)).await.unwrap();
+    let tombstone_entry = rig.kv.entry(&key).await.unwrap().unwrap();
+    assert_eq!(tombstone_entry.operation, kv::Operation::Delete);
+    let tombstone = tombstone_entry.revision;
     let refused = applied(&rig.b, agent, tombstone).await;
     assert!(refused.integrity_failed);
     assert_eq!(refused.body.unwrap()["holder"], C);

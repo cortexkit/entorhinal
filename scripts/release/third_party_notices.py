@@ -7,8 +7,9 @@ The release step that all CortexKit programs share does the work. It lives in
 .github/actions/third-party-notices in github.com/cortexkit/commons. This script
 fetches the step at PIN and runs it with Entorhinal's inputs, so that GitHub and
 a build by hand use the same reviewed version. It needs Python 3.11 or newer and
-network access. For Linux, the Zig that linked the program must be on PATH,
-because the notices also cover the libraries that Zig links into it.
+network access. On Linux it needs the rust-src toolchain component (the build
+job installs it) and the Zig that linked the program on PATH, because the notices
+also cover Rust's standard library and the libraries that Zig links into it.
 
 Parts of the program that Cargo doesn't know about are listed in
 licenses/components.json.
@@ -25,11 +26,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 # A full commit hash rather than a branch or tag, so the step that decides what
 # our releases say about other people's licenses can't change without a review here.
-PIN = "b8c9cef42b81dba891102af55617177ae4618d07"
+PIN = "515876ab5958063bb4d0a41f7d2fa00908c88d6e"
 STEP = ".github/actions/third-party-notices"
 REPOSITORY = "https://github.com/cortexkit/commons"
 MANIFEST = "crates/entorhinal-module/Cargo.toml"
-PROGRAM_NAME = "Agents and Projects"
+PROGRAM_NAME = "Fonsos and Projects"
 # The glibc version scripts/release-build.sh gives cargo-zigbuild. Zig links
 # different glibc start-up code for different versions, so the notices need it.
 ZIG_GLIBC = "2.28"

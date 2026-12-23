@@ -134,6 +134,9 @@ jobs:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # notices.py reads the standard library's sources and lockfile.
+          components: rust-src
 
       - name: Require the native runner and Rust toolchain
         run: |
@@ -324,10 +327,57 @@ jobs:
           fi
           python3 scripts/release/assets.py assemble built-assets release-assets "$RELEASE_VERSION" --page docs/module/entorhinal.md "${flags[@]}"
 
+      # release-text requires requires_core in the manifest and a changes file
+      # for every version other than first-version. A manual rehearsal can run
+      # on main with ENTORHINAL_REQUIRES_CORE unset and no notes file for its
+      # crate version. Supply placeholders only for those rehearsals; publish
+      # runs only on tags, where verify has required the real core floor.
+      - name: Supply placeholder release text inputs for rehearsals
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python3 - "$RELEASE_VERSION" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          manifest_path = Path("release-assets/release-manifest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          manifest.setdefault("requires_core", "0.1.0")
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          if version != "0.1.0":
+              notes = Path(f".cortexkit/release-notes/v{version}.md")
+              if not notes.exists():
+                  notes.parent.mkdir(parents=True, exist_ok=True)
+                  notes.write_text(
+                      "- Rehearsal build from source; release notes are written for tagged releases.\n",
+                      encoding="utf-8",
+                  )
+          PY
+
+      - name: Write the release's title and text
+        uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
+        with:
+          module-id: entorhinal
+          version: ${{ needs.verify.outputs.version }}
+          page: docs/module/entorhinal.md
+          manifest: release-assets/release-manifest.json
+          first-version: 0.1.0
+          changes: .cortexkit/release-notes/v${{ needs.verify.outputs.version }}.md
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets
           path: release-assets/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-text
+          path: release-text/
           if-no-files-found: error
 
   publish:
@@ -344,6 +394,11 @@ jobs:
           name: release-assets
           path: release-assets
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-text
+          path: release-text
+
       - name: Upload to a draft, verify remote bytes, then publish
         shell: bash
         env:
@@ -352,7 +407,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" release-assets/* --draft --verify-tag \
-            --title "Entorhinal $GITHUB_REF_NAME" --generate-notes
+            --title "$(cat release-text/title.txt)" --notes-file release-text/text.md
           gh release download "$GITHUB_REF_NAME" --pattern '*' --dir draft-assets
           diff -r release-assets draft-assets
           tag_revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)

@@ -722,13 +722,16 @@ async fn hub_transport_live_leaf_outage_resumes_and_never_queues_unsent_write() 
         .unwrap();
     assert_eq!((deleted.revision, deleted.value), (marker.revision, None));
 
-    kv.purge(target).await.unwrap();
+    kv.delete(target).await.unwrap();
     let marker = within(watch.next()).await;
-    assert_eq!(marker.operation, kv::Operation::Purge);
-    let purged = session()
+    assert_eq!(marker.operation, kv::Operation::Delete);
+    let tombstone = session()
         .kv_fence_entry(target, deadline())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((purged.revision, purged.value), (marker.revision, None));
+    assert_eq!(
+        (tombstone.revision, tombstone.value),
+        (marker.revision, None)
+    );
 }

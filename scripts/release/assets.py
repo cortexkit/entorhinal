@@ -97,6 +97,49 @@ def check_glibc(args):
         raise ValueError(f"glibc requirement exceeds GLIBC_{floor}: {', '.join(incompatible)}")
 
 
+# Build-machine prefixes that must never appear in a shipped binary, lowercased
+# for case-insensitive comparison (Windows paths are not case-sensitive).
+BUILD_PATH_LITERALS = (
+    ("/Users/", b"/users/"),
+    ("/home/runner/", b"/home/runner/"),
+    ("C:\\Users\\", b"c:\\users\\"),
+    ("C:/Users/", b"c:/users/"),
+    ("C:\\\\Users\\\\", b"c:\\\\users\\\\"),
+    ("AWS-LC~", b"aws-lc~"),
+)
+# Environment variables whose values name folders on the release runner.
+BUILD_PATH_ENV_VARS = ("RUNNER_TEMP", "GITHUB_WORKSPACE", "CARGO_HOME", "HOME", "USERPROFILE")
+
+
+def find_build_path_leaks(content, environ=None):
+    """Return descriptions of build-machine paths found in a binary's bytes."""
+    environ = os.environ if environ is None else environ
+    lowered = content.lower()
+    needles = [(label, needle) for label, needle in BUILD_PATH_LITERALS]
+    for name in BUILD_PATH_ENV_VARS:
+        value = (environ.get(name) or "").strip().rstrip("/\\")
+        # Skip empty values and bare roots such as "/" or "C:\\", which match nothing specific.
+        if len(value) < 4 or not (value.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", value)):
+            continue
+        variants = {value, value.replace("\\", "/")}
+        if re.match(r"^[A-Za-z]:", value):
+            variants.add(value.replace("/", "\\"))
+        for variant in sorted(variants):
+            needles.append((f"{name} ({variant})", variant.lower().encode("utf-8", "surrogateescape")))
+
+    leaks = []
+    for label, needle in needles:
+        if not needle:
+            continue
+        first = lowered.find(needle)
+        if first < 0:
+            continue
+        count = lowered.count(needle)
+        snippet = content[first:first + 100].split(b"\x00", 1)[0]
+        leaks.append(f"{label} ({count}x, first at byte {first}: {snippet!r})")
+    return leaks
+
+
 def check_binary(executable, version, revision, *, label=None):
     validate_revision(revision)
     label = label or executable
@@ -113,7 +156,10 @@ def check_binary(executable, version, revision, *, label=None):
     stamped = manifest.get("provenance", {}).get("build_git_sha")
     if stamped != revision:
         raise ValueError(f"{label}: --manifest provenance reports {stamped!r}, expected {revision}")
-    print(f"{label}: {reported} (manifest commit {stamped})")
+    leaks = find_build_path_leaks(executable.read_bytes())
+    if leaks:
+        raise ValueError(f"{label}: binary leaks build-machine paths: {'; '.join(leaks)}")
+    print(f"{label}: {reported} (manifest commit {stamped}, no build paths)")
 
 
 def verify_target(args):

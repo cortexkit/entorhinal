@@ -413,7 +413,7 @@ pathlib.Path(sys.argv[-1]).write_text(json.dumps([os.getcwd(), sys.argv[1:], fil
 
             inputs = ["--manifest-paths", "crates/entorhinal-module/Cargo.toml",
                       "--target", "x86_64-unknown-linux-gnu.2.28", "--linker", "zig",
-                      "--program-name", "Agents and Projects"]
+                      "--program-name", "Fonsos and Projects"]
             for mode, option in (("generate", "--output"), ("check", "--archive")):
                 record = root / f"{mode}.json"
                 args = third_party_notices.parse_args(
