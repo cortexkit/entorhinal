@@ -1318,7 +1318,7 @@ is [sharing.md](sharing.md).
 |---|---|---|---|
 | `identity_log.status` | query | any | Local log state, progress and pending writes, without contacting the hub. |
 | `fleet.epoch_current {}` | query | any | Cached `{current?, highest_held?}`: the committed epoch named by the verified hub record and the highest committed epoch in this computer's vault. Pending mints do not count. Omit unknown members; reject unknown params with `invalid_request`. The read never contacts the hub or vault. Hold messages above `current` rather than dropping them: this computer's view can briefly lag another computer's rotation. |
-| `identity_log.enable {without_agents?}` | mutate | Direct | Enable the shared log, or join it. |
+| `identity_log.enable {without_agents?, only_if_empty?}` | mutate | Direct | Enable the shared log, or join it. Optional `only_if_empty` (bool, default `false`) lets unattended setup or upgrade retries enable only when no operator prompt would be needed: when the log is `disabled`, hub head is 0 and the local registry is non-empty (a project, workspace or Fonso exists), it refuses with `enable_needs_confirmation` before prompting or changing the store ("local registry is not empty; run `ck projects log enable` to confirm"). An already enabled log, a saved enable plan, a hub head above 0, or an empty local registry behave as without `only_if_empty` (no prompt). |
 | `member.set_name {display_name}` | mutate | Direct | Name this machine in the shared log. |
 
 Other callers get `write_not_permitted` (`identity_log.enable`) or

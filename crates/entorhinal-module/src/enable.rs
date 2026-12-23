@@ -8,6 +8,8 @@ use tokio::time::{timeout_at, Instant};
 struct EnableParams {
     #[serde(default)]
     without_agents: bool,
+    #[serde(default)]
+    only_if_empty: bool,
 }
 
 pub(super) fn refresh(health: &HealthGauges, store: &RegistryStore) {
@@ -101,8 +103,15 @@ impl ProjectsHandler {
                 HandlerError::new("identity_log_contended", "writer lock deadline expired")
             })?;
         // Hub snapshot recovery is large; other requests share the RPC dispatcher.
-        let result =
-            Box::pin(self.enable_hub(switch, params.without_agents, key, received, deadline)).await;
+        let result = Box::pin(self.enable_hub(
+            switch,
+            params.without_agents,
+            params.only_if_empty,
+            key,
+            received,
+            deadline,
+        ))
+        .await;
         if let Err(error) = &result {
             record_error(&self.health, error);
         }
@@ -134,6 +143,7 @@ impl ProjectsHandler {
         &self,
         switch: &hub_switch::Switch,
         without_agents: bool,
+        only_if_empty: bool,
         key: RouteKey,
         received: Instant,
         deadline: Instant,
@@ -171,6 +181,15 @@ impl ProjectsHandler {
         // nothing. Any other start keeps the presence prompt; joining an
         // existing log never prompts.
         if !fresh {
+            // Unattended setup and upgrade retries must not show a presence
+            // prompt or overwrite a non-empty local registry: they retry with
+            // only_if_empty and leave confirmation to an explicit operator run.
+            if only_if_empty {
+                return Err(HandlerError::new(
+                    "enable_needs_confirmation",
+                    "local registry is not empty; run `ck projects log enable` to confirm",
+                ));
+            }
             let mut confirmation =
                 agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
             if !self.route_admissions().contains_key(&key) {
@@ -192,5 +211,357 @@ impl ProjectsHandler {
         switch.prepare_enable(&runtime, deadline).await?;
         self.catch_up_wake.notify_one();
         switch.finish(&runtime, deadline).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agent_ops::{OperatorConfirmError, OperatorConfirmer},
+        hub_switch::{Probe, Switch},
+        sharing_baselines::{artifacts, rows, StoreFile},
+    };
+    use entorhinal_core::{enable_state::HubSnapshot, remote_apply::RemoteEntry};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const BOX: &str = "abababababababababababababababab";
+    const ROUTE: RouteKey = (73, 1);
+
+    #[derive(Default)]
+    struct PromptSpy(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl OperatorConfirmer for PromptSpy {
+        async fn confirm_operator(
+            &self,
+            summary: &str,
+            route: RouteKey,
+        ) -> Result<(), OperatorConfirmError> {
+            assert_eq!(summary, "Start a new shared registry for this account?");
+            assert_eq!(route, ROUTE);
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct InstallProbe {
+        store: RegistryStore,
+        head: u64,
+        transfers: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Probe for InstallProbe {
+        fn activate(&self) {}
+
+        async fn head(&self, _: Instant) -> Result<u64, HandlerError> {
+            Ok(self.head)
+        }
+
+        async fn local_box(&self, _: Instant) -> Result<String, HandlerError> {
+            Ok(BOX.into())
+        }
+
+        async fn transfer_snapshot(
+            &self,
+            image: Option<&HubSnapshot>,
+            _: Instant,
+        ) -> Option<Result<bool, HandlerError>> {
+            self.transfers.fetch_add(1, Ordering::SeqCst);
+            let Some(snapshot) = image else {
+                return Some(Ok(false));
+            };
+            let preimage = match snapshot.preimage() {
+                Ok(preimage) => preimage,
+                Err(error) => return Some(Err(error.into())),
+            };
+            let part = RemoteEntry {
+                position: snapshot.engram_through + 1,
+                entry_id: "01".repeat(16),
+                author: BOX.into(),
+                signer: "test".into(),
+                key_id: "test".into(),
+                envelope_version: 1,
+                kind: "snapshot".into(),
+                entry: preimage.into_bytes(),
+            };
+            Some(
+                self.store
+                    .install_hub_snapshot(snapshot, &[(part, 0)], BOX)
+                    .map(|_| true)
+                    .map_err(HandlerError::from),
+            )
+        }
+    }
+
+    struct Machine {
+        handler: ProjectsHandler,
+        store: RegistryStore,
+        prompts: Arc<PromptSpy>,
+        transfers: Arc<AtomicUsize>,
+    }
+
+    impl Machine {
+        fn new(store: RegistryStore, head: u64) -> Self {
+            let mut handler = ProjectsHandler::with_runtime(BOX.into(), || 700);
+            let prompts = Arc::new(PromptSpy::default());
+            handler.operator_confirmer = prompts.clone();
+            *handler.store.lock().unwrap() = Some(store.clone());
+            handler.route_admissions().insert(
+                ROUTE,
+                RouteAdmission {
+                    principal: Some(Principal::Direct),
+                    ..Default::default()
+                },
+            );
+            let transfers = Arc::new(AtomicUsize::new(0));
+            handler.hub_switch = Some(Switch::with_probe(Arc::new(InstallProbe {
+                store: store.clone(),
+                head,
+                transfers: transfers.clone(),
+            })));
+            Self {
+                handler,
+                store,
+                prompts,
+                transfers,
+            }
+        }
+
+        fn prompt_count(&self) -> usize {
+            self.prompts.0.load(Ordering::SeqCst)
+        }
+
+        fn transfer_count(&self) -> usize {
+            self.transfers.load(Ordering::SeqCst)
+        }
+
+        async fn enable(&self, params: Value) -> Result<Value, (String, String)> {
+            let body =
+                serde_json::to_vec(&json!({"method": "identity_log.enable", "params": params}))
+                    .unwrap();
+            match self.handler.handle_served_request(&body, ROUTE).await {
+                HandlerOutcome::Response(bytes) => {
+                    let value: Value = serde_json::from_slice(&bytes).unwrap();
+                    Ok(value["result"].clone())
+                }
+                HandlerOutcome::Error { code, message }
+                | HandlerOutcome::ErrorWithDetail { code, message, .. } => Err((code, message)),
+                outcome => panic!("unexpected identity_log.enable outcome: {outcome:?}"),
+            }
+        }
+    }
+
+    fn mark_cutover(store: &RegistryStore) {
+        store
+            .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+            .unwrap();
+    }
+
+    fn add_project(store: &RegistryStore) {
+        store
+            .apply_entry("fixture.project", "{}", "test", None, |tx| {
+                tx.execute(
+                    "INSERT INTO project(project_id,name) VALUES('pj-only-if-empty','Only if empty')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn add_fonso(store: &RegistryStore) {
+        store
+            .apply_entry("fixture.agent", "{}", "test", None, |tx| {
+                tx.execute(
+                    "INSERT INTO agent(agent_id,name,tag,role,labels_json,created_at_ms,updated_at_ms)
+                     VALUES('agent_0000000000000001','Ada','helper','assistant','[]',0,0)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms)
+                     VALUES('agent_0000000000000001','assistant','global','ada','Ada',0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn stored_tables(file: &StoreFile) -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
+        let conn = file.read();
+        (
+            rows(&conn, "SELECT * FROM registry_journal ORDER BY seq"),
+            rows(&conn, "SELECT * FROM identity_log_state"),
+        )
+    }
+
+    async fn assert_refused_unchanged(machine: &Machine, file: &StoreFile, params: Value) {
+        let generation = machine.store.generation().unwrap();
+        let tables = stored_tables(file);
+        let (code, message) = machine.enable(params).await.unwrap_err();
+        assert_eq!(code, "enable_needs_confirmation");
+        assert_eq!(
+            message,
+            "local registry is not empty; run `ck projects log enable` to confirm"
+        );
+        assert_eq!(machine.prompt_count(), 0, "refusal must not prompt");
+        assert_eq!(machine.transfer_count(), 0, "refusal must not transfer");
+        assert!(machine.handler.confirmation_slot.lock().unwrap().is_none());
+        assert_eq!(
+            machine.store.identity_log_status().unwrap().state,
+            "disabled"
+        );
+        assert!(machine.store.hub_log_base().unwrap().is_none());
+        assert!(machine.store.hub_enable_plan().unwrap().is_none());
+        assert_eq!(machine.store.generation().unwrap(), generation);
+        assert_eq!(
+            stored_tables(file),
+            tables,
+            "store tables and journal must be unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_refuses_nonempty_project_without_prompt_or_change() {
+        // Without an agent.cutover marker, without_agents lets a project-only
+        // registry reach the non-empty check.
+        let project_only = StoreFile::new("enable-only-if-empty-project-only");
+        let store = project_only.open();
+        add_project(&store);
+        let machine = Machine::new(store, 0);
+        assert_refused_unchanged(
+            &machine,
+            &project_only,
+            json!({"only_if_empty": true, "without_agents": true}),
+        )
+        .await;
+        drop(machine);
+
+        // With agent.cutover, only_if_empty alone is enough.
+        let cutover = StoreFile::new("enable-only-if-empty-project-cutover");
+        let store = cutover.open();
+        mark_cutover(&store);
+        add_project(&store);
+        let machine = Machine::new(store, 0);
+        assert_refused_unchanged(&machine, &cutover, json!({"only_if_empty": true})).await;
+
+        // Omitting only_if_empty defaults to false: the same registry prompts
+        // and enables normally afterwards.
+        let enabled = machine.enable(json!({})).await.unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(machine.prompt_count(), 1);
+        assert_eq!(machine.transfer_count(), 1);
+        assert_eq!(
+            machine.store.identity_log_status().unwrap().state,
+            "enabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_refuses_fonso_registry_without_prompt_or_change() {
+        let file = StoreFile::new("enable-only-if-empty-fonso");
+        let store = file.open();
+        mark_cutover(&store);
+        add_fonso(&store);
+        let machine = Machine::new(store, 0);
+        assert_refused_unchanged(&machine, &file, json!({"only_if_empty": true})).await;
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_enables_empty_registry_without_prompt() {
+        let file = StoreFile::new("enable-only-if-empty-empty-registry");
+        let store = file.open();
+        mark_cutover(&store);
+        assert!(store.enable_registry_is_empty().unwrap());
+        assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+        let machine = Machine::new(store.clone(), 0);
+        let enabled = machine
+            .enable(json!({"only_if_empty": true}))
+            .await
+            .unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(machine.prompt_count(), 0);
+        assert_eq!(machine.transfer_count(), 1);
+        assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+        assert_eq!(store.hub_log_base().unwrap(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_already_enabled_is_idempotent_without_prompt() {
+        let file = StoreFile::copy(&artifacts().join("native-installed.db"));
+        let store = file.open();
+        assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+        let generation = store.generation().unwrap();
+        let machine = Machine::new(store.clone(), 0);
+        let enabled = machine
+            .enable(json!({"only_if_empty": true}))
+            .await
+            .unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(machine.prompt_count(), 0);
+        assert_eq!(machine.transfer_count(), 0);
+        assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+        assert_eq!(store.generation().unwrap(), generation);
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_resumes_saved_plan_without_prompt() {
+        let file = StoreFile::new("enable-only-if-empty-saved-plan");
+        let store = file.open();
+        mark_cutover(&store);
+        add_project(&store);
+        let enable_id = "cd".repeat(16);
+        store.begin_hub_enable(&enable_id, BOX).unwrap();
+        assert_eq!(store.identity_log_status().unwrap().state, "enabling");
+        assert!(store.hub_enable_plan().unwrap().is_some());
+
+        let machine = Machine::new(store.clone(), 0);
+        let enabled = machine
+            .enable(json!({"only_if_empty": true}))
+            .await
+            .unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(machine.prompt_count(), 0);
+        assert!(store.hub_enable_plan().unwrap().is_none());
+        assert_eq!(
+            store.installed_hub_snapshot().unwrap().migration_id,
+            enable_id,
+            "resume must publish the saved plan, not a fresh capture"
+        );
+        assert_eq!(store.hub_log_base().unwrap(), Some(0));
+        assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+    }
+
+    #[tokio::test]
+    async fn enable_only_if_empty_keeps_head_join_and_param_rules_unchanged() {
+        let file = StoreFile::new("enable-only-if-empty-head-join");
+        let store = file.open();
+        add_project(&store);
+        let machine = Machine::new(store, 1);
+
+        // Joining a non-empty hub takes the head > 0 branch before only_if_empty,
+        // and never prompts.
+        let (code, _) = machine
+            .enable(json!({"only_if_empty": true}))
+            .await
+            .unwrap_err();
+        assert_eq!(code, "join_requires_empty_registry");
+        assert_eq!(machine.prompt_count(), 0);
+
+        for params in [
+            json!({"only_if_empty": "yes"}),
+            json!({"only_if_empty": true, "extra": true}),
+        ] {
+            let (code, _) = machine.enable(params).await.unwrap_err();
+            assert_eq!(code, "invalid_request");
+        }
+        assert_eq!(machine.prompt_count(), 0);
+        assert_eq!(
+            machine.store.identity_log_status().unwrap().state,
+            "disabled"
+        );
     }
 }
