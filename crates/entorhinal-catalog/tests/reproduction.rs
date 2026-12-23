@@ -178,12 +178,12 @@ fn package_members(v: &Value) -> Vec<Member<'_>> {
 fn reproduce_readme() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("README.md")).unwrap()),
-        "86a57033bce175b362b9a2773a2b4e68c5d812e45e5c5b79070d1d170b1c0e60"
+        "cee70b143cfec96ede72979ee0750dd149beb1750e52e926eb13eb00b77235a2"
     );
     let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
     assert_eq!(
         c::sha256_hex(sums.as_bytes()),
-        "956e414ef45ea8cad10ac94b381049d4687e6e2fc5118f028385227a228a8700"
+        "a6b84bcb8427bde2d06f12aedcccd6e293d4b902a441d4ee4488fcd47f6f5193"
     );
     for line in sums.lines() {
         let (expected, path) = line.split_once("  ").unwrap();
@@ -304,58 +304,74 @@ fn reproduce_github_skills() {
 }
 
 #[test]
-fn reproduce_skill_retired() {
-    // Amendment 7 retires the skill kind for new publishes: the registry
-    // decides, so the client still accepts both manifests below. The skill
-    // manifest is otherwise valid; only the registry answers 422
-    // kind_retired after the switch.
-    let bytes = fs::read(dir().join("skill-retired.json")).unwrap();
+fn reproduce_skill_package() {
+    let bytes = fs::read(dir().join("skill-package.json")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f"
+        "3cb24fe7f4b4d92b51135817b0b28a8fde8f8b034c34be116be995ebf46c2e8d"
     );
     let vectors = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
-    assert_eq!(vectors["schema"], "ck-catalog-v1/skill-retired");
+    assert_eq!(vectors["schema"], "ck-catalog-v1/skill-package");
     let cases = a(&vectors["cases"]);
-    assert_eq!(cases.len(), 2);
-    assert_eq!(cases[0]["name"], "retired_skill_publish");
-    assert_eq!(
-        cases[0]["expect"],
-        json!({"status":422,"code":"kind_retired","detail":{"field":"kind","kind":"skill"}})
-    );
-    assert_eq!(cases[1]["name"], "persona_names_catalog_skill");
-    assert_eq!(cases[1]["expect"], json!({"ok":true}));
-    // The retired skill manifest is otherwise valid: the client does not
-    // refuse skill publishes, the registry does after its switch.
-    let publish_text = s(&cases[0]["manifest_text"]);
-    let publish_manifest = record::parse_manifest(publish_text.as_bytes()).unwrap();
-    assert_eq!(publish_manifest.kind, c::Kind::Skill);
-    assert_eq!(publish_manifest.name, "@example/skill-hello");
-    let members = a(&cases[0]["members"]);
-    assert_eq!(
-        members.iter().map(|m| s(&m["path"])).collect::<Vec<_>>(),
-        vec!["SKILL.md", "scripts/hello.sh"]
-    );
-    let files = publish_manifest.files.iter().collect::<Vec<_>>();
-    assert_eq!(files.len(), members.len());
-    for (file, member) in files.iter().zip(members) {
-        let content = s(&member["content"]);
-        assert_eq!(file.path, s(&member["path"]));
-        assert_eq!(file.bytes, content.len() as u64);
-        assert_eq!(file.sha256, c::sha256_hex(content.as_bytes()));
+    assert_eq!(cases.len(), 22);
+    let (mut accepted, mut refused) = (0, 0);
+    for case in cases {
+        let name = s(&case["name"]);
+        let text = s(&case["manifest_text"]);
+        if name == "persona_names_catalog_skill" {
+            // The case has no archive members, and the skill is not resolved.
+            let persona = record::parse_manifest(text.as_bytes()).unwrap();
+            assert_eq!(case["expect"], json!({"ok":true}));
+            assert_eq!(persona.kind, c::Kind::Persona);
+            assert_eq!(
+                persona.body["skills"],
+                json!([{"skill":"@example/skill-notes","need":"mandatory"}])
+            );
+            assert_eq!(
+                persona.requires.packages,
+                BTreeMap::from([("@example/skill-notes".into(), "^1".into())])
+            );
+            accepted += 1;
+            continue;
+        }
+        let members = std::iter::once(Member::regular("ck.json", text.as_bytes()))
+            .chain(package_members(case))
+            .collect::<Vec<_>>();
+        let archive = archive::write(&members).unwrap();
+        let actual = match c::publish::check_for_publisher(&archive, "@example") {
+            Ok((checked, ability)) => {
+                assert_eq!(checked.manifest.kind, c::Kind::Skill, "{name}");
+                assert!(ability.is_none(), "{name}");
+                accepted += 1;
+                json!({"ok":true})
+            }
+            Err(c::publish::PublisherRefusal::Plugin(error)) => {
+                refused += 1;
+                let mut detail = serde_json::to_value(error).unwrap();
+                let code = detail.as_object_mut().unwrap().remove("code").unwrap();
+                // The registry sends every manifest refusal with HTTP status 422.
+                json!({"ok":false,"status":422,"error":{"code":code,"detail":detail}})
+            }
+            Err(other) => panic!("{name}: unexpected refusal {other:?}"),
+        };
+        assert_eq!(actual, case["expect"], "{name}");
+        // Versions accepted before the publish checks existed stay readable.
+        assert!(record::parse_manifest(text.as_bytes()).is_ok(), "{name}");
     }
-    // A persona v2 manifest may still name a catalog skill with a matching
-    // requires.packages entry; the case does not resolve or fetch the skill.
-    let persona_text = s(&cases[1]["manifest_text"]);
-    let persona_manifest = record::parse_manifest(persona_text.as_bytes()).unwrap();
-    assert_eq!(persona_manifest.kind, c::Kind::Persona);
+    assert_eq!((accepted, refused), (5, 17));
+}
+
+#[test]
+fn skill_publish_without_skill_md_names_the_document() {
+    let vectors = load("skill-package.json");
+    let mut manifest = jcs::parse(s(&vectors["cases"][0]["manifest_text"])).unwrap();
+    manifest["files"] = json!([]);
+    let archive =
+        archive::write(&[Member::regular("ck.json", manifest.to_string().as_bytes())]).unwrap();
+    let error = c::publish::check(&archive, "@example").err().unwrap();
     assert_eq!(
-        persona_manifest.body["skills"],
-        json!([{"skill":"@example/skill-notes","need":"mandatory"}])
-    );
-    assert_eq!(
-        persona_manifest.requires.packages,
-        std::collections::BTreeMap::from([("@example/skill-notes".to_string(), "^1".to_string())])
+        serde_json::to_value(error).unwrap(),
+        json!({"code":"manifest_invalid","document":"SKILL.md","field":"","reason":"member_missing"})
     );
 }
 
@@ -411,24 +427,24 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "7017b91764283a7d414e675b29b84cb61ae2cb3557cc1937cd6d5847e4b05739"
+        "bd45a972d8683f5a244700dfabdf9d03c19e9069f2149273c5801a8be522160d"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text
-        .contains("c7dceed8ffafe50fc1ba0890fb5658d419dfaa8d (tag ck-catalog-v1-connector-scopes)"));
+        .contains("5157a8ee0cd6f55edec846fecf35ec451f0bbc66 (tag ck-catalog-v1-skill-packages)"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "70c6f5fdcdcb24fbffc4d2f598b3fa7e6c2c30193d112699fdedb610225267e9"
+        "54e93a66c0c1ecaaad4b565ee8d464479b7a0ae630ad16b4711248f32115fefd"
     );
 }
 #[test]
 fn reproduce_generator_test() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.test.ts")).unwrap()),
-        "2752836133b976cc2c58e914507eddfd1191971dbb6ea9f4fd87abedd2ca824c"
+        "f13d1c205af6e3cd005373851bdc4e901de277377660a1e386833e31593a0a7a"
     );
 }
 #[test]
@@ -1333,11 +1349,11 @@ fn reproduce_ability() {
     let file = "ability-package.json";
     assert_eq!(
         c::sha256_hex(fs::read(dir().join(file)).unwrap()),
-        "d909e1ec93fee67f94b9f71eb1b1a7355ebdb6016ad0e45d863c2fa9a60c6477"
+        "44ee53ce09bfa54005a7a941c5efb5bb982fcc2aefadbd53727144d81acb331a"
     );
     let vectors = load(file);
     let cases = a(&vectors["cases"]);
-    assert_eq!(cases.len(), 31);
+    assert_eq!(cases.len(), 32);
     for case in cases {
         let name = s(&case["name"]);
         let text = s(&case["manifest_text"]);
@@ -1346,11 +1362,15 @@ fn reproduce_ability() {
         let guide_bytes = base64(s(&case["guide_file"]["bytes_base64"]));
         let contents: [&[u8]; 2] = [b"\0asm\x01\0\0\0", b"{}\n"];
         let mut contents = contents.into_iter();
+        let ability_path = case["ability_file"]["path"].as_str();
+        let ability_bytes = ability_path.map(|_| base64(s(&case["ability_file"]["bytes_base64"])));
         let members = std::iter::once(Member::regular("ck.json", text.as_bytes()))
             .chain(a(&manifest["files"]).iter().map(|file| {
                 let path = s(&file["path"]);
                 let bytes = if path == guide_path {
                     guide_bytes.as_slice()
+                } else if Some(path) == ability_path {
+                    ability_bytes.as_deref().unwrap()
                 } else {
                     contents.next().unwrap()
                 };

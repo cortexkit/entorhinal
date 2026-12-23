@@ -18,6 +18,8 @@ pub struct CheckedArchive {
 pub enum PublisherRefusal {
     Catalog(Refusal),
     Ability(AbilityRefusal),
+    /// A plugin or skill package. The refusal's `document`, `field` and `reason`
+    /// are the registry's whole error detail, which does not repeat `code`.
     Plugin(Refusal),
 }
 
@@ -71,8 +73,8 @@ fn check_members(
         .get("ck.json")
         .ok_or_else(|| Refusal::field(RefusalCode::ManifestInvalid, "ck.json"))?;
     let manifest =
-        record::parse_manifest_for_publish(manifest_bytes).map_err(|(error, is_plugin)| {
-            if is_plugin {
+        record::parse_manifest_for_publish(manifest_bytes).map_err(|(error, agent_format)| {
+            if agent_format {
                 PublisherRefusal::Plugin(error)
             } else {
                 PublisherRefusal::Catalog(error)
@@ -98,6 +100,9 @@ fn check_members(
     }
     if manifest.kind == Kind::Plugin {
         crate::plugin::check(&manifest, members).map_err(PublisherRefusal::Plugin)?;
+    }
+    if manifest.kind == Kind::Skill {
+        crate::plugin::check_skill_package(&manifest, members).map_err(PublisherRefusal::Plugin)?;
     }
     if manifest.kind == Kind::Role {
         record::validate_role_contract(&manifest.body)?;

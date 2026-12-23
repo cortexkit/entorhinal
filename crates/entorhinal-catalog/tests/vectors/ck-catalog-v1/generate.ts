@@ -16,7 +16,7 @@
 
 import { isUtf8 } from "node:buffer"
 import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign, verify } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -1651,38 +1651,483 @@ function githubSkillVectors() {
   return { schema: "ck-catalog-v1/github-skills", references, bodies, content_hashes }
 }
 
-function skillRetiredVectors() {
-  const publishCase = "retired_skill_publish"
-  const members = [
-    { path: "SKILL.md", content: SKILL_MD },
-    { path: "scripts/hello.sh", content: HELLO_SH },
-  ]
-  const pkg = makePackage(publishCase, {
-    schema: "ck-package/v1",
-    name: "@example/skill-hello",
-    version: "1.0.0",
-    kind: "skill",
-    summary: "Synthetic skill that says hello",
-    license: "MIT",
-    source: "https://example.invalid/skill-hello",
-    requires: { capabilities: [], packages: {} },
-    body: { entry: "SKILL.md", audience: "user", scripts: [{ path: "scripts/hello.sh", runs_with: "bash" }] },
-  }, members)
+// Shared SKILL.md front-matter rules for bundled plugin skills and skill
+// packages. Front matter is UTF-8 YAML 1.2 read with the core schema (so
+// `name: yes` is the string "yes" and `name: 1` is a number) between `---` lines,
+// at most 8,192 bytes between those lines, forming one mapping with no aliases,
+// anchors, duplicate keys or tags outside the core schema. Bun.YAML.parse uses
+// that core schema but silently accepts duplicate keys, anchors, aliases and
+// unknown tags, so a lexical pre-scan rejects those before Bun.YAML.parse checks
+// the YAML syntax and the top-level mapping.
+const CORE_SCHEMA_TAGS = new Set([
+  "!!str", "!!int", "!!float", "!!bool", "!!null", "!!seq", "!!map",
+  "!<tag:yaml.org,2002:str>", "!<tag:yaml.org,2002:int>", "!<tag:yaml.org,2002:float>",
+  "!<tag:yaml.org,2002:bool>", "!<tag:yaml.org,2002:null>", "!<tag:yaml.org,2002:seq>",
+  "!<tag:yaml.org,2002:map>",
+])
+const BLOCK_SCALAR_HEADER = /^[|>](?:[+-]\d?|\d[+-]?)?$/
 
-  // CLOUD checks the retirement refusal. Check that the input would be valid before the switch.
-  expectSame(publishCase, verifyManifest(pkg.manifestText), { ok: true })
-  const manifest = parseStrictJson(pkg.manifestText) as { name: string; kind: string; version: string; body: unknown; files: ListedFiles }
-  const mapped = mapName(manifest.name)
-  if (manifest.kind !== "skill" || !mapped.ok || mapped.canonical !== manifest.name ||
-      !mapped.name.startsWith(KIND_PREFIXES.skill) || !parseVersion(manifest.version)) {
-    throw new Error(`${publishCase}: expected a canonical skill package name and version`)
+interface YamlKeyContext {
+  flow: boolean
+  kind: "map" | "seq"
+  indent: number
+  keys: Set<string>
+}
+
+function decodeYamlScalar(raw: string): unknown {
+  try {
+    return Bun.YAML.parse(raw)
+  } catch {
+    return raw
   }
-  const { body, files } = manifest
-  const lists = (path: unknown) => files.some((file) => file.path === path)
-  if (!isObject(body) || !lists(body.entry) || (body.audience !== "user" && body.audience !== "developer") ||
-      !Array.isArray(body.scripts) || !body.scripts.every((script: unknown) =>
-        isObject(script) && lists(script.path) && typeof script.runs_with === "string" && script.runs_with.length > 0)) {
-    throw new Error(`${publishCase}: expected a valid skill body with listed entry and scripts`)
+}
+
+// Returns the front-matter mapping when the YAML is one core-schema mapping with
+// no aliases, anchors, duplicate keys, document markers or directives and only
+// core-schema tags; returns null otherwise.
+function parseSkillFrontMatterYaml(yamlText: string): Record<string, unknown> | null {
+  const lines = yamlText.replace(/\r\n/g, "\n").split("\n")
+  const stack: YamlKeyContext[] = []
+  let blockScalar: { indent: number | null; parentIndent: number } | null = null
+  let plainContinuationIndent: number | null = null
+
+  const isFlow = () => stack.some((context) => context.flow)
+  const commitKey = (decoded: unknown, raw: string, col: number, flow: boolean): boolean => {
+    const key = decoded === null || typeof decoded !== "object" ? String(decoded) : raw
+    let set: Set<string> | null = null
+    if (flow) {
+      const top = stack[stack.length - 1]
+      if (top && top.flow && top.kind === "map") set = top.keys
+    } else {
+      while (stack.length > 0 && !stack[stack.length - 1].flow && stack[stack.length - 1].indent > col) stack.pop()
+      const top = stack[stack.length - 1]
+      if (!top || top.flow || top.kind !== "map" || top.indent < col) {
+        const context: YamlKeyContext = { flow: false, kind: "map", indent: col, keys: new Set() }
+        stack.push(context)
+        set = context.keys
+      } else {
+        set = top.keys
+      }
+    }
+    if (set?.has(key)) return false
+    set?.add(key)
+    return true
+  }
+
+  for (let ln = 0; ln < lines.length; ln++) {
+    const line = lines[ln]
+    const trimmedLeft = line.replace(/^ +/, "")
+    const lineIndent = line.length - trimmedLeft.length
+
+    // Literal and folded block scalars hold opaque text, never YAML syntax.
+    if (blockScalar) {
+      if (trimmedLeft.trim() === "") continue
+      let scalarIndent = blockScalar.indent
+      if (scalarIndent === null) {
+        if (lineIndent <= blockScalar.parentIndent) {
+          blockScalar = null
+        } else {
+          scalarIndent = lineIndent
+          blockScalar.indent = scalarIndent
+        }
+      }
+      if (blockScalar && scalarIndent !== null && lineIndent >= scalarIndent) continue
+      blockScalar = null
+    }
+
+    // Continuation lines of a multiline plain scalar are plain text as well;
+    // Bun.YAML.parse below rejects any line that is not valid continuation.
+    if (plainContinuationIndent !== null) {
+      if (trimmedLeft.trim() === "") continue
+      if (lineIndent > plainContinuationIndent && !isFlow() && !/^[^'"\[\]{}#]*:(?:\s|$)/.test(trimmedLeft)) continue
+      plainContinuationIndent = null
+    }
+
+    if (lineIndent === 0) {
+      if (line.startsWith("%")) return null
+      if ((line.startsWith("---") || line.startsWith("...")) && (line.length === 3 || line[3] === " " || line[3] === "\t")) return null
+    }
+
+    let pos = lineIndent
+    let lastTokenWasScalar = false
+    let pendingKeyDecoded: unknown = null
+    let pendingKeyRaw = ""
+    let pendingKeyCol = lineIndent
+    let afterNodeStart = true
+    let lineParentIndent = lineIndent
+    let trailingPlainValue: string | null = null
+
+    while (pos < line.length) {
+      const ch = line[pos]
+      if (ch === " " || ch === "\t") {
+        pos++
+        continue
+      }
+      if (ch === "#" && (pos === lineIndent || line[pos - 1] === " " || line[pos - 1] === "\t")) break
+
+      const flow = isFlow()
+      const isValueColon = (at: number) => line[at] === ":" &&
+        (at + 1 === line.length || line[at + 1] === " " || line[at + 1] === "\t" || (flow && ",[]{}'\"`".includes(line[at + 1])))
+
+      if (ch === ":" && isValueColon(pos) && lastTokenWasScalar) {
+        if (!commitKey(pendingKeyDecoded, pendingKeyRaw, pendingKeyCol, flow)) return null
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      if (ch === "-" && afterNodeStart && (pos + 1 === line.length || line[pos + 1] === " " || line[pos + 1] === "\t")) {
+        if (!flow) {
+          const dashCol = pos
+          while (stack.length > 0 && !stack[stack.length - 1].flow && stack[stack.length - 1].indent >= dashCol) stack.pop()
+          lineParentIndent = dashCol
+        }
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      if (afterNodeStart && (ch === "&" || ch === "*")) return null
+      if (afterNodeStart && ch === "!") {
+        let end = pos + 1
+        while (end < line.length && !" \t,[]{}".includes(line[end])) end++
+        if (!CORE_SCHEMA_TAGS.has(line.slice(pos, end))) return null
+        pos = end
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      if (ch === "[" || ch === "{") {
+        stack.push({ flow: true, kind: ch === "[" ? "seq" : "map", indent: -1, keys: new Set() })
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      if (ch === "]" || ch === "}") {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].flow) {
+            stack.splice(i, 1)
+            break
+          }
+        }
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = false
+        trailingPlainValue = null
+        continue
+      }
+      if (ch === "," && flow) {
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      if ((ch === "'" || ch === '"') && afterNodeStart) {
+        const quote = ch
+        const startPos = pos
+        let i = pos + 1
+        let closed = false
+        while (i < line.length) {
+          if (line[i] === "\\" && quote === '"') { i += 2; continue }
+          if (line[i] === quote) {
+            if (quote === "'" && line[i + 1] === "'") { i += 2; continue }
+            closed = true
+            break
+          }
+          i++
+        }
+        if (!closed) {
+          let found = false
+          while (++ln < lines.length) {
+            const next = lines[ln]
+            let j = 0
+            while (j < next.length) {
+              if (next[j] === "\\" && quote === '"') { j += 2; continue }
+              if (next[j] === quote) {
+                if (quote === "'" && next[j + 1] === "'") { j += 2; continue }
+                found = true
+                break
+              }
+              j++
+            }
+            if (found) break
+          }
+          if (!found) return null
+          lastTokenWasScalar = false
+          afterNodeStart = false
+          trailingPlainValue = null
+          break
+        }
+        const raw = line.slice(startPos, i + 1)
+        pendingKeyDecoded = decodeYamlScalar(raw)
+        pendingKeyRaw = raw
+        pendingKeyCol = startPos
+        pos = i + 1
+        lastTokenWasScalar = true
+        afterNodeStart = false
+        trailingPlainValue = null
+        continue
+      }
+
+      // Plain scalar run: quotes, '&', '*' and '!' inside it are ordinary text.
+      const startPos = pos
+      while (pos < line.length) {
+        if (isValueColon(pos)) break
+        if (line[pos] === "#" && (line[pos - 1] === " " || line[pos - 1] === "\t")) break
+        if (flow && ",[]{}".includes(line[pos])) break
+        pos++
+      }
+      if (pos === startPos) {
+        // Stray flow punctuation or ':'; Bun.YAML.parse rejects it if malformed.
+        pos++
+        lastTokenWasScalar = false
+        afterNodeStart = true
+        trailingPlainValue = null
+        continue
+      }
+      const raw = line.slice(startPos, pos).trim()
+      pendingKeyDecoded = decodeYamlScalar(raw)
+      pendingKeyRaw = raw
+      pendingKeyCol = startPos
+      lastTokenWasScalar = raw.length > 0
+      afterNodeStart = false
+
+      if (BLOCK_SCALAR_HEADER.test(raw) && !flow) {
+        const before = line.slice(0, startPos).trimEnd()
+        if (before === "" || before.endsWith(":") || (before.endsWith("-") && before.length === lineParentIndent + 1)) {
+          blockScalar = { indent: null, parentIndent: lineParentIndent }
+          trailingPlainValue = null
+          lastTokenWasScalar = false
+          afterNodeStart = false
+          break
+        }
+      }
+      trailingPlainValue = flow ? null : raw
+    }
+
+    plainContinuationIndent = trailingPlainValue !== null && blockScalar === null ? lineParentIndent : null
+  }
+
+  let parsed: unknown
+  try {
+    parsed = Bun.YAML.parse(yamlText)
+  } catch {
+    return null
+  }
+  if (!isObject(parsed)) return null
+  return parsed
+}
+
+function parseSkillFrontMatter(input: string | Uint8Array): { ok: true; data: Record<string, unknown> } | { ok: false; reason: "front_matter_invalid" | "too_large" } {
+  const bytes = typeof input === "string" ? Buffer.from(input, "utf8") : Buffer.from(input)
+  if (!isUtf8(bytes)) return { ok: false, reason: "front_matter_invalid" }
+  const text = bytes.toString("utf8")
+  const firstNl = text.indexOf("\n")
+  if (firstNl < 0 || text.slice(0, firstNl).replace(/\r$/, "") !== "---") return { ok: false, reason: "front_matter_invalid" }
+
+  // Bytes between the opening and closing `---` lines include each inner line's newline.
+  let pos = firstNl + 1
+  let closeStart = -1
+  while (pos <= text.length) {
+    const nl = text.indexOf("\n", pos)
+    const end = nl < 0 ? text.length : nl
+    if (text.slice(pos, end).replace(/\r$/, "") === "---") {
+      closeStart = pos
+      break
+    }
+    if (nl < 0) break
+    pos = nl + 1
+  }
+  if (closeStart < 0) return { ok: false, reason: "front_matter_invalid" }
+
+  const innerText = text.slice(firstNl + 1, closeStart)
+  if (Buffer.byteLength(innerText, "utf8") > 8192) return { ok: false, reason: "too_large" }
+  const data = parseSkillFrontMatterYaml(innerText)
+  if (!data) return { ok: false, reason: "front_matter_invalid" }
+  return { ok: true, data }
+}
+
+export type SkillFrontMatterRule =
+  | { kind: "plugin-skill"; folder: string }
+  | { kind: "skill-package"; packageName: string }
+
+type DocumentRefusalDetail = { document: string; field: string; reason: string }
+
+export type SkillFrontMatterResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; detail: DocumentRefusalDetail }
+
+// One front-matter checker for a plugin's bundled skills/<folder>/SKILL.md and a
+// skill package's root SKILL.md. `document` is the archive path reported in refusals.
+export function checkSkillFrontMatter(document: string, input: string | Uint8Array, rule: SkillFrontMatterRule): SkillFrontMatterResult {
+  const refuse = (field: string, reason: string): SkillFrontMatterResult => ({ ok: false, detail: { document, field, reason } })
+  const parsed = parseSkillFrontMatter(input)
+  if (!parsed.ok) return refuse("", parsed.reason)
+  const { data } = parsed
+
+  if (!Object.hasOwn(data, "name")) return refuse("", "member_missing")
+  if (typeof data.name !== "string") return refuse("/name", "wrong_type")
+  // Short name without its skill- prefix; a name published without skill-
+  // (such as mutation-proof) keeps its whole short name.
+  const shortName = rule.kind === "plugin-skill" ? rule.folder : rule.packageName.slice(rule.packageName.lastIndexOf("/") + 1)
+  const expectedName = rule.kind === "plugin-skill"
+    ? shortName
+    : shortName.startsWith(KIND_PREFIXES.skill) ? shortName.slice(KIND_PREFIXES.skill.length) : shortName
+  if (data.name !== expectedName) return refuse("/name", rule.kind === "plugin-skill" ? "folder_mismatch" : "catalog_mismatch")
+
+  if (rule.kind === "skill-package") {
+    if (!Object.hasOwn(data, "description")) return refuse("", "member_missing")
+    if (typeof data.description !== "string") return refuse("/description", "wrong_type")
+    // Trimming only decides emptiness; the 1,024 limit counts Unicode code points
+    // of the description as written, not UTF-16 units or UTF-8 bytes.
+    const codePoints = Array.from(data.description).length
+    if (data.description.trim().length === 0 || codePoints > 1024) return refuse("/description", "length_out_of_range")
+  }
+  return { ok: true, data }
+}
+
+export type SkillPackageOutcome =
+  | { ok: true }
+  | { ok: false; status: 422; error: { code: "manifest_invalid"; detail: DocumentRefusalDetail } }
+  | { ok: false; status: 422; error: { code: "manifest_invalid"; detail: { field: string } } }
+
+// Publish check for a skill package: ck.json must have kind "skill", entry
+// "SKILL.md", an empty scripts list, audience "user" or "developer" and empty
+// requires.packages, and SKILL.md must hold a valid front-matter name and
+// description. ck.json refusals carry detail {field} (dotted path); SKILL.md
+// refusals carry detail {document, field, reason}. `members` are the archive
+// members other than ck.json.
+export function verifySkillPackagePublish(manifestText: string, members: readonly { path: string; content: string | Uint8Array }[]): SkillPackageOutcome {
+  const ckRefusal = (field: string): SkillPackageOutcome => ({ ok: false, status: 422, error: { code: "manifest_invalid", detail: { field } } })
+  const envelope = verifyManifest(manifestText)
+  if (!envelope.ok) return ckRefusal(envelope.field ?? "json")
+
+  const parsed: unknown = parseStrictJson(manifestText)
+  if (!isObject(parsed)) return ckRefusal("json")
+  if (parsed.kind !== "skill") return ckRefusal("kind")
+  if (typeof parsed.name !== "string") return ckRefusal("name")
+  const body = isObject(parsed.body) ? parsed.body : null
+  if (!body) return ckRefusal("body")
+
+  if (body.entry !== "SKILL.md") return ckRefusal("body.entry")
+  if (!Array.isArray(body.scripts) || body.scripts.length !== 0) return ckRefusal("body.scripts")
+  if (!isObject(parsed.requires) || !isObject(parsed.requires.packages) || Object.keys(parsed.requires.packages).length > 0) {
+    return ckRefusal("requires.packages")
+  }
+  if (body.audience !== "user" && body.audience !== "developer") return ckRefusal("body.audience")
+
+  const skillMd = members.find((member) => member.path === "SKILL.md")
+  if (!skillMd) return { ok: false, status: 422, error: { code: "manifest_invalid", detail: { document: "SKILL.md", field: "", reason: "member_missing" } } }
+  const frontMatter = checkSkillFrontMatter("SKILL.md", skillMd.content, { kind: "skill-package", packageName: parsed.name })
+  if (!frontMatter.ok) return { ok: false, status: 422, error: { code: "manifest_invalid", detail: frontMatter.detail } }
+  return { ok: true }
+}
+
+function skillPackageVectors() {
+  const skillName = "@example/skill-greeting"
+  const description = "Use when greeting someone at the start of a conversation."
+  const skillBody = "Say hello in one short sentence. Ask the person's name only if it is not known.\n"
+  const skillMd = `---\nname: greeting\ndescription: ${description}\n---\n\n${skillBody}`
+  const baseMembers = [
+    { path: "SKILL.md", content: skillMd },
+    { path: "scripts/greet.sh", content: "#!/bin/bash\nprintf 'Hello, %s!\\n' \"${1:-friend}\"\n" },
+    { path: "references/phrases.md", content: "# Sample greetings\n\n- Hello!\n- Good to see you.\n" },
+  ]
+  const baseBody = { entry: "SKILL.md", audience: "user", scripts: [] as { path: string; runs_with: string }[] }
+  const ok = { ok: true } as const
+  const docRefusal = (field: string, reason: string) => ({
+    ok: false as const,
+    status: 422 as const,
+    error: { code: "manifest_invalid" as const, detail: { document: "SKILL.md", field, reason } },
+  })
+  const ckRefusal = (field: string) => ({
+    ok: false as const,
+    status: 422 as const,
+    error: { code: "manifest_invalid" as const, detail: { field } },
+  })
+
+  type SkillOverrides = {
+    packageName?: string
+    version?: string
+    title?: string
+    body?: Record<string, unknown>
+    packages?: Record<string, string>
+    skillMd?: string
+  }
+  const sample = (name: string, overrides: SkillOverrides, expect: unknown) => {
+    const contentFiles = (overrides.skillMd === undefined ? baseMembers : [{ path: "SKILL.md", content: overrides.skillMd }, ...baseMembers.slice(1)]).map((file) => ({ ...file }))
+    const pkg = makePackage(name, {
+      schema: "ck-package/v1",
+      name: overrides.packageName ?? skillName,
+      version: overrides.version ?? "1.0.0",
+      kind: "skill",
+      title: overrides.title ?? "Friendly greeting",
+      summary: "Greet a person with a warm short message",
+      license: "MIT",
+      source: "https://example.invalid/skill-greeting",
+      requires: { capabilities: [], packages: overrides.packages ?? {} },
+      body: overrides.body ?? baseBody,
+    }, contentFiles)
+    return { name, manifest_text: pkg.manifestText, members: contentFiles, expect }
+  }
+
+  // Front matter of an exact byte size between the opening and closing `---`
+  // lines, padded by one YAML comment so the metadata itself stays valid.
+  const sizedSkillMd = (targetBytes: number) => {
+    const header = `name: greeting\ndescription: ${description}\n`
+    const dots = targetBytes - Buffer.byteLength(header, "utf8") - 2
+    if (dots < 0) throw new Error("front-matter padding target is too small")
+    const inner = `${header}#${".".repeat(dots)}\n`
+    if (Buffer.byteLength(inner, "utf8") !== targetBytes) throw new Error("front-matter byte count mismatch")
+    return `---\n${inner}---\n\n${skillBody}`
+  }
+
+  // Descriptions of exact Unicode code-point counts: 2 code points of non-ASCII
+  // text (one above U+FFFF) plus ASCII padding. At 1,024 code points the UTF-16
+  // length is 1,025 and the UTF-8 length is 1,028, so a reader counting either
+  // units or bytes wrongly refuses the 1,024 case.
+  const countedDescription = (codePoints: number) => `é😀${"x".repeat(codePoints - 2)}`
+  const withDescription = (value: string) => `---\nname: greeting\ndescription: ${value}\n---\n\n${skillBody}`
+
+  const skillCases = [
+    sample("valid_skill", {}, ok),
+    // Later version of a name published before kind prefixes: name keeps the whole short name.
+    sample("valid_unprefixed_name", { packageName: "@example/mutation-proof", version: "1.1.0", title: "Mutation proof", skillMd: `---\nname: mutation-proof\ndescription: ${description}\n---\n\n${skillBody}` }, ok),
+    sample("valid_description_1024_code_points", { skillMd: withDescription(countedDescription(1024)) }, ok),
+    sample("valid_front_matter_8192_bytes", { skillMd: sizedSkillMd(8192) }, ok),
+
+    sample("name_missing", { skillMd: `---\ndescription: ${description}\n---\n\n${skillBody}` }, docRefusal("", "member_missing")),
+    sample("name_not_string", { skillMd: `---\nname: 1\ndescription: ${description}\n---\n\n${skillBody}` }, docRefusal("/name", "wrong_type")),
+    sample("name_catalog_mismatch", { skillMd: `---\nname: other-greeting\ndescription: ${description}\n---\n\n${skillBody}` }, docRefusal("/name", "catalog_mismatch")),
+    sample("description_missing", { skillMd: `---\nname: greeting\n---\n\n${skillBody}` }, docRefusal("", "member_missing")),
+    sample("description_not_string", { skillMd: `---\nname: greeting\ndescription: 1\n---\n\n${skillBody}` }, docRefusal("/description", "wrong_type")),
+    sample("description_empty", { skillMd: `---\nname: greeting\ndescription: "   "\n---\n\n${skillBody}` }, docRefusal("/description", "length_out_of_range")),
+    sample("description_1025_code_points", { skillMd: withDescription(countedDescription(1025)) }, docRefusal("/description", "length_out_of_range")),
+
+    // The six broken-front-matter faults used by the plugin vectors, with this
+    // package's valid name and description so each case has only one fault.
+    sample("no_front_matter", { skillMd: skillBody }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_alias", { skillMd: `---\nname: greeting\ndescription: *example\n---\n\n${skillBody}` }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_anchor", { skillMd: `---\nname: greeting\ndescription: &example ${description}\n---\n\n${skillBody}` }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_custom_tag", { skillMd: `---\nname: greeting\ndescription: ${description}\nmetadata: !example thing\n---\n\n${skillBody}` }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_duplicate_key", { skillMd: `---\nname: greeting\nname: greeting\ndescription: ${description}\n---\n\n${skillBody}` }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_list", { skillMd: `---\n- name: greeting\n  description: ${description}\n---\n\n${skillBody}` }, docRefusal("", "front_matter_invalid")),
+    sample("front_matter_8193_bytes", { skillMd: sizedSkillMd(8193) }, docRefusal("", "too_large")),
+
+    // ck.json refusals name only a dotted field; entry and scripts point at listed files so nothing else fails.
+    sample("entry_not_skill_md", { body: { ...baseBody, entry: "references/phrases.md" } }, ckRefusal("body.entry")),
+    sample("scripts_not_empty", { body: { ...baseBody, scripts: [{ path: "scripts/greet.sh", runs_with: "bash" }] } }, ckRefusal("body.scripts")),
+    sample("requires_packages_not_empty", { packages: { "@example/skill-notes": "^1" } }, ckRefusal("requires.packages")),
+  ]
+
+  for (const entry of skillCases) {
+    expectSame(entry.name, verifySkillPackagePublish(entry.manifest_text, entry.members), entry.expect)
   }
 
   const catalogSkill = "@example/skill-notes"
@@ -1690,17 +2135,14 @@ function skillRetiredVectors() {
     ...rootPersonaBody("PROMPT.md"),
     skills: [{ skill: catalogSkill, need: "mandatory" }],
   }, { ok: true }, { [catalogSkill]: "^1" }, "@example/persona-notes")
+  const cases = [...skillCases, persona]
+  for (const entry of cases) {
+    const manifest = parseStrictJson(entry.manifest_text) as { kind: string }
+    if (manifest.kind !== "skill") expectSame(entry.name, verifyManifest(entry.manifest_text), { ok: true })
+  }
   return {
-    schema: "ck-catalog-v1/skill-retired",
-    cases: [
-      {
-        name: publishCase,
-        manifest_text: pkg.manifestText,
-        members,
-        expect: { status: 422, code: "kind_retired", detail: { field: "kind", kind: "skill" } },
-      },
-      persona,
-    ],
+    schema: "ck-catalog-v1/skill-package",
+    cases,
   }
 }
 
@@ -2117,13 +2559,13 @@ function abilityPackageVectors() {
   const withAbility = (overrides: Record<string, unknown>) => ({ ability: { ...ability, ...overrides }, capability })
   const withCapability = (overrides: Record<string, unknown>) => ({ ability, capability: { ...capability, ...overrides } })
   const sample = (name: string, body: Record<string, unknown>, expect: VerifyResult, options: {
-    packageName?: string; guideContent?: string | Buffer; moduleFile?: string; manifestFile?: string
+    packageName?: string; packageVersion?: string; guideContent?: string | Buffer; moduleFile?: string; manifestFile?: string; abilityContent?: Buffer
     previous?: { name: string; manifest_text: string }
   } = {}) => {
     const pkg = makePackage(name, {
       schema: "ck-package/v1",
       name: options.packageName ?? calendar,
-      version: options.previous ? "1.1.0" : "1.0.0",
+      version: options.packageVersion ?? (options.previous ? "1.1.0" : "1.0.0"),
       kind: "ability",
       summary: "Test-vector ability",
       license: "MIT",
@@ -2131,9 +2573,9 @@ function abilityPackageVectors() {
       requires: { capabilities: [], packages: {} },
       body,
     }, [
-      // The registry checks the guide text without interpreting the module or ability.json.
+      // The module is a placeholder; older cases also use a placeholder ability manifest.
       { path: options.moduleFile ?? ability.module, content: "\0asm\x01\0\0\0" },
-      { path: options.manifestFile ?? ability.manifest, content: "{}\n" },
+      { path: options.manifestFile ?? ability.manifest, content: options.abilityContent ?? "{}\n" },
       { path: capability.guide, content: options.guideContent ?? guideText },
     ])
     const manifest = JSON.parse(pkg.manifestText) as AbilityManifest
@@ -2147,6 +2589,7 @@ function abilityPackageVectors() {
       name,
       manifest_text: pkg.manifestText,
       guide_file: { path: capability.guide, bytes_base64: guideBytes.toString("base64") },
+      ...(options.abilityContent && { ability_file: { path: options.manifestFile ?? ability.manifest, bytes_base64: options.abilityContent.toString("base64") } }),
       ...(options.previous && { previous_publish: options.previous.name }),
       expect,
     }
@@ -2164,6 +2607,9 @@ function abilityPackageVectors() {
   const namedPublish = sample("ability_namespace_and_guide", { ability: namedAbility, capability }, ok, {
     guideContent: `# Sample ability: ${namedAbility.namespace}\n`,
   })
+  const joinedAbility = { ...ability, actions: { reads: 1, acts: 0 }, platforms: ["linux", "macos"], namespace: "demo_read" }
+  const joinedCapability = { ...capability, tag: "ability:acme.demo_read/v1", title: "Demo reader" }
+  const joinedManifest = readFileSync(join(VECTOR_DIR, "app-commands-v1/valid-manifest-ordinary/input.json"))
 
   return {
     schema: "ck-catalog-v1/ability-package",
@@ -2172,6 +2618,10 @@ function abilityPackageVectors() {
       { ...demoPublish, browse_entry_ability: browseAbility(allPlatforms) },
       sample("ability_third_party", withCapability({ tag: "ability:example_lab.calendar_read/v1" }), ok, { packageName: thirdParty }),
       { ...namedPublish, browse_entry_ability: browseAbility(namedAbility) },
+      sample("ability_with_manifest_join", { ability: joinedAbility, capability: joinedCapability }, ok, {
+        packageName: "@acme/ability-demo-read", packageVersion: "1.2.0", abilityContent: joinedManifest,
+        guideContent: "# demo_read\n\nUse read to read an example.\n",
+      }),
       sample("ability_wrong_prefix", { ability, capability }, { ok: false, code: "name_kind_mismatch", field: "name" }, { packageName: "@cortexkit/skill-calendar-read" }),
       refuse("ability_missing_ability", { capability }, "body.ability"),
       refuse("ability_missing_capability", { ability }, "body.capability"),
@@ -5221,7 +5671,7 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "manifest.json", "defaults/defaults-v2.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-package.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "manifest.json", "defaults/defaults-v2.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
 export const IMPORTED_SHA256 = {
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
 }
@@ -5229,9 +5679,127 @@ const README = "README.md"
 const SHA256SUMS = "SHA256SUMS"
 const SUMS_BEGIN = "<!-- sha256:begin (generated by generate.ts) -->"
 const SUMS_END = "<!-- sha256:end -->"
+const AGENT_PLUGINS_DIR = "agent-plugins-v1"
 
 function asJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
+}
+
+export function memberPaths(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? memberPaths(join(dir, entry.name)).map((path) => `${entry.name}/${path}`) : [entry.name],
+  ).sort()
+}
+
+function agentPluginsEmailVectors(): Record<string, string> {
+  const envelope = {
+    schema: "ck-package/v1",
+    name: "@sample-labs/plugin-example-mail",
+    version: "1.0.0",
+    kind: "plugin",
+    title: "Example Mail",
+    summary: "Send and draft synthetic email messages.",
+    license: "MIT",
+    source: "https://example.com/plugins/sample-labs/example-mail",
+    requires: { capabilities: [], packages: {} },
+    body: {
+      skills: [],
+      flows: [],
+      capability: { tag: "plugin:sample_labs.example_mail/v1", guide: "skills/mail-guide/SKILL.md" },
+    },
+  }
+  const pluginText = asJson({
+    $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+    name: "example-mail",
+    displayName: envelope.title,
+    description: envelope.summary,
+    version: envelope.version,
+    license: envelope.license,
+  })
+  const guideText = "---\nname: mail-guide\ndescription: Guide for the synthetic mail server.\n---\n\nUse this fixture to check email tool declarations.\n"
+  const words = { to: "send email to", does: "sends email" }
+  const send = {
+    risk: "write",
+    args_allowed: ["to", "subject", "body", "includeSignature"],
+    args_fixed: { includeSignature: false },
+    email_send: true,
+    words,
+  }
+  const reply = { risk: "write", unavailable: "reply_held", words: { to: "reply to", does: "replies to email" } }
+  const draft = { risk: "write", args_fixed: { options: { display: { scale: "1.25e2" } } } }
+  const tools = { send_message: send, reply_message: reply, save_draft: draft }
+  type Tool = keyof typeof tools
+  const files: Record<string, string> = {}
+  const accepted = { ok: true, browse_entry_plugin: { tools: "from_server" } }
+  const toolPointer = "/mcpServers/mail/extensions/io.cortexkit/tools"
+  const sample = (name: string, candidate: Record<Tool, Record<string, unknown>>, expected: unknown) => {
+    // Keep exponent tokens in the signed bytes; serializing numbers would normalize 1.25e2 and turn 1e400 into null.
+    const mcpText = asJson({
+      $schema: "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+      mcpServers: {
+        mail: {
+          type: "streamable-http",
+          url: "https://mcp.example.com/mail",
+          extensions: { "io.cortexkit": { auth: { method: "oauth", oauth_profile: "mcp" }, tools: candidate } },
+        },
+      },
+    }).replace('"scale": "1.25e2"', '"scale": 1.25e2').replace('"options": "1e400"', '"options": 1e400')
+    const pkg = makePackage(name, envelope, [
+      { path: "mcp.json", content: mcpText },
+      { path: "plugin.json", content: pluginText },
+      { path: envelope.body.capability.guide, content: guideText },
+    ])
+    const directory = `${AGENT_PLUGINS_DIR}/${name}`
+    for (const { path, content } of pkg.members) files[`${directory}/${path}`] = content
+    files[`${directory}/expected.json`] = asJson(expected)
+  }
+  const refuse = (name: string, tool: Tool, candidate: Record<string, unknown>, field: string, reason: string) => {
+    sample(`invalid-extension-${name}`, { ...tools, [tool]: candidate }, {
+      ok: false, status: 422, error: {
+        code: "manifest_invalid",
+        detail: { document: "mcp.json", field: `${toolPointer}/${tool}${field}`, reason },
+      },
+    })
+  }
+
+  sample("valid-email-tools", tools, accepted)
+
+  const { args_allowed: allowed } = send
+  const refuseAllowed = (name: string, args_allowed: string[], field: string, reason: string) => {
+    // Leave out fixed arguments so an invalid allowlist cannot also fail the subset check.
+    refuse(`args-allowed-${name}`, "send_message", { ...send, args_fixed: undefined, args_allowed }, `/args_allowed${field}`, reason)
+  }
+  refuseAllowed("empty", [], "", "count_out_of_range")
+  refuseAllowed("too-many", Array.from({ length: 65 }, (_, i) => `arg${i}`), "", "count_out_of_range")
+  refuseAllowed("name-pattern", [...allowed, "not.an.arg"], "/4", "pattern_mismatch")
+  refuseAllowed("name-too-long", [...allowed, "a".repeat(65)], "/4", "length_out_of_range")
+  refuseAllowed("duplicate", [...allowed, "subject"], "/4", "not_unique")
+
+  const refuseFixed = (name: string, args_fixed: Record<string, unknown>, field: string, reason: string) => {
+    refuse(`args-fixed-${name}`, "save_draft", { ...draft, args_fixed }, `/args_fixed${field}`, reason)
+  }
+  refuseFixed("empty", {}, "", "count_out_of_range")
+  refuseFixed("too-many", Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`arg${i}`, false])), "", "count_out_of_range")
+  refuseFixed("key-pattern", { "not.a.key": false }, "", "pattern_mismatch")
+  refuseFixed("value-too-large", { options: "é".repeat(511) + "x" }, "/options", "length_out_of_range")
+  let deepValue: unknown = null
+  for (let i = 0; i < 9; i++) deepValue = i % 2 === 0 ? [deepValue] : { next: deepValue }
+  refuseFixed("value-too-deep", { options: deepValue }, "/options", "length_out_of_range")
+  refuseFixed("number-overflow", { options: "1e400" }, "/options", "value_unknown")
+  const missingFixedKey = { ...send, args_allowed: allowed.filter((key) => key !== "includeSignature") }
+  refuse("args-fixed-key-not-allowed", "send_message", missingFixedKey, "/args_fixed/includeSignature", "value_unknown")
+
+  refuse("email-send-false", "send_message", { ...send, email_send: false }, "/email_send", "value_unknown")
+  refuse("email-send-ask-first-false", "send_message", { ...send, ask_first: false }, "/email_send", "value_unknown")
+  refuse("email-send-read", "send_message", { ...send, risk: "read" }, "/email_send", "value_unknown")
+  refuse("email-send-targets", "send_message", { ...send, targets: [{ pointer: "/to", kind: "email" }] }, "/email_send", "value_unknown")
+
+  refuse("unavailable-pattern", "reply_message", { ...reply, unavailable: "reply-held" }, "/unavailable", "pattern_mismatch")
+  refuse("unavailable-too-long", "reply_message", { ...reply, unavailable: "a".repeat(65) }, "/unavailable", "length_out_of_range")
+  refuse("unavailable-extra-member", "reply_message", { risk: reply.risk, unavailable: reply.unavailable, ask_first: true }, "", "member_unknown")
+
+  refuse("email-send-false-before-args-fixed-key-not-allowed", "send_message", { ...missingFixedKey, email_send: false }, "/email_send", "value_unknown")
+  return files
 }
 
 const DEFAULT_RESEARCH = "@cortexkit/domain-research"
@@ -5422,7 +5990,7 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "role.json": asJson(roleVectors()),
     "plugin.json": asJson(pluginVectors()),
     "github-skills.json": asJson(githubSkillVectors()).replaceAll("\x7f", "\\u007f"),
-    "skill-retired.json": asJson(skillRetiredVectors()),
+    "skill-package.json": asJson(skillPackageVectors()),
     "ability-package.json": asJson(abilityPackageVectors()),
     "card-proof.json": asJson(cardProofVectors()),
     "card-picks.json": asJson(cardPicksVectors()),
@@ -5437,6 +6005,7 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "defaults/defaults-v2.json": asJson(defaultsVectors()),
     "defaults/existing-project-keeps-record.json": asJson(existingProjectDefaultsVector()),
     "defaults/display-text.json": asJson(defaultsDisplayTextVectors()),
+    ...agentPluginsEmailVectors(),
   }
   const begin = readmeText.indexOf(SUMS_BEGIN)
   const end = readmeText.indexOf(SUMS_END)
@@ -5471,10 +6040,19 @@ if (import.meta.main) {
       console.error(`ck-catalog-v1 vectors drifted from generate.ts: ${drifted.join(", ")}`)
       process.exit(1)
     }
-    console.log(`ck-catalog-v1 vectors match generate.ts (${JSON_FILES.length + Object.keys(IMPORTED_SHA256).length + 2} files)`)
+    console.log("ck-catalog-v1 vectors match generate.ts")
   } else {
     const files = generateFiles(readFileSync(join(VECTOR_DIR, README), "utf8"))
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(VECTOR_DIR, name), text)
-    console.log(`wrote ${Object.keys(files).join(", ")}`)
+    for (const [name, text] of Object.entries(files)) {
+      const path = join(VECTOR_DIR, name)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, text)
+    }
+    const pluginsDir = join(VECTOR_DIR, AGENT_PLUGINS_DIR)
+    const sums = memberPaths(pluginsDir).filter((path) => path !== SHA256SUMS).map((path) =>
+      `${sha256Hex(readFileSync(join(pluginsDir, path)))}  ${path}\n`,
+    )
+    writeFileSync(join(pluginsDir, SHA256SUMS), sums.join(""))
+    console.log(`wrote ${Object.keys(files).length + 1} vector files and indexes`)
   }
 }

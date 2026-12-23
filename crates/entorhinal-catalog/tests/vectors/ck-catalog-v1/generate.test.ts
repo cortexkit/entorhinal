@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, githubSkillContentHash, githubSkillReferenceField, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord } from "./generate"
+import { driftedFiles, checkSkillFrontMatter, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, githubSkillContentHash, githubSkillReferenceField, IMPORTED_SHA256, JSON_FILES, jcs, memberPaths, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord, verifySkillPackagePublish } from "./generate"
 import { applyRegistryKey, applyStatus, TEST_REGISTRY_KEY_1, TEST_REGISTRY_ROOT, verifyHex } from "./generate"
-import type { GithubSkillFile, RegistryKeyStatement, RegistryPin, RegistryVersion, StatusTrust } from "./generate"
+import type { GithubSkillFile, RegistryKeyStatement, RegistryPin, RegistryVersion, SkillPackageOutcome, StatusTrust } from "./generate"
 
 const committed = (name: string) => readFileSync(join(VECTOR_DIR, name), "utf8")
 
@@ -65,6 +65,60 @@ describe("ck-catalog-v1 test vectors", () => {
     expect(staleSum("README.md")).not.toBe(committed("README.md"))
     expect(driftedFiles(staleSum)).toEqual(["README.md"])
     expect(driftedFiles((file) => file === "SHA256SUMS" ? `${committed(file)} ` : committed(file))).toEqual(["SHA256SUMS"])
+  })
+
+  test("Agent Plugins package vectors match SHA256SUMS and ck.json member digests", () => {
+    const dir = join(VECTOR_DIR, "agent-plugins-v1")
+    const paths = memberPaths(dir).filter((path) => path !== "SHA256SUMS")
+    const checksums = paths.map((path) => `${sha256Hex(readFileSync(join(dir, path)))}  ${path}\n`)
+    expect(readFileSync(join(dir, "SHA256SUMS"), "utf8")).toBe(checksums.join(""))
+
+    const cases = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
+    expect(cases.length).toBeGreaterThan(0)
+    for (const { name } of cases) {
+      const pkg = join(dir, name)
+      const { files } = JSON.parse(readFileSync(join(pkg, "ck.json"), "utf8"))
+      const paths = memberPaths(pkg)
+      expect(paths).toContain("expected.json")
+      const members = paths.filter((path) => path !== "ck.json" && path !== "expected.json").map((path) => {
+        const bytes = readFileSync(join(pkg, path))
+        return { path, sha256: sha256Hex(bytes), bytes: bytes.length }
+      })
+      expect({ name, files }).toEqual({ name, files: members })
+    }
+  })
+})
+
+describe("ck-catalog-v1 ability manifest join", () => {
+  test("packages the ordinary manifest bytes with matching catalog fields", () => {
+    const vector = JSON.parse(committed("ability-package.json")) as {
+      cases: { name: string; manifest_text: string; guide_file: { path: string; bytes_base64: string }; ability_file?: { path: string; bytes_base64: string }; expect: unknown }[]
+    }
+    const entry = vector.cases.find(({ name }) => name === "ability_with_manifest_join")!
+    expect(entry.expect).toEqual({ ok: true })
+    expect(entry.ability_file?.path).toBe("ability.json")
+    const bytes = Buffer.from(entry.ability_file!.bytes_base64, "base64")
+    expect(bytes).toEqual(readFileSync(join(VECTOR_DIR, "app-commands-v1/valid-manifest-ordinary/input.json")))
+    const ability = JSON.parse(bytes.toString("utf8"))
+    const catalog = JSON.parse(entry.manifest_text)
+    const fixture = JSON.parse(committed("app-commands-v1/valid-manifest-ordinary/ck.json"))
+    expect(catalog.name).toBe(ability.name)
+    expect(catalog.version).toBe(ability.version)
+    expect(catalog.body.ability.platforms).toEqual(ability.platforms)
+    expect(catalog.body.ability.actions).toEqual({ reads: 1, acts: 0 })
+    expect(catalog.body.ability.actions).toEqual(fixture.body.ability.actions)
+    expect(catalog.body.ability.platforms).toEqual(fixture.body.ability.platforms)
+    expect(ability.operations).toHaveLength(1)
+    expect(ability.operations[0].acts).toBe(false)
+    expect(catalog.files.find(({ path }: { path: string }) => path === "ability.json")).toEqual({
+      path: "ability.json", sha256: sha256Hex(bytes), bytes: bytes.length,
+    })
+    expect(Buffer.from(entry.guide_file.bytes_base64, "base64").toString()).toContain("demo_read")
+    expect(verifyManifest(entry.manifest_text)).toEqual({ ok: true })
+    const legacy = vector.cases.find(({ name }) => name === "ability_namespace_and_guide")!
+    expect(legacy.ability_file).toBeUndefined()
+    expect(JSON.parse(legacy.manifest_text).files.find(({ path }: { path: string }) => path === "ability.json").sha256)
+      .toBe("ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356")
   })
 })
 
@@ -158,30 +212,144 @@ describe("ck-catalog registry root set", () => {
   })
 })
 
-describe("ck-catalog-v1 retired skill kind", () => {
-  test("pins the skill publish refusal without retiring catalog skill references", () => {
-    const vector = JSON.parse(committed("skill-retired.json")) as {
-      schema: string
-      cases: { name: string; manifest_text: string; members?: { path: string; content: string }[]; expect: unknown }[]
-    }
-    expect(vector.schema).toBe("ck-catalog-v1/skill-retired")
-    expect(vector.cases.map(({ name, expect: outcome }) => [name, outcome])).toEqual([
-      ["retired_skill_publish", { status: 422, code: "kind_retired", detail: { field: "kind", kind: "skill" } }],
+describe("ck-catalog-v1 skill packages", () => {
+  type Case = { name: string; manifest_text: string; members?: { path: string; content: string }[]; expect: SkillPackageOutcome }
+  const vector = () => JSON.parse(committed("skill-package.json")) as { schema: string; cases: Case[] }
+  const docRefusal = (field: string, reason: string): SkillPackageOutcome => ({
+    ok: false, status: 422, error: { code: "manifest_invalid", detail: { document: "SKILL.md", field, reason } },
+  })
+  const ckRefusal = (field: string): SkillPackageOutcome => ({
+    ok: false, status: 422, error: { code: "manifest_invalid", detail: { field } },
+  })
+  const named = (cases: Case[], name: string) => cases.find((entry) => entry.name === name)!
+  const skillMdOf = (entry: Case) => entry.members!.find((member) => member.path === "SKILL.md")!.content
+
+  test("pins the case list and expected outcomes", () => {
+    const data = vector()
+    expect(data.schema).toBe("ck-catalog-v1/skill-package")
+    expect(data.cases.map(({ name, expect: outcome }) => [name, outcome])).toEqual([
+      ["valid_skill", { ok: true }],
+      ["valid_unprefixed_name", { ok: true }],
+      ["valid_description_1024_code_points", { ok: true }],
+      ["valid_front_matter_8192_bytes", { ok: true }],
+      ["name_missing", docRefusal("", "member_missing")],
+      ["name_not_string", docRefusal("/name", "wrong_type")],
+      ["name_catalog_mismatch", docRefusal("/name", "catalog_mismatch")],
+      ["description_missing", docRefusal("", "member_missing")],
+      ["description_not_string", docRefusal("/description", "wrong_type")],
+      ["description_empty", docRefusal("/description", "length_out_of_range")],
+      ["description_1025_code_points", docRefusal("/description", "length_out_of_range")],
+      ["no_front_matter", docRefusal("", "front_matter_invalid")],
+      ["front_matter_alias", docRefusal("", "front_matter_invalid")],
+      ["front_matter_anchor", docRefusal("", "front_matter_invalid")],
+      ["front_matter_custom_tag", docRefusal("", "front_matter_invalid")],
+      ["front_matter_duplicate_key", docRefusal("", "front_matter_invalid")],
+      ["front_matter_list", docRefusal("", "front_matter_invalid")],
+      ["front_matter_8193_bytes", docRefusal("", "too_large")],
+      ["entry_not_skill_md", ckRefusal("body.entry")],
+      ["scripts_not_empty", ckRefusal("body.scripts")],
+      ["requires_packages_not_empty", ckRefusal("requires.packages")],
       ["persona_names_catalog_skill", { ok: true }],
     ])
-    const [publish, persona] = vector.cases
-    expect(verifyManifest(publish.manifest_text)).toEqual({ ok: true })
-    const skillManifest = JSON.parse(publish.manifest_text)
-    expect(skillManifest.kind).toBe("skill")
-    expect(skillManifest.name).toBe("@example/skill-hello")
-    expect(publish.members?.map(({ path }) => path)).toEqual(["SKILL.md", "scripts/hello.sh"])
-    expect(skillManifest.files).toEqual(publish.members?.map(({ path, content }) => ({
-      path, bytes: Buffer.byteLength(content), sha256: sha256Hex(content),
-    })))
+  })
+
+  test("matches files to members and keeps the skill and persona shapes", () => {
+    const cases = vector().cases
+    for (const entry of cases.filter((item) => item.members !== undefined)) {
+      const manifest = JSON.parse(entry.manifest_text)
+      expect(manifest.kind).toBe("skill")
+      expect(verifyManifest(entry.manifest_text)).toEqual({ ok: true })
+      expect(manifest.files).toEqual(entry.members!.map(({ path, content }) => ({
+        path, bytes: Buffer.byteLength(content), sha256: sha256Hex(content),
+      })))
+      expect(verifySkillPackagePublish(entry.manifest_text, entry.members!)).toEqual(entry.expect)
+    }
+
+    const valid = JSON.parse(named(cases, "valid_skill").manifest_text)
+    expect(valid.name).toBe("@example/skill-greeting")
+    expect(valid.body).toEqual({ entry: "SKILL.md", audience: "user", scripts: [] })
+    expect(named(cases, "valid_skill").members!.map(({ path }) => path)).toEqual(["SKILL.md", "scripts/greet.sh", "references/phrases.md"])
+
+    const unprefixed = named(cases, "valid_unprefixed_name")
+    expect(JSON.parse(unprefixed.manifest_text).name).toBe("@example/mutation-proof")
+    expect(skillMdOf(unprefixed).startsWith("---\nname: mutation-proof\n")).toBe(true)
+
+    const descriptionLine = (entry: Case) => skillMdOf(entry).split("\n").find((line) => line.startsWith("description: "))!.slice("description: ".length)
+    const atLimit = descriptionLine(named(cases, "valid_description_1024_code_points"))
+    const overLimit = descriptionLine(named(cases, "description_1025_code_points"))
+    expect(Array.from(atLimit)).toHaveLength(1024)
+    // More than 1,024 UTF-16 units and more than 1,024 UTF-8 bytes, so readers counting either fail.
+    expect(atLimit.length).toBe(1025)
+    expect(Buffer.byteLength(atLimit, "utf8")).toBe(1028)
+    expect(Array.from(atLimit).some((ch) => ch.codePointAt(0)! > 0xffff)).toBe(true)
+    expect(Array.from(overLimit)).toHaveLength(1025)
+    expect(Array.from(overLimit).slice(0, 2).join("")).toBe("é😀")
+
+    const innerFrontMatterBytes = (entry: Case) => {
+      const text = skillMdOf(entry)
+      const open = text.indexOf("---\n") + 4
+      return Buffer.byteLength(text.slice(open, text.indexOf("\n---\n", open) + 1), "utf8")
+    }
+    expect(innerFrontMatterBytes(named(cases, "valid_front_matter_8192_bytes"))).toBe(8192)
+    expect(innerFrontMatterBytes(named(cases, "front_matter_8193_bytes"))).toBe(8193)
+
+    // Unchanged from Amendment 7's skill-retired.json (no members list, byte-identical manifest_text).
+    const persona = named(cases, "persona_names_catalog_skill")
+    expect(persona).toEqual({
+      name: "persona_names_catalog_skill",
+      manifest_text: persona.manifest_text,
+      expect: { ok: true },
+    })
+    expect(sha256Hex(persona.manifest_text)).toBe("24e6eee8a2cd04a69b3ab772da9ac4f28ec7c57aba94dbcbc69d1868bcadac5e")
     const personaManifest = JSON.parse(persona.manifest_text)
     expect(personaManifest.kind).toBe("persona")
     expect(personaManifest.body.skills).toEqual([{ skill: "@example/skill-notes", need: "mandatory" }])
     expect(personaManifest.requires.packages).toEqual({ "@example/skill-notes": "^1" })
+  })
+
+  test("the shared front-matter checker reproduces every plugin skill fixture outcome", () => {
+    const dir = join(VECTOR_DIR, "agent-plugins-v1")
+    const caseNames = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
+    expect(caseNames.length).toBeGreaterThan(0)
+
+    const refusedSkillCases: string[] = []
+    let skillFiles = 0
+    for (const name of caseNames) {
+      const pkgDir = join(dir, name)
+      const expected = JSON.parse(readFileSync(join(pkgDir, "expected.json"), "utf8")) as {
+        ok: boolean
+        error?: { detail?: { document?: string; field?: string; reason?: string } }
+      }
+      for (const skill of readdirSync(join(pkgDir, "skills"), { withFileTypes: true })) {
+        if (!skill.isDirectory()) continue
+        const relPath = `skills/${skill.name}/SKILL.md`
+        const bytes = readFileSync(join(pkgDir, relPath))
+        const result = checkSkillFrontMatter(relPath, bytes, { kind: "plugin-skill", folder: skill.name })
+        skillFiles++
+        const detail = expected.error?.detail
+        if (!expected.ok && detail?.document === relPath) {
+          if (typeof detail.field !== "string" || typeof detail.reason !== "string") throw new Error(`${name}/${relPath}: incomplete expected detail`)
+          expect(result).toEqual({ ok: false, detail: { document: relPath, field: detail.field, reason: detail.reason } })
+          refusedSkillCases.push(name)
+        } else if (!result.ok) {
+          throw new Error(`${name}/${relPath}: expected valid plugin skill front matter, got ${JSON.stringify(result.detail)}`)
+        }
+      }
+    }
+    expect(skillFiles).toBeGreaterThan(0)
+    expect(refusedSkillCases.sort()).toEqual([
+      "invalid-skill-folder-mismatch",
+      "invalid-skill-front-matter-8193",
+      "invalid-skill-front-matter-alias",
+      "invalid-skill-front-matter-anchor",
+      "invalid-skill-front-matter-custom-tag",
+      "invalid-skill-front-matter-duplicate-key",
+      "invalid-skill-front-matter-list",
+      "invalid-skill-name-missing",
+      "invalid-skill-name-number",
+      "invalid-skill-no-front-matter",
+      "invalid-skill-not-utf8",
+    ])
   })
 })
 
@@ -882,7 +1050,7 @@ describe("ck-catalog-v1 ability packages", () => {
     const vector = readVector()
     expect(vector.schema).toBe("ck-catalog-v1/ability-package")
     const accepted = vector.cases.filter(({ expect }) => expect.ok)
-    expect(accepted.map(({ name }) => name)).toEqual(["ability_minimal", "ability_all_platforms", "ability_third_party", "ability_namespace_and_guide"])
+    expect(accepted.map(({ name }) => name)).toEqual(["ability_minimal", "ability_all_platforms", "ability_third_party", "ability_namespace_and_guide", "ability_with_manifest_join"])
     const [minimal, allPlatforms, thirdParty, named] = accepted
     expect(manifestOf(minimal)).toMatchObject({
       name: "@cortexkit/ability-calendar-read", kind: "ability",

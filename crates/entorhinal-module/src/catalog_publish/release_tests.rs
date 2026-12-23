@@ -8,22 +8,7 @@ fn release(fixture: &Fixture) -> PathBuf {
 
 fn add_package(path: &Path, subfolder: &str, name: &str) -> PathBuf {
     let path = path.join(subfolder);
-    for member in vectors()["packages"]["skill"]["members"]
-        .as_array()
-        .unwrap()
-    {
-        let filename = member["path"].as_str().unwrap();
-        let target = path.join(filename);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        let content = member["content"].as_str().unwrap();
-        if filename == "ck.json" {
-            let mut manifest: Value = serde_json::from_str(content).unwrap();
-            manifest["name"] = json!(name);
-            std::fs::write(target, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        } else {
-            std::fs::write(target, content).unwrap();
-        }
-    }
+    write_skill_package(&path, name);
     path
 }
 
@@ -382,10 +367,8 @@ async fn catalog_publish_release_checks_package_title() {
     ] {
         let error = served(&f, method, params).await.unwrap_err();
         assert_eq!(error.code, "manifest_invalid");
-        assert_eq!(
-            error.detail,
-            Some(json!({"code":"manifest_invalid","field":"title"}))
-        );
+        // Skill manifest refusals carry the registry's detail members without `code`.
+        assert_eq!(error.detail, Some(json!({"field":"title"})));
     }
     assert!(f.vault.calls.lock().unwrap().is_empty());
     assert!(f.prompt.calls.lock().unwrap().is_empty());
@@ -610,6 +593,88 @@ async fn agent_plugins_publish_preview_and_release_refuse_before_signing() {
     }
     assert!(f.vault.calls.lock().unwrap().is_empty());
     assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn publish_skill_md_refusals_keep_document_field_and_reason() {
+    let stage_skill = |dir: &Path, skill: &str| {
+        let manifest_path = dir.join("ck.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        for file in manifest["files"].as_array_mut().unwrap() {
+            if file["path"] == "SKILL.md" {
+                file["sha256"] = json!(catalog::sha256_hex(skill.as_bytes()));
+                file["bytes"] = json!(skill.len());
+            }
+        }
+        std::fs::write(dir.join("SKILL.md"), skill).unwrap();
+        std::fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    };
+    type SkillCase = (fn(&str) -> String, &'static str, &'static str);
+    let cases: [SkillCase; 3] = [
+        (
+            |_| "# Missing front matter\n\nRead me.\n".to_string(),
+            "",
+            "front_matter_invalid",
+        ),
+        (
+            |_| "---\nname: \"wrong-name\"\ndescription: \"Short.\"\n---\n\nRead me.\n".to_string(),
+            "/name",
+            "catalog_mismatch",
+        ),
+        (
+            |name| {
+                format!(
+                    "---\nname: \"{name}\"\ndescription: \"{}\"\n---\n\nRead me.\n",
+                    "a".repeat(1_025)
+                )
+            },
+            "/description",
+            "length_out_of_range",
+        ),
+    ];
+    for (skill_md, field, reason) in cases {
+        let expected_detail = json!({"document":"SKILL.md","field":field,"reason":reason});
+        let f = Fixture::new(FakeVault::new(), Ok(()));
+
+        // Single `catalog.publish` checks SKILL.md before the prompt or vault.
+        stage_skill(&f.package, &skill_md("hello-skill"));
+        let error = served(&f, PUBLISH, f.params()).await.unwrap_err();
+        assert_eq!(error.code, "manifest_invalid", "catalog.publish {field}");
+        assert_eq!(
+            error.detail.as_ref(),
+            Some(&expected_detail),
+            "catalog.publish {field}"
+        );
+
+        let path = release(&f);
+        let package_dir = add_package(&path, "01", "@example/skill-alpha");
+        stage_skill(&package_dir, &skill_md("alpha"));
+
+        let error = served(&f, PREVIEW_RELEASE, preview_params(&path))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "manifest_invalid", "preview_release {field}");
+        assert_eq!(
+            error.detail.as_ref(),
+            Some(&expected_detail),
+            "preview_release {field}"
+        );
+
+        let publish = json!({"release_dir": path, "scope": "@example", "registry": REGISTRY,
+            "request_key": "release-skill-md", "release_digest": "0".repeat(64)});
+        let error = served(&f, PUBLISH_RELEASE, publish).await.unwrap_err();
+        assert_eq!(error.code, "manifest_invalid", "publish_release {field}");
+        assert_eq!(
+            error.detail.as_ref(),
+            Some(&expected_detail),
+            "publish_release {field}"
+        );
+
+        assert!(f.prompt.calls.lock().unwrap().is_empty());
+        assert!(f.vault.calls.lock().unwrap().is_empty());
+        f.no_sign();
+    }
 }
 
 #[tokio::test]

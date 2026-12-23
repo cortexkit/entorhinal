@@ -3,25 +3,25 @@
   "result": {
     "packages": [
       {
-        "archive_sha256": "2f4680843c65c9819dd7d09b8efa0a8627ef8c048277a247d03f0816b6d287f4",
+        "archive_sha256": "2469cfe2660dbd28a54aa8d93bf14273c74ee295ba594ed537995bbbb78cf69c",
         "kind": "skill",
         "name": "@example/skill-alpha",
         "version": "1.0.0"
       },
       {
-        "archive_sha256": "2c55cca2805f19ca1a0427e9ff5863853eacbbe96e31b932f030854444f92837",
+        "archive_sha256": "7f666fc6f91fb114d84dac09f5cac138a4c689635b0d0bae2700e2a8b71eeff2",
         "kind": "skill",
         "name": "@example/skill-bravo",
         "version": "1.0.0"
       },
       {
-        "archive_sha256": "8b6c354fe67de43c604bbe327598cfe9deecdcf6cdc47c2e4c076bfde73adb91",
+        "archive_sha256": "091b09bf46e26dba56352b215a7b90c3f56ff4cd9962fe49e1cc4d086688661b",
         "kind": "skill",
         "name": "@example/skill-zulu",
         "version": "1.0.0"
       }
     ],
-    "release_digest": "e328bd7456a462f1f4bc3117e34e901c6cd3324f7b99967fb730829e07ae454d"
+    "release_digest": "a8a639e5756d906a1732ff2fe6f813d2ba376fe43a09327e7493943c2653c45c"
   }
 }
 ]

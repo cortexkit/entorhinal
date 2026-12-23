@@ -368,10 +368,11 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?, false)
 }
 
+/// The flag on a refusal says whether the manifest is a plugin or a skill.
 pub(crate) fn parse_manifest_for_publish(bytes: &[u8]) -> Result<Manifest, (Refusal, bool)> {
     let value = manifest_value(bytes).map_err(|error| (error, false))?;
-    let is_plugin = value["kind"] == "plugin";
-    validate_manifest(value, true).map_err(|error| (error, is_plugin))
+    let agent_format = value["kind"] == "plugin" || value["kind"] == "skill";
+    validate_manifest(value, true).map_err(|error| (error, agent_format))
 }
 
 fn manifest_field<T: DeserializeOwned>(value: &Value, field: &str) -> Result<T, Refusal> {
@@ -581,7 +582,20 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
     }
     match m.kind {
         Kind::Skill => {
-            check_file(&m.body["entry"])?;
+            if publishing {
+                // A missing SKILL.md is reported on that document, not here.
+                if m.body["entry"] != crate::plugin::SKILL_FILE {
+                    return Err(err("body.entry"));
+                }
+                if m.body["scripts"].as_array().is_none_or(|s| !s.is_empty()) {
+                    return Err(err("body.scripts"));
+                }
+                if !m.requires.packages.is_empty() {
+                    return Err(err("requires.packages"));
+                }
+            } else {
+                check_file(&m.body["entry"])?;
+            }
             if m.body["audience"] != "user" && m.body["audience"] != "developer" {
                 return Err(err("body.audience"));
             }
