@@ -23,10 +23,10 @@ pub(crate) const REVIEW: &str = "compact/v2";
 /// Optional reply features this build accepts, sent sorted as the check
 /// request's `accepts`. A consumer adds such a member to its reply only when
 /// the request lists it, because older builds refuse it: `picks.note` is the
-/// optional `note` on `card_picks.sections[]`. A reply may also carry
-/// `preselected` there, but `picks.preselected` is not listed until the
-/// released desktop and phone apps can read a review that has it.
-pub(crate) const ACCEPTS: &[&str] = &["picks.note"];
+/// optional `note` on `card_picks.sections[]`, and `picks.preselected` is the
+/// optional `preselected` list of option ids an app ticks when it opens the
+/// review.
+pub(crate) const ACCEPTS: &[&str] = &["picks.note", "picks.preselected"];
 /// Each consumer's whole reply, in canonical JSON.
 pub(crate) const MAX_CONSUMER_REPLY: usize = 1_048_576;
 pub(crate) const MAX_SCRIPT_BYTES: u64 = 1_048_576;
@@ -933,7 +933,10 @@ mod tests {
         async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
             assert_eq!(method, "catalog_consumer.check");
             assert_eq!(params["review"], "compact/v2");
-            assert_eq!(params["accepts"], json!(["picks.note"]));
+            assert_eq!(
+                params["accepts"],
+                json!(["picks.note", "picks.preselected"])
+            );
             let reply: Value = serde_json::from_str(self.0).unwrap();
             if let Some(error) = reply.get("error") {
                 // The transport decodes error envelopes before returning to the consumer.

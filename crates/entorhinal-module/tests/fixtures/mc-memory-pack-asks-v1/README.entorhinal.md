@@ -20,8 +20,8 @@ captures use Magic Context's in-memory packages. The registry serves the same
 signed `1.1.0` release for all five replays; the recorded replies supply the
 different consent decisions. Request bytes match after accounting for the
 following differences. Every Entorhinal request also has the top-level
-`params.accepts: ["picks.note"]`, which the captures predate. Other field
-paths are relative to `params.packages[0]`.
+`params.accepts: ["picks.note", "picks.preselected"]`, which the captures
+predate. Other field paths are relative to `params.packages[0]`.
 
 | Exchanges | Field | Entorhinal | Magic Context capture |
 | --- | --- | --- | --- |

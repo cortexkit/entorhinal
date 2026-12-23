@@ -269,9 +269,10 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   request this build sends, naming the installed 1.0.0 package in `replaces`;
   `reply_bytes` is the synthetic keeps-access reply with the pick section
   `note`, not a Service Connections recording. Every compact/v2 check
-  request carries `accepts: ["picks.note"]`, the sorted list of optional reply
-  members this build accepts. A consumer adds a pick section `note` only when
-  the request lists `picks.note`, because older builds refuse it.
+  request carries `accepts: ["picks.note", "picks.preselected"]`, the sorted
+  list of optional reply members this build accepts. A consumer adds a pick
+  section `note` or `preselected` only when the request lists the matching
+  feature, because older builds refuse them.
   `connect_ref` is masked as in the other samples.
 - `plugin-update-picks-preselected.json`: a paired phone prepares and then reads
   back (`catalog.review_get`) a Linear update from 1.0.0 to 2.0.0 that moves the
@@ -289,10 +290,13 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   by itself: apply sends the options ticked at approval in `selections`, and
   only those are stored. Both the review digest and `picks_digest` cover the list.
 
-  Check requests from this build still carry `accepts: ["picks.note"]` without
-  `picks.preselected`, so Service Connections does not send the list in live
-  reviews yet. For the first two cases, the test gives this build replies
-  recorded for requests that listed it.
+  Check requests from this build carry `accepts: ["picks.note", "picks.preselected"]`,
+  so Service Connections sends `preselected` in live reviews. The first two
+  cases replay replies recorded for requests that listed it. `not_accepted`
+  replays a reply recorded for a request that listed only `picks.note`, so its
+  review has no `preselected`; the test checks the live request's `accepts` and
+  normalizes `accepts` to the capture's value when comparing the rest of the
+  check request.
 - `plugin-update-replaces-mismatch.json` and
   `plugin-update-replaced-unreadable.json`: the same update on a paired phone,
   where Service Connections refuses the `replaces` pin with its tagged v2.5
@@ -370,9 +374,11 @@ Each sample records `catalog.review_prepare` on a paired Desktop (`app`) and a
 paired phone. The signed test registry serves the package bytes from the
 [Service Connections recordings](../../crates/entorhinal-module/tests/fixtures/plugin-check-google-slack-v1/).
 The stand-in replays the original Service Connections reply only if the entire
-`catalog_consumer.check` body matches the recorded capture byte for byte,
-including `plan_id`, `connect_ref`, and the old package pin in `replaces` on
-updates. The capture format is indented JSON with a final newline. The samples
+`catalog_consumer.check` body matches the recorded capture byte for byte after
+checking that the live request's `accepts` is `["picks.note", "picks.preselected"]`
+and normalizing `accepts` to the capture's `["picks.note"]`. Every other byte
+matches, including `plan_id`, `connect_ref`, and the old package pin in `replaces`
+on updates. The capture format is indented JSON with a final newline. The samples
 stop at prepare; they do not apply the review or call a connector server.
 
 | File | Scenario |

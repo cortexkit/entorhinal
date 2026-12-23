@@ -1581,11 +1581,12 @@ and in the order of `options`. An app ticks these options when it opens the revi
 and the person can change them. The list picks nothing by itself: apply checks and
 stores only the submitted `selections`, and `ck packages` never submits the list.
 The review passes it unchanged in `picks.sections[]`; the review digest and
-`picks_digest` both cover it. A
-list that breaks these rules, or any `preselected` in a check for a consent card,
-is refused `consumer_contract_violation` with `detail.field: "preselected"`. The
-card for an agent's install leaves it out as it does the note. Check requests do
-not list `picks.preselected` in `accepts` yet, so consumers do not send it.
+`picks_digest` both cover it. A list that breaks these rules, or any `preselected`
+in a check for a consent card, is refused `consumer_contract_violation` with
+`detail.field: "preselected"`. The card for an agent's install leaves it out as
+it does the note. Check requests list `picks.preselected` in `accepts` alongside
+`picks.note` (`["picks.note", "picks.preselected"]`), so consumers that support it
+can send `preselected` in a `compact/v2` reply.
 
 Entorhinal stores the picks unchanged with the checked plan and the pending card
 target. The outgoing `consent.request` params add `card_picks`, `picks_digest`

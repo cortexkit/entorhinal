@@ -133,9 +133,19 @@ async fn replay(
     assert_eq!(recording.case, case);
     assert_eq!(recording.outcome, "response");
     modules.answer_bytes("plexus", move |params| {
+        assert_eq!(
+            params["accepts"],
+            json!(["picks.note", "picks.preselected"]),
+            "{}: accepts",
+            recording.case
+        );
+        // These captures predate `picks.preselected` in `accepts`; compare every
+        // other member of the request against the recording unchanged.
+        let mut compared = params.clone();
+        compared["accepts"] = json!(["picks.note"]);
         // The capture format is the full request body, pretty-printed with its final newline.
         assert_eq!(
-            request_bytes(&check_request(params)),
+            request_bytes(&check_request(&compared)),
             recording.request_bytes,
             "{}: catalog_consumer.check request changed",
             recording.case

@@ -881,7 +881,10 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
     modules.answer("plexus", move |params| {
         assert_eq!(params["review"], "compact/v2");
         // Service Connections adds `note` only when the request accepts it.
-        assert_eq!(params["accepts"], json!(["picks.note"]));
+        assert_eq!(
+            params["accepts"],
+            json!(["picks.note", "picks.preselected"])
+        );
         assert_eq!(params["packages"][0]["name"], LINEAR);
         assert_eq!(params["packages"][0]["version"], KEEPS);
         answer.clone()
@@ -955,10 +958,10 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
 /// Service Connections' recorded checks for a Linear update that moves the
 /// server to another address and so ends every Fonso's access. `preselected`
 /// lists the Fonsos that have access now, for an app to tick when it opens the
-/// review; only submitted selections pick anything. Live check requests do not
-/// list `picks.preselected` in `accepts` yet, so the stand-in answers with
-/// replies recorded for requests that did. The published samples let the apps
-/// check that they can read such a review first.
+/// review; only submitted selections pick anything. Live check requests list
+/// `picks.preselected` in `accepts`, so Service Connections sends the list in
+/// live reviews. The published samples let the apps check that they can read
+/// such a review first.
 #[tokio::test]
 async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
     const PREFIX: &str = "phone-plugin-update-picks-preselected";
@@ -1013,7 +1016,13 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
         assert_eq!(exchange["case"], case);
         let check = exchange["reply"]["result"].clone();
         let answer = check.clone();
-        modules.answer("plexus", move |_| answer.clone());
+        modules.answer("plexus", move |params| {
+            assert_eq!(
+                params["accepts"],
+                json!(["picks.note", "picks.preselected"])
+            );
+            answer.clone()
+        });
         let mut recorder = SectionRecorder {
             f: &f,
             route,
@@ -1037,11 +1046,16 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
 
         // The recording holds only the request members that Service Connections
         // reads. The live request has the same values for them except for the
-        // plan, the test archives' digests and the reply members it accepts.
+        // plan, the test archives' digests and the reply members it accepts;
+        // `not_accepted` was recorded for a request that listed only `picks.note`.
         let mut sent = modules.checks("plexus").pop().unwrap();
         let recorded = &exchange["request"]["params"];
         assert_eq!(recorded["accepts"], accepts, "{case}");
-        assert_eq!(sent["accepts"], json!(["picks.note"]), "{case}");
+        assert_eq!(
+            sent["accepts"],
+            json!(["picks.note", "picks.preselected"]),
+            "{case}"
+        );
         sent["accepts"] = accepts;
         sent["plan_id"] = recorded["plan_id"].clone();
         for object in ["", "/packages/0", "/packages/0/replaces"] {
@@ -1079,6 +1093,18 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
             check["picks_digest"].as_str().unwrap(),
             "{case}"
         );
+        if preselected.is_some() {
+            let mut without = offered.clone();
+            without["sections"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("preselected");
+            assert_ne!(
+                sha256_hex(entorhinal_catalog::jcs::to_string(&without).unwrap()),
+                check["picks_digest"].as_str().unwrap(),
+                "{case}: picks_digest must cover preselected"
+            );
+        }
         // Only `preselected` differs between these reviews of one update.
         let digest = review["review_digest"].clone();
         assert!(!review_digests.contains(&digest), "{case}");
