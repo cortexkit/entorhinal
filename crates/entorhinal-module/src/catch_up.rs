@@ -1,7 +1,9 @@
 //! Starts the reader that applies new hub log entries to an installed store,
 //! or finishes enabling or joining the hub before that reader can start.
 
-use super::{HandlerError, HealthGauges, ProjectsHandler};
+use super::{hub_membership::PeerAnchor, HandlerError, HealthGauges, ProjectsHandler};
+use futures_util::StreamExt;
+use std::collections::BTreeSet;
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
@@ -10,7 +12,76 @@ const INTERVAL: Duration = Duration::from_secs(30);
 // The probe asks ck-bus for a hub credential, and every probe is refused when ck-bus is disabled.
 const PROBE_BACKOFF_START: Duration = Duration::from_secs(30);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+// `ck setup join` polls hub status for 60 seconds. A wake retries well inside that
+// time, but status polling can't make this computer contact ck-bus more often than this.
+const MIN_WOKEN_PROBE_GAP: Duration = Duration::from_secs(5);
 pub(super) const READ_DEADLINE: Duration = Duration::from_secs(25);
+
+/// When this computer, while not installed on a hub, may next contact ck-bus.
+struct ProbeSchedule {
+    /// When the last contact ended, whether or not it succeeded.
+    last: Option<Instant>,
+    /// The probe is skipped before this time.
+    next: Option<Instant>,
+    backoff: Duration,
+    /// A wake came too soon after the last contact, so probe at `next` instead
+    /// of waiting for the first tick after it.
+    woken: bool,
+}
+
+impl ProbeSchedule {
+    fn new() -> Self {
+        Self {
+            last: None,
+            next: None,
+            backoff: PROBE_BACKOFF_START,
+            woken: false,
+        }
+    }
+
+    /// Forget the backoff, because something suggests the hub may answer now.
+    /// Returns whether ck-bus may be contacted immediately.
+    fn wake(&mut self) -> bool {
+        self.backoff = PROBE_BACKOFF_START;
+        self.next = self
+            .last
+            .map(|last| last + MIN_WOKEN_PROBE_GAP)
+            .filter(|earliest| *earliest > Instant::now());
+        self.woken = self.next.is_some();
+        !self.woken
+    }
+
+    fn woken_due(&self) -> Option<Instant> {
+        self.next.filter(|_| self.woken)
+    }
+
+    fn contacted(&mut self) {
+        self.last = Some(Instant::now());
+        self.woken = false;
+    }
+
+    fn succeeded(&mut self) {
+        self.next = None;
+        self.backoff = PROBE_BACKOFF_START;
+    }
+
+    fn failed(&mut self) {
+        self.next = Some(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(PROBE_BACKOFF_MAX);
+    }
+}
+
+/// Record the peers in `update` and return whether it adds one. A failed read
+/// says nothing about pairing, so it leaves `known` unchanged.
+fn adds_peer(known: &mut BTreeSet<String>, update: Result<Vec<PeerAnchor>, HandlerError>) -> bool {
+    let Ok(peers) = update else {
+        return false;
+    };
+    let current: BTreeSet<_> = peers.into_iter().map(|peer| peer.box_id).collect();
+    let added = !current.is_subset(known);
+    *known = current;
+    added
+}
 
 struct Worker {
     health: Arc<HealthGauges>,
@@ -38,6 +109,14 @@ impl ProjectsHandler {
                 writer: self.writer.clone(),
             };
             *task = Some(tokio::spawn(async move { worker.background().await }));
+        }
+    }
+
+    /// Someone is asking about the hub, so retry finding it now instead of
+    /// waiting out the backoff. The worker limits how often this contacts ck-bus.
+    pub(super) fn wake_uninstalled_catch_up(&self) {
+        if self.health.hub_membership.load(Ordering::Acquire) == 0 {
+            self.catch_up_wake.notify_one();
         }
     }
 }
@@ -76,15 +155,38 @@ impl Worker {
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut hub_retry = Some(Instant::now());
         let mut backoff = Duration::from_secs(1);
-        let mut next_probe = None;
-        let mut probe_backoff = PROBE_BACKOFF_START;
+        let mut probes = ProbeSchedule::new();
+        let mut peer_updates = None;
+        let mut known_peers = BTreeSet::new();
         loop {
             let installed = self.health.hub_membership.load(Ordering::Acquire) != 0;
+            if installed {
+                // The installed hub log watches peer keys itself.
+                peer_updates = None;
+            } else if peer_updates.is_none() {
+                peer_updates = Some(self.hub_switch.peer_key_updates().fuse());
+            }
+            let mut woken = false;
             tokio::select! {
                 _ = ticks.tick(), if !installed => {},
-                _ = self.wake.notified() => {},
+                _ = self.wake.notified() => woken = true,
+                _ = async { tokio::time::sleep_until(probes.woken_due().expect("armed probe")).await },
+                    if !installed && probes.woken_due().is_some() => probes.woken = false,
+                // Pairing a computer can give this one a hub to join.
+                Some(update) = async { peer_updates.as_mut().expect("peer watch").next().await },
+                    if peer_updates.is_some() => {
+                    if !adds_peer(&mut known_peers, update) {
+                        continue;
+                    }
+                    woken = true;
+                },
                 _ = async { tokio::time::sleep_until(hub_retry.expect("armed retry")).await },
                     if installed && hub_retry.is_some() => {},
+            }
+            // An enable or a join may have installed the hub before its wake
+            // arrived. That wake starts the log reader and is never delayed.
+            if woken && self.health.hub_membership.load(Ordering::Acquire) == 0 && !probes.wake() {
+                continue;
             }
             let deadline = Instant::now() + READ_DEADLINE;
             let sql = &self.hub_runtime.sql;
@@ -143,6 +245,7 @@ impl Worker {
                 let result = switch
                     .start_installed(&self.hub_runtime, base, deadline)
                     .await;
+                probes.contacted();
                 log_switch_result(&mut switch_error, &result);
                 if result.is_ok() {
                     self.health.hub_switch_state.store(0, Ordering::Relaxed);
@@ -169,6 +272,7 @@ impl Worker {
             };
             if planned {
                 let result = switch.finish(&self.hub_runtime, deadline).await;
+                probes.contacted();
                 self.observe_switch(&result);
                 if result.is_ok() {
                     self.wake.notify_one();
@@ -176,27 +280,28 @@ impl Worker {
                 log_switch_result(&mut switch_error, &result);
                 continue;
             }
-            if next_probe.is_some_and(|due| Instant::now() < due) {
+            if probes.next.is_some_and(|due| Instant::now() < due) {
                 continue;
             }
             let discovery_deadline = deadline.min(Instant::now() + Duration::from_secs(5));
             let head = switch.head(discovery_deadline).await;
+            probes.contacted();
             log_switch_result(&mut switch_error, &head);
             let head = match head {
                 Ok(head) => {
-                    next_probe = None;
-                    probe_backoff = PROBE_BACKOFF_START;
+                    probes.succeeded();
                     head
                 }
                 Err(_) => {
-                    next_probe = Some(Instant::now() + probe_backoff);
-                    probe_backoff = (probe_backoff * 2).min(PROBE_BACKOFF_MAX);
+                    probes.failed();
                     continue;
                 }
             };
             if state == "disabled" {
                 let result = if head > 0 {
-                    switch.finish(&self.hub_runtime, deadline).await
+                    let result = switch.finish(&self.hub_runtime, deadline).await;
+                    probes.contacted();
+                    result
                 } else {
                     Err(super::hub_switch::waiting())
                 };
@@ -259,7 +364,20 @@ fn switch_gate_line(error: &HandlerError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        hub_identity_log::{LocalReplan, SharedLog},
+        hub_membership::Key,
+        hub_switch::{Probe, Switch},
+        sharing_baselines::StoreFile,
+    };
     use cortexkit_claustrum_client::{CredentialErrorClass, CredentialResolverError};
+    use entorhinal_core::{
+        enable_state::HubSnapshot, remote_apply::RemoteEntry, HubContinuation, RegistryStore,
+    };
+    use futures_util::stream::{self, BoxStream};
+    use serde_json::{json, Value};
+    use std::sync::{atomic::AtomicBool, Mutex};
+    use tokio::sync::mpsc;
 
     #[test]
     fn switch_gate_warning_names_the_vault_reason_a_key_read_failed() {
@@ -287,5 +405,286 @@ mod tests {
             switch_gate_line(&error),
             "switch gate: hub_switch_waiting: waiting for the hub"
         );
+    }
+
+    const BOX: &str = "abababababababababababababababab";
+
+    type Roster = Result<Vec<PeerAnchor>, HandlerError>;
+
+    /// A hub that refuses discovery until `reachable`, then serves a snapshot
+    /// to join from.
+    struct FakeHub {
+        store: RegistryStore,
+        started: Instant,
+        reachable: AtomicBool,
+        probes: Mutex<Vec<u64>>,
+        rosters: Mutex<Option<mpsc::UnboundedReceiver<Roster>>>,
+        preimage: String,
+    }
+
+    #[async_trait::async_trait]
+    impl Probe for FakeHub {
+        fn activate(&self) {}
+
+        async fn head(&self, _: Instant) -> Result<u64, HandlerError> {
+            self.probes
+                .lock()
+                .unwrap()
+                .push(self.started.elapsed().as_secs());
+            if self.reachable.load(Ordering::SeqCst) {
+                Ok(1)
+            } else {
+                Err(HandlerError::new("hub_unavailable", "ck-bus is disabled"))
+            }
+        }
+
+        async fn local_box(&self, _: Instant) -> Result<String, HandlerError> {
+            unreachable!("joining does not prepare an enable")
+        }
+
+        fn peer_key_updates(&self) -> BoxStream<'static, Roster> {
+            let rosters = self.rosters.lock().unwrap().take().expect("one peer watch");
+            stream::unfold(rosters, |mut rosters| async {
+                Some((rosters.recv().await?, rosters))
+            })
+            .boxed()
+        }
+
+        async fn transfer_snapshot(
+            &self,
+            image: Option<&HubSnapshot>,
+            _: Instant,
+        ) -> Option<Result<bool, HandlerError>> {
+            assert!(image.is_none(), "a join has no local image to publish");
+            let snapshot: HubSnapshot = serde_json::from_str(&self.preimage).unwrap();
+            let part = RemoteEntry {
+                position: 1,
+                entry_id: "01".repeat(16),
+                author: BOX.into(),
+                signer: "test".into(),
+                key_id: "test".into(),
+                envelope_version: 1,
+                kind: "snapshot".into(),
+                entry: self.preimage.clone().into_bytes(),
+            };
+            self.store
+                .install_hub_snapshot(&snapshot, &[(part, 0)], BOX)
+                .unwrap();
+            Some(Ok(true))
+        }
+    }
+
+    struct InstalledLog;
+
+    #[async_trait::async_trait]
+    impl SharedLog for InstalledLog {
+        async fn start_installed_tail(
+            &self,
+            _: Instant,
+        ) -> Result<tokio::task::JoinHandle<()>, HandlerError> {
+            Ok(tokio::spawn(std::future::pending()))
+        }
+
+        async fn applied(&self, _: Instant) -> Result<u64, HandlerError> {
+            unreachable!()
+        }
+
+        async fn catch_up(&self, _: Instant) -> Result<(), HandlerError> {
+            unreachable!()
+        }
+
+        async fn append_local(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: Value,
+            _: Option<&HubContinuation>,
+            _: LocalReplan,
+            _: Instant,
+        ) -> Result<Vec<u8>, HandlerError> {
+            unreachable!()
+        }
+    }
+
+    /// An empty computer whose ck-bus refuses every probe.
+    struct Unpaired {
+        handler: ProjectsHandler,
+        hub: Arc<FakeHub>,
+        rosters: mpsc::UnboundedSender<Roster>,
+        _file: StoreFile,
+    }
+
+    impl Unpaired {
+        fn start() -> Self {
+            let source = StoreFile::new("probe-backoff-hub");
+            let source_store = source.open();
+            source_store
+                .begin_hub_enable(&"cd".repeat(16), BOX)
+                .unwrap();
+            let preimage = source_store.hub_enable_plan().unwrap().unwrap().preimage;
+            drop(source_store);
+
+            let file = StoreFile::new("probe-backoff");
+            let store = file.open();
+            let mut handler = ProjectsHandler::with_runtime(BOX.into(), || 700);
+            *handler.store.lock().unwrap() = Some(store.clone());
+            *handler.hub_shared_log.lock().unwrap() = Some(Arc::new(InstalledLog));
+            let (rosters, watched) = mpsc::unbounded_channel();
+            let hub = Arc::new(FakeHub {
+                store,
+                started: Instant::now(),
+                reachable: AtomicBool::new(false),
+                probes: Mutex::default(),
+                rosters: Mutex::new(Some(watched)),
+                preimage,
+            });
+            handler.hub_switch = Some(Switch::with_probe(hub.clone()));
+            handler.start_catch_up();
+            Self {
+                handler,
+                hub,
+                rosters,
+                _file: file,
+            }
+        }
+
+        /// Sleep until `seconds` after the start. The paused clock moves only
+        /// while the worker is idle, so all its work up to then has finished.
+        async fn at(&self, seconds: u64) {
+            tokio::time::sleep_until(self.hub.started + Duration::from_secs(seconds)).await;
+        }
+
+        fn probes(&self) -> Vec<u64> {
+            self.hub.probes.lock().unwrap().clone()
+        }
+
+        /// The probe at 450 s set a 480 s backoff, so the next is due at 930 s.
+        async fn back_off(&self) {
+            self.at(452).await;
+            assert_eq!(self.probes(), BACKED_OFF);
+        }
+
+        fn assert_joined(&self) {
+            assert_eq!(self.hub.store.hub_log_base().unwrap(), Some(0));
+            assert_eq!(
+                self.hub.store.identity_log_status().unwrap().state,
+                "enabled"
+            );
+            let task = self.handler.catch_up_task.lock().unwrap();
+            assert!(task.as_ref().unwrap().is_finished());
+            assert!(self.rosters.is_closed(), "peer watch outlived the join");
+        }
+
+        async fn stop(self) {
+            crate::tests::stop_catch_up(&self.handler).await;
+        }
+    }
+
+    const BACKED_OFF: [u64; 5] = [0, 30, 90, 210, 450];
+
+    fn peer(box_id: &str) -> PeerAnchor {
+        PeerAnchor {
+            box_id: box_id.repeat(16),
+            fingerprint: box_id.repeat(16),
+            generation: Some(1),
+            fleet_record_ed25519: Key {
+                version: "1".into(),
+                public: "01".repeat(32),
+            },
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_move_status_retries_a_backed_off_hub_probe_and_joins() {
+        let computer = Unpaired::start();
+        computer.back_off().await;
+        computer.at(500).await;
+        computer.hub.reachable.store(true, Ordering::SeqCst);
+        computer.handler.hub_move_status(json!({})).unwrap();
+        computer.at(506).await;
+        assert_eq!(computer.probes(), [&BACKED_OFF[..], &[500]].concat());
+        computer.assert_joined();
+        computer.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_status_polling_does_not_flood_a_disabled_bus() {
+        let computer = Unpaired::start();
+        computer.back_off().await;
+        // The last probe was at 450 s. Poll ten times between 452 and 455 s.
+        for _ in 0..10 {
+            computer.handler.hub_join_status(json!({})).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        computer.at(456).await;
+        let mut expected = [&BACKED_OFF[..], &[455]].concat();
+        assert_eq!(computer.probes(), expected);
+
+        // Without more polls, the backoff starts over and climbs to 15 minutes.
+        // Probes land on the first 30-second tick after each delay ends.
+        computer.at(4000).await;
+        expected.extend([510, 570, 690, 930, 1410, 2310, 3210]);
+        assert_eq!(computer.probes(), expected);
+        assert_eq!(3210 - 2310, PROBE_BACKOFF_MAX.as_secs());
+        computer.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_new_peer_retries_a_backed_off_hub_probe_and_joins() {
+        let computer = Unpaired::start();
+        let send = |roster| computer.rosters.send(roster).unwrap();
+        let unavailable = || Err(HandlerError::new("hub_unavailable", "no Callosum"));
+        send(Ok(vec![]));
+        computer.back_off().await;
+        for _ in 0..3 {
+            send(unavailable());
+            send(Ok(vec![]));
+        }
+        computer.at(500).await;
+        assert_eq!(computer.probes(), BACKED_OFF, "no peer was added");
+
+        send(Ok(vec![peer("cd")]));
+        computer.at(501).await;
+        let mut expected = [&BACKED_OFF[..], &[500]].concat();
+        assert_eq!(computer.probes(), expected);
+        // A failed read must not make the same peer look new afterwards.
+        send(unavailable());
+        send(Ok(vec![peer("cd")]));
+        computer.at(520).await;
+        assert_eq!(computer.probes(), expected, "the peer was already known");
+
+        computer.at(1000).await;
+        expected.extend([540, 600, 720, 960]);
+        assert_eq!(computer.probes(), expected);
+        computer.hub.reachable.store(true, Ordering::SeqCst);
+        send(Ok(vec![peer("cd"), peer("ef")]));
+        computer.at(1006).await;
+        expected.push(1000);
+        assert_eq!(computer.probes(), expected);
+        computer.assert_joined();
+        computer.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_is_not_woken_by_status_reads_once_installed() {
+        let file = StoreFile::new("installed-status-wake");
+        let handler = ProjectsHandler::with_runtime(BOX.into(), || 700);
+        *handler.store.lock().unwrap() = Some(file.open());
+        for (membership, wakes) in [(0, true), (1, false)] {
+            handler
+                .health
+                .hub_membership
+                .store(membership, Ordering::Release);
+            for read in [
+                ProjectsHandler::hub_move_status,
+                ProjectsHandler::hub_join_status,
+            ] {
+                read(&handler, json!({})).unwrap();
+                let woken =
+                    tokio::time::timeout(Duration::from_secs(1), handler.catch_up_wake.notified());
+                assert_eq!(woken.await.is_ok(), wakes);
+            }
+        }
     }
 }

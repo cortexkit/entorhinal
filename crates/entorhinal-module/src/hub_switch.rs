@@ -4,13 +4,20 @@
 use std::sync::{Arc, Mutex};
 
 use entorhinal_core::enable_state::HubSnapshot;
+use futures_util::{
+    stream::{self, BoxStream},
+    StreamExt,
+};
 use subc_client_rs::CatalogList;
 use tokio::time::{timeout_at, Instant};
 
 use crate::{
     fleet_record::UnverifiedRecord,
     hub_identity_log::{IdentityLog, Link},
-    hub_membership::peers::{Callosum, LocalIdentity},
+    hub_membership::{
+        peers::{Callosum, LocalIdentity},
+        PeerAnchor, PeerKeysRead,
+    },
     hub_transport::Hub,
     hub_write::Trust,
     log_client::SubcConnector,
@@ -54,6 +61,9 @@ pub(super) trait Probe: Send + Sync {
     fn transport(&self) -> Option<(&Arc<Hub>, &Arc<Callosum>)> {
         None
     }
+    fn peer_key_updates(&self) -> BoxStream<'static, Result<Vec<PeerAnchor>, HandlerError>> {
+        stream::pending().boxed()
+    }
     #[cfg(test)]
     async fn transfer_snapshot(
         &self,
@@ -85,6 +95,10 @@ impl Probe for DaemonProbe {
 
     fn transport(&self) -> Option<(&Arc<Hub>, &Arc<Callosum>)> {
         Some((&self.hub, &self.peers))
+    }
+
+    fn peer_key_updates(&self) -> BoxStream<'static, Result<Vec<PeerAnchor>, HandlerError>> {
+        self.peers.clone().peer_key_updates()
     }
 }
 
@@ -287,6 +301,14 @@ impl Switch {
 
     pub(super) async fn head(&self, deadline: Instant) -> Result<u64, HandlerError> {
         self.probe.head(deadline).await
+    }
+
+    /// The paired computers' keys, starting with the current ones. The watch
+    /// lasts until the stream is dropped.
+    pub(super) fn peer_key_updates(
+        &self,
+    ) -> BoxStream<'static, Result<Vec<PeerAnchor>, HandlerError>> {
+        self.probe.peer_key_updates()
     }
 
     pub(super) async fn finish(
