@@ -32,9 +32,13 @@ impl Entry {
     }
 }
 
+type VerificationKeys = Result<Arc<[statements::ScopeKey]>, NetworkError>;
+
+#[derive(Clone)]
 pub(super) struct InstallVerification {
     records: InstallRecords,
-    keys: Option<Result<Arc<[statements::ScopeKey]>, NetworkError>>,
+    // Filled by one request, whose result every clone of the trust value uses.
+    keys: Arc<tokio::sync::OnceCell<VerificationKeys>>,
 }
 
 impl CatalogTrust {
@@ -42,29 +46,18 @@ impl CatalogTrust {
     pub(crate) fn use_install_records(&mut self, records: InstallRecords) {
         self.install = Some(InstallVerification {
             records,
-            keys: None,
+            keys: Arc::default(),
         });
     }
 
-    pub(super) async fn verification_keys(
-        &mut self,
-        root: Option<&str>,
-    ) -> Result<Arc<[statements::ScopeKey]>, NetworkError> {
-        if self.install.is_none() || self.cortexkit_root.as_deref() != root {
-            return self.scope_keys(root).await.map(Arc::from);
+    pub(super) async fn verification_keys(&self, root: Option<&str>) -> VerificationKeys {
+        let fetch = || async { self.scope_keys(root).await.map(Arc::from) };
+        match &self.install {
+            Some(install) if self.cortexkit_root.as_deref() == root => {
+                install.keys.get_or_init(fetch).await.clone()
+            }
+            _ => fetch().await,
         }
-        if let Some(keys) = self
-            .install
-            .as_ref()
-            .and_then(|install| install.keys.as_ref())
-        {
-            return keys.clone();
-        }
-        let keys = self.scope_keys(root).await.map(Arc::from);
-        if let Some(install) = &mut self.install {
-            install.keys = Some(keys.clone());
-        }
-        keys
     }
 
     pub(super) fn remember_package(&self, package: &record::VerifiedPackage, signature: &str) {
@@ -124,8 +117,11 @@ impl CatalogTrust {
         (signed.signature == signature).then(|| signed.package.clone())
     }
 
+    /// Verify a version from its cached signed record and held blobs, without
+    /// fetching its listing. Nothing is written. Returns None when something
+    /// needed is not held, so the caller fetches the version instead.
     pub(super) async fn verify_cached_version(
-        &mut self,
+        &self,
         name: &str,
         version: &str,
         root: Option<&str>,
@@ -169,6 +165,9 @@ impl CatalogTrust {
         Ok(Some(signed.package.clone()))
     }
 
+    /// The newest authenticated status known for this record. A review keeps
+    /// the statuses and registry keys it just read in memory instead of saving
+    /// them, so they are consulted along with the stored rows.
     async fn cached_status(
         &self,
         record: &record::Record,
@@ -177,25 +176,32 @@ impl CatalogTrust {
         let store = self.store()?;
         let expected = self.registry.clone();
         let scope = self.scope.clone();
-        let (name, version) = (record.name.clone(), record.version.clone());
-        let archive = record.archive_sha256.clone();
+        let pin = status::Pin {
+            name: record.name.clone(),
+            version: record.version.clone(),
+            archive_sha256: record.archive_sha256.clone(),
+        };
+        let observed = self.review_statuses.clone();
         let fingerprint = entorhinal_catalog::key_fingerprint(&record.public_key);
         let root = root.map(str::to_owned);
         sql(&self.sql, move || {
             store.catalog_trust_transaction(&scope, |current, rows, _| {
                 identity(&expected, current)?;
+                let (registry, rows) = observed.as_ref().map_or((current, rows), |observed| {
+                    (&expected, status_for_review(rows, observed, &pin))
+                });
                 let held = rows
                     .iter()
                     .find(|row| {
-                        row.name == name
-                            && row.version == version
-                            && row.registry_url == current.url
+                        row.name == pin.name
+                            && row.version == pin.version
+                            && row.registry_url == registry.url
                     })
-                    .map(|row| restore(row, Some(current), root.as_deref()))
+                    .map(|row| restore(row, Some(registry), root.as_deref()))
                     .transpose()?;
                 Ok((
                     held.filter(|held| {
-                        held.record().archive_sha256 == archive
+                        held.record().archive_sha256 == pin.archive_sha256
                             && Some(&held.record().publisher_key) == fingerprint.as_ref()
                     }),
                     TrustWrite::default(),

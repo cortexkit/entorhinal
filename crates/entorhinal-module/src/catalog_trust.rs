@@ -275,9 +275,13 @@ fn scope_path(scope: &str) -> Result<&str, CatalogError> {
     }
     Ok(part)
 }
+/// Clones share the HTTP client, the statuses a review observed, and the
+/// install cache with its scope keys. Package checks can therefore run
+/// concurrently on clones of one refreshed value without refreshing it again.
+#[derive(Clone)]
 pub struct CatalogTrust {
     store: StoreAccess,
-    client: RegistryClient,
+    client: std::sync::Arc<RegistryClient>,
     scope: String,
     cortexkit_root: Option<String>,
     registry: CatalogRegistry,
@@ -292,6 +296,7 @@ struct HeldBlobs {
     manifest: Option<Vec<u8>>,
     archive: Option<Vec<u8>>,
 }
+#[derive(Clone)]
 enum StoreAccess {
     Held(RegistryStore),
     Weak(std::sync::Weak<std::sync::Mutex<Option<RegistryStore>>>),
@@ -343,7 +348,7 @@ impl CatalogTrust {
         let client = RegistryClient::new(&registry.url, &allowlist, Limits::MODULE)?;
         Ok(Self {
             store: StoreAccess::Held(store),
-            client,
+            client: client.into(),
             scope: scope.into(),
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
@@ -373,7 +378,7 @@ impl CatalogTrust {
             .ok_or_else(|| CatalogError::new("registry_unknown", "unknown registry"))?;
         Ok(Self {
             store: StoreAccess::Held(store),
-            client,
+            client: client.into(),
             scope: scope.into(),
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
@@ -574,7 +579,7 @@ impl CatalogTrust {
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
         let verified = async {
-            if reuse_exact && self.review_statuses.is_none() {
+            if reuse_exact {
                 if let Some(package) = self
                     .verify_cached_version(name, version, root.as_deref())
                     .await?
