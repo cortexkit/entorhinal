@@ -4,6 +4,9 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+#[path = "shared_dependency/registry_requests.rs"]
+mod registry_requests;
+
 const BASE: &str = "@example/persona-session";
 const CHAT: &str = "@example/persona-session-chat";
 const CODE: &str = "@example/persona-session-code";

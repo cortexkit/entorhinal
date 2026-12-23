@@ -407,13 +407,20 @@ async fn catalog_install_target_persona_review_registry_requests() {
         "/v1/scopes/cortexkit",
     ];
     assert_eq!(review_calls.len(), 6, "review requests: {review_calls:?}");
-    assert_eq!(review_calls[..3], refresh);
-    assert_eq!(review_calls[3], "/v1/packages/cortexkit/persona-child");
+    assert_eq!(review_calls[..2], refresh[..2]);
+    // The held packages need the scope keys while the new one is listed, so
+    // these requests can arrive in any order.
+    let mut fetched = review_calls[2..].to_vec();
+    fetched.sort();
+    assert!(fetched[0].starts_with("/v1/archives/"), "{fetched:?}");
     assert_eq!(
-        review_calls[4],
-        "/v1/packages/cortexkit/persona-child/1.0.0/ck.json"
+        fetched[1..],
+        [
+            "/v1/packages/cortexkit/persona-child",
+            "/v1/packages/cortexkit/persona-child/1.0.0/ck.json",
+            "/v1/scopes/cortexkit",
+        ]
     );
-    assert!(review_calls[5].starts_with("/v1/archives/"));
     // Approving checks status again after the operator confirms their presence.
     assert_eq!(approve_calls, [refresh, refresh].concat());
 }

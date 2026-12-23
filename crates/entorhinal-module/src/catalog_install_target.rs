@@ -21,9 +21,10 @@ use entorhinal_core::catalog_install_target::{
 };
 use entorhinal_core::catalog_pin_source::PREFIX as GITHUB;
 use entorhinal_core::RegistryStore;
+use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{btree_map, BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use subc_protocol::Principal;
@@ -33,6 +34,10 @@ pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 pub(super) const INSTALL_STATUS: &str = "catalog.install_status";
 const BUDGET: Duration = Duration::from_secs(60);
+/// How many packages one resolution verifies at the same time. This also
+/// limits how many downloaded archives it holds in memory.
+const CONCURRENT_PACKAGES: usize = 8;
+const MAX_CANDIDATES: usize = 1024;
 
 #[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
@@ -553,7 +558,12 @@ impl InstallMembership {
     }
 }
 
-type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
+type Candidate = (VerifiedPackage, bool);
+type Candidates = BTreeMap<(String, String), Candidate>;
+/// One scope's registry trust, refreshed by the first package that needs it
+/// and shared by the others.
+type ScopeTrust =
+    Arc<tokio::sync::OnceCell<Result<crate::catalog_trust::CatalogTrust, HandlerError>>>;
 type Requirements = BTreeMap<String, Vec<String>>;
 
 struct SelectionPlan {
@@ -668,7 +678,11 @@ impl Work {
             .map_err(|_| catalog_sql::expired(operation))?
     }
 
-    async fn candidates(
+    /// Verifies the queued packages and everything they require. Packages are
+    /// verified concurrently, but their results are taken in queue order, so
+    /// the traversal, its limits and the error it returns are the same as when
+    /// verifying one package at a time.
+    pub(super) async fn candidates(
         &self,
         mut queue: VecDeque<String>,
         versions: &BTreeMap<String, String>,
@@ -676,62 +690,106 @@ impl Work {
         locked: bool,
         review_recheck: bool,
     ) -> Result<Candidates, HandlerError> {
-        let mut trusts = BTreeMap::new();
+        let mut trusts = BTreeMap::<String, ScopeTrust>::new();
         let mut seen = BTreeSet::new();
-        let mut candidates = BTreeMap::new();
-        while let Some(name) = queue.pop_front() {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            if seen.len() > 256 {
-                return Err(HandlerError::new("resolution_limit", "too many packages"));
-            }
-            let scope = format!(
-                "@{}",
-                names::map_name(&name)
-                    .map_err(|_| HandlerError::new("name_invalid", "invalid package name"))?
-                    .scope
-            );
-            if let std::collections::btree_map::Entry::Vacant(entry) = trusts.entry(scope.clone()) {
-                entry.insert(self.trust(scope).await?);
-            }
-            let scope = name.split_once('/').expect("validated package name").0;
-            let trust = trusts.get_mut(scope).expect("scope was opened");
-            let exact = versions.get(&name);
-            let (versions, listing) = if let Some(version) = exact {
-                (vec![version.clone()], None)
-            } else if locked {
-                return Err(HandlerError::new(
-                    "install_lock_mismatch",
-                    format!("{name} is missing from the exact install lock"),
-                ));
-            } else {
-                let (versions, listing) = trust.versions_with_listing(&name).await?;
-                (versions, Some(listing))
-            };
-            let reuse_exact =
-                exact.is_some() && (locked || review_recheck || exact == held.get(&name));
-            for version in versions {
-                if candidates.len() >= 1024 {
-                    return Err(HandlerError::new(
-                        "resolution_limit",
-                        "too many candidate versions",
-                    ));
+        let mut candidates = Candidates::new();
+        let mut verifying = FuturesOrdered::new();
+        // A name that can't be verified ends the traversal, but only after
+        // the packages queued before it, whose errors come first.
+        let mut refused = None;
+        loop {
+            while refused.is_none() && verifying.len() < CONCURRENT_PACKAGES {
+                let Some(name) = queue.pop_front() else {
+                    break;
+                };
+                if !seen.insert(name.clone()) {
+                    continue;
                 }
-                match trust
-                    .verify_install_version(&name, &version, reuse_exact, listing.as_ref())
-                    .await
-                {
+                if seen.len() > 256 {
+                    refused = Some(HandlerError::new("resolution_limit", "too many packages"));
+                    break;
+                }
+                let Ok(mapped) = names::map_name(&name) else {
+                    refused = Some(HandlerError::new("name_invalid", "invalid package name"));
+                    break;
+                };
+                let trust = trusts
+                    .entry(format!("@{}", mapped.scope))
+                    .or_default()
+                    .clone();
+                let exact = versions.get(&name);
+                let reuse_exact =
+                    exact.is_some() && (locked || review_recheck || exact == held.get(&name));
+                let room = MAX_CANDIDATES - candidates.len();
+                verifying.push_back(async move {
+                    let verified = self
+                        .verify_package(&trust, &name, exact, locked, reuse_exact, room)
+                        .await;
+                    (name, verified)
+                });
+            }
+            let Some((name, verified)) = verifying.next().await else {
+                return refused.map_or(Ok(candidates), Err);
+            };
+            for (version, result) in verified? {
+                if candidates.len() >= MAX_CANDIDATES {
+                    return Err(too_many_candidates());
+                }
+                match result {
                     Ok(candidate) => {
                         queue.extend(candidate.0.manifest.requires.packages.keys().cloned());
                         candidates.insert((name.clone(), version), candidate);
                     }
-                    Err(error) if exact.is_some() => return Err(error.into()),
+                    Err(error) if versions.contains_key(&name) => return Err(error),
                     Err(_) => continue,
                 }
             }
         }
-        Ok(candidates)
+    }
+
+    /// Verifies the `exact` version of a package, or every version its
+    /// registry lists, and returns each version's result. `room` is how many
+    /// more candidates the resolution may take: verification stops once that
+    /// many versions passed and another one follows.
+    async fn verify_package(
+        &self,
+        trust: &ScopeTrust,
+        name: &str,
+        exact: Option<&String>,
+        locked: bool,
+        reuse_exact: bool,
+        room: usize,
+    ) -> Result<Vec<(String, Result<Candidate, HandlerError>)>, HandlerError> {
+        let scope = name.split_once('/').expect("validated package name").0;
+        let mut trust = trust
+            .get_or_init(|| self.trust(scope.to_owned()))
+            .await
+            .clone()?;
+        let (versions, listing) = if let Some(version) = exact {
+            (vec![version.clone()], None)
+        } else if locked {
+            return Err(HandlerError::new(
+                "install_lock_mismatch",
+                format!("{name} is missing from the exact install lock"),
+            ));
+        } else {
+            let (versions, listing) = trust.versions_with_listing(name).await?;
+            (versions, Some(listing))
+        };
+        let mut results = Vec::new();
+        let mut passed = 0;
+        for version in versions {
+            if passed >= room {
+                return Err(too_many_candidates());
+            }
+            let result = trust
+                .verify_install_version(name, &version, reuse_exact, listing.as_ref())
+                .await
+                .map_err(HandlerError::from);
+            passed += usize::from(result.is_ok());
+            results.push((version, result));
+        }
+        Ok(results)
     }
 
     async fn check_replacements(
@@ -740,6 +798,8 @@ impl Work {
         replaced: &[(Kind, &CatalogPin)],
         replacements: &mut Replacements,
     ) -> Result<(), HandlerError> {
+        // Refreshing a scope takes several requests, so do it once per scope.
+        let mut trusts = BTreeMap::new();
         for &(kind, pin) in replaced {
             if replacements.contains_key(&pin.name)
                 || !consumers
@@ -752,9 +812,13 @@ impl Work {
                 None
             } else {
                 let scope = pin.name.split_once('/').expect("verified pin name").0;
-                let candidate = self
-                    .trust(scope.into())
-                    .await?
+                let trust = match trusts.entry(scope) {
+                    btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    btree_map::Entry::Vacant(entry) => {
+                        entry.insert(self.trust(scope.into()).await?)
+                    }
+                };
+                let candidate = trust
                     .verify_install_version(&pin.name, &pin.version, true, None)
                     .await?;
                 if package_pin(&candidate.0, pin.root)? != *pin {
@@ -772,6 +836,10 @@ impl Work {
         }
         Ok(())
     }
+}
+
+fn too_many_candidates() -> HandlerError {
+    HandlerError::new("resolution_limit", "too many candidate versions")
 }
 
 pub(super) fn package_pin(
