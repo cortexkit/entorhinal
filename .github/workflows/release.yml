@@ -330,32 +330,41 @@ jobs:
       # release-text requires requires_core in the manifest and a changes file
       # for every version other than first-version. A manual rehearsal can run
       # on main with ENTORHINAL_REQUIRES_CORE unset and no notes file for its
-      # crate version. Supply placeholders only for those rehearsals; publish
-      # runs only on tags, where verify has required the real core floor.
-      - name: Supply placeholder release text inputs for rehearsals
-        if: github.event_name == 'workflow_dispatch'
+      # crate version. Never mutate release-assets/release-manifest.json: write
+      # the placeholder copy under RUNNER_TEMP instead. Publish runs only on
+      # tags, where verify has required the real core floor.
+      - name: Prepare release text inputs
+        id: release-text-inputs
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          python3 - "$RELEASE_VERSION" <<'PY'
-          import json, sys
+          python3 - "$RELEASE_VERSION" "$EVENT_NAME" <<'PY'
+          import json, os, sys
           from pathlib import Path
 
-          version = sys.argv[1]
+          version, event_name = sys.argv[1], sys.argv[2]
           manifest_path = Path("release-assets/release-manifest.json")
-          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-          manifest.setdefault("requires_core", "0.1.0")
-          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          text_manifest = manifest_path
 
-          if version != "0.1.0":
-              notes = Path(f".cortexkit/release-notes/v{version}.md")
-              if not notes.exists():
-                  notes.parent.mkdir(parents=True, exist_ok=True)
-                  notes.write_text(
-                      "- Rehearsal build from source; release notes are written for tagged releases.\n",
-                      encoding="utf-8",
-                  )
+          if event_name == "workflow_dispatch":
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              if "requires_core" not in manifest:
+                  manifest["requires_core"] = "0.1.0"
+                  text_manifest = Path(os.environ["RUNNER_TEMP"]) / "release-text-manifest.json"
+                  text_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+              if version != "0.1.0":
+                  notes = Path(f".cortexkit/release-notes/v{version}.md")
+                  if not notes.exists():
+                      notes.parent.mkdir(parents=True, exist_ok=True)
+                      notes.write_text(
+                          "- Rehearsal build from source; release notes are written for tagged releases.\n",
+                          encoding="utf-8",
+                      )
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write(f"manifest={text_manifest}\n")
           PY
 
       - name: Write the release's title and text
@@ -364,7 +373,7 @@ jobs:
           module-id: entorhinal
           version: ${{ needs.verify.outputs.version }}
           page: docs/module/entorhinal.md
-          manifest: release-assets/release-manifest.json
+          manifest: ${{ steps.release-text-inputs.outputs.manifest }}
           first-version: 0.1.0
           changes: .cortexkit/release-notes/v${{ needs.verify.outputs.version }}.md
 

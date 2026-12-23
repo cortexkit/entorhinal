@@ -41,7 +41,9 @@ jobs:
         run: scripts/check-file-sizes.sh
 
       - name: Check offline release assets
-        run: python3 -m unittest scripts.tests.release_assets scripts.tests.windows_imports -v
+        run: |
+          python3 -m unittest scripts.tests.release_assets scripts.tests.windows_imports -v
+          python3 -m unittest discover -s scripts/release -v
 
       - name: Format check
         run: cargo fmt --all -- --check

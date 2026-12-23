@@ -68,7 +68,7 @@ def apply_cl_msvc_trimfile(path, flags):
 class RemapPaths(unittest.TestCase):
     def test_rustflags_rename_root_cargo_home_and_sysroot_with_longest_last(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             real_root = base / "real-root"
             real_root.mkdir()
             link_root = base / "link-root"
@@ -213,15 +213,14 @@ class BinaryPathLeaks(unittest.TestCase):
             "registration_channel": True,
             "provenance": {"build_git_sha": REVISION},
         }
-        body = f'''#!{sys.executable}
-import sys
-if sys.argv[1] == "--version":
-    print("{BINARY} {VERSION}")
-elif sys.argv[1] == "--manifest":
-    print({json.dumps(manifest)!r})
-else:
-    sys.exit(2)
-'''
+        manifest_json = json.dumps(manifest).replace("'", "'\"'\"'")
+        body = f"""#!/bin/sh
+case "$1" in
+  --version) printf '%s\\n' '{BINARY} {VERSION}' ;;
+  --manifest) printf '%s\\n' '{manifest_json}' ;;
+  *) exit 2 ;;
+esac
+"""
         if extra_text:
             body += "# embedded note: " + extra_text.replace("\n", " ") + "\n"
         self.executable.write_text(body, encoding="utf-8")
