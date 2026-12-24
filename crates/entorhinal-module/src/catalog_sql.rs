@@ -130,7 +130,7 @@ pub(crate) mod tests {
             key,
             crate::RouteAdmission::from_bind(Some(subc_protocol::Principal::Direct), None),
         );
-        let mut health = Box::pin(handler.health());
+        let mut health = std::pin::pin!(handler.health());
         assert!(
             poll(health.as_mut()).is_ready(),
             "health waited for catalog SQL"
@@ -138,7 +138,7 @@ pub(crate) mod tests {
         for method in ["enumerate", "agent.fleet_identity"] {
             let body =
                 serde_json::to_vec(&serde_json::json!({"method":method,"params":{}})).unwrap();
-            let mut read = Box::pin(handler.handle_request_wait(&body, key));
+            let mut read = std::pin::pin!(handler.handle_request_wait(&body, key));
             assert!(
                 matches!(
                     poll(read.as_mut()),

@@ -760,7 +760,7 @@ async fn catalog_registry_sql_is_off_runtime_and_bounded() {
     let f = Fixture::new(Ok(()));
     let held = HeldSql::new(f.store()).await;
     let (request, entered) = tracked(f.call(ADD, add()));
-    let mut request = Box::pin(request);
+    let mut request = std::pin::pin!(request);
     started(request.as_mut(), &entered).await;
     assert!(poll(request.as_mut()).is_pending());
     responsive(&f.handler).await;

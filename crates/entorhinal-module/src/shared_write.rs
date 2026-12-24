@@ -1420,7 +1420,7 @@ mod tests {
                 let prompt = Prompt::new(None);
                 direct(&mut f, prompt.clone());
                 let received = Instant::now();
-                let mut first = Box::pin(write(&f, "agent.create", new_request("deadline")));
+                let mut first = std::pin::pin!(write(&f, "agent.create", new_request("deadline")));
                 pending(first.as_mut());
                 tokio::time::advance(Duration::from_secs(if late { 260 } else { 30 })).await;
                 let approval = Instant::now();
@@ -1448,7 +1448,7 @@ mod tests {
             let mut f = Fixture::new("confirmation-delayed-success");
             let prompt = Prompt::new(None);
             direct(&mut f, prompt.clone());
-            let mut first = Box::pin(write(&f, "agent.create", new_request("delayed")));
+            let mut first = std::pin::pin!(write(&f, "agent.create", new_request("delayed")));
             pending(first.as_mut());
             tokio::time::advance(Duration::from_secs(30)).await;
             prompt.answer(0);

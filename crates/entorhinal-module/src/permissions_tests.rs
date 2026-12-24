@@ -335,13 +335,13 @@ async fn revoke_during_shared_sql_answers_within_four_seconds_without_stalling_r
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
         .is_pending());
-    let mut health = Box::pin(f.handler.health());
+    let mut health = std::pin::pin!(f.handler.health());
     assert!(health
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
         .is_ready());
     for method in [LIST, "agent.fleet_identity", "enumerate"] {
-        let mut read = Box::pin(f.call(method, json!({})));
+        let mut read = std::pin::pin!(f.call(method, json!({})));
         assert!(
             matches!(
                 read.as_mut().poll(&mut Context::from_waker(Waker::noop())),

@@ -764,7 +764,7 @@ fn publish_preparation_is_off_runtime_counted_and_bounded() {
             let f = Fixture::new(FakeVault::new(), Err(OperatorConfirmError::Declined));
             let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
             let held = HeldSql::new(store).await;
-            let mut request = Box::pin(f.call());
+            let mut request = std::pin::pin!(f.call());
             assert!(poll(request.as_mut()).is_pending(), "preparation must queue on the blocking pool");
             responsive(&f.handler).await;
             let mut drained = Box::pin(f.handler.catalog_sql.wait());
