@@ -660,7 +660,7 @@ async fn hub_membership_vouch_body_is_checked_strictly() {
     ] {
         let mut bad = good.clone();
         bad[field] = value.clone();
-        // A number JCS can't represent is refused before anything is signed.
+        // Canonical JSON can't hold this number, so no signed entry has it.
         if field == "episode" {
             assert!(!serde_json::from_value::<MemberVouch>(bad).unwrap().valid(A));
         } else {

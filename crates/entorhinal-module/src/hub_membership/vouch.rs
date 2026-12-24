@@ -261,7 +261,7 @@ impl Proof {
             .map(|key| key.public.as_str())
     }
 
-    /// Members this computer knows only through a voucher that is still one.
+    /// Members this computer knows only through a vouch by a current member.
     pub(super) fn vouched_members(&self, applied: u64) -> Vec<Episode> {
         self.vouched
             .iter()

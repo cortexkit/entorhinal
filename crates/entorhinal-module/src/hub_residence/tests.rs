@@ -1808,6 +1808,7 @@ fn node_with_install_readiness(record: &str) -> Value {
         "catalog.install_set",
         "catalog.install_target_set",
         "folder_presence.set",
+        "member.vouch",
         "project.removal",
         "project.rootless",
         "project.unplace"

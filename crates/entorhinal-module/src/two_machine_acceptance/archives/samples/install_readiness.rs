@@ -242,9 +242,11 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CUTOVER));
             assert!(ops.iter().any(|op| op == entorhinal_core::folder_presence::OP));
             assert!(ops.iter().any(|op| op == entorhinal_core::project_removal_receipt::SHARED_OP));
+            assert!(ops.iter().any(|op| op == entorhinal_core::hub_store::MEMBER_VOUCH));
             // Preserve the capability lists as published when these samples
             // were captured, rather than adding later capabilities.
             ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
+                && op != entorhinal_core::hub_store::MEMBER_VOUCH
                 && op != entorhinal_core::catalog_auto_updates::AUDIT_OP
                 && op != entorhinal_core::catalog_auto_updates::SET_OP
                 && op != entorhinal_core::catalog_auto_updates::TRIED_OP
