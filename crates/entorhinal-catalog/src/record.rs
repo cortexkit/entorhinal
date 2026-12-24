@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Maximum byte length of a package version in the catalog contract.
 pub const PACKAGE_VERSION_MAX_BYTES: usize = 64;
 const GUIDE_MAX_BYTES: usize = 16_384;
+const SUMMARY_MAX_BYTES: usize = 1_000;
 
 pub(crate) fn valid_package_version(version: &str) -> bool {
     version.len() <= PACKAGE_VERSION_MAX_BYTES && version.parse::<crate::semver::Version>().is_ok()
@@ -469,7 +470,12 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
 fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
     let err = |f: &str| Refusal::field(RefusalCode::ManifestInvalid, f);
     let m = decode_manifest(v)?;
-    if m.summary.is_empty() || m.license.is_empty() {
+    // Summary length and display characters are publish-only checks.
+    // Packages already signed before them must stay readable and installable.
+    if publishing && !crate::defaults::is_display_text(&m.summary, SUMMARY_MAX_BYTES) {
+        return Err(err("summary"));
+    }
+    if m.license.is_empty() {
         return Err(err("summary/license"));
     }
     if !m.source.split_once(':').is_some_and(|(scheme, rest)| {
