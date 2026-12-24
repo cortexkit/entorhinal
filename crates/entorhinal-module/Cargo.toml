@@ -64,7 +64,7 @@ tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.2.0"
 cortexkit-doctor-conformance = "0.6.0"
 cortexkit-bus-testkit = { workspace = true }
-cortexkit-project-identity = "0.1.6"
+cortexkit-project-identity = "0.1.7"
 cortexkit-role-llm-runner = "=0.7.19"
 cortexkit-test-support = "0.1.0"
 cortexkit-role-agent-data = { version = "0.5.1", features = ["test-vectors"] }
