@@ -28,18 +28,21 @@ type Listener = std::sync::Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct Notifications(std::sync::Arc<std::sync::Mutex<Option<Listener>>>);
 
+/// Records a confirmation and returns whether it cleared a stale marker. The
+/// clock alone is not a catalog change: it only moves the next deadline later.
 pub(crate) fn confirm(
     tx: &Transaction<'_>,
     name: &str,
     version: &str,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     tx.execute("INSERT INTO catalog_status_confirmation VALUES(?1,?2,?3) ON CONFLICT(name,version) DO UPDATE SET last_confirmed_ms=max(last_confirmed_ms,excluded.last_confirmed_ms)", params![name,version,now])?;
-    tx.execute(
-        "UPDATE catalog_fast_lane SET stale_since_ms=NULL WHERE name=?1 AND version=?2",
+    let cleared = tx.execute(
+        "UPDATE catalog_fast_lane SET stale_since_ms=NULL
+         WHERE name=?1 AND version=?2 AND stale_since_ms IS NOT NULL",
         params![name, version],
     )?;
-    Ok(())
+    Ok(cleared > 0)
 }
 
 pub(crate) fn stale_since(
