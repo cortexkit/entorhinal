@@ -143,7 +143,10 @@ fn manifest_summary_empty_refused_at_publish_and_on_read() {
     assert_publish_refused(&pkg);
     assert_eq!(
         record::parse_manifest(&pkg.manifest_bytes).err(),
-        Some(Refusal::field(RefusalCode::ManifestInvalid, "summary/license"))
+        Some(Refusal::field(
+            RefusalCode::ManifestInvalid,
+            "summary/license"
+        ))
     );
 
     // The lower byte boundary itself (1 byte) is valid at publish.
