@@ -553,6 +553,23 @@ impl Failure {
             && (!self.violation || self.code == "cut_import_pending")
     }
 
+    /// Whether an activation failure only asks for a later retry, so the
+    /// remaining participants can be activated first. Refusals such as `busy`
+    /// (`RetryLater`) and `unavailable` (`Retry`) may clear once another
+    /// participant is live. A failed `route.open` carries no `DriverAction`,
+    /// and the driver already retries it with backoff. Forks, aborts and
+    /// contract violations must stop activation immediately.
+    fn deferrable_activation(&self) -> bool {
+        if self.violation || self.reason.is_some() {
+            return false;
+        }
+        match self.action {
+            Some(DriverAction::Retry | DriverAction::RetryLater) => true,
+            None => self.refusal.is_none() && self.detail["op"].as_str() == Some("route.open"),
+            _ => false,
+        }
+    }
+
     fn hold_message(&self) -> Option<String> {
         self.refusal
             .as_deref()
@@ -1497,14 +1514,38 @@ impl Receiver {
                     progress.aborted.push(p.module_id.clone());
                 }
                 "agent_data.activate" => {
-                    client
+                    let answer = client
                         .activate(&self.participant_request(row, progress, p)?)
-                        .await
-                        .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
-                    if progress.hub_decision == Some(Decision::Activate)
-                        || row.kind == Some(MoveKind::Restore)
-                    {
-                        progress.hub_activated.push(p.module_id.clone());
+                        .await;
+                    match answer {
+                        Ok(_) => {
+                            if progress.hub_decision == Some(Decision::Activate)
+                                || row.kind == Some(MoveKind::Restore)
+                            {
+                                progress.hub_activated.push(p.module_id.clone());
+                            }
+                        }
+                        Err(e @ ClientError::Refused(_)) => {
+                            // A refusal is a definitive answer that activation
+                            // did not run. Leaving `pending` set after a `busy`
+                            // refusal would pin every recovery and cleanup on
+                            // replaying this one call, starving the others.
+                            progress.pending = None;
+                            self.save(row, progress).await?;
+                            let failure = Failure::participant(&p.module_id, &pending.op, e);
+                            if failure.deferrable_activation() {
+                                // Report no pending failure here so the caller
+                                // retries unactivated participants in its own
+                                // passes (or runs their abort steps).
+                                return Ok(());
+                            }
+                            return Err(failure);
+                        }
+                        Err(e) => {
+                            // OutcomeUnknown keeps `pending` so recovery
+                            // reconciles the call before any new one is sent.
+                            return Err(Failure::participant(&p.module_id, &pending.op, e));
+                        }
                     }
                 }
                 _ => {}
@@ -1627,31 +1668,77 @@ impl Receiver {
         progress: &mut Progress,
     ) -> Result<(), Failure> {
         self.settle_pending(row, plan, progress).await?;
-        for p in called(plan, progress) {
-            if progress.hub_activated.contains(&p.module_id) {
-                continue;
-            }
-            let client = self.client(&p.module_id).await?;
-            progress.pending = Some(PendingCall {
-                module: p.module_id.clone(),
-                op: "agent_data.activate".into(),
-            });
-            self.save(row, progress).await?;
-            let answer = client
-                .activate(&self.participant_request(row, progress, p)?)
-                .await;
-            if answer.is_ok() {
-                progress.hub_activated.push(p.module_id.clone());
-            }
-            if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
-                progress.pending = None;
+        loop {
+            let mut made_progress = false;
+            let mut deferred: Option<Failure> = None;
+            for p in called(plan, progress) {
+                if progress.hub_activated.contains(&p.module_id) {
+                    continue;
+                }
+                let client = match self.client(&p.module_id).await {
+                    Ok(client) => client,
+                    Err(failure) => {
+                        if failure.deferrable_activation() {
+                            deferred.get_or_insert(failure);
+                            continue;
+                        }
+                        return Err(failure);
+                    }
+                };
+                progress.pending = Some(PendingCall {
+                    module: p.module_id.clone(),
+                    op: "agent_data.activate".into(),
+                });
                 self.save(row, progress).await?;
+                let answer = client
+                    .activate(&self.participant_request(row, progress, p)?)
+                    .await;
+                match answer {
+                    Ok(_) => {
+                        progress.hub_activated.push(p.module_id.clone());
+                        progress.pending = None;
+                        self.save(row, progress).await?;
+                        self.holds
+                            .succeeded(row, "agent_data.activate", &p.module_id);
+                        made_progress = true;
+                    }
+                    Err(error) => {
+                        if matches!(error, ClientError::OutcomeUnknown) {
+                            // Activation may have gone live on the participant.
+                            // Leave `pending` set so `settle_pending` reconciles
+                            // it before any further activation call goes out.
+                            return Err(Failure::participant(
+                                &p.module_id,
+                                "agent_data.activate",
+                                error,
+                            ));
+                        }
+                        progress.pending = None;
+                        self.save(row, progress).await?;
+                        let failure =
+                            Failure::participant(&p.module_id, "agent_data.activate", error);
+                        if failure.deferrable_activation() {
+                            deferred.get_or_insert(failure);
+                            continue;
+                        }
+                        return Err(failure);
+                    }
+                }
             }
-            answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.activate", e))?;
-            self.holds
-                .succeeded(row, "agent_data.activate", &p.module_id);
+            let Some(failure) = deferred else {
+                return Ok(());
+            };
+            if !made_progress {
+                // No participant activated in this pass, so repeating now
+                // would spin on the same refusals. Let the move driver back
+                // off on the first deferred failure instead.
+                return Err(failure);
+            }
+            // Another participant went live, so deferred participants may be
+            // ready now without waiting for backoff. Every repeated pass
+            // activates at least one new participant, bounding the loop by
+            // the number of called participants.
         }
-        Ok(())
     }
 
     /// The cut's items as sealed, each with the floor `cut.read` reports for
@@ -3026,5 +3113,377 @@ mod tests {
             assert_eq!(retry(&failure, cleanup), 2);
         }
         assert_eq!(row.attempts, 22);
+    }
+
+    /// Wraps a `FakeParticipant` and refuses `agent_data.activate` with `busy`
+    /// while `busy` is set, recording every activate attempt in order. A
+    /// refused attempt never reaches `inner`, just as on the wire.
+    struct GatedActivate {
+        module: String,
+        inner: Arc<FakeParticipant>,
+        busy: Arc<std::sync::atomic::AtomicBool>,
+        attempts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::log_client::LogTransport for GatedActivate {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            if method == "agent_data.activate" {
+                self.attempts.lock().unwrap().push(self.module.clone());
+                if self.busy.load(Ordering::SeqCst) {
+                    return Err(TransportError::Refusal {
+                        code: "busy".into(),
+                        detail: None,
+                        message: Some("another participant is not live yet".into()),
+                    });
+                }
+            }
+            self.inner.call(method, params).await
+        }
+    }
+
+    struct ActivationHarness {
+        fixture: Fixture,
+        plan: MoveRecord,
+        row: AgentMove,
+        progress: Progress,
+        receiver: Receiver,
+        prefrontal: Arc<FakeParticipant>,
+        thalamus: Arc<FakeParticipant>,
+        prefrontal_busy: Arc<std::sync::atomic::AtomicBool>,
+        attempts: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn gated_client(
+        module: &str,
+        inner: Arc<FakeParticipant>,
+        busy: Arc<std::sync::atomic::AtomicBool>,
+        attempts: Arc<Mutex<Vec<String>>>,
+    ) -> ParticipantClient {
+        ParticipantClient::new(&Participant {
+            module_id: module.into(),
+            transport: Arc::new(GatedActivate {
+                module: module.into(),
+                inner,
+                busy,
+                attempts,
+            }),
+        })
+    }
+
+    /// Two imported participants in the plan's alphabetical order (`prefrontal`
+    /// first, `thalamus` second), with the row checkpointed at `Activating` and
+    /// `prefrontal` refusing `activate` with `busy` until its flag is cleared.
+    async fn imported_activation_harness() -> ActivationHarness {
+        let plan = plan(json!([
+            {"module_id":"prefrontal","refs":[{"ref_kind":"session","ref":"s-prefrontal"}],"external":[]},
+            {"module_id":"thalamus","refs":[{"ref_kind":"session","ref":"s-thalamus"}],"external":[]}
+        ]));
+        assert_eq!(
+            plan.participants
+                .iter()
+                .map(|p| p.module_id.as_str())
+                .collect::<Vec<_>>(),
+            ["prefrontal", "thalamus"]
+        );
+        let fixture = Fixture::new(&plan);
+        let prefrontal = Arc::new(FakeParticipant::new(&["session"], Vec::new()));
+        let thalamus = Arc::new(FakeParticipant::new(&["session"], Vec::new()));
+        let prefrontal_busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+
+        let mut receiver = fixture.receiver();
+        receiver.clients.insert(
+            "prefrontal".into(),
+            gated_client(
+                "prefrontal",
+                prefrontal.clone(),
+                prefrontal_busy.clone(),
+                attempts.clone(),
+            ),
+        );
+        receiver.clients.insert(
+            "thalamus".into(),
+            gated_client(
+                "thalamus",
+                thalamus.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                attempts.clone(),
+            ),
+        );
+        let mut row = fixture.row.clone();
+        let mut progress = Progress {
+            hub_decision: Some(Decision::Activate),
+            ..Default::default()
+        };
+        receiver
+            .import_participants(&mut row, &plan, &mut progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("both participants import: {} {}", error.code, error.detail)
+            });
+        Receiver::step(&mut row, &mut progress, Step::Activating);
+        receiver
+            .save(&mut row, &progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "save Activating checkpoint: {} {}",
+                    error.code, error.detail
+                )
+            });
+
+        ActivationHarness {
+            fixture,
+            plan,
+            row,
+            progress,
+            receiver,
+            prefrontal,
+            thalamus,
+            prefrontal_busy,
+            attempts,
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_activation_defers_busy_until_later_participant_activates() {
+        let mut h = imported_activation_harness().await;
+        let prefrontal_busy = h.prefrontal_busy.clone();
+        h.thalamus.after("agent_data.activate", move || {
+            prefrontal_busy.store(false, Ordering::SeqCst);
+        });
+
+        h.receiver
+            .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "prefrontal's busy refusal must be deferred until thalamus activates: {} {}",
+                    error.code, error.detail
+                )
+            });
+
+        assert_eq!(h.progress.hub_activated, ["thalamus", "prefrontal"]);
+        assert!(h.progress.pending.is_none());
+        assert_eq!(
+            h.attempts.lock().unwrap().as_slice(),
+            ["prefrontal", "thalamus", "prefrontal"]
+        );
+        let persisted = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+        assert_eq!(
+            persisted.plan["_receiver"]["hub_activated"],
+            json!(["thalamus", "prefrontal"])
+        );
+        assert!(persisted.plan["_receiver"]["pending"].is_null());
+    }
+
+    #[tokio::test]
+    async fn receiver_activation_persistent_busy_returns_error_and_retry_skips_activated() {
+        let mut h = imported_activation_harness().await;
+
+        let error = h
+            .receiver
+            .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+            .await
+            .expect_err("a persistent busy refusal returns once a pass makes no progress");
+        assert_eq!(error.code, "busy");
+        assert_eq!(error.detail["module_id"], "prefrontal");
+        assert_eq!(error.action, Some(DriverAction::RetryLater));
+        assert!(!error.violation);
+        assert!(error.reason.is_none());
+        assert_eq!(h.progress.hub_activated, ["thalamus"]);
+        assert!(h.progress.pending.is_none());
+        assert_eq!(
+            h.attempts.lock().unwrap().as_slice(),
+            ["prefrontal", "thalamus", "prefrontal"]
+        );
+        let persisted = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+        let persisted_progress: Progress =
+            serde_json::from_value(persisted.plan["_receiver"].clone()).unwrap();
+        assert_eq!(persisted_progress.hub_activated, ["thalamus"]);
+        assert!(persisted_progress.pending.is_none());
+
+        // A later turn with `prefrontal` still busy calls only `prefrontal`.
+        let before_retry = h.attempts.lock().unwrap().len();
+        let retry_error = h
+            .receiver
+            .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+            .await
+            .expect_err("prefrontal is still busy");
+        assert_eq!(retry_error.code, "busy");
+        assert_eq!(retry_error.detail["module_id"], "prefrontal");
+        assert_eq!(h.attempts.lock().unwrap()[before_retry..], ["prefrontal"]);
+
+        // Once `prefrontal` is no longer busy, a retry finishes without
+        // calling `thalamus` again.
+        h.prefrontal_busy.store(false, Ordering::SeqCst);
+        h.receiver
+            .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "prefrontal activates once it is no longer busy: {} {}",
+                    error.code, error.detail
+                )
+            });
+        assert_eq!(h.progress.hub_activated, ["thalamus", "prefrontal"]);
+        assert_eq!(
+            h.attempts.lock().unwrap()[before_retry + 1..],
+            ["prefrontal"]
+        );
+    }
+
+    #[tokio::test]
+    async fn receiver_activation_terminal_or_unknown_refusal_stops_immediately() {
+        for code in ["local_advanced", "digest_mismatch"] {
+            let mut h = imported_activation_harness().await;
+            h.prefrontal_busy.store(false, Ordering::SeqCst);
+            h.prefrontal.script(
+                "agent_data.activate",
+                Effect::Refuse(Refusal {
+                    code: code.into(),
+                    detail: None,
+                    message: Some(format!("{code} refusal")),
+                }),
+            );
+
+            let error = h
+                .receiver
+                .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+                .await
+                .expect_err("terminal refusal stops activation");
+            assert_eq!(error.code, code, "{code}");
+            assert_eq!(error.action, Some(DriverAction::TerminalForStep), "{code}");
+            assert_eq!(error.reason, Some(MoveReason::ParticipantRefused), "{code}");
+            assert_eq!(
+                h.attempts.lock().unwrap().as_slice(),
+                ["prefrontal"],
+                "{code}: thalamus must not be activated after {code}"
+            );
+            assert!(h.progress.hub_activated.is_empty(), "{code}");
+            assert!(h.progress.pending.is_none(), "{code}");
+            let persisted = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+            assert!(persisted.plan["_receiver"]["pending"].is_null(), "{code}");
+        }
+
+        // An unknown outcome maps to code `unavailable` and `DriverAction::Retry`,
+        // so checking only the driver action would wrongly defer it.
+        let mut h = imported_activation_harness().await;
+        h.prefrontal_busy.store(false, Ordering::SeqCst);
+        for _ in 0..2 {
+            h.prefrontal.script(
+                "agent_data.activate",
+                Effect::LoseReply(TransportError::NoReply),
+            );
+        }
+
+        let error = h
+            .receiver
+            .activate_participants(&mut h.row, &h.plan, &mut h.progress)
+            .await
+            .expect_err("an unknown activation outcome stops activation");
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(error.action, Some(DriverAction::Retry));
+        assert!(error.refusal.is_none());
+        assert_eq!(
+            h.attempts.lock().unwrap().as_slice(),
+            ["prefrontal", "prefrontal"],
+            "thalamus must not be activated after OutcomeUnknown"
+        );
+        assert!(h.progress.hub_activated.is_empty());
+        let pending = h.progress.pending.as_ref().expect("pending call kept");
+        assert_eq!(pending.module, "prefrontal");
+        assert_eq!(pending.op, "agent_data.activate");
+        let persisted = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+        assert_eq!(
+            persisted.plan["_receiver"]["pending"]["module"],
+            "prefrontal"
+        );
+        assert_eq!(
+            persisted.plan["_receiver"]["pending"]["op"],
+            "agent_data.activate"
+        );
+    }
+
+    #[tokio::test]
+    async fn receiver_activation_settle_pending_busy_lets_other_participants_activate() {
+        let mut h = imported_activation_harness().await;
+        // A crash after sending `prefrontal`'s activate but before recording
+        // its outcome leaves `pending` pinned on restart.
+        h.progress.pending = Some(PendingCall {
+            module: "prefrontal".into(),
+            op: "agent_data.activate".into(),
+        });
+        h.receiver
+            .save(&mut h.row, &h.progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "persist pending activation: {} {}",
+                    error.code, error.detail
+                )
+            });
+
+        let prefrontal_busy = h.prefrontal_busy.clone();
+        h.thalamus.after("agent_data.activate", move || {
+            prefrontal_busy.store(false, Ordering::SeqCst);
+        });
+
+        // Reopen the receiver and reload persisted progress, as after restart.
+        let mut restarted = h.fixture.receiver();
+        restarted.clients.insert(
+            "prefrontal".into(),
+            gated_client(
+                "prefrontal",
+                h.prefrontal.clone(),
+                h.prefrontal_busy.clone(),
+                h.attempts.clone(),
+            ),
+        );
+        restarted.clients.insert(
+            "thalamus".into(),
+            gated_client(
+                "thalamus",
+                h.thalamus.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                h.attempts.clone(),
+            ),
+        );
+        let mut restored_row = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+        let mut restored_progress: Progress =
+            serde_json::from_value(restored_row.plan["_receiver"].clone()).unwrap();
+        assert_eq!(
+            restored_progress
+                .pending
+                .as_ref()
+                .map(|p| p.module.as_str()),
+            Some("prefrontal")
+        );
+
+        restarted
+            .activate_participants(&mut restored_row, &h.plan, &mut restored_progress)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "a busy refusal during settle_pending must not starve thalamus: {} {}",
+                    error.code, error.detail
+                )
+            });
+
+        assert_eq!(restored_progress.hub_activated, ["thalamus", "prefrontal"]);
+        assert!(restored_progress.pending.is_none());
+        // One activate from `settle_pending`, then `prefrontal` deferred in
+        // pass 1, `thalamus` activating, and `prefrontal` succeeding in pass 2.
+        assert_eq!(
+            h.attempts.lock().unwrap().as_slice(),
+            ["prefrontal", "prefrontal", "thalamus", "prefrontal"]
+        );
+        let persisted = h.fixture.worker.row(&h.row.cut_id).await.unwrap();
+        assert!(persisted.plan["_receiver"]["pending"].is_null());
+        assert_eq!(
+            persisted.plan["_receiver"]["hub_activated"],
+            json!(["thalamus", "prefrontal"])
+        );
     }
 }
