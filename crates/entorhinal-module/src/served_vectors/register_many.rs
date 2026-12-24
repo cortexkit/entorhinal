@@ -168,8 +168,14 @@ impl Import {
             json!(METHOD),
             json!(prompts),
         );
-        self.records
-            .push(record.replace(&json_string_contents(&self.root), "/fixture"));
+        // Windows joins fixture paths with backslashes, which JSON encodes as
+        // `\\`; normalize the separator after the fixture root to match the
+        // recorded POSIX samples.
+        self.records.push(
+            record
+                .replace(&json_string_contents(&self.root), "/fixture")
+                .replace("/fixture\\\\", "/fixture/"),
+        );
         serde_json::from_str(&reply).unwrap()
     }
 
