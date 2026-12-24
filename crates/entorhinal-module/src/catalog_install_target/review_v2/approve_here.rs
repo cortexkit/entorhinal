@@ -170,6 +170,8 @@ impl Work {
                 None,
                 deadline,
                 false,
+                // Only the flow consumer is asked, and its picks are left out.
+                false,
             )
             .await?;
         if let Err(reason) = &sections {

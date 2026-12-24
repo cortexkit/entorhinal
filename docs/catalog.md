@@ -1010,7 +1010,7 @@ A review lives only on the computer that prepared it; another
 computer answers `review_unknown`. See the
 [served samples](../test-vectors/catalog-review-v2/).
 
-`catalog.review_prepare {change, review: "v2", replaces?}` takes one change:
+`catalog.review_prepare {change, review: "v2", replaces?, accepts?}` takes one change:
 `{add: {name, version?}}`, `{update: {name, version}}` (or a GitHub skill's
 `{name, commit, content_sha256}`), `{remove: {name}}`, or
 `{approve_here: {name, version}}`. The unscoped local `Direct` route can also
@@ -1051,14 +1051,24 @@ update?}`:
   shape gives `{module_id, label, text, packages: [{package, version}]}` with
   its exact `card_section` text.
 - `picks` carries the consumer's sections, each with its `{package,
-  version}`. `needs` rows are `{provider, resource?, consumer, connect_ref,
+  version}`, or with `packages: [{package, version}, ...]` when one question
+  covers several plugins and the app accepted that (see below). `needs` rows are `{provider, resource?, consumer, connect_ref,
   package, version}`.
 - `sources` lists `{source_ref, package, version, language, bytes, sha256}`
    for each script a consumer named. `source_ref` is opaque and belongs only to
    the review that issued it; the archive member stays inside Entorhinal.
 - For an update, `update` is `{package, rows: [{package, from: {version,
   archive_sha256}, to: {version, archive_sha256}}], used_by, used_by_total,
-  truncated}`.
+  truncated}`. A GitHub skill's `from` and `to` are `{version, content_sha256}`,
+  with the commit as `version`.
+
+`accepts` lists the optional review features the app can show: up to 16 distinct
+names of 1–64 lowercase ASCII letters, digits, `_`, `-` and `.`. Unknown names are
+ignored; anything else refuses `invalid_params`. The only feature is
+`picks.packages`: one pick section about several plugins. Consumers are told of it
+only for a review whose app listed it, and again for every check that applying the
+review runs. A caller without it gets one section for each plugin. Automatic
+updates, hires and Fonsos' install cards never accept it.
 
 `complete` is false when a required consumer check was skipped or unavailable;
 an incomplete review cannot be applied. `review_digest` binds the canonical
@@ -1081,8 +1091,10 @@ replaced refuses `review_replaced` with the newer `review_id` in `detail`,
 and a different change refuses `replace_mismatch`. A review with a pending
 apply refuses replacement with `review_applying`; try again after it settles.
 
-`catalog.review_get {review_id}` returns the stored review. Apps use it for a
-proposal's review too. `catalog.review_source {review_id, source_ref,
+`catalog.review_get {review_id, accepts?}` returns the stored review. Apps use it
+for a proposal's review too. If the review has a pick section with `packages` and
+`accepts` doesn't list `picks.packages`, it refuses `review_requires_newer_app`
+with `detail: {feature: "picks.packages"}`. `catalog.review_source {review_id, source_ref,
 offset?, length?}` returns `{bytes, offset, total, sha256, language,
 expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
 is hashed again on every read; a member that no longer hashes to the
@@ -1596,6 +1608,17 @@ in a check for a consent card, is refused `consumer_contract_violation` with
 it does the note. Check requests list `picks.preselected` in `accepts` alongside
 `picks.note` (`["picks.note", "picks.preselected"]`), so consumers that support it
 can send `preselected` in a `compact/v2` reply.
+
+A section in a `review: "compact/v2"` check reply names the package it is about in
+`package` and `version`. When the request's `accepts` lists `picks.packages`, a
+section about several plugins has `packages` instead: 2–16 `{package, version}`
+objects sorted by `package`, each name once, and each a plugin that this check
+covers at that version. No plugin may be in more than one `kind: "alfonso"`
+section. The review passes these members unchanged in `picks.sections[]`, and the
+review digest covers them, but `picks_digest` leaves out `package`, `version` and
+`packages`. A reply that breaks these rules, or that sends `packages` when the
+request didn't list it, is refused `consumer_contract_violation`. So is any of the
+three in a check for a consent card.
 
 Entorhinal stores the picks unchanged with the checked plan and the pending card
 target. The outgoing `consent.request` params add `card_picks`, `picks_digest`
