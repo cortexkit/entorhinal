@@ -94,11 +94,17 @@ pub(crate) fn clear_local_projections(
 }
 
 /// Non-journaled observations, authority and execution checkpoints. Child rows
-/// precede their parents. Shared catalog pins are deliberately not included.
+/// precede their parents because adoption deletes in this order. Shared catalog
+/// pins are deliberately not included, and neither is `hub_membership`: membership
+/// rows are journal-derived (`DERIVED_TABLES`), so replay's `store.adopt` handler
+/// clears them through `clear_local_projections`. Singleton change-marker tables
+/// (`agent_waiting_marker`, `catalog_install_marker`, `session_registration_clock`)
+/// are also excluded because their rows must survive.
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "self_identity",
     "agent_move",
     "agent_waiting",
+    "agent_waiting_discard",
     "project_folder_job",
     "move_setting",
     "session_network",
@@ -108,6 +114,21 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "pending_entry",
     "pending_join",
     "hub_join_result",
+    "hub_attempt_send",
+    "hub_attempt",
+    "hub_local_reply",
+    "hub_log_writer",
+    "hub_log_entry",
+    "hub_kv_cache",
+    "hub_anchor",
+    "hub_held_epoch",
+    "hub_committed_epoch",
+    "hub_epoch_status",
+    "hub_seed_epoch_marker",
+    "hub_move_admission",
+    "hub_epoch_requeue",
+    "hub_membership_scan",
+    "role_gen_high_water",
     "consent_write_plan",
     "consent_request",
     "consent_feed_cursor",
@@ -140,6 +161,9 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_registry_opt_out",
     "catalog_publisher_grant",
     "catalog_audit",
+    "project_pack_resolution",
+    "project_pack_certification",
+    "placement_fact_published",
 ];
 
 impl RegistryStore {
@@ -242,11 +266,22 @@ impl RegistryStore {
                     tx.execute(&format!("DELETE FROM {table}"), [])?;
                 }
                 clear_local_projections(tx, reset_shared)?;
+                if reset_shared {
+                    // Replay seeds catalog_default_install_fleet from this local
+                    // creation marker; clear it together with the shared fleet
+                    // row so a later rebuild cannot revive it on this computer.
+                    tx.execute("DELETE FROM catalog_default_install_genesis", [])?;
+                }
                 tx.execute("INSERT INTO move_setting(id,lid_close_moves) VALUES(1,0)", [])?;
+                // Keep this singleton row and its monotonic revision so change
+                // watchers keep working; only the old machine's error goes away.
+                tx.execute("UPDATE catalog_install_marker SET error_code=NULL WHERE id=1", [])?;
                 // This table is created lazily by the catalog poller.
                 let poll_clock = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_poll_clock')", [], |r|r.get::<_,bool>(0))?;
                 if poll_clock { tx.execute("DELETE FROM catalog_poll_clock", [])?; }
-                tx.execute("UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL WHERE id=1", [])?;
+                // Match a freshly opened store's identity_log_state row so every
+                // hub base, enable plan and move hold from the old machine is gone.
+                tx.execute("UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL WHERE id=1", [])?;
                 tx.execute("INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin) VALUES('store.adopt',?1,'operator',?2,'direct','local','here')", params![serde_json::json!({"storeMachineId":origin,"daemonMachineId":daemon,"resetShared":reset_shared}).to_string(),now])?;
             }
             tx.execute("DELETE FROM store_origin", [])?;
