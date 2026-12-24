@@ -1910,6 +1910,79 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn workspace_approval_expected_root_binds_the_path_before_prompting() {
+                let mut f = Fixture::new("served-expected-workspace-root");
+                let (mut module, direct, served) = start(&mut f, [OperatorAnswer::Confirmed]).await;
+                let store = f.store();
+                store
+                    .with_principal("direct")
+                    .create_workspace_at(
+                        entorhinal_core::CreateWorkspaceRequest {
+                            workspace_id: "W".into(),
+                            name: "Studio".into(),
+                        },
+                        700,
+                    )
+                    .unwrap();
+                let old = f.dir.join("original");
+                let moved = f.dir.join("moved");
+                std::fs::create_dir(&old).unwrap();
+                let old = crate::tests::canonical_test_path(old);
+                let set_root = |root: &Path| {
+                    store
+                        .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+                            workspace_id: "W".into(),
+                            root: Some(root.to_str().unwrap().into()),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                };
+                set_root(&old);
+                let file_id = || {
+                    store
+                        .enumerate(Some("W"))
+                        .unwrap()
+                        .workspaces
+                        .remove(0)
+                        .file_id
+                        .unwrap()
+                };
+                let original_file_id = file_id();
+                std::fs::rename(&old, &moved).unwrap();
+                let moved = crate::tests::canonical_test_path(moved);
+                set_root(&moved);
+                assert_eq!(file_id(), original_file_id);
+
+                let method = workspace_approval::APPROVE_CONFIRMED;
+                let params = |root: &str| json!({"workspaceId":"W", "expected_file_id":original_file_id, "expected_root":root});
+                let reply = call(&mut module, direct, method, params(old.to_str().unwrap())).await;
+                let refusal = error(&reply);
+                assert_eq!(refusal["code"], "operator_approval_stale");
+                assert_eq!(
+                    refusal["message"],
+                    "the workspace root path does not match the request"
+                );
+                assert_eq!(refusal["detail"], json!({"expected":old, "current":moved}));
+                assert_eq!(module.confirm_requests().count(), 0);
+
+                for blank in ["", " \t\u{2003}"] {
+                    let reply = call(&mut module, direct, method, params(blank)).await;
+                    assert_eq!(error(&reply)["code"], "invalid_params");
+                    assert_eq!(module.confirm_requests().count(), 0);
+                }
+
+                let reply =
+                    call(&mut module, direct, method, params(moved.to_str().unwrap())).await;
+                assert_eq!(reply.header.ty, FrameType::Response);
+                let approved: Value = serde_json::from_slice(&reply.body).unwrap();
+                assert_eq!(approved["result"]["root"], json!(moved));
+                assert_eq!(approved["result"]["approval"]["state"], "approved");
+                assert_eq!(module.confirm_requests().count(), 1);
+                drop(store);
+                finish(&mut module, &served).await;
+            }
+
+            #[tokio::test]
             async fn retired_checked_folder_approval_names_are_unknown() {
                 let mut f = Fixture::new("served-retired-folder-approvals");
                 let (mut module, route, served) = start(&mut f, []).await;
@@ -2061,6 +2134,8 @@ struct ApproveWorkspaceRootConfirmedRequest {
     #[serde(rename = "workspaceId")]
     workspace_id: String,
     expected_file_id: String,
+    #[serde(default)]
+    expected_root: Option<String>,
 }
 
 #[derive(Clone)]
@@ -2141,10 +2216,21 @@ impl Write {
             workspace_approval::APPROVE_CONFIRMED => {
                 let req: ApproveWorkspaceRootConfirmedRequest =
                     serde_json::from_value(params).map_err(invalid_params)?;
+                if req
+                    .expected_root
+                    .as_ref()
+                    .is_some_and(|root| root.trim().is_empty())
+                {
+                    return Err(HandlerError::new(
+                        "invalid_params",
+                        "expected_root must not be blank",
+                    ));
+                }
                 Self::WorkspaceRoot(
                     WorkspaceRootWrite::ApproveChecked {
                         workspace_id: req.workspace_id,
                         expected_file_id: req.expected_file_id,
+                        expected_root: req.expected_root,
                     },
                     None,
                 )

@@ -81,7 +81,7 @@ serves the request.
 | Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and unauthorized-caller refusals |
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
 | Approve one project folder with expected epoch | `approve_root_confirmed` | Same admission as `approve_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
-| Approve workspace root with expected file ID | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
+| Approve workspace root with expected file ID and optional path | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
 | Show the folder approval prompt | `approve_root_confirmed`, `approve_workspace_root_confirmed` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
 | Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
 | Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
@@ -94,10 +94,18 @@ serves the request.
 | Set a Fonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired Fonso, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
 `approve_root_confirmed` takes exactly `{root, expected_registration_epoch}` and
-`approve_workspace_root_confirmed` takes exactly `{workspaceId, expected_file_id}`.
+`approve_workspace_root_confirmed` requires `{workspaceId, expected_file_id}`.
 Use the root record's `registrationEpoch` or the workspace's `fileId` from
 `enumerate`, respectively. A mismatch refuses `operator_approval_stale` with
 `detail: {expected, current}` before prompting.
+If the target advertises `workspace-expected-root/v1`, the caller can include
+`expected_root` with the exact path shown to the operator. The phone samples
+show the old path refusing approval after a rename that preserves `fileId`,
+and the new path succeeding with the same `expected_file_id`. Older builds
+without `workspace-expected-root/v1` refuse `expected_root` before prompting
+with the exact `invalid_params` shape shown in `workspace-checked-strict-shape`:
+`detail: null` and the message
+`` unknown field `expected_root`, expected `workspaceId` or `expected_file_id` ``.
 The confirmed approval samples also cover retries on already approved folders
 and a workspace and project using the same folder path.
 

@@ -3699,6 +3699,8 @@ fn manifest() -> ModuleManifest {
             "catalog-review-picks-packages/v1".to_owned(),
             // `agent.set_github_identity` accepts `replace_app_id` and `expected_app_id`.
             "agent-github-identity-cas/v1".to_owned(),
+            // `approve_workspace_root_confirmed` accepts `expected_root`.
+            "workspace-expected-root/v1".to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -6884,7 +6886,8 @@ mod tests {
                 "call-modes/v1",
                 "agent-session-role/v1",
                 "catalog-review-picks-packages/v1",
-                "agent-github-identity-cas/v1"
+                "agent-github-identity-cas/v1",
+                "workspace-expected-root/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));
