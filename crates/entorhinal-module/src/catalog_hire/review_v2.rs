@@ -8,10 +8,12 @@ use super::{
 };
 use crate::agent_ops::ConfirmationGuard;
 use crate::catalog_app_install::operator_request;
+use crate::catalog_install_target::pin_conflict;
 use crate::catalog_install_target::review_v2::{
     check_selections, review_changed, Binding, ReviewChange,
 };
 use crate::{consent, encode_result, HandlerError, ProjectsHandler, RouteKey};
+use entorhinal_catalog::Kind;
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity};
 use entorhinal_core::catalog_agent::{
     mint_connect_ref, CatalogHirePlacement, CatalogHireReviewInstall, CatalogHireSpec,
@@ -29,6 +31,14 @@ struct HireBinding {
     agent_id: String,
     #[serde(flatten)]
     placement: CatalogHirePlacement,
+}
+
+enum HirePrepareStart {
+    Reply(Value),
+    Review {
+        agent: String,
+        saved: Option<Box<StoredReview>>,
+    },
 }
 
 impl ProjectsHandler {
@@ -62,9 +72,25 @@ impl ProjectsHandler {
         let requested_id = input.agent_id.clone();
         let expected = args_digest.clone();
         let checked_placement = placement.clone();
-        let (agent, saved) = work
+        let package = input.package.clone();
+        let requested_version = input.version.clone();
+        let start = work
             .db_until(deadline, "hire review", move |store| {
                 store.catalog_hire_check_placement(&checked_placement)?;
+                // Installed-persona offers are stored in the shared prepare
+                // request table: replay the saved reply for the same arguments
+                // before drawing an agent id or looking at reviews.
+                if let Some(row) = store.catalog_hire_prepare_request(&key)? {
+                    if row.args_digest != expected {
+                        return Err(HandlerError::new(
+                            "request_key_conflict",
+                            "request key has different arguments",
+                        ));
+                    }
+                    if let Some(reply) = row.outcome {
+                        return Ok(HirePrepareStart::Reply(reply));
+                    }
+                }
                 if let Some(saved) = store.catalog_review_v2_for_hire(&key)? {
                     if saved.args_digest.as_deref() != Some(expected.as_str()) {
                         return Err(HandlerError::new(
@@ -77,7 +103,10 @@ impl ProjectsHandler {
                         .as_str()
                         .unwrap_or_default()
                         .to_owned();
-                    return Ok((agent, Some(saved)));
+                    return Ok(HirePrepareStart::Review {
+                        agent,
+                        saved: Some(Box::new(saved)),
+                    });
                 }
                 let agent = match requested_id {
                     Some(id) => {
@@ -93,9 +122,67 @@ impl ProjectsHandler {
                         }
                     },
                 };
-                Ok((agent, None))
+                // Offer `already` only for a persona this computer already
+                // carries in a local active, degraded or ready generation. A
+                // selection pin alone can arrive from another computer without
+                // local approval here and still needs a review. A ready
+                // generation whose consumers have not finished acknowledging
+                // still counts: the persona is prepared on this computer, and
+                // re-checking consumers during that switch can refuse.
+                let selection = store.catalog_install_selection()?;
+                if let Some(pin) = selection
+                    .closure
+                    .iter()
+                    .find(|pin| pin.name == package && pin.kind == Kind::Persona)
+                {
+                    if let Some(version) = requested_version
+                        .as_deref()
+                        .filter(|version| *version != pin.version)
+                    {
+                        return Err(pin_conflict(
+                            &package,
+                            &pin.version,
+                            format!("={version}"),
+                            "(root)".into(),
+                        ));
+                    }
+                    let covered =
+                        store
+                            .catalog_install_generations()?
+                            .iter()
+                            .any(|(generation, facts)| {
+                                matches!(generation.state.as_str(), "active" | "degraded" | "ready")
+                                    && !facts.skipped.contains_key(&pin.name)
+                                    && generation.closure.iter().any(|held| {
+                                        held.name == pin.name
+                                            && held.version == pin.version
+                                            && held.same_content(pin)
+                                    })
+                            });
+                    if covered {
+                        let request = operator_request(
+                            RequestIdentity {
+                                agent_id: agent.clone(),
+                                ..lease_identity(&key, METHOD)
+                            },
+                            expected.clone(),
+                            now,
+                        );
+                        let persona = HirePersona {
+                            name: pin.name.clone(),
+                            version: pin.version.clone(),
+                        };
+                        let reply = store.catalog_offer_installed_hire(&request, &persona)?;
+                        return Ok(HirePrepareStart::Reply(reply));
+                    }
+                }
+                Ok(HirePrepareStart::Review { agent, saved: None })
             })
             .await?;
+        let (agent, saved) = match start {
+            HirePrepareStart::Reply(reply) => return encode_result(reply),
+            HirePrepareStart::Review { agent, saved } => (agent, saved),
+        };
         let reply = |review: &StoredReview| {
             let mut reply = review.reply();
             reply["agent_id"] = json!(agent);
