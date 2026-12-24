@@ -37,21 +37,27 @@ pub(super) struct AgentTool {
     pub writes: bool,
     description: &'static str,
     fields: &'static [&'static str],
+    modes: &'static [CallMode],
 }
 
+const CLASSIC_AND_CODEMODE: &[CallMode] = &[CallMode::Classic, CallMode::Codemode];
 const TOOLS: &[AgentTool] = &[
     AgentTool { name: "projects_create_workspace", role: "assistant", writes: true,
         description: "Ask the user to create a workspace. Workspace creation always requires consent.",
-        fields: &["workspace_id", "name"] },
+        fields: &["workspace_id", "name"], modes: CLASSIC_AND_CODEMODE },
     AgentTool { name: "projects_register", role: "assistant", writes: true,
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
-        fields: &["name", "dir", "workspace_id"] },
+        fields: &["name", "dir", "workspace_id"], modes: CLASSIC_AND_CODEMODE },
     AgentTool { name: "catalog_install", role: "*", writes: true,
         description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for a Fonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
-        fields: &["package"] },
+        fields: &["package"], modes: CLASSIC_AND_CODEMODE },
 ];
 
 impl AgentTool {
+    fn allows_codemode(self) -> bool {
+        self.modes.contains(&CallMode::Codemode)
+    }
+
     fn schema(self) -> Value {
         let mut properties = Map::new();
         let mut required = Vec::new();
@@ -88,7 +94,7 @@ impl AgentTool {
         )
         .with_reply(Reply::new(REPLY_MAX_MS));
         tool.description = Some(self.description.into());
-        tool.modes = Some(vec![CallMode::Classic, CallMode::Codemode]);
+        tool.modes = Some(self.modes.to_vec());
         // Catalog tags control which tools core exposes; route admission still
         // checks the caller's role from the daemon's scope stamp.
         let capability = match self.name {
@@ -318,11 +324,15 @@ impl ProjectsHandler {
         let scope = admission.claim_scope().ok_or_else(|| {
             HandlerError::new("caller_forbidden", "a Fonso scope stamp is required")
         })?;
+        // A Fonso program can call codemode tools as its stamped Fonso without
+        // being allowed to delegate that identity to another actor.
         if scope.attributes.federated.is_some()
             || !scope.owner_authorized
             || scope.kind == ScopeKind::Worker
             || scope.attributes.flow_id.is_some()
-            || (scope.attributes.run_id.is_some() && !scope.attributes.delegates)
+            || (scope.attributes.run_id.is_some()
+                && !scope.attributes.delegates
+                && !tool.allows_codemode())
         {
             return Err(HandlerError::new(
                 "caller_forbidden",
