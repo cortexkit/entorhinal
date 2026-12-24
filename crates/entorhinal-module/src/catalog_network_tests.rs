@@ -123,6 +123,30 @@ fn production_tls_offers_hybrid_key_exchange_first() {
         let url = Url::parse(direct).unwrap();
         assert_eq!(registry_proxy_url(&url), None, "{direct}");
     }
+
+    // Valid HTTP and SOCKS5h proxies pass through; unparseable addresses
+    // (mistyped numeric host or bad Punycode) map to a valid `.invalid` sentinel
+    // so reqwest fails closed instead of silently connecting directly.
+    assert!(Url::parse(UNUSABLE_PROXY_URL).is_ok());
+    assert!(reqwest::Proxy::all(UNUSABLE_PROXY_URL).is_ok());
+    assert_eq!(
+        validated_proxy_url("http://proxy.example:8080".into()),
+        "http://proxy.example:8080"
+    );
+    assert_eq!(
+        validated_proxy_url("socks5h://proxy.example:1080".into()),
+        "socks5h://proxy.example:1080"
+    );
+    for invalid in [
+        "http://203.0.113.999:8080",
+        "http://xn--invalid-punycode-:8080",
+    ] {
+        assert_eq!(
+            validated_proxy_url(invalid.into()),
+            UNUSABLE_PROXY_URL,
+            "{invalid}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

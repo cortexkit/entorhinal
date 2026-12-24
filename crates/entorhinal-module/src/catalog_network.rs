@@ -593,10 +593,25 @@ fn registry_tls_config() -> Result<rustls::ClientConfig, CatalogError> {
     Ok(config)
 }
 
+const UNUSABLE_PROXY_URL: &str = "http://unusable-proxy-setting.invalid:80";
+
+fn validated_proxy_url(raw: String) -> String {
+    // reqwest silently bypasses a custom proxy closure whose returned URL fails
+    // reqwest's own parser (such as a mistyped numeric host or invalid Punycode
+    // label). Substitute a syntactically valid `.invalid` proxy so the request
+    // fails closed rather than connecting directly.
+    if Url::parse(&raw).is_ok() && reqwest::Proxy::all(&raw).is_ok() {
+        raw
+    } else {
+        UNUSABLE_PROXY_URL.into()
+    }
+}
+
 fn registry_proxy_url(url: &Url) -> Option<String> {
     let host = url.host_str()?;
     let port = url.port_or_known_default()?;
-    cortexkit_tls::proxy::for_target(url.scheme(), host, port).map(|proxy| proxy.url())
+    cortexkit_tls::proxy::for_target(url.scheme(), host, port)
+        .map(|proxy| validated_proxy_url(proxy.url()))
 }
 
 fn registry_proxy() -> reqwest::Proxy {
