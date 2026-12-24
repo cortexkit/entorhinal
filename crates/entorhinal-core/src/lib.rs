@@ -1224,7 +1224,8 @@ impl RegistryStore {
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        let root_records = Some(binding::root_records(conn, &project_id, checkouts)?);
+        let root_records = binding::root_records(conn, &project_id, checkouts)?;
+        let shared_repositories = root_keys::shared_repositories(conn, &project_id, &root_records)?;
         let rootless = rootless::is_rootless(conn, &project_id)?;
         Ok(ProjectView {
             project_id,
@@ -1236,7 +1237,8 @@ impl RegistryStore {
             device_fingerprint,
             workspace_id,
             last_route_activity_ms: None,
-            root_records,
+            root_records: Some(root_records),
+            shared_repositories,
         })
     }
 }
@@ -1908,6 +1910,10 @@ pub struct ProjectView {
     /// One record per root, in the same order as `roots`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_records: Option<Vec<RootRecord>>,
+    /// Shared GitHub `owner/repo` keys (`project_root_key` with `kind = 'remote'`,
+    /// lowercase) reported by another computer and not covered by a local
+    /// checkout. Always present (`[]` when none); absent only on older builds.
+    pub shared_repositories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

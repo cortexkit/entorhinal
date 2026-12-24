@@ -25,7 +25,8 @@
         ],
         "roots": [
           "/fixture/lone"
-        ]
+        ],
+        "sharedRepositories": []
       },
       {
         "implicit": false,
@@ -76,7 +77,8 @@
         "roots": [
           "/fixture/common-auth",
           "/fixture/openai-auth"
-        ]
+        ],
+        "sharedRepositories": []
       },
       {
         "implicit": false,
@@ -101,7 +103,8 @@
         ],
         "roots": [
           "/fixture/plain-folder"
-        ]
+        ],
+        "sharedRepositories": []
       }
     ],
     "workspaces": []

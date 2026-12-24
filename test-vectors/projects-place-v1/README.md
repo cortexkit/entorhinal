@@ -42,6 +42,13 @@ link. No watch is a notification that the `enumerate` list changed.
 `agent.fleet_identity_watch` covers fleet identity, not the project and
 workspace listing. Re-read `enumerate` to refresh that listing.
 
+[`shared-repositories.json`](shared-repositories.json) shows `enumerate` with
+three projects: Atlas has one local checkout and lists only its peer's
+`octo/atlas-docs` repository; Field Notes has a local checkout and an empty
+`sharedRepositories` list; Plexus lists `cortexkit/plexus` despite having no
+local folders. When the peer removes its `octo/atlas-docs` checkout, Atlas's
+`sharedRepositories` becomes empty without changing its local roots.
+
 [`catalog-defaults.json`](catalog-defaults.json) shows `catalog.defaults {}`
 both without a held statement and with a verified statement from the
 `@cortexkit` registry. The query never fetches a list. No read browses packs

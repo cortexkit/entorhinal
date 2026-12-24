@@ -4,13 +4,13 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use crate::{
     canonical_query_path,
     mutations::{append, canonical, domain, root_conflict, Action},
     shared_entry::RootKeyMapping,
-    GitRemote, JournalWriter, RegistryError, RegistryStore,
+    GitRemote, JournalWriter, RegistryError, RegistryStore, RootRecord,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -188,6 +188,53 @@ pub(crate) fn mapped_key(conn: &Connection, root: &str) -> rusqlite::Result<Opti
         "SELECT root_key_kind,root_key FROM project_root WHERE canonical_root=?1 AND root_key IS NOT NULL",
         [root], |r| Ok(RootKey { kind: r.get(0)?, root_key: r.get(1)? }),
     ).optional()
+}
+
+pub(crate) fn shared_repositories(
+    conn: &Connection,
+    project_id: &str,
+    root_records: &[RootRecord],
+) -> rusqlite::Result<Vec<String>> {
+    let mut local = root_records
+        .iter()
+        .flat_map(|record| &record.remotes)
+        .filter(|remote| remote.owned)
+        .map(|remote| {
+            format!(
+                "{}/{}",
+                remote.owner.to_lowercase(),
+                remote.repo.to_lowercase()
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    // A registered key still covers its repository if the checkout's Git
+    // configuration cannot be read.
+    let mut statement = conn.prepare_cached(
+        "SELECT root_key FROM project_root
+         WHERE project_id = ?1 AND root_key_kind = 'remote' AND root_key IS NOT NULL",
+    )?;
+    for key in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+        local.insert(key?.to_lowercase());
+    }
+
+    // The catalog key can outlive every checkout. Require current presence on
+    // a peer rather than counting a key (or stale local presence) by itself.
+    let mut statement = conn.prepare_cached(
+        "SELECT DISTINCT k.root_key FROM project_root_key k
+         JOIN folder_presence f ON f.subject_kind = 'project'
+             AND f.subject_id = k.project_id AND f.root_key = k.root_key
+         WHERE k.project_id = ?1 AND k.kind = 'remote'
+             AND NOT EXISTS (SELECT 1 FROM store_origin o WHERE o.machine_id = f.machine)
+         ORDER BY k.root_key",
+    )?;
+    let mut shared = BTreeSet::new();
+    for key in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+        let key = key?.to_lowercase();
+        if !local.contains(&key) {
+            shared.insert(key);
+        }
+    }
+    Ok(shared.into_iter().collect())
 }
 
 pub(crate) fn mismatch(key: &RootKey, remotes: &[GitRemote]) -> bool {
@@ -563,6 +610,132 @@ mod tests {
             ],
         );
         root
+    }
+
+    #[test]
+    fn enumerate_lists_only_remote_keys_with_peer_presence() {
+        let f = Fixture::new("enumerate-peer-repositories");
+        enable(&f);
+        let store = &f.store;
+        store.check_store_origin(Some("local"), 1).unwrap();
+        store
+            .register(RegisterRequest {
+                project_id: Some("pj-rootless".into()),
+                name: "Notes".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO project(project_id,name,created_at,updated_at) VALUES
+                ('pj-peer','Peer',1,1), ('pj-label','Label',1,1);
+             INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES
+                ('pj-peer','remote','cortexkit/plexus',1),
+                ('pj-peer','remote','cortexkit/entorhinal',1),
+                ('pj-peer','remote','cortexkit/no-checkout',1),
+                ('pj-peer','remote','cortexkit/stale-local',1),
+                ('pj-label','label','docs',1);
+             INSERT INTO folder_presence(machine,subject_kind,subject_id,root_key) VALUES
+                ('peer-a','project','pj-peer','cortexkit/plexus'),
+                ('peer-b','project','pj-peer','cortexkit/plexus'),
+                ('peer-b','project','pj-peer','cortexkit/entorhinal'),
+                ('local','project','pj-peer','cortexkit/stale-local'),
+                ('peer-a','project','pj-label','docs');",
+                )
+            })
+            .unwrap();
+
+        let views = store
+            .enumerate(None)
+            .unwrap()
+            .projects
+            .into_iter()
+            .map(|project| (project.project_id.clone(), project))
+            .collect::<BTreeMap<_, _>>();
+        assert!(views["pj-peer"].roots.is_empty());
+        assert!(!views["pj-peer"].rootless);
+        assert_eq!(
+            views["pj-peer"].shared_repositories,
+            ["cortexkit/entorhinal", "cortexkit/plexus"]
+        );
+        assert!(views["pj-rootless"].rootless);
+        for id in ["pj-rootless", "pj-label"] {
+            let view = serde_json::to_value(&views[id]).unwrap();
+            assert_eq!(view["sharedRepositories"], json!([]), "{id}");
+        }
+        assert!(matches!(
+            store.resolve_remote("cortexkit", "plexus").unwrap().status,
+            crate::ResolveRemoteStatus::None
+        ));
+    }
+
+    #[test]
+    fn enumerate_subtracts_both_local_repository_sources() {
+        let f = Fixture::new("enumerate-local-coverage");
+        enable(&f);
+        let root = repo(&f, "partial", "Fleet/Recorded");
+        register(&f, "pj-partial", root.clone());
+        let local = repo(&f, "local", "Fleet/Local");
+        register(&f, "pj-local", local.clone());
+        for (name, url) in [
+            ("other-owned", "https://github.com/Fleet/Extra.git"),
+            ("unowned", "https://github.com/Fleet/OnPeer.git"),
+        ] {
+            git(&root, &["remote", "add", name, url]);
+        }
+        f.store
+            .set_owned_remotes(SetOwnedRemotesRequest {
+                root: root.clone(),
+                remotes: Some(vec!["origin".into(), "other-owned".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES
+                ('pj-partial','remote','fleet/extra',1), ('pj-partial','remote','fleet/onpeer',1);
+             INSERT INTO folder_presence(machine,subject_kind,subject_id,root_key) VALUES
+                ('peer','project','pj-partial','fleet/recorded'),
+                ('peer','project','pj-partial','fleet/extra'),
+                ('peer','project','pj-partial','fleet/onpeer'),
+                ('peer','project','pj-local','fleet/local');",
+                )
+            })
+            .unwrap();
+
+        let view = |project_id| {
+            f.store
+                .enumerate(None)
+                .unwrap()
+                .projects
+                .into_iter()
+                .find(|view| view.project_id == project_id)
+                .unwrap()
+        };
+        assert_eq!(view("pj-local").roots, [local]);
+        assert!(view("pj-local").shared_repositories.is_empty());
+        let partial = view("pj-partial");
+        assert_eq!(partial.roots, [root.as_str()]);
+        assert_eq!(partial.shared_repositories, ["fleet/onpeer"]);
+        assert!(matches!(
+            f.store.resolve_remote("fleet", "recorded").unwrap().status,
+            crate::ResolveRemoteStatus::Found { project_id, .. } if project_id == "pj-partial"
+        ));
+        assert!(matches!(
+            f.store.resolve_remote("fleet", "onpeer").unwrap().status,
+            crate::ResolveRemoteStatus::None
+        ));
+
+        fs::remove_file(Path::new(&root).join(".git/config")).unwrap();
+        assert_eq!(
+            view("pj-partial").shared_repositories,
+            ["fleet/extra", "fleet/onpeer"],
+            "only the recorded key remains covered when Git remotes cannot be read"
+        );
     }
 
     // Compare actual cells, including cached responses, assignment tags, kind,
