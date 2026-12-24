@@ -4,6 +4,9 @@ use super::*;
 use crate::door_client::{DoorError, TakeoverState};
 
 const RECEIVER_DISK_FULL: &str = "receiver_disk_full";
+/// The longest wait between checks of a cut that engram is still taking over.
+/// Nothing wakes the move when the takeover finishes.
+const TAKEOVER_POLL: Duration = Duration::from_secs(5);
 
 fn conflict() -> Failure {
     let mut failure = Failure::hold("move_state_conflict", json!({"op":"hub.move"}));
@@ -193,6 +196,8 @@ impl Receiver {
         plan: &MoveRecord,
         progress: &mut Progress,
     ) -> Result<Duration, Failure> {
+        // Any outcome but another unfinished takeover starts the count over.
+        let takeover_polls = std::mem::take(&mut self.takeover_polls);
         let state = seen.body.state;
         if !matches!(state, HubState::Published | HubState::Aborted)
             && progress.optional_skips(plan) != seen.body.skipped
@@ -273,9 +278,13 @@ impl Receiver {
                 if position != Some(MovePosition::Source) {
                     return Err(conflict());
                 }
-                if !self.fetch_cut(row, progress, published).await? || row.abort_requested.is_some()
-                {
+                let fetched = self.fetch_cut(row, progress, published).await?;
+                if row.abort_requested.is_some() {
                     return Ok(POLL);
+                }
+                if !fetched {
+                    self.takeover_polls = takeover_polls.saturating_add(1);
+                    return Ok(backoff(self.takeover_polls).min(TAKEOVER_POLL));
                 }
             }
             (

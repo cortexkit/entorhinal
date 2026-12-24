@@ -32,7 +32,7 @@ pub(crate) mod restore_plan;
 mod stream;
 
 use crate::{
-    door_client::{CutItem, CutRequest as DoorCut, DoorClient},
+    door_client::{CutItem, CutRequest as DoorCut, DoorClient, DoorError},
     HandlerError, HealthGauges, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
@@ -80,6 +80,22 @@ fn invalid(message: impl Into<String>) -> HandlerError {
 }
 fn unavailable(error: impl std::fmt::Debug) -> HandlerError {
     HandlerError::new("unavailable", format!("{error:?}"))
+}
+/// Why the cut's stream could not be read. History the door has lost or can't
+/// verify never becomes readable, so it must not answer `unavailable`, which
+/// the driver retries. `import` may answer `digest_mismatch` for data that
+/// fails verification, and the driver then aborts the move.
+fn cut_read_failure(error: DoorError) -> HandlerError {
+    if !error.cut_history_refused() {
+        return unavailable(error);
+    }
+    match error {
+        DoorError::Refused {
+            message: Some(message),
+            ..
+        } => invalid(message),
+        error => invalid(error.code()),
+    }
 }
 /// The door session that holds one cut's bindings. Derived from the ref
 /// kind, not the format version, so a receiver finds the item of a newer
@@ -614,7 +630,7 @@ impl SessionMove {
                     if reply["durableOffset"]
                         .as_u64()
                         .is_some_and(|d| d >= offset + n as u64) => {}
-                Err(crate::door_client::DoorError::Refused { code, detail, .. })
+                Err(DoorError::Refused { code, detail, .. })
                     if code == "offset_mismatch"
                         && detail
                             .as_ref()
@@ -674,7 +690,7 @@ impl SessionMove {
                     json!({"sessionRef":item.session_ref,"fromOffset":offset,"limit":limit,"cutId":id}),
                 )
                 .await
-                .map_err(unavailable)?;
+                .map_err(cut_read_failure)?;
             if reply["fromOffset"].as_u64() != Some(offset)
                 || reply["endOffset"].as_u64() != Some(offset + limit)
                 || reply["streamEnd"].as_u64() != Some(item.end_offset)
@@ -936,6 +952,56 @@ mod tests {
             .unwrap();
         assert_eq!(read["streamEnd"].as_u64(), Some(end_offset));
         assert_no_session_cover(&door);
+    }
+
+    #[tokio::test]
+    async fn import_of_unreadable_cut_history_answers_digest_mismatch() {
+        use cortexkit_role_agent_data::errors::DriverAction;
+
+        let door = FakeDoor::new([1; 16]);
+        let receiver = archive_tests::handler("session-move-history-untrusted", &door);
+        let store = receiver.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&archive_tests::row(
+                CUT,
+                MoveSide::Receiver,
+                None,
+                json!({"agent_id":archive_tests::AGENT}),
+            ))
+            .unwrap();
+        for (refused, answered) in [
+            ("cut_history_untrusted", "digest_mismatch"),
+            ("cut_history_lost", "digest_mismatch"),
+            ("cut_import_pending", "unavailable"),
+        ] {
+            door.script(
+                "cut.read",
+                Effect::Reply(json!({
+                    "items":[{"sessionRef":session_ref(archive_tests::AGENT, CUT),
+                        "stream":STREAM,"endOffset":4,"digest":"a".repeat(64)}],
+                    "author":"02".repeat(16)
+                })),
+            );
+            door.script(
+                "session.read",
+                Effect::FailBefore(TransportError::Refusal {
+                    code: refused.into(),
+                    detail: None,
+                    message: Some("the older history couldn't be verified".into()),
+                }),
+            );
+            let error = call(&receiver, "agent_data.import", request())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, answered, "{refused}");
+            let action = crate::move_driver::participant_action("agent_data.import", &error.code);
+            if answered == "digest_mismatch" {
+                assert_eq!(error.message, "the older history couldn't be verified");
+                assert_eq!(action, Some(DriverAction::Abort), "{refused}");
+            } else {
+                assert_ne!(action, Some(DriverAction::Abort), "{refused}");
+            }
+        }
     }
 
     #[tokio::test]

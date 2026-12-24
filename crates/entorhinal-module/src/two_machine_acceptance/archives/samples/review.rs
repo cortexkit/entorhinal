@@ -434,6 +434,7 @@ async fn archive_review_definitive_status_results_abort_the_save() {
                     state: ArchiveWriteState::Failed,
                     code: Some("unavailable".into()),
                     detail: None,
+                    message: None,
                 }),
             ),
             ("not_found", Effect::ArchiveRefuse("not_found".into(), None)),

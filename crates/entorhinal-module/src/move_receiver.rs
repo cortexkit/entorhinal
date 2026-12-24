@@ -574,6 +574,9 @@ pub(crate) struct Receiver {
     refusals: RefusalLog,
     holds: HoldLog,
     hub_ready: HubReady,
+    /// Checks in a row that found engram still taking over the hub cut. Kept
+    /// in memory only: a restart checks often again.
+    takeover_polls: i64,
 }
 impl Receiver {
     pub(crate) fn new(worker: Worker, cut: String, liveness: Arc<Mutex<LivenessState>>) -> Self {
@@ -586,6 +589,7 @@ impl Receiver {
             refusals: RefusalLog::default(),
             holds: HoldLog::default(),
             hub_ready: HubReady::default(),
+            takeover_polls: 0,
         }
     }
     /// Resume participant aborts after an operator repairs corrupted undo bytes.
@@ -2883,6 +2887,59 @@ mod tests {
             assert_eq!(retry_in(&row), seconds * 1_000);
         }
         assert_eq!(f.worker.row(&cut).await.unwrap().attempts, 14);
+        close(handler).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_checks_an_unfinished_takeover_after_1_2_4_then_5_seconds() {
+        use crate::fake_door::Effect as DoorEffect;
+
+        let (mut f, handler) = published_move(json!([])).await;
+        let door = FakeDoor::new([0xaa; 16]);
+        f.worker.door = door.client();
+        door.script(
+            "cut.takeover",
+            DoorEffect::Reply(json!({"takeover":"in_progress","sessionRef":null,"code":null})),
+        );
+        let pending = || {
+            DoorEffect::Reply(json!({"state":"sealed",
+                "takeover":{"state":"in_progress","sessionRef":null,"code":null}}))
+        };
+        let cut = f.row.cut_id.clone();
+        let mut receiver = f.receiver();
+        for (check, seconds) in [1, 2, 4, 5, 5].into_iter().enumerate() {
+            if check > 0 {
+                door.script("cut.status", pending());
+            }
+            let delay = receiver.tick().await.unwrap();
+            assert_eq!(delay, Some(Duration::from_secs(seconds)), "check {check}");
+            let row = f.worker.row(&cut).await.unwrap();
+            assert_eq!(row.step, Step::PickedUp);
+            assert!(row.hold.is_none());
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+
+        // The count is not stored, so a restarted receiver checks soon again.
+        door.script("cut.status", pending());
+        let mut restarted = f.receiver();
+        assert_eq!(
+            restarted.tick().await.unwrap(),
+            Some(Duration::from_secs(1))
+        );
+
+        // A finished takeover moves on at once and forgets the count.
+        door.script(
+            "cut.status",
+            DoorEffect::Reply(json!({"state":"sealed",
+                "takeover":{"state":"taken","sessionRef":null,"code":null}})),
+        );
+        door.script(
+            "cut.read",
+            DoorEffect::Reply(json!({"items":[],"author":AWAY})),
+        );
+        assert_eq!(restarted.tick().await.unwrap(), Some(Duration::ZERO));
+        assert_eq!(restarted.takeover_polls, 0);
+        assert_eq!(f.worker.row(&cut).await.unwrap().step, Step::Imported);
         close(handler).await;
     }
 
