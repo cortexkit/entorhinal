@@ -1790,6 +1790,8 @@ impl ModuleHandler for ProjectsHandler {
             .builtin_root_unavailable
             .load(Ordering::Relaxed);
         let default_install_failures = self.health.catalog.default_install_failures();
+        let health_default_install_failures =
+            catalog_poll::health_default_install_failures(&default_install_failures);
         let degraded = |summary: &str| (HealthStatus::Degraded, Some(summary.to_owned()));
         let (status, summary) = if opening {
             degraded("Waiting for the previous run to release the Fonsos and Projects store.")
@@ -1818,7 +1820,7 @@ impl ModuleHandler for ProjectsHandler {
         } else if registry_root_unavailable {
             degraded("The built-in package registry has no pinned operator root in this build.")
         } else if let Some(summary) =
-            catalog_poll::default_install_summary(&default_install_failures)
+            catalog_poll::default_install_summary(&health_default_install_failures)
         {
             (HealthStatus::Degraded, Some(summary))
         } else {
@@ -1859,7 +1861,7 @@ impl ModuleHandler for ProjectsHandler {
                     "catalogBuiltinRootUnavailable": catalog["catalogBuiltinRootUnavailable"],
                     "catalogConsecutiveFailures": catalog["catalogConsecutiveFailures"],
                     "catalogScopesPolled": catalog["catalogScopesPolled"],
-                    "defaultInstallFailures": default_install_failures.len(),
+                    "defaultInstallFailures": health_default_install_failures.len(),
                     "generation": self.health.generation.load(Ordering::Relaxed),
                     "resolveCount": self.health.resolve_count.load(Ordering::Relaxed),
                     "enumerateCount": self.health.enumerate_count.load(Ordering::Relaxed),

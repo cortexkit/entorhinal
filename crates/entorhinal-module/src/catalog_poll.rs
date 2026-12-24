@@ -184,8 +184,19 @@ impl Gauges {
         failures
     }
 }
-pub(crate) fn default_install_summary(failures: &[Failure]) -> Option<String> {
-    // `set_default_install_failures` keeps the list sorted by name first.
+// A starter package held for publisher approval waits for a person to approve
+// it, so it is not a computer fault and must not degrade health. It stays
+// recorded and is still reported by catalog.install_status.
+pub(crate) fn health_default_install_failures(failures: &[Failure]) -> Vec<&Failure> {
+    failures
+        .iter()
+        .filter(|failure| failure.code != "publisher_trust_required")
+        .collect()
+}
+
+pub(crate) fn default_install_summary(failures: &[&Failure]) -> Option<String> {
+    // `set_default_install_failures` keeps the list sorted by name first, and
+    // filtering preserves that order.
     let first = failures.first()?;
     if failures.len() == 1 {
         Some(format!(

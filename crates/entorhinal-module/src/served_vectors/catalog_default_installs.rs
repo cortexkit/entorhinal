@@ -479,7 +479,7 @@ async fn default_install_health_store_install_loads_preexisting_failures() {
         .record_default_install_failures(&[Failure {
             name: NAME.into(),
             version: VERSION.into(),
-            code: "publisher_trust_required".into(),
+            code: "key_unknown".into(),
         }])
         .unwrap();
 
@@ -496,9 +496,7 @@ async fn default_install_health_store_install_loads_preexisting_failures() {
     assert_eq!(report.status, HealthStatus::Degraded, "{report:?}");
     assert_eq!(
         report.summary.as_deref(),
-        Some(
-            "Starter package @cortexkit/persona-session could not be installed (publisher_trust_required)."
-        ),
+        Some("Starter package @cortexkit/persona-session could not be installed (key_unknown)."),
         "{report:?}"
     );
     assert_eq!(
@@ -508,5 +506,95 @@ async fn default_install_health_store_install_loads_preexisting_failures() {
 
     fresh.catalog_sql.wait().await;
     fresh.store.lock().unwrap().take();
+    f.handler.catalog_sql.wait().await;
+}
+
+#[tokio::test]
+async fn default_install_health_ignores_publisher_trust_required() {
+    let mut f = Fixture::new("default-install-health-publisher-trust").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    serve_signed_install_fixture(&fake, &[NAME, SECOND]);
+    poll(&f, &store).await.unwrap();
+
+    // A package waiting for publisher approval stays recorded in the store and
+    // install status, but alone leaves computer health Ok.
+    store
+        .record_default_install_failures(&[Failure {
+            name: NAME.into(),
+            version: VERSION.into(),
+            code: "publisher_trust_required".into(),
+        }])
+        .unwrap();
+    f.handler
+        .health
+        .catalog
+        .refresh_default_install_failures(&store);
+
+    let recorded = store.default_install_failures().unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].name, NAME);
+    assert_eq!(recorded[0].code, "publisher_trust_required");
+    let status = f.success(DIRECT, INSTALL_STATUS, json!({})).await;
+    assert_eq!(
+        status["default_install_errors"],
+        json!([{"name":NAME,"version":VERSION,"code":"publisher_trust_required"}])
+    );
+
+    let trust_only = f.handler.health().await;
+    assert_eq!(trust_only.status, HealthStatus::Ok, "{trust_only:?}");
+    assert!(trust_only.summary.is_none(), "{trust_only:?}");
+    assert_eq!(
+        trust_only.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        0
+    );
+
+    // NAME sorts before SECOND: health counts and names only the failure that
+    // degrades health, while install status still lists both.
+    store
+        .record_default_install_failures(&[
+            Failure {
+                name: SECOND.into(),
+                version: VERSION.into(),
+                code: "key_unknown".into(),
+            },
+            Failure {
+                name: NAME.into(),
+                version: VERSION.into(),
+                code: "publisher_trust_required".into(),
+            },
+        ])
+        .unwrap();
+    f.handler
+        .health
+        .catalog
+        .refresh_default_install_failures(&store);
+
+    let recorded = store.default_install_failures().unwrap();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let status = f.success(DIRECT, INSTALL_STATUS, json!({})).await;
+    let mut reported_codes: Vec<_> = status["default_install_errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["code"].as_str().unwrap())
+        .collect();
+    reported_codes.sort();
+    assert_eq!(
+        reported_codes,
+        vec!["key_unknown", "publisher_trust_required"]
+    );
+
+    let mixed = f.handler.health().await;
+    assert_eq!(mixed.status, HealthStatus::Degraded, "{mixed:?}");
+    assert_eq!(
+        mixed.summary.as_deref(),
+        Some(
+            "Starter package @cortexkit/persona-session-chat could not be installed (key_unknown)."
+        ),
+        "{mixed:?}"
+    );
+    assert_eq!(mixed.metrics.as_ref().unwrap()["defaultInstallFailures"], 1);
+
     f.handler.catalog_sql.wait().await;
 }
