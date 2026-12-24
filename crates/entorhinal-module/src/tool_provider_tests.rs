@@ -302,9 +302,6 @@ async fn stamped_caller_is_required_and_body_identity_cannot_supply_it() {
     let mut unauthorized = f.stamp(0);
     unauthorized.owner_authorized = false;
     cases.push(Some(unauthorized));
-    let mut nondelegating_run = f.stamp(0);
-    nondelegating_run.attributes.run_id = Some("run_test".into());
-    cases.push(Some(nondelegating_run));
     for stamp in cases {
         f.admit(stamp.as_ref());
         for tool in TOOL_NAMES {
@@ -334,6 +331,110 @@ async fn stamped_caller_is_required_and_body_identity_cannot_supply_it() {
         ),
         "role_forbidden"
     );
+}
+
+fn codemode_program_stamp(f: &Fixture) -> ScopeStamp {
+    let mut stamp = f.stamp(3);
+    stamp.kind = ScopeKind::Ephemeral;
+    stamp.scope_ref = "run:run-1".into();
+    stamp.attributes.run_id = Some("run-1".into());
+    stamp.attributes.delegates = false;
+    stamp
+}
+
+async fn bind_codemode_program(f: &Fixture, stamp: ScopeStamp) {
+    let request = RouteBindRequest::new(
+        RouteHandle::detached(ROUTE.0, ROUTE.1),
+        RouteTarget::ToolProvider {
+            module_id: MODULE_ID.into(),
+        },
+        BindIdentity::new("project", "session"),
+    )
+    .with_principal(reserved("prefrontal"))
+    .with_scope(stamp)
+    .with_call_mode(CallMode::Codemode);
+    f.handler.on_bind(&request).await;
+}
+
+#[tokio::test]
+async fn fonso_codemode_program_reaches_catalog_install() {
+    let f = Fixture::new();
+    bind_codemode_program(&f, codemode_program_stamp(&f)).await;
+    let before = f.counts();
+    // An invalid package name reaches the install handler without needing a catalog or consent.
+    let outcome = f
+        .call("catalog_install", json!({"package":"bad name"}))
+        .await;
+    let HandlerOutcome::Error { code, message, .. } = outcome else {
+        panic!("expected a package validation error");
+    };
+    assert_eq!(code, "invalid_request");
+    assert_eq!(
+        message,
+        "give a canonical catalog package name and, optionally, one exact version"
+    );
+    assert_eq!(f.counts(), before);
+}
+
+#[tokio::test]
+async fn codemode_program_requires_a_local_authorized_fonso_scope() {
+    let f = Fixture::new();
+    let stamp = codemode_program_stamp(&f);
+    let mut worker_program = stamp.clone();
+    worker_program.attributes.run_id = Some("run-2".into());
+    worker_program.attributes.on_behalf_of_agent = worker_program.attributes.agent_id.take();
+    let mut automation = stamp.clone();
+    automation.attributes.run_id = Some("run-3".into());
+    automation.attributes.flow_id = Some("flow-1".into());
+    let mut worker_kind = stamp.clone();
+    worker_kind.kind = ScopeKind::Worker;
+    let mut unauthorized = stamp.clone();
+    unauthorized.owner_authorized = false;
+    let mut federated = stamp.clone();
+    federated.kind = ScopeKind::Federated;
+    federated.attributes.federated =
+        crate::tests::phone_stamp(Some(subc_protocol::scope::RemoteClaim::agent(&f.agents[3])))
+            .attributes
+            .federated;
+    let mut empty_id = stamp;
+    empty_id.attributes.agent_id = Some(String::new());
+
+    let before = f.counts();
+    for (case, stamp) in [
+        ("worker program with attribution only", worker_program),
+        ("automation", automation),
+        ("worker kind with an agent id", worker_kind),
+        ("unauthorized owner", unauthorized),
+        ("federated scope", federated),
+        ("empty agent id", empty_id),
+    ] {
+        bind_codemode_program(&f, stamp).await;
+        let outcome = f
+            .call("catalog_install", json!({"package":"bad name"}))
+            .await;
+        assert_eq!(error_code(outcome), "caller_forbidden", "{case}");
+        assert_eq!(f.counts(), before, "{case} must write nothing");
+    }
+}
+
+#[tokio::test]
+async fn codemode_program_is_refused_by_a_classic_only_tool() {
+    let f = Fixture::new();
+    bind_codemode_program(&f, codemode_program_stamp(&f)).await;
+    let installer = TOOLS
+        .iter()
+        .find(|tool| tool.name == "catalog_install")
+        .unwrap();
+    let classic_only = AgentTool {
+        modes: &[CallMode::Classic],
+        ..*installer
+    };
+    let error = f
+        .handler
+        .admit_agent_tool(classic_only, ROUTE)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "caller_forbidden");
 }
 
 #[tokio::test]
@@ -563,6 +664,44 @@ async fn tool_arguments_match_the_flat_schemas_without_caller_or_role_overrides(
             f.refusal(tool, extra, "invalid_request").await;
         }
     }
+}
+
+#[tokio::test]
+async fn tool_call_accepts_tp1_and_tp2_schema_pins() {
+    use cortexkit_role_tool_provider::call::{SchemaPin, ToolMajorPin};
+
+    let f = Fixture::new();
+    f.admit(Some(&f.stamp(0)));
+    let catalog = tool_result(f.call(ops::TOOL_CATALOG, json!({})).await);
+    let name = "projects_create_workspace";
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .unwrap();
+    assert!(tool.get("version").is_none());
+    let digest = tool["schema_digest"].as_str().unwrap();
+    let semantics = tool["semantics"].as_u64().unwrap();
+    let tp1 = SchemaPin::new(name, digest, semantics).encode().unwrap();
+    let tp2 = ToolMajorPin::new(name, digest, 1).encode().unwrap();
+    let tp2_wrong_digest = ToolMajorPin::new(name, "0".repeat(64), 1).encode().unwrap();
+    let tp2_wrong_major = ToolMajorPin::new(name, digest, 2).encode().unwrap();
+    let before = f.counts();
+    for (case, pin, expected) in [
+        ("tp1", tp1, "consent_unavailable"),
+        ("tp2", tp2, "consent_unavailable"),
+        ("tp2 wrong digest", tp2_wrong_digest, "tool_schema_changed"),
+        ("tp2 wrong major", tp2_wrong_major, "tool_major_changed"),
+    ] {
+        let body = json!({"name":name, "arguments":arguments(name), "schema_pin":pin});
+        let outcome = f
+            .handler
+            .handle_served_request(&serde_json::to_vec(&body).unwrap(), ROUTE)
+            .await;
+        assert_eq!(error_code(outcome), expected, "{case}");
+    }
+    assert_eq!(f.counts(), before);
 }
 
 #[tokio::test]

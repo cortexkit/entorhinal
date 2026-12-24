@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 use cortexkit_role_tool_provider::{
-    call::{check_call, ToolCallRequest},
+    call::{check_versioned_call, ToolCallRequest, ToolMajorPin, VersionedSchemaPin},
     catalog::{
         check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
         CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
@@ -27,6 +27,8 @@ use subc_protocol::{
 };
 
 const REPLY_MAX_MS: u64 = 120_000;
+// Accept pins for the first tool major before advertising a version in the catalog.
+const TOOL_PIN_MAJOR: u64 = 1;
 const ASSISTANT_CAPABILITY_TAG: &str = "entorhinal:agents.create/v1";
 const CATALOG_INSTALL_CAPABILITY_TAG: &str = "entorhinal:catalog.install/v1";
 
@@ -37,21 +39,27 @@ pub(super) struct AgentTool {
     pub writes: bool,
     description: &'static str,
     fields: &'static [&'static str],
+    modes: &'static [CallMode],
 }
 
+const CLASSIC_AND_CODEMODE: &[CallMode] = &[CallMode::Classic, CallMode::Codemode];
 const TOOLS: &[AgentTool] = &[
     AgentTool { name: "projects_create_workspace", role: "assistant", writes: true,
         description: "Ask the user to create a workspace. Workspace creation always requires consent.",
-        fields: &["workspace_id", "name"] },
+        fields: &["workspace_id", "name"], modes: CLASSIC_AND_CODEMODE },
     AgentTool { name: "projects_register", role: "assistant", writes: true,
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
-        fields: &["name", "dir", "workspace_id"] },
+        fields: &["name", "dir", "workspace_id"], modes: CLASSIC_AND_CODEMODE },
     AgentTool { name: "catalog_install", role: "*", writes: true,
         description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for a Fonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
-        fields: &["package"] },
+        fields: &["package"], modes: CLASSIC_AND_CODEMODE },
 ];
 
 impl AgentTool {
+    fn allows_codemode(self) -> bool {
+        self.modes.contains(&CallMode::Codemode)
+    }
+
     fn schema(self) -> Value {
         let mut properties = Map::new();
         let mut required = Vec::new();
@@ -88,7 +96,7 @@ impl AgentTool {
         )
         .with_reply(Reply::new(REPLY_MAX_MS));
         tool.description = Some(self.description.into());
-        tool.modes = Some(vec![CallMode::Classic, CallMode::Codemode]);
+        tool.modes = Some(self.modes.to_vec());
         // Catalog tags control which tools core exposes; route admission still
         // checks the caller's role from the daemon's scope stamp.
         let capability = match self.name {
@@ -318,11 +326,15 @@ impl ProjectsHandler {
         let scope = admission.claim_scope().ok_or_else(|| {
             HandlerError::new("caller_forbidden", "a Fonso scope stamp is required")
         })?;
+        // A Fonso program can call codemode tools as its stamped Fonso without
+        // being allowed to delegate that identity to another actor.
         if scope.attributes.federated.is_some()
             || !scope.owner_authorized
             || scope.kind == ScopeKind::Worker
             || scope.attributes.flow_id.is_some()
-            || (scope.attributes.run_id.is_some() && !scope.attributes.delegates)
+            || (scope.attributes.run_id.is_some()
+                && !scope.attributes.delegates
+                && !tool.allows_codemode())
         {
             return Err(HandlerError::new(
                 "caller_forbidden",
@@ -415,7 +427,7 @@ impl ProjectsHandler {
         };
         let request: ToolCallRequest = serde_json::from_value(value)
             .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
-        let pin = check_call(&request).map_err(provider_error)?;
+        let pin = check_versioned_call(&request).map_err(provider_error)?;
         let arguments = request
             .arguments
             .as_object()
@@ -437,13 +449,36 @@ impl ProjectsHandler {
             ));
         }
         if let Some(pin) = pin {
-            if pin.schema_digest != definition.schema_digest {
+            let (schema_digest, semantics) = match &pin {
+                VersionedSchemaPin::Tp1(pin) => (&pin.schema_digest, Some(pin.semantics)),
+                VersionedSchemaPin::Tp2(pin) => {
+                    if pin.major != TOOL_PIN_MAJOR {
+                        let current =
+                            ToolMajorPin::new(tool.name, &definition.schema_digest, TOOL_PIN_MAJOR)
+                                .encode()
+                                .expect("catalog tool and digest form a canonical pin");
+                        return Err(provider_error(errors::tool_major_changed(
+                            tool.name,
+                            request.schema_pin.as_deref().expect("pin was parsed"),
+                            &current,
+                        )));
+                    }
+                    (&pin.schema_digest, None)
+                }
+                _ => {
+                    return Err(provider_error(errors::invalid_request(
+                        "schema_pin",
+                        "unsupported schema pin scheme",
+                    )));
+                }
+            };
+            if schema_digest != &definition.schema_digest {
                 return Err(HandlerError::new(
                     "tool_schema_changed",
                     "the tool schema no longer matches the pin",
                 ));
             }
-            if pin.semantics != definition.semantics {
+            if semantics.is_some_and(|semantics| semantics != definition.semantics) {
                 return Err(HandlerError::new(
                     "tool_semantics_changed",
                     "the tool semantics no longer match the pin",
