@@ -29,9 +29,16 @@ struct Positions {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    // The connection used to install or join another hub, when a test has one.
+    seed: Mutex<Option<(async_nats::Client, Arc<HealthGauges>)>>,
 }
 
 impl LogTransport for Positions {
+    async fn seed_session(&self, _: Instant) -> Result<Option<Session>, HandlerError> {
+        let seed = self.seed.lock().unwrap().clone();
+        Ok(seed.map(|(client, health)| Session::new(client, health)))
+    }
+
     fn tail(self: &Arc<Self>, _: u64) -> Feed<LogDelivery> {
         unreachable!("test drives individual tail deliveries")
     }
@@ -1172,4 +1179,257 @@ async fn hub_reader_regression_tail_still_stops_on_a_bad_signature() {
         store.identity_log_status().unwrap().last_applied_position,
         1
     );
+}
+
+/// The vault's answer to a record sealed by a fleet whose keys it lacks.
+struct OtherFleetSealed;
+
+#[async_trait::async_trait]
+impl EpochVault for OtherFleetSealed {
+    async fn seal(&self, _: &[u8], _: &[u8]) -> Result<fleet_record::SealedBody, HandlerError> {
+        unreachable!("nothing is written while the hub is unidentified")
+    }
+
+    async fn open(&self, _: &[u8], _: &fleet_record::SealedBody) -> Result<Vec<u8>, HandlerError> {
+        Err(HandlerError::new(
+            "fleet_epoch_open_failed",
+            "the record is sealed with another fleet's key",
+        ))
+    }
+}
+
+/// Serve `transport`'s log over the NATS protocol with the identity-log
+/// permissions this module's hub credential has: DIRECT.GET answers, while STREAM.MSG.GET is
+/// refused with a permissions violation and no reply. Returns the refused
+/// subjects as they arrive.
+async fn serve_hub_log(
+    transport: &Arc<Positions>,
+    health: &Arc<HealthGauges>,
+) -> Arc<Mutex<Vec<String>>> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let denied = Arc::new(Mutex::new(Vec::new()));
+    let (refused, log) = (denied.clone(), transport.clone());
+    tokio::spawn(async move {
+        let (reader, mut writer) = listener.accept().await.unwrap().0.into_split();
+        let mut reader = BufReader::new(reader);
+        writer
+            .write_all(b"INFO {\"server_id\":\"hub\",\"version\":\"2.15.0\",\"proto\":1,\"headers\":true,\"max_payload\":1048576}\r\n")
+            .await
+            .unwrap();
+        let mut inboxes: Vec<(String, String)> = Vec::new();
+        let mut line = String::new();
+        while matches!(reader.read_line(&mut line).await, Ok(read) if read > 0) {
+            let command = std::mem::take(&mut line);
+            let words = command.split_whitespace().collect::<Vec<_>>();
+            match words[0] {
+                "PING" => writer.write_all(b"PONG\r\n").await.unwrap(),
+                "SUB" => inboxes.push((
+                    words[1].trim_end_matches('*').into(),
+                    words[words.len() - 1].into(),
+                )),
+                verb @ ("PUB" | "HPUB") => {
+                    let mut body = vec![0; words[words.len() - 1].parse::<usize>().unwrap() + 2];
+                    reader.read_exact(&mut body).await.unwrap();
+                    let headers = if verb == "HPUB" {
+                        words[words.len() - 2].parse().unwrap()
+                    } else {
+                        0
+                    };
+                    let (subject, inbox) = (words[1], words[2]);
+                    if subject.ends_with("STREAM.MSG.GET.HUB_IDLOG") {
+                        refused.lock().unwrap().push(subject.into());
+                        let error = format!(
+                            "-ERR 'Permissions Violation for Publish to \"{subject}\"'\r\n"
+                        );
+                        writer.write_all(error.as_bytes()).await.unwrap();
+                        continue;
+                    }
+                    let (headers, payload) = if subject == "$JS.hub.API.DIRECT.GET.HUB_IDLOG" {
+                        let request: Value = serde_json::from_slice(&body[headers..]).unwrap();
+                        let sequence = request["seq"].as_u64().unwrap();
+                        match log.entries.lock().unwrap().get(&sequence) {
+                            Some(bytes) => (
+                                format!("NATS/1.0\r\nNats-Stream: HUB_IDLOG\r\nNats-Subject: {LOG_KEY}\r\nNats-Sequence: {sequence}\r\nNats-Time-Stamp: 2026-12-24T22:38:34Z\r\n\r\n"),
+                                bytes.clone(),
+                            ),
+                            None => ("NATS/1.0 404 Message Not Found\r\n\r\n".into(), vec![]),
+                        }
+                    } else {
+                        ("NATS/1.0 503\r\n\r\n".into(), vec![])
+                    };
+                    let sid = &inboxes
+                        .iter()
+                        .find(|(prefix, _)| inbox.starts_with(prefix.as_str()))
+                        .unwrap()
+                        .1;
+                    let mut reply = format!(
+                        "HMSG {inbox} {sid} {} {}\r\n{headers}",
+                        headers.len(),
+                        headers.len() + payload.len()
+                    )
+                    .into_bytes();
+                    reply.extend(payload);
+                    reply.extend(b"\r\n");
+                    writer.write_all(&reply).await.unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    let client = async_nats::connect(address.to_string()).await.unwrap();
+    *transport.seed.lock().unwrap() = Some((client, health.clone()));
+    denied
+}
+
+fn observe_hub(health: &HealthGauges, id: &str) -> crate::hub_move::HubRef {
+    let hub = crate::hub_move::HubRef {
+        id: id.repeat(32),
+        generation: 1,
+    };
+    health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(hub.clone()),
+            moving: false,
+        });
+    hub
+}
+
+/// A tail that installed hub `ab` and applied `applied` entries of its fleet's
+/// log, whose vault cannot open any record it reads from now on.
+async fn installed_tail(applied: u64) -> (Scratch, Tail<Positions, TestKeys>) {
+    let (scratch, mut tail) = tail(0).await;
+    for sequence in 1..=applied {
+        let body = if sequence == 1 { part(1, 1) } else { member(A) };
+        let entry = signed(&tail, sequence, sequence, A, body).await;
+        put(&tail, &entry);
+        assert!(tail.apply(entry).await.unwrap());
+    }
+    tail.sql
+        .test_store()
+        .record_first_hub_id(&"ab".repeat(32))
+        .unwrap();
+    observe_hub(&tail.health, "ab");
+    Arc::get_mut(&mut tail.link).unwrap().vault = Arc::new(OtherFleetSealed);
+    (scratch, tail)
+}
+
+/// Replace the connected hub's log with `count` entries of another fleet.
+async fn connect_other_fleet(tail: &Tail<Positions, TestKeys>, count: u64) {
+    let keys = TestKeys::new();
+    let mut entries = BTreeMap::new();
+    for sequence in 1..=count {
+        let (kind, body) = if sequence == 1 {
+            (SNAPSHOT, part(1, 1))
+        } else {
+            ("member.set_name", member(B))
+        };
+        let signer = tail.link.signer.as_ref();
+        let id = 100 + sequence;
+        let entry = signed_with(signer, &keys, sequence, (B, 0), kind, body, id).await;
+        entries.insert(sequence, entry.bytes);
+    }
+    *tail.link.transport.entries.lock().unwrap() = entries;
+}
+
+fn other_fleet_target(hub: crate::hub_move::HubRef) -> crate::hub_join::Target {
+    crate::hub_join::Target {
+        hub,
+        fleet: format!("{:032x}", 101),
+        old_fleet: format!("{:032x}", 1),
+    }
+}
+
+/// The leaf connection reaches another fleet's hub while the bus client still
+/// reports the installed one. The tail must neither apply nor stop on that
+/// fleet's entries, and must start the join once the new hub id is reported.
+#[tokio::test]
+async fn hub_identity_log_tail_waits_while_the_reported_hub_lags_the_connected_log() {
+    use futures_util::stream;
+    let (_scratch, tail) = installed_tail(1).await;
+    connect_other_fleet(&tail, 3).await;
+    let (health, transport) = (tail.health.clone(), tail.link.transport.clone());
+    let denied = serve_hub_log(&transport, &health).await;
+    let store = tail.sql.test_store();
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let opens = opened.clone();
+    let feed = crate::hub_transport::test_tail_feed(health.clone(), 1, move |cursor| {
+        assert_eq!(cursor, 1, "another fleet's entry was applied");
+        opens.fetch_add(1, Ordering::Relaxed);
+        let entries = transport.entries.lock().unwrap().clone();
+        stream::iter(entries.into_iter().filter(|(sequence, _)| *sequence > 1))
+            .map(|(sequence, bytes)| Some(LogDelivery { sequence, bytes }))
+            .chain(stream::pending())
+    });
+    let task = tokio::spawn(tail.run(feed));
+    let state = || health.log_state.load(Ordering::Relaxed);
+    wait_until(|| opened.load(Ordering::Relaxed) > 1 || state() != 0).await;
+    assert_eq!(state(), 0, "the tail stopped on another fleet's log");
+    assert!(!task.is_finished());
+    assert_ne!(health.hub_membership.load(Ordering::Acquire), 2);
+    assert_eq!(health.hub.movement.join_target(), None);
+
+    let hub = observe_hub(&health, "cd");
+    let target = || health.hub.movement.join_target();
+    wait_until(|| target().is_some() || !denied.lock().unwrap().is_empty()).await;
+    assert!(denied.lock().unwrap().is_empty(), "{denied:?}");
+    assert_eq!(target(), Some(other_fleet_target(hub)));
+    assert_eq!(state(), 0);
+    assert!(!task.is_finished());
+    assert_eq!(
+        store.identity_log_status().unwrap().last_applied_position,
+        1
+    );
+    assert_eq!(store.installed_hub_id().unwrap(), Some("ab".repeat(32)));
+    task.abort();
+    let _ = task.await;
+    health.hub.movement.join_fetch.lock().await.stop().await;
+}
+
+/// The residence bucket watch can notice a replaced hub before the bus client
+/// reports its id, and even before the log is seen to differ.
+#[tokio::test]
+async fn hub_identity_log_reconnect_waits_after_a_bucket_reset_until_the_hub_is_identified() {
+    let (_scratch, mut tail) = installed_tail(1).await;
+    tail.reconnect().await.unwrap();
+    tail.connected_head = None;
+    tail.health.hub.mark_bucket_reset();
+    let error = tail.reconnect().await.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        (
+            "hub_unavailable",
+            "hub bucket was replaced; waiting for hub identity refresh"
+        )
+    );
+    assert!(tail.retryable(&error));
+    assert_eq!(tail.connected_head, None);
+
+    connect_other_fleet(&tail, 3).await;
+    let denied = serve_hub_log(&tail.link.transport, &tail.health).await;
+    let hub = observe_hub(&tail.health, "cd");
+    let error = tail.reconnect().await.unwrap_err();
+    assert!(denied.lock().unwrap().is_empty(), "{denied:?}");
+    assert_eq!(error.code, "join_pending");
+    let movement = &tail.health.hub.movement;
+    assert_eq!(movement.join_target(), Some(other_fleet_target(hub)));
+    movement.join_fetch.lock().await.stop().await;
+}
+
+/// Another fleet's log can be shorter than the applied prefix. Without a
+/// reported hub id that must not read as a gap, which would stop the tail.
+#[tokio::test]
+async fn hub_identity_log_reconnect_waits_on_another_fleets_shorter_log_without_a_hub_id() {
+    let (_scratch, mut tail) = installed_tail(2).await;
+    tail.health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState::default());
+    connect_other_fleet(&tail, 1).await;
+    let error = tail.reconnect().await.unwrap_err();
+    assert_eq!(error.code, "hub_unavailable");
+    assert!(error.message.contains("entry 1 differs"), "{error:?}");
 }
