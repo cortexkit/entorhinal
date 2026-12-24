@@ -37,7 +37,7 @@ enum HirePrepareStart {
     Reply(Value),
     Review {
         agent: String,
-        saved: Option<StoredReview>,
+        saved: Option<Box<StoredReview>>,
     },
 }
 
@@ -105,7 +105,7 @@ impl ProjectsHandler {
                         .to_owned();
                     return Ok(HirePrepareStart::Review {
                         agent,
-                        saved: Some(saved),
+                        saved: Some(Box::new(saved)),
                     });
                 }
                 let agent = match requested_id {
