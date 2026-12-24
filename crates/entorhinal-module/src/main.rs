@@ -152,6 +152,7 @@ mod move_source;
 mod project_kind;
 mod project_pack;
 mod project_remove;
+mod register_many;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
 #[allow(dead_code)]
@@ -940,6 +941,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.repair_workspaces",
     "agent.apply_avatar_manifest",
     "register",
+    register_many::METHOD,
     "assign_workspace",
     "set_workspace_root",
     workspace_approval::APPROVE,
@@ -1024,6 +1026,7 @@ const FOLDER_CONFIRM_OPERATIONS: &[&str] = &[
     "approve_project",
     "approve_projects",
     "register",
+    register_many::METHOD,
     "attach_root",
     "add_root",
     workspace_approval::APPROVE,
@@ -2249,6 +2252,8 @@ impl ProjectsHandler {
             self.seed_packs(request.params, key, received).await
         } else if request.method == project_kind::SEED {
             self.seed_kinds(request.params, key, received).await
+        } else if request.method == register_many::METHOD {
+            Box::pin(self.register_many(request.params, key, received)).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH_RELEASE {
@@ -3258,6 +3263,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read the recorded outcome and choices for a past project removal by its id." }),
     (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List past project removals and their recorded outcomes, optionally for one project." }),
     ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
+    (register_many::METHOD, PhoneOperationDetails { audience: &["app"], title: "Register several projects", description: "Register up to 200 projects and create their new workspaces with one Verify it's you." }),
     ("remove_root", PhoneOperationDetails { audience: &["app"], title: "Remove a root folder", description: "Remove a root folder from a project, retiring its binding and worker containers." }),
     ("resolve", PhoneOperationDetails { audience: &["app"], title: "Find the project for a folder", description: "Find which registered project and root folder contain a given folder path." }),
     ("set_workspace_root", PhoneOperationDetails { audience: &["app"], title: "Set a workspace's root folder", description: "Set and approve a workspace's folder on this computer, or clear its folder." }),
@@ -3445,6 +3451,11 @@ fn manifest() -> ModuleManifest {
                     "register",
                     ManagementOperationKind::Mutate,
                     "After Verify it's you, register a project and approve roots that can be bound.",
+                ),
+                management_operation(
+                    register_many::METHOD,
+                    ManagementOperationKind::Mutate,
+                    "After one Verify it's you, create new workspaces and register up to 200 projects, approving roots that can be bound and reporting each entry's outcome.",
                 ),
                 management_operation(
                     project_folder::ADD,
@@ -6555,6 +6566,7 @@ mod tests {
                 project_remove::MERGE_PREVIEW,
                 project_remove::RECEIPT,
                 project_remove::RECEIPTS,
+                register_many::METHOD,
                 "register",
                 "remove_root",
                 "resolve",
@@ -6633,6 +6645,7 @@ mod tests {
         );
         for name in [
             "register",
+            register_many::METHOD,
             "assign_workspace",
             "set_workspace_root",
             project_folder::ADD,
@@ -6845,6 +6858,7 @@ mod tests {
                 "catalog.install_target_set",
                 "project.folder_add",
                 "project.folder_cancel",
+                "project.register_many",
                 "register",
                 "set_workspace_root",
                 "user.set",

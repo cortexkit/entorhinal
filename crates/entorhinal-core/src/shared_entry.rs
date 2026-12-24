@@ -1051,6 +1051,8 @@ mod tests {
                     "agent_waiting_marker",
                     "move_setting",
                     "project_folder_job",
+                    // Saved replies of batches registered on this computer.
+                    "register_many_receipt",
                     "sqlite_sequence",
                     // Machine-local agent session and role state.
                     "session_binding",

@@ -79,6 +79,7 @@ fn journal_legacy_pins(
 
 mod context_session_v1_4;
 mod project_remove;
+mod register_many;
 
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);

@@ -10,7 +10,10 @@ use entorhinal_core::project_pack::{
 use entorhinal_core::workspace_approval::{
     self, WorkspaceRootPlan, WorkspaceRootPrecheck, WorkspaceRootWrite,
 };
-use entorhinal_core::{RegistryStore, WorkspaceAssignmentPlan, WorkspaceAssignmentPrecheck};
+use entorhinal_core::{
+    CreateWorkspaceRequest, RegisterRequest, RegistryStore, WorkspaceAssignmentPlan,
+    WorkspaceAssignmentPrecheck,
+};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -2181,6 +2184,62 @@ enum Write {
     InstallTarget(Box<InstallTargetWrite>),
     User(entorhinal_core::user_profile::UserSetRequest),
     AutoUpdates(entorhinal_core::catalog_auto_updates::SetRequest, String),
+    /// A new workspace from a confirmed batch, with its derived request key.
+    CreateWorkspace(CreateWorkspaceRequest, String),
+}
+
+/// One write of a batch that the operator already confirmed as a whole.
+pub(super) enum BatchEntry {
+    Workspace(CreateWorkspaceRequest, String),
+    Project(RegisterRequest),
+}
+
+pub(super) enum EntryFailure {
+    /// The registry refused this entry; the rest of the batch can continue.
+    Refused(HandlerError),
+    /// The outcome is unknown, or the fault is unrelated to this entry. The
+    /// batch stops so that a retry can finish it.
+    Interrupted(HandlerError),
+}
+
+/// Whether an error describes the store, the hub or the route rather than the
+/// entry being written.
+fn interrupts_batch(error: &HandlerError) -> bool {
+    let code = error.code.as_str();
+    let transient = error
+        .detail
+        .as_ref()
+        .is_some_and(|detail| detail["class"] == "transient" || detail["retryable"] == true);
+    transient
+        || ["hub_", "identity_log_", "epoch_", "member"]
+            .iter()
+            .any(|prefix| code.starts_with(prefix))
+        || matches!(
+            code,
+            "storage_error"
+                | "store_unavailable"
+                | "storage_unavailable"
+                | "store_from_another_machine"
+                | "catalog_timeout"
+                | "head_moved"
+                | "revision_moved"
+                | "record_invalid"
+                | "signature_invalid"
+                | "writer_unknown"
+                | "vault_unavailable"
+                | "local_identity_unavailable"
+                | "invalid_reply"
+                | "request_key_conflict"
+                | "request_key_reused_across_ops"
+                | "busy"
+                | "deadline_exceeded"
+                | "route_closed"
+                | "module_draining"
+                | "operator_declined"
+                | "operator_presence_unavailable"
+                | "encode_failed"
+                | "decode_failed"
+        )
 }
 
 impl Write {
@@ -2348,6 +2407,7 @@ impl Write {
                     .shared_request_cache(r.journal_op(), r.request_key.as_deref())
                     .map_err(storage_error);
             }
+            Self::CreateWorkspace(_, key) => Some(key.as_str()),
             Self::Upgrade(r) => r.request_key.as_deref(),
             Self::ConfirmedRemove(removal) => return Ok(store.confirmed_removal_cache(&removal.0)?),
             Self::Seed(r) => r.request_key.as_deref(),
@@ -2458,6 +2518,7 @@ impl Write {
             Self::Seed(r) => writer.seed_import_at(r, now),
             Self::RefreshKey(r) => writer.refresh_root_key_at(r, now),
             Self::MoveRoot(r) => writer.move_root_to_new_project_at(r, now),
+            Self::CreateWorkspace(r, key) => writer.create_workspace_keyed_at(r, Some(&key), now),
             Self::Member(name) => {
                 return store.set_member_name(name, principal).map_err(Into::into)
             }
@@ -2563,6 +2624,7 @@ fn shared_candidate(op: &str) -> bool {
             | "placement.backfill"
             | "user.set"
             | "register"
+            | "create_workspace"
             | "assign_workspace"
             | "upgrade_implicit"
             | super::project_remove::PROJECT
@@ -2757,6 +2819,149 @@ impl ProjectsHandler {
                     "project folder registration returned no project id",
                 )
             })
+    }
+
+    /// Refuse a batch before its prompt when none of its entries could be written.
+    pub(super) async fn check_batch_writable(&self, deadline: Instant) -> Result<(), HandlerError> {
+        let hub = self
+            .served_hub_sql()
+            .run(deadline, "shared_backend", |store| {
+                let request = WireRequest {
+                    method: "register".into(),
+                    params: Value::Null,
+                };
+                let state = store.identity_log_status()?.state;
+                bootstrap_fence(store, &state, &request)?;
+                Ok(store.hub_log_base()?.is_some())
+            })
+            .await?;
+        if hub {
+            self.require_hub_writable()?;
+        }
+        Ok(())
+    }
+
+    fn require_hub_writable(&self) -> Result<(), HandlerError> {
+        self.health.hub.require_not_seeding()?;
+        if !self.residence().is_some_and(|residence| residence.ready()) {
+            return Err(HandlerError::new(
+                "hub_not_ready",
+                "hub snapshot and residence have not caught up",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write one entry of a confirmed batch as its own journal or shared write,
+    /// with the checks of the single operation and without prompting again.
+    pub(super) async fn commit_batch_entry(
+        &self,
+        entry: BatchEntry,
+        principal: &str,
+    ) -> Result<Vec<u8>, EntryFailure> {
+        let deadline = Instant::now() + DEADLINE;
+        let (request, write) = match entry {
+            BatchEntry::Workspace(req, key) => (
+                WireRequest {
+                    method: "create_workspace".into(),
+                    params: json!({"workspaceId":req.workspace_id,"name":req.name,"requestKey":key}),
+                },
+                Write::CreateWorkspace(req, key),
+            ),
+            BatchEntry::Project(req) => (
+                WireRequest {
+                    method: "register".into(),
+                    params: json!(req),
+                },
+                Write::Folder(FolderWrite::Register(req), None),
+            ),
+        };
+        let key = request.params["requestKey"]
+            .as_str()
+            .expect("batch entries have a request key")
+            .to_owned();
+        match Box::pin(self.write_batch_entry(request, write, principal, deadline)).await {
+            Ok(body) => self
+                .record_mutation(Ok(body))
+                .map_err(EntryFailure::Interrupted),
+            Err(error) if interrupts_batch(&error) => Err(EntryFailure::Interrupted(error)),
+            // An earlier try of this entry may still be on its way to the hub.
+            // Reporting a refusal then could contradict what the log records.
+            Err(error) => match self.served_hub_sql().attempt(&key, deadline).await {
+                Ok(None) => Err(EntryFailure::Refused(error)),
+                Ok(Some(attempt)) if attempt.outcome.is_some() => Err(EntryFailure::Refused(error)),
+                _ => Err(EntryFailure::Interrupted(error)),
+            },
+        }
+    }
+
+    async fn write_batch_entry(
+        &self,
+        request: WireRequest,
+        write: Write,
+        principal: &str,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit_store_write()?;
+        let writer = timeout_at(deadline, self.writer.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                HandlerError::new("identity_log_contended", "writer lock deadline expired")
+            })?;
+        let store = self.with_store(|store| Ok(store.clone()))?;
+        let now = (self.clock)();
+        let owner = principal.to_owned();
+        let (request, outcome) = crate::catalog_sql::until(
+            deadline,
+            "write a batch entry",
+            self.catalog_sql.tracked(move || {
+                // The blocking job keeps the lock even if its caller times out.
+                let _writer = writer;
+                let state = store.identity_log_status()?.state;
+                bootstrap_fence(&store, &state, &request)?;
+                let hub = store.hub_log_base()?.is_some();
+                if hub {
+                    // An entry that already landed must answer from its saved
+                    // reply; checking it again would find its own project.
+                    let (key, digest) = hub_request(&request, &write)?;
+                    let key = key.expect("batch entries have a request key");
+                    if let Some(reply) = store.hub_local_reply(&key, &digest)? {
+                        return Ok((request, ControlFlow::Break((hub_reply(reply)?, false))));
+                    }
+                }
+                let write = match write {
+                    Write::Folder(folder, _) => match folder.precheck(&store, now)? {
+                        FolderPrecheck::Cached(body) => {
+                            return Ok((request, ControlFlow::Break((body, false))));
+                        }
+                        FolderPrecheck::Ready(plan) => Write::Folder(folder, Some(plan)),
+                    },
+                    write => write,
+                };
+                if hub {
+                    return Ok((request, ControlFlow::Continue(write)));
+                }
+                let before = store.generation()?;
+                let body = write.run(&store, &owner, now, "", None, None)?;
+                let committed = store.generation()? != before;
+                Ok((request, ControlFlow::Break((body, committed))))
+            }),
+        )
+        .await?;
+        let (body, committed) = match outcome {
+            ControlFlow::Break(done) => done,
+            ControlFlow::Continue(write) => {
+                self.require_hub_writable()?;
+                let body = self
+                    .hub_shared_write(&request, write, principal, None, None, deadline)
+                    .await?;
+                (body, true)
+            }
+        };
+        if committed {
+            self.commits.notify_waiters();
+        }
+        Ok(body)
     }
 
     // Keep pack resolution and preview construction out of the ordinary write poll frame.
