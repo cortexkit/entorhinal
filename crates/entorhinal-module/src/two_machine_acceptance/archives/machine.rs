@@ -75,7 +75,8 @@ impl Gates {
         (observed, resume)
     }
 
-    pub(super) async fn pause(&self, method: &str) {
+    /// Returns whether a hold was in place.
+    pub(super) async fn pause(&self, method: &str) -> bool {
         let gate = {
             let mut slot = self.0.lock().unwrap();
             if slot.as_ref().is_some_and(|(op, _, _)| op == method) {
@@ -87,7 +88,9 @@ impl Gates {
         if let Some((_, entered, resume)) = gate {
             entered.send(()).unwrap();
             resume.await.unwrap();
+            return true;
         }
+        false
     }
 }
 

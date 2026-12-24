@@ -22,6 +22,12 @@ pub(super) struct Broker {
     pub(super) log_head: Gates,
     pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
+    /// Holds one computer's watch just before it delivers a move record.
+    /// Named by `move_gate` with the revision about to be delivered.
+    pub(super) move_delivery: Gates,
+    /// Holds one computer just before it sends a move record. Named by
+    /// `move_gate` with the revision that the write replaces.
+    pub(super) move_send: Gates,
     pub(super) log_send: Gates,
     pub(super) before_log_send: Gates,
     pub(super) drop_log_sends: Mutex<bool>,
@@ -32,6 +38,10 @@ struct Race {
     revision: u64,
     arrivals: Barrier,
     committed: Notify,
+}
+
+pub(super) fn move_gate(box_id: &str, revision: u64) -> String {
+    format!("{box_id}@{revision}")
 }
 
 impl Broker {
@@ -163,8 +173,34 @@ impl Broker {
                             (broker, changed, index, true, processed),
                         ));
                     }
-                    let _ = changed.wait_for(|count| *count > index).await.unwrap();
-                    let (key, value) = broker.bucket.lock().unwrap()[index].clone();
+                    let mut lagged = false;
+                    let (key, value) = loop {
+                        let _ = changed.wait_for(|count| *count > index).await.unwrap();
+                        let (entry, replaced) = {
+                            let bucket = broker.bucket.lock().unwrap();
+                            let entry = bucket[index].clone();
+                            let replaced =
+                                bucket[index + 1..].iter().any(|(key, _)| key == &entry.0);
+                            (entry, replaced)
+                        };
+                        // The live bucket keeps one revision per key, so a watch
+                        // that fell behind never receives the replaced ones.
+                        if lagged && replaced {
+                            index += 1;
+                            continue;
+                        }
+                        if !lagged
+                            && entry.0.starts_with("move.")
+                            && broker
+                                .move_delivery
+                                .pause(&move_gate(box_id, index as u64 + 1))
+                                .await
+                        {
+                            lagged = true;
+                            continue;
+                        }
+                        break entry;
+                    };
                     if key.starts_with("residence.") {
                         broker.residence_delivery.pause(box_id).await;
                     }
@@ -246,6 +282,11 @@ impl Transport for LinkTransport {
     async fn before_send(&self, write: &HubAttemptWrite) {
         if write.key == LOG_KEY {
             self.0.before_log_send.pause(self.2).await;
+        } else if write.key.starts_with("move.") {
+            self.0
+                .move_send
+                .pause(&move_gate(self.2, write.expected))
+                .await;
         }
     }
 
