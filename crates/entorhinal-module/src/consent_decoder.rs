@@ -7,6 +7,10 @@
 //! carries it is now an unknown member and is refused. Requester
 //! identity admission, phone answering and permission-ask kinds are outside the
 //! generic JSON decoder and are not part of this oracle.
+//!
+//! A pick section's `grant` follows Approvals' `option-grant/v1`: the
+//! published `cingulate-grant` crate checks the offer itself, and this file
+//! checks how the offers fit their card.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -240,6 +244,11 @@ fn decode_picks(body: &Value, request: &Request) -> Result<(), &'static str> {
     }) {
         return Err(invalid);
     }
+    check_grants(picks)?;
+    let mut picks = picks.clone();
+    for section in picks["sections"].as_array_mut().ok_or(invalid)? {
+        section.as_object_mut().ok_or(invalid)?.remove("grant");
+    }
     let sections = picks["sections"].as_array().ok_or(invalid)?;
     if picks.as_object().is_none_or(|o| o.len() != 1) || sections.is_empty() {
         return Err(invalid);
@@ -309,6 +318,36 @@ fn decode_picks(body: &Value, request: &Request) -> Result<(), &'static str> {
             }
             label(&option["label"])?;
         }
+    }
+    Ok(())
+}
+
+/// Every holder of an offer stands behind an option of its section, and a card
+/// offers at most 32 records, each under its own id.
+fn check_grants(picks: &Value) -> Result<(), &'static str> {
+    let invalid = "elicitation_invalid_request";
+    let mut ids = std::collections::HashSet::new();
+    for section in picks["sections"].as_array().into_iter().flatten() {
+        let Some(grant) = section.get("grant") else {
+            continue;
+        };
+        let offer = cingulate_grant::PickedGrant::decode(grant).map_err(|_| invalid)?;
+        let options = section["options"].as_array().ok_or(invalid)?;
+        let holders_offered = offer
+            .options()
+            .flatten()
+            .all(|holder| options.iter().any(|option| option["id"] == holder));
+        let records = grant["records"].as_array().ok_or(invalid)?;
+        if !holders_offered
+            || !records
+                .iter()
+                .all(|record| ids.insert(record["grant_id"].as_str()))
+        {
+            return Err(invalid);
+        }
+    }
+    if ids.len() > 32 {
+        return Err(invalid);
     }
     Ok(())
 }

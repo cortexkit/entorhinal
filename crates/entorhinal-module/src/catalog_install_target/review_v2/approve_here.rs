@@ -171,7 +171,7 @@ impl Work {
                 deadline,
                 false,
                 // Only the flow consumer is asked, and its picks are left out.
-                false,
+                Default::default(),
             )
             .await?;
         if let Err(reason) = &sections {

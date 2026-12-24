@@ -159,6 +159,20 @@ pub struct RecordedSettlement {
     // request futures. Most consent cards carry no picks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<Box<RecordedPicks>>,
+    /// The permissions the person signed with this answer. Empty for a card
+    /// that offered none, and when the answer holds for this computer alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grant_containers: Vec<GrantContainer>,
+}
+
+/// One signed permission record from an approved card or install review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantContainer {
+    pub grant_id: String,
+    /// The pick section whose offer the record comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    pub container_b64url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

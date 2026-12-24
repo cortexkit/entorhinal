@@ -31,6 +31,17 @@ const ROLE_NOT_PROVIDED: &str = "role_not_provided";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
 const FLOW_ENTRY_MAX_BYTES: usize = 16 * 1024;
 const MAX_CHECKS_IN_FLIGHT: usize = 8;
+/// Reply feature for a `grant` on `card_picks.sections[]`: permission records
+/// that the person signs while answering the picks. It is listed in a check's
+/// `accepts` only when Approvals can put the records on the card and collect
+/// the signature.
+pub(crate) const PICKS_GRANT: &str = "picks.grant";
+/// Approvals declares this when its cards take a section `grant`.
+pub(crate) const APPROVALS_OPTION_GRANT: &str = "option-grant/v1";
+/// Approvals declares this when `fleet.record_publish` takes `subject_names`.
+/// Older versions refuse the request if it has that member.
+#[allow(dead_code)] // Nothing publishes permissions with names yet.
+pub(crate) const APPROVALS_PUBLISH_NAMES: &str = "fleet-record-publish-names/v1";
 pub(crate) mod review_v2;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
@@ -341,6 +352,17 @@ fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
     declared_capabilities(entry).filter_map(parse_kind)
 }
 
+/// Whether the running Approvals module declares `capability`. A daemon that
+/// can't be read counts as no.
+pub(super) async fn approvals_declares(daemon: &dyn ConsumerDiscovery, capability: &str) -> bool {
+    daemon.catalog_list().await.is_ok_and(|catalog| {
+        catalog.modules.iter().any(|entry| {
+            entry.module_id == "cingulate"
+                && declared_capabilities(entry).any(|declared| declared == capability)
+        })
+    })
+}
+
 pub async fn discover(
     daemon: &dyn ConsumerDiscovery,
     packages: &[PreparedPackage],
@@ -433,11 +455,11 @@ pub async fn check(
     agent_id: Option<&str>,
     packages: &[PreparedPackage],
 ) -> Result<Vec<ConsumerCheck>, HandlerError> {
-    Ok(
-        check_details(consumers, plan_id, agent_id, packages, None, None, None)
-            .await?
-            .checks,
+    Ok(check_details(
+        consumers, plan_id, agent_id, packages, None, None, None, false,
     )
+    .await?
+    .checks)
 }
 
 /// Checks the packages of this computer's install generation. Consumers may
@@ -454,8 +476,17 @@ pub(super) async fn check_install_target(
 ) -> Result<(Vec<ConsumerCheck>, ModuleOff), HandlerError> {
     // The computer-wide target belongs to no Alfonso, so consumers receive no
     // agent_id.
-    let result =
-        check_details(consumers, plan_id, None, packages, None, None, Some(active)).await?;
+    let result = check_details(
+        consumers,
+        plan_id,
+        None,
+        packages,
+        None,
+        None,
+        Some(active),
+        false,
+    )
+    .await?;
     Ok((result.checks, result.module_off))
 }
 
@@ -476,6 +507,9 @@ pub(super) struct ReviewContext<'a> {
     pub replacements: &'a Replacements,
     pub requires: &'a BTreeMap<String, Vec<String>>,
     pub persona_flows: Option<&'a [PreparedPackage]>,
+    /// Ask consumers for a `grant` on their pick sections. Only for picks
+    /// that go onto an Approvals card, when Approvals takes them.
+    pub picks_grant: bool,
 }
 
 pub(super) async fn check_review(
@@ -493,10 +527,12 @@ pub(super) async fn check_review(
         connect_ref,
         Some(context),
         None,
+        context.picks_grant,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn request_check<'a>(
     consumer: &Consumer,
     plan_id: &str,
@@ -505,6 +541,7 @@ async fn request_check<'a>(
     connect_ref: Option<&str>,
     context: Option<&'a ReviewContext<'a>>,
     skip_codes: &[&str],
+    picks_grant: bool,
 ) -> (Vec<&'a PreparedPackage>, usize, Result<Value, HandlerError>) {
     let mut checked = subset(consumer, packages);
     let added_count = checked.len();
@@ -542,6 +579,9 @@ async fn request_check<'a>(
     if !skip_codes.is_empty() {
         params["skip_codes"] = json!(skip_codes);
     }
+    if picks_grant {
+        params["accepts"] = json!([PICKS_GRANT]);
+    }
     let reply = call(
         consumer,
         "catalog_consumer.check",
@@ -552,6 +592,7 @@ async fn request_check<'a>(
     (checked, added_count, reply)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn check_details(
     consumers: &[Consumer],
     plan_id: &str,
@@ -563,6 +604,7 @@ async fn check_details(
     // with a version in this computer's active generation, which a consumer
     // may not skip.
     skips: Option<&BTreeSet<String>>,
+    picks_grant: bool,
 ) -> Result<ReviewChecks, HandlerError> {
     let skip_codes: &[&str] = if skips.is_some() { &[MODULE_OFF] } else { &[] };
     let active = skips.cloned().unwrap_or_default();
@@ -580,6 +622,7 @@ async fn check_details(
             connect_ref,
             context,
             skip_codes,
+            picks_grant,
         )
     };
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
@@ -662,7 +705,13 @@ async fn check_details(
             .transpose()?;
         let picks = reply
             .get("card_picks")
-            .map(CardPicks::from_check)
+            .map(|picks| {
+                if picks_grant {
+                    CardPicks::from_check_with_grants(picks, &consumer.module)
+                } else {
+                    CardPicks::from_check(picks)
+                }
+            })
             .transpose()?;
         if picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(HandlerError {

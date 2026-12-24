@@ -109,6 +109,7 @@ impl Work {
                 third_party: vec![],
                 added: vec![],
                 approved_connect_refs: Default::default(),
+                picks_grant: false,
                 review_fence: None,
                 automatic: Some(authorization),
             },

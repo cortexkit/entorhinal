@@ -27,6 +27,8 @@ pub(crate) mod app_install;
 mod cutover_coverage;
 #[path = "catalog_install_target_tests.rs"]
 pub(crate) mod install_target;
+#[path = "catalog_install_target/option_grant_tests.rs"]
+mod option_grant;
 
 pub(crate) async fn target_for_fleet_test(handler: &mut crate::ProjectsHandler) -> FakeRegistry {
     let registry = FakeRegistry::start().await;
@@ -599,6 +601,7 @@ fn catalog_card_picks_empty_optional_section_is_explicit() {
             presence: Some("verified".into()),
             selections: Some(vector["request"]["selections"].clone()),
         })),
+        grant_containers: vec![],
     };
     assert_eq!(
         picks.verify(&answer).unwrap(),

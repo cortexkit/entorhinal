@@ -998,3 +998,73 @@ async fn closed_store_refuses_store_unavailable_without_writing() {
     assert!(closed.consent_request(&row.identity).unwrap().is_none());
     assert_eq!(f.fake.card_count(), 0);
 }
+
+/// Approvals returns the signed permissions the same way from all three
+/// operations that report an answer.
+#[tokio::test]
+async fn signed_grant_containers_are_saved_from_get_await_and_the_answer_feed() {
+    let containers = json!([
+        {"grant_id":"01".repeat(16),"section":"notes","container_b64url":"eyJhIjoxfQ"},
+        {"grant_id":"02".repeat(16),"container_b64url":"eyJhIjoyfQ"},
+    ]);
+    let saved_containers = |f: &Fixture, row: &ConsentRequest| {
+        let settlement = f.saved(row).settlement.expect("a saved answer");
+        json!(settlement.grant_containers)
+    };
+    let answered = |f: &Fixture, card: &str, containers: Value| {
+        f.fake.answer(card, "approve_once");
+        let mut record = f.fake.record(card);
+        record["grant_containers"] = containers;
+        record
+    };
+    for method in ["consent.get", "consent.await"] {
+        let f = Fixture::new();
+        let row = f.row("projects_register", method);
+        let card = id(f.obtain(&row).await);
+        let pending = f.fake.record(&card);
+        let record = answered(&f, &card, containers.clone());
+        if method == "consent.await" {
+            f.fake.script("consent.get", Effect::Record(pending));
+        }
+        f.fake.script(method, Effect::Record(record));
+        let decision = f.obtain(&row).await.decision;
+        assert!(
+            matches!(decision, ConsentDecision::Approved(_)),
+            "{method}: {decision:?}"
+        );
+        assert_eq!(saved_containers(&f, &row), containers, "{method}");
+    }
+
+    let f = Fixture::new();
+    let row = f.row("projects_register", "feed");
+    let card = id(f.obtain(&row).await);
+    let record = answered(&f, &card, containers.clone());
+    f.fake.script(
+        "consent.answers",
+        Effect::Record(json!({"records":[record],"cursor":1})),
+    );
+    assert!(f.capture().await.complete);
+    assert_eq!(saved_containers(&f, &row), containers);
+
+    // An answer without them saves exactly what it did before.
+    let f = Fixture::new();
+    let row = f.row("projects_register", "plain");
+    let card = id(f.obtain(&row).await);
+    f.fake.answer(&card, "approve_once");
+    f.obtain(&row).await;
+    let plain = json!(f.saved(&row).settlement.unwrap());
+    assert!(plain.get("grant_containers").is_none());
+    let read: RecordedSettlement = serde_json::from_value(plain).unwrap();
+    assert!(read.grant_containers.is_empty());
+
+    // A list that can't be read approves nothing.
+    let f = Fixture::new();
+    let row = f.row("projects_register", "malformed");
+    let card = id(f.obtain(&row).await);
+    let record = answered(&f, &card, json!([{"grant_id":7}]));
+    f.fake.script("consent.get", Effect::Record(record));
+    assert_eq!(
+        f.obtain(&row).await.decision,
+        ConsentDecision::Refused("invalid_reply")
+    );
+}

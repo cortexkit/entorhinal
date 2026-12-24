@@ -1110,6 +1110,8 @@ mod tests {
                     "catalog_install_source_failure",
                     "catalog_review_v2",
                     "catalog_review_v2_attempt",
+                    // Which permission ids this computer's reviews offered and used.
+                    "catalog_review_grant_id",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

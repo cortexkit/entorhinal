@@ -3,6 +3,7 @@
 //! Requester references correlate records but are intentionally not unique.
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -46,6 +47,7 @@ struct Card {
     choice: Option<String>,
     verified_presence: bool,
     selections: Option<Value>,
+    grant_containers: Vec<Value>,
     settled: Option<i64>,
     cursor: Option<i64>,
     acked: bool,
@@ -62,6 +64,14 @@ struct State {
     opened: Vec<ScopeStamp>,
     closed: usize,
     page_size: usize,
+    /// The first container that arrived for each permission id.
+    published: BTreeMap<String, Published>,
+}
+struct Published {
+    payload_digest: Value,
+    record_digest: String,
+    container: String,
+    sent: bool,
 }
 #[derive(Clone, Default)]
 pub(crate) struct FakeCingulate {
@@ -160,6 +170,27 @@ impl FakeCingulate {
         settle(&mut s, id, "answered", Some("approve_once".into()));
         Ok(())
     }
+    /// Approves a card like `answer_picks`, with the permissions behind the
+    /// selections signed by `device`. The real service publishes them itself.
+    pub fn answer_picks_signed(
+        &self,
+        id: &str,
+        selections: &Value,
+        device: u8,
+    ) -> Result<(), &'static str> {
+        let body = self.state.lock().unwrap().cards[id].body.clone();
+        let containers = sign_picks(&body["card_picks"], selections, device);
+        let digest = body["picks_digest"].as_str().unwrap();
+        self.answer_picks(id, digest, selections, true)?;
+        let mut s = self.state.lock().unwrap();
+        s.cards.get_mut(id).unwrap().grant_containers = containers;
+        Ok(())
+    }
+    /// Marks a permission as sent to the other computers.
+    pub fn finish_publishing(&self, grant_id: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.published.get_mut(grant_id).unwrap().sent = true;
+    }
     pub fn record(&self, id: &str) -> Value {
         let s = self.state.lock().unwrap();
         project(id, &s.cards[id], false)
@@ -169,8 +200,100 @@ impl FakeCingulate {
     }
 }
 
+/// The `grant_containers` for the selected options of a card's sections. The
+/// signature is `device` repeated: nothing in this module verifies it.
+pub(crate) fn sign_picks(picks: &Value, selections: &Value, device: u8) -> Vec<Value> {
+    use cortexkit_fleet_records::{encode_container, Record, Signer};
+    let signer = Signer::Device {
+        fingerprint: format!("{device:02x}").repeat(32),
+    };
+    let mut containers = Vec::new();
+    for section in picks["sections"].as_array().unwrap() {
+        let Some(grant) = section.get("grant") else {
+            continue;
+        };
+        let key = section["key"].as_str().unwrap();
+        let ticked: Vec<_> = selections[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect();
+        for picked in cingulate_grant::picked(grant, &ticked).unwrap() {
+            let record = Record::decode(&picked.record).unwrap();
+            let container =
+                encode_container(&record, &signer, &[device; 64], Some(&picked.payload)).unwrap();
+            containers.push(json!({"grant_id":picked.grant_id,"section":key,
+                "container_b64url":URL_SAFE_NO_PAD.encode(container)}));
+        }
+    }
+    containers
+}
+
+/// The owner of a route that this module opened for itself.
+fn own_route() -> Owner {
+    Owner {
+        scope_ref: String::new(),
+        epoch: 0,
+    }
+}
+
+fn publish(s: &mut State, params: &Value) -> Result<Value, ConsentError> {
+    let invalid = || refused("elicitation_invalid_request");
+    let containers = params["containers_b64url"]
+        .as_array()
+        .filter(|containers| (1..=32).contains(&containers.len()))
+        .ok_or_else(invalid)?;
+    let mut checked = Vec::new();
+    for container in containers {
+        let text = container.as_str().ok_or_else(invalid)?;
+        let bytes = URL_SAFE_NO_PAD.decode(text).map_err(|_| invalid())?;
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let record = cortexkit_fleet_records::Record::decode(body["record"].to_string().as_bytes())
+            .map_err(|_| invalid())?;
+        let id = body["record"]["id"].as_str().ok_or_else(invalid)?;
+        let payload_digest = &body["record"]["payload_digest"];
+        if s.published
+            .get(id)
+            .is_some_and(|first| first.payload_digest != *payload_digest)
+        {
+            return Err(refused("elicitation_request_conflict"));
+        }
+        let record_digest = record.canonical_digest().map_err(|_| invalid())?;
+        checked.push((id.to_owned(), text, payload_digest.clone(), record_digest));
+    }
+    let records: Vec<_> = checked
+        .into_iter()
+        .map(|(id, text, payload_digest, record_digest)| {
+            let first = s.published.entry(id.clone()).or_insert(Published {
+                payload_digest,
+                record_digest,
+                container: text.to_owned(),
+                sent: false,
+            });
+            let mut row = json!({"id":id,"record_digest":first.record_digest,
+                "state":if first.sent { "published" } else { "queued" }});
+            if first.container != text {
+                row["stays_b64url"] = json!(first.container);
+            }
+            row
+        })
+        .collect();
+    Ok(json!({"records":records}))
+}
+
 #[async_trait]
 impl ConsentConnector for FakeCingulate {
+    async fn open_unscoped(
+        &self,
+        _deadline: Instant,
+    ) -> Result<Box<dyn ConsentRoute>, ConsentError> {
+        Ok(Box::new(FakeRoute {
+            fake: self.clone(),
+            owner: own_route(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
     async fn open(
         &self,
         stamp: &ScopeStamp,
@@ -315,6 +438,9 @@ fn project(id: &str, c: &Card, detach: bool) -> Value {
     if let Some(selections) = &c.selections {
         o.insert("selections".into(), selections.clone());
     }
+    if !c.grant_containers.is_empty() {
+        o.insert("grant_containers".into(), json!(c.grant_containers));
+    }
     if detach && c.detached {
         o.insert("detached".into(), json!(true));
     }
@@ -337,7 +463,12 @@ fn execute(
     method: &str,
     params: Value,
 ) -> Result<Value, ConsentError> {
+    // Cards belong to a caller's scope; permissions come from the module itself.
+    if (method == "fleet.record_publish") != (*owner == own_route()) {
+        return Err(refused("elicitation_requester_refused"));
+    }
     match method {
+        "fleet.record_publish" => publish(s, &params),
         "consent.request" => {
             let body = decoder::decode(params).map_err(refused)?;
             let expires = s.now + body["expires_in_ms"].as_i64().unwrap_or(CARD_LIFETIME_MS);
@@ -373,6 +504,7 @@ fn execute(
                     choice: None,
                     verified_presence: false,
                     selections: None,
+                    grant_containers: vec![],
                     settled: None,
                     cursor: None,
                     acked: false,

@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use cingulate_grant::PickedGrant;
 use entorhinal_catalog::{jcs, sha256_hex};
 use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
@@ -9,12 +10,21 @@ use crate::{agent::consent::RecordedSettlement, RegistryError};
 /// The most packages one review pick section can name.
 const MAX_SECTION_PACKAGES: usize = 16;
 
+/// The most permission records that all sections of one check can offer.
+const MAX_GRANT_RECORDS: usize = 32;
+
 /// Keep the original value alongside the digest returned to the card server.
 /// The typed view is only for validation; it never replaces the consumer value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardPicks {
     pub card_picks: Value,
     pub picks_digest: String,
+    /// The `grant` of each section that offers signed permissions, by section
+    /// key, exactly as the consumer sent it. `card_picks` leaves it out, so
+    /// neither `card_picks` nor `picks_digest` changes with the fresh ids and
+    /// times that every check puts into its grants.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub section_grants: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -126,12 +136,109 @@ fn too_large(field: &str) -> RegistryError {
     }
 }
 
+/// Removes the grant fields that a consumer mints anew for every check: the
+/// issue and delivery times and the grant ids. Two checks of the same offer
+/// give equal values afterwards, while any change to what the person would
+/// allow, for whom, or on which computers still shows.
+pub fn strip_minted_grant_fields(grant: &mut Value) {
+    let Some(fields) = grant.as_object_mut() else {
+        return;
+    };
+    fields.remove("issued_at_ms");
+    fields.remove("deliver_until_ms");
+    for record in fields
+        .get_mut("records")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        record.remove("grant_id");
+    }
+}
+
+fn grant_violation(problem: &str) -> RegistryError {
+    RegistryError::Domain {
+        code: "consumer_contract_violation".into(),
+        message: format!("consumer returned an invalid card_picks grant: {problem}"),
+        detail: Some(json!({"field":"grant"})),
+    }
+}
+
+/// Takes the `grant` out of every section, in section order.
+fn take_grants(picks: &mut Value) -> Vec<Option<Value>> {
+    picks
+        .get_mut("sections")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .map(|section| section.as_object_mut()?.remove("grant"))
+        .collect()
+}
+
+/// Checks the grants of sections that already passed the pick checks, and
+/// returns them by section key.
+fn check_grants(
+    sections: &Value,
+    grants: Vec<Option<Value>>,
+    issuer: &str,
+) -> Result<BTreeMap<String, Value>, RegistryError> {
+    let sections = sections.as_array().into_iter().flatten();
+    let mut records = 0;
+    let mut grant_ids = BTreeSet::new();
+    let mut checked = BTreeMap::new();
+    for (section, grant) in sections.zip(grants) {
+        let Some(grant) = grant else { continue };
+        let offer = PickedGrant::decode(&grant)
+            .map_err(|refusal| grant_violation(&format!("{} {}", refusal.code, refusal.field)))?;
+        if grant["issuer"] != issuer
+            || section
+                .get("provider_module")
+                .is_some_and(|provider| provider != issuer)
+        {
+            return Err(grant_violation("the issuer is not the consumer"));
+        }
+        let offered: BTreeSet<_> = section["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| option["id"].as_str())
+            .collect();
+        for mut options in offer.options() {
+            records += 1;
+            if !options.all(|option| offered.contains(option)) {
+                return Err(grant_violation("a holder is not an option of the section"));
+            }
+        }
+        if records > MAX_GRANT_RECORDS {
+            return Err(grant_violation("too many records"));
+        }
+        for record in grant["records"].as_array().into_iter().flatten() {
+            if !grant_ids.insert(record["grant_id"].to_string()) {
+                return Err(grant_violation("a grant id is used twice"));
+            }
+        }
+        let key = section["key"].as_str().expect("checked section key");
+        checked.insert(key.to_owned(), grant);
+    }
+    Ok(checked)
+}
+
 impl CardPicks {
     /// Reads the picks of a check that goes onto a Cingulate consent card.
     /// Cingulate's card decoder accepts no section member beyond the ones in
-    /// `Section`, so a section `note` or `preselected` is refused here.
+    /// `Section`, so a section `note` or `preselected` is refused here. So is
+    /// a section `grant`, which the check must ask for: see
+    /// [`Self::from_check_with_grants`].
     pub fn from_check(value: &Value) -> Result<Self, RegistryError> {
-        Self::read(value, false)
+        Self::read(value.clone(), false, None)
+    }
+
+    /// Like [`Self::from_check`], for a check that asked the consumer for
+    /// `grant` on its sections. `issuer` is the consumer's module id, the only
+    /// issuer whose permissions it may offer.
+    pub fn from_check_with_grants(value: &Value, issuer: &str) -> Result<Self, RegistryError> {
+        Self::read(value.clone(), false, Some(issuer))
     }
 
     /// Reads the picks of an install review v2 check, whose sections may carry
@@ -143,6 +250,19 @@ impl CardPicks {
     /// [`Self::section_packages`]). Those members are checked and then left
     /// out: neither the kept `card_picks` nor `picks_digest` has them.
     pub fn from_review_check(value: &Value) -> Result<Self, RegistryError> {
+        Self::read_review(value, None)
+    }
+
+    /// Like [`Self::from_review_check`], for a check that asked the consumer
+    /// `issuer` for `grant` on its sections.
+    pub fn from_review_check_with_grants(
+        value: &Value,
+        issuer: &str,
+    ) -> Result<Self, RegistryError> {
+        Self::read_review(value, Some(issuer))
+    }
+
+    fn read_review(value: &Value, grant_issuer: Option<&str>) -> Result<Self, RegistryError> {
         let mut picks = value.clone();
         for section in picks
             .get_mut("sections")
@@ -157,7 +277,7 @@ impl CardPicks {
                 }
             }
         }
-        Self::read(&picks, true)
+        Self::read(picks, true, grant_issuer)
     }
 
     /// The `(package, version)` pairs that a review pick section is about: the
@@ -188,9 +308,18 @@ impl CardPicks {
             .ok_or_else(|| violation("packages"))
     }
 
-    fn read(value: &Value, review: bool) -> Result<Self, RegistryError> {
+    /// Sections may carry a `grant` only when `grant_issuer` is set.
+    fn read(
+        mut value: Value,
+        review: bool,
+        grant_issuer: Option<&str>,
+    ) -> Result<Self, RegistryError> {
+        let grants = take_grants(&mut value);
+        if grant_issuer.is_none() && grants.iter().any(Option::is_some) {
+            return Err(grant_violation("the check did not ask for one"));
+        }
         let invalid = || violation("card_picks");
-        let serialized = serde_json::to_vec(value).map_err(|_| invalid())?;
+        let serialized = serde_json::to_vec(&value).map_err(|_| invalid())?;
         let mut options = 0;
         if serialized.len() > 256 * 1024
             || value["sections"].as_array().is_some_and(|sections| {
@@ -233,7 +362,7 @@ impl CardPicks {
         {
             return Err(violation("preselected"));
         }
-        if !object_shape(value) {
+        if !object_shape(&value) {
             return Err(invalid());
         }
         let shape: Shape = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
@@ -263,10 +392,15 @@ impl CardPicks {
         }) {
             return Err(violation("preselected"));
         }
-        let canonical = jcs::to_string(value).map_err(|_| invalid())?;
+        let section_grants = match grant_issuer {
+            Some(issuer) => check_grants(&value["sections"], grants, issuer)?,
+            None => BTreeMap::new(),
+        };
+        let canonical = jcs::to_string(&value).map_err(|_| invalid())?;
         Ok(Self {
-            card_picks: value.clone(),
+            card_picks: value,
             picks_digest: sha256_hex(canonical.as_bytes()),
+            section_grants,
         })
     }
 
@@ -667,6 +801,169 @@ mod tests {
                 refusal(CardPicks::from_check(&about(members))).0,
                 "consumer_contract_violation"
             );
+        }
+    }
+
+    const ISSUER: &str = "plexus";
+
+    /// Two sections, each offering one permission record to its only option.
+    fn with_grants() -> Value {
+        let section = |key: &str, agent: &str, grant_id: &str| {
+            json!({"key":key,"kind":"alfonso","label":"Who may use it?",
+            "provider_module":ISSUER,"min":0,"max":1,
+            "options":[{"id":agent,"label":"Ada"}],
+            "grant":{
+                "issuer":ISSUER,"fleet_id":"12".repeat(16),
+                "computers":["10".repeat(16)],
+                "issued_at_ms":1_000,"deliver_until_ms":2_000,"expires_at_ms":null,
+                "access":[{"subject":{"kind":"package","id":key},
+                    "actions":[{"id":"list","definition_digest":"ab".repeat(32),
+                        "label":"List notes","effect":"read"}]}],
+                "records":[{"grant_id":grant_id.repeat(16),"holders":{
+                    (agent):{"holder":{"kind":"agent","agent_id":agent}}}}],
+                "subject_names":{(key):"Notes"},
+            }})
+        };
+        json!({"sections":[section("notes","agent_1","01"),section("mail","agent_2","02")]})
+    }
+
+    fn without_grants(mut picks: Value) -> Value {
+        for section in picks["sections"].as_array_mut().unwrap() {
+            section.as_object_mut().unwrap().remove("grant");
+        }
+        picks
+    }
+
+    fn grant_refusal() -> (String, Option<Value>) {
+        (
+            "consumer_contract_violation".to_owned(),
+            Some(json!({"field":"grant"})),
+        )
+    }
+
+    #[test]
+    fn section_grants_are_kept_unchanged_outside_the_picks_digest() {
+        let offered = with_grants();
+        let plain = CardPicks::from_check(&without_grants(offered.clone())).unwrap();
+        for read in [
+            CardPicks::from_check_with_grants(&offered, ISSUER).unwrap(),
+            CardPicks::from_review_check_with_grants(&offered, ISSUER).unwrap(),
+        ] {
+            assert_eq!(read.picks_digest, plain.picks_digest);
+            assert_eq!(read.card_picks, plain.card_picks);
+            assert_eq!(read.section_grants.len(), 2);
+            for section in offered["sections"].as_array().unwrap() {
+                let kept = &read.section_grants[section["key"].as_str().unwrap()];
+                assert_eq!(kept, &section["grant"]);
+                assert_eq!(kept["subject_names"].as_object().unwrap().len(), 1);
+            }
+            // A saved plan keeps the grants, and the answer is still checked
+            // against the options.
+            let saved: CardPicks = serde_json::from_value(json!(read)).unwrap();
+            assert_eq!(saved, read);
+            let selections = json!({"notes":["agent_1"],"mail":[]});
+            saved.verify_selections(Some(&selections)).unwrap();
+        }
+        // Plans saved without grants keep their exact members.
+        assert_eq!(json!(plain).as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn section_grant_is_refused_unless_the_check_asked_for_it() {
+        assert_eq!(
+            refusal(CardPicks::from_check(&with_grants())),
+            grant_refusal()
+        );
+        assert_eq!(
+            refusal(CardPicks::from_review_check(&with_grants())),
+            grant_refusal()
+        );
+    }
+
+    #[test]
+    fn section_grants_are_refused_when_they_do_not_match_their_check() {
+        let refused = |value: &Value| {
+            assert_eq!(
+                refusal(CardPicks::from_check_with_grants(value, ISSUER)),
+                grant_refusal(),
+                "{value}"
+            );
+        };
+        let wrong_consumer = CardPicks::from_check_with_grants(&with_grants(), "automations");
+        assert_eq!(refusal(wrong_consumer), grant_refusal());
+        for (pointer, value) in [
+            ("/sections/0/grant", Value::Null),
+            ("/sections/0/grant/issuer", json!("automations")),
+            ("/sections/0/provider_module", json!("automations")),
+            ("/sections/0/options/0/id", json!("agent_9")),
+            // The other section offers this option.
+            (
+                "/sections/0/grant/records/0/holders",
+                json!({"agent_2":{"holder":{"kind":"agent","agent_id":"agent_2"}}}),
+            ),
+            // The other section already uses this grant id.
+            (
+                "/sections/0/grant/records/0/grant_id",
+                json!("02".repeat(16)),
+            ),
+        ] {
+            let mut broken = with_grants();
+            *broken.pointer_mut(pointer).unwrap() = value;
+            refused(&broken);
+        }
+
+        // Up to 32 records across both sections.
+        let many = |second: usize| {
+            let mut value = with_grants();
+            for (section, count) in [(0, 16), (1, second)] {
+                let ids: Vec<_> = (0..count)
+                    .map(|n| format!("agent_{section}{n:02}"))
+                    .collect();
+                let section_value = &mut value["sections"][section];
+                section_value["options"] = ids
+                    .iter()
+                    .map(|id| json!({"id":id,"label":"Ada"}))
+                    .collect();
+                section_value["grant"]["records"] = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(n, id)| {
+                        json!({"grant_id":format!("{section:02x}{n:030x}"),
+                            "holders":{(id):{"holder":{"kind":"agent","agent_id":id}}}})
+                    })
+                    .collect();
+            }
+            value
+        };
+        CardPicks::from_check_with_grants(&many(16), ISSUER).unwrap();
+        refused(&many(17));
+    }
+
+    #[test]
+    fn grants_from_two_checks_of_one_offer_match_without_their_minted_fields() {
+        let first = with_grants()["sections"][0]["grant"].clone();
+        let stripped = |mut grant: Value| {
+            strip_minted_grant_fields(&mut grant);
+            grant
+        };
+        let mut again = first.clone();
+        again["issued_at_ms"] = json!(5_000);
+        again["deliver_until_ms"] = json!(6_000);
+        again["records"][0]["grant_id"] = json!("0a".repeat(16));
+        assert_eq!(stripped(again.clone()), stripped(first.clone()));
+        for (pointer, value) in [
+            ("/computers", json!(["10".repeat(16), "20".repeat(16)])),
+            ("/expires_at_ms", json!(9_000)),
+            ("/access/0/actions/0/effect", json!("change")),
+            (
+                "/records/0/holders/agent_1/holder/agent_id",
+                json!("agent_2"),
+            ),
+            ("/subject_names/notes", json!("Mail")),
+        ] {
+            let mut changed = again.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert_ne!(stripped(changed), stripped(first.clone()), "{pointer}");
         }
     }
 }

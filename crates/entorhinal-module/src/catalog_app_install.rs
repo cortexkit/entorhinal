@@ -48,6 +48,7 @@ impl Approve {
             id: review.id.clone(),
             digest: self.review_digest,
             selections: self.selections,
+            grant_containers: vec![],
         };
         approval.check_selections(detail)?;
         Ok(approval)

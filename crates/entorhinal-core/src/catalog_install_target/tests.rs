@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
+use crate::agent::consent::{ConsentRequest, GrantContainer, RequestIdentity, RequestState};
 use crate::catalog_agent::{
     approve_saved_review, CatalogReviewApproval, ConsumerCheck, PreparedPackage,
 };
@@ -588,6 +588,7 @@ fn offer(
                 id: review.id,
                 digest: review.digest,
                 selections: None,
+                grant_containers: vec![],
             },
         )),
     }
@@ -664,6 +665,63 @@ fn catalog_install_target_pending_proof_serializes_until_error_activation_or_rem
     approve(&third).unwrap();
     replace(&f.store, selection(vec![next]), "remove-first-root");
     assert_eq!(f.store.catalog_pending_install_card().unwrap(), None);
+}
+
+#[test]
+fn catalog_review_approval_keeps_its_signed_grant_containers() {
+    let container = |grant_id: &str, text: &str| GrantContainer {
+        grant_id: grant_id.into(),
+        section: Some("notes".into()),
+        container_b64url: text.into(),
+    };
+    let f = Fixture::new("install-review-grant-containers");
+    let pin = pin("@example/first");
+    let target = selection(vec![pin.clone()]);
+    replace(&f.store, target.clone(), "install");
+    let mut write = offer(&f.store, &pin, &prepared(&target), "review");
+    let approval = &mut write.review.as_mut().unwrap().1;
+    // An approval saved before permissions existed has no such member.
+    assert!(json!(approval).get("grant_containers").is_none());
+    let old: CatalogReviewApproval = serde_json::from_value(json!(approval)).unwrap();
+    assert!(old.grant_containers.is_empty());
+    let signed = [container("a", "phone"), container("b", "phone")];
+    approval.grant_containers = signed.to_vec();
+    let id = approval.id.clone();
+    let saved = || {
+        let card = f.store.catalog_install_card(&id).unwrap().unwrap();
+        card.settlement.map(|answer| answer.grant_containers)
+    };
+    let update = |containers: &[GrantContainer]| {
+        f.store
+            .update_catalog_approval_grant_containers(&id, containers)
+            .map_err(|error| match error {
+                RegistryError::Domain { code, .. } => code,
+                other => panic!("{other}"),
+            })
+    };
+    assert_eq!(update(&signed).unwrap_err(), "consent_lost");
+    let digest = f
+        .store
+        .catalog_install_selection()
+        .unwrap()
+        .digest()
+        .unwrap();
+    f.store
+        .catalog_record_local_install_approval(&write, &digest, &json!({"noop":true}), 101)
+        .unwrap();
+    assert_eq!(saved().unwrap(), signed);
+
+    let winning = [container("a", "desktop"), container("b", "phone")];
+    update(&winning).unwrap();
+    assert_eq!(saved().unwrap(), winning);
+    for other in [
+        vec![],
+        vec![container("a", "x")],
+        vec![container("a", "x"), container("c", "x")],
+    ] {
+        assert_eq!(update(&other).unwrap_err(), "grant_containers_mismatch");
+    }
+    assert_eq!(saved().unwrap(), winning);
 }
 
 fn pending(store: &RegistryStore) -> Option<String> {

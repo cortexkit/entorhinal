@@ -151,7 +151,7 @@ impl ProjectsHandler {
                 )
             })?;
         let now = (self.clock)();
-        let (row, write, mut proposal, detail) = if let Some((row, write)) = saved {
+        let (row, write, mut proposal, mut detail) = if let Some((row, write)) = saved {
             if row.args_digest != digest {
                 return Err(HandlerError::new(
                     "request_key_conflict",
@@ -198,7 +198,7 @@ impl ProjectsHandler {
                         now,
                         Some(&connect_ref),
                         deadline,
-                        super::ReviewUse::TextCard,
+                        super::ReviewUse::TextCard { picks_grant: true },
                     ),
                 )
                 .await
@@ -345,6 +345,12 @@ impl ProjectsHandler {
                     ));
                 }
                 applies_to_every_computer = provides(crate::consent::CARD_APPLIES_TO_CAPABILITY);
+                // Approvals may have been replaced since the consumer check.
+                if !provides(crate::catalog_consumer::APPROVALS_OPTION_GRANT) {
+                    for picks in detail.checks.iter_mut().filter_map(|c| c.picks.as_mut()) {
+                        picks.section_grants.clear();
+                    }
+                }
             }
             let publisher = detail
                 .packages

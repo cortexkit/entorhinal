@@ -600,7 +600,7 @@ impl Work {
         connect_ref: Option<&str>,
         deadline: Instant,
         require_known_kinds: bool,
-        picks_packages: bool,
+        accepted: consumer_v2::AcceptedPicks,
     ) -> Result<Result<Vec<consumer_v2::Section>, Unchecked>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Ok(vec![]));
@@ -633,7 +633,7 @@ impl Work {
                     requires,
                     &replacements,
                     connect_ref,
-                    picks_packages,
+                    accepted,
                 )
                 .await
             };
@@ -852,7 +852,12 @@ impl Work {
                 Some(connect_ref),
                 deadline,
                 require_known_kinds,
-                picks_packages,
+                consumer_v2::AcceptedPicks {
+                    packages: picks_packages,
+                    // The apps can't show or sign the permissions of a review
+                    // yet, so consumers are not asked to offer any.
+                    grant: false,
+                },
             )
             .await?;
         if let Err(reason) = &sections {

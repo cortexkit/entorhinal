@@ -182,7 +182,9 @@ impl Confirmed {
         let review_use = if approved.persona_review().is_some() {
             ReviewUse::App
         } else {
-            ReviewUse::TextCard
+            ReviewUse::TextCard {
+                picks_grant: approved.picks_grant,
+            }
         };
         let mut latest = self
             .work
