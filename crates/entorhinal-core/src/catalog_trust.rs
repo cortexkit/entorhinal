@@ -72,8 +72,8 @@ impl RegistryStore {
                 let feed = tx.query_row("SELECT feed_seq FROM catalog_feed WHERE scope=?1 AND registry_url=?2", params![scope,url], |r| unsigned(r, 0)).optional().map_err(sql)?;
                 let (value, write) = action(&registry, &statuses, feed)?;
                 if let Some(keys) = write.keys {
-                    for key in keys {
-                        crate::catalog_registry_keys::write_key(tx, &url, &key).map_err(sql)?;
+                    for key in keys.iter().filter(|key| !registry.keys.contains(key)) {
+                        crate::catalog_registry_keys::write_key(tx, &url, key).map_err(sql)?;
                     }
                 }
                 for row in &write.statuses {
@@ -96,22 +96,25 @@ impl RegistryStore {
                 if revocations_changed || !write.statuses.is_empty() {
                     crate::catalog_install_target::apply_status_effects(tx).map_err(sql)?;
                 }
+                if let Some(seq) = write.feed_seq {
+                    let seq = to_i64(seq).map_err(sql)?;
+                    tx.execute("INSERT INTO catalog_feed(scope,registry_url,feed_seq,etag) VALUES(?1,?2,?3,?4) ON CONFLICT(scope) DO UPDATE SET registry_url=excluded.registry_url,feed_seq=excluded.feed_seq,etag=excluded.etag WHERE catalog_feed.registry_url IS NOT excluded.registry_url OR catalog_feed.feed_seq IS NOT excluded.feed_seq OR catalog_feed.etag IS NOT excluded.etag", params![scope,url,seq,write.feed_etag]).map_err(sql)?;
+                }
+                // Every write above skips rows that already hold the same values, so
+                // the count moves only on a real change. Confirming a status also
+                // moves its clock forward, which is not a change to notify about.
+                changed = tx.total_changes() != before;
                 if let Some(now) = write.confirmed_at_ms {
                     for row in &write.statuses {
-                        crate::catalog_freshness::confirm(tx, &row.name, &row.version, now).map_err(sql)?;
+                        changed |= crate::catalog_freshness::confirm(tx, &row.name, &row.version, now).map_err(sql)?;
                     }
                     if write.confirmed_scope {
                         let versions = tx.prepare("SELECT name,version FROM catalog_status WHERE registry_url=?1 AND substr(name,1,length(?2)+1)=?2||'/'").map_err(sql)?.query_map(params![url,scope], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-                        for (name,version) in versions { crate::catalog_freshness::confirm(tx,&name,&version,now).map_err(sql)?; }
+                        for (name,version) in versions { changed |= crate::catalog_freshness::confirm(tx,&name,&version,now).map_err(sql)?; }
                     }
-                }
-                if let Some(seq) = write.feed_seq {
-                    let seq = to_i64(seq).map_err(sql)?;
-                    tx.execute("INSERT INTO catalog_feed(scope,registry_url,feed_seq,etag) VALUES(?1,?2,?3,?4) ON CONFLICT(scope) DO UPDATE SET registry_url=excluded.registry_url,feed_seq=excluded.feed_seq,etag=excluded.etag", params![scope,url,seq,write.feed_etag]).map_err(sql)?;
                 }
                 Ok(value)
             })();
-            changed = tx.total_changes() != before;
             result.map_err(|e| { failure = Some(e); rusqlite::Error::QueryReturnedNoRows })
         }).map_err(|e| failure.unwrap_or_else(|| E::from(CatalogWriteError::Store(crate::RegistryError::Store(e)))));
         if result.is_ok() && changed {
@@ -268,17 +271,160 @@ fn write_statuses(
         let url = (!row.registry_url.is_empty()).then_some(&row.registry_url);
         let sequence = to_i64(row.sequence)?;
         let signer_index = to_i64(row.signer_index)?;
-        tx.execute("INSERT INTO catalog_status VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(name,version) DO UPDATE SET registry_url=excluded.registry_url,sequence=excluded.sequence,changed_at=excluded.changed_at,published_at=excluded.published_at,signer_index=excluded.signer_index,canonical=excluded.canonical,signature=excluded.signature", params![row.name,row.version,url,sequence,row.changed_at,row.published_at,signer_index,row.canonical,row.signature])?;
+        // Skip rows that already hold these values, so verifying an unchanged
+        // status again does not count as a catalog change.
         tx.execute(
-            "DELETE FROM catalog_starter_proof WHERE name=?1 AND version=?2",
-            params![row.name, row.version],
+            "INSERT INTO catalog_status VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(name,version) DO UPDATE SET registry_url=excluded.registry_url,
+                 sequence=excluded.sequence,changed_at=excluded.changed_at,
+                 published_at=excluded.published_at,signer_index=excluded.signer_index,
+                 canonical=excluded.canonical,signature=excluded.signature
+             WHERE catalog_status.registry_url IS NOT excluded.registry_url
+                 OR catalog_status.sequence IS NOT excluded.sequence
+                 OR catalog_status.changed_at IS NOT excluded.changed_at
+                 OR catalog_status.published_at IS NOT excluded.published_at
+                 OR catalog_status.signer_index IS NOT excluded.signer_index
+                 OR catalog_status.canonical IS NOT excluded.canonical
+                 OR catalog_status.signature IS NOT excluded.signature",
+            params![
+                row.name,
+                row.version,
+                url,
+                sequence,
+                row.changed_at,
+                row.published_at,
+                signer_index,
+                row.canonical,
+                row.signature
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM catalog_starter_proof WHERE name=?1 AND version=?2 AND proof IS NOT ?3",
+            params![row.name, row.version, row.starter_proof],
         )?;
         if let Some(proof) = &row.starter_proof {
             tx.execute(
-                "INSERT INTO catalog_starter_proof VALUES(?1,?2,?3)",
+                "INSERT INTO catalog_starter_proof VALUES(?1,?2,?3)
+                 ON CONFLICT(name,version) DO NOTHING",
                 params![row.name, row.version, proof],
             )?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog_install_target::tests::{pin, replace, selection},
+        mutations::tests::Fixture,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    const FLOW: &str = "@example/flow";
+
+    fn accept_status(store: &RegistryStore, version: &str, sequence: u64, now: i64) {
+        let time = "2026-01-01T00:00:00Z";
+        store
+            .catalog_trust_transaction::<_, CatalogWriteError>("@example", |registry, _, _| {
+                Ok((
+                    (),
+                    TrustWrite {
+                        statuses: vec![CatalogStatus {
+                            name: FLOW.into(),
+                            version: version.into(),
+                            registry_url: registry.url.clone(),
+                            sequence,
+                            changed_at: time.into(),
+                            published_at: time.into(),
+                            signer_index: 0,
+                            canonical: json!({"state":"available","sequence":sequence}).to_string(),
+                            signature: "test".into(),
+                            starter_proof: None,
+                        }],
+                        feed_seq: Some(sequence),
+                        feed_etag: Some("etag".into()),
+                        confirmed_at_ms: Some(now),
+                        confirmed_scope: true,
+                        ..Default::default()
+                    },
+                ))
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn catalog_trust_notifies_only_when_a_status_or_stale_marker_changes() {
+        let f = Fixture::new("catalog-trust-notify");
+        let store = &f.store;
+        store
+            .catalog_registry_add(
+                "https://catalog.example",
+                &["@example".into()],
+                false,
+                &[entorhinal_catalog::registry::RegistryRoot {
+                    root_id: "root-test".into(),
+                    public_key: "11".repeat(32),
+                }],
+                1,
+            )
+            .unwrap();
+        let mut flow = pin(FLOW);
+        flow.kind = entorhinal_catalog::Kind::Flow;
+        replace(store, selection(vec![flow.clone()]), "flow-lock");
+        let flow = flow.exact_pin();
+        store
+            .catalog_sync_fast_lane(std::slice::from_ref(&flow), 100)
+            .unwrap();
+
+        let notified = Arc::new(AtomicUsize::new(0));
+        let count = notified.clone();
+        store.set_catalog_change_listener(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let notices = || notified.swap(0, Ordering::SeqCst);
+        let confirmed = || -> i64 {
+            store
+                .read(|conn| {
+                    conn.query_row(
+                        "SELECT last_confirmed_ms FROM catalog_status_confirmation
+                         WHERE name=?1 AND version=?2",
+                        params![FLOW, flow.version],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap()
+        };
+
+        accept_status(store, &flow.version, 1, 1_000);
+        assert_eq!(notices(), 1, "a new status is a change");
+
+        accept_status(store, &flow.version, 1, 2_000);
+        assert_eq!(confirmed(), 2_000);
+        assert_eq!(notices(), 0, "the same status confirmed later is no change");
+
+        accept_status(store, &flow.version, 2, 3_000);
+        assert_eq!(notices(), 1, "a higher sequence is a change");
+
+        let stale = 3_000 + crate::catalog_freshness::STALE_AFTER_MS;
+        store.catalog_advance_freshness(stale).unwrap();
+        assert_eq!(notices(), 1);
+        let stale_since = || {
+            store
+                .read(|conn| crate::catalog_freshness::stale_since(conn, FLOW, &flow.version))
+                .unwrap()
+        };
+        assert_eq!(stale_since(), Some(stale));
+        accept_status(store, &flow.version, 2, stale + 1);
+        assert_eq!(stale_since(), None);
+        assert_eq!(notices(), 1, "clearing a stale marker is a change");
+
+        accept_status(store, &flow.version, 2, stale + 2);
+        assert_eq!(confirmed(), stale + 2);
+        assert_eq!(notices(), 0);
+    }
 }

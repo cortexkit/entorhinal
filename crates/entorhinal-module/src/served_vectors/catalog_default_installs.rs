@@ -2,6 +2,7 @@ use super::project_pack_defaults_tests::{
     defaults_vectors, poll, poll_handler, trust_fixture_handler, vector_reply,
 };
 use super::*;
+use crate::catalog_consumer::ConsumerDiscovery;
 use crate::catalog_install_target::{INSTALL_STATUS, SET};
 use crate::catalog_installed::METHOD;
 use crate::catalog_trust::tests::{signed, vectors};
@@ -9,6 +10,7 @@ use crate::fake_registry::{FakeRegistry, Reply};
 use entorhinal_catalog::{archive, sha256_hex};
 use entorhinal_core::catalog_default_install::Failure;
 use entorhinal_core::catalog_install_target::InstalledBy;
+use std::sync::atomic::AtomicUsize;
 use subc_client_rs::{HealthStatus, ModuleHandler};
 
 const DIRECTORY: &str = "catalog-default-install-v1";
@@ -16,7 +18,36 @@ const NAME: &str = "@cortexkit/persona-session";
 const SECOND: &str = "@cortexkit/persona-session-chat";
 const VERSION: &str = "1.0.1";
 
+const GITHUB_PERSONA: &str = "@cortexkit/persona-github";
+
+impl FakeRegistry {
+    /// Serve a signed default whose persona needs a GitHub skill, so only a
+    /// person can install it. Returns the path that each install attempt reads.
+    pub(crate) fn serve_github_default(&self, seq: u64) -> String {
+        serve_personas_with_skills(
+            self,
+            true,
+            &[GITHUB_PERSONA],
+            &json!([{
+                "skill":"github:other/skills#board-usage","need":"mandatory",
+                "commit":"0123456789abcdef0123456789abcdef01234567","content_sha256":"ab".repeat(32),
+            }]),
+        );
+        signed_list(self, seq, &[GITHUB_PERSONA]);
+        format!("/v1/packages/{}", &GITHUB_PERSONA[1..])
+    }
+}
+
 fn serve_personas(fake: &FakeRegistry, scope_certified: bool, names: &[&str]) {
+    serve_personas_with_skills(fake, scope_certified, names, &json!([]));
+}
+
+fn serve_personas_with_skills(
+    fake: &FakeRegistry,
+    scope_certified: bool,
+    names: &[&str],
+    skills: &Value,
+) {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let certificate = &statements["ck-key-cert/v1"]["cases"][0]["served"];
@@ -43,7 +74,7 @@ fn serve_personas(fake: &FakeRegistry, scope_certified: bool, names: &[&str]) {
                 "summary":"Quick-session test persona","license":"MIT","source":"https://example.invalid/persona",
                 "requires":{"capabilities":[],"packages":{}},
                 "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
-                "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],"skills":[]},
+                "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],"skills":skills},
             }).to_string();
             let bytes = archive::write(&[
                 archive::Member::regular("ck.json", manifest.as_bytes()),
@@ -595,6 +626,95 @@ async fn default_install_health_ignores_publisher_trust_required() {
         "{mixed:?}"
     );
     assert_eq!(mixed.metrics.as_ref().unwrap()["defaultInstallFailures"], 1);
+
+    f.handler.catalog_sql.wait().await;
+}
+
+/// Accepts personas and skills, and counts how often it is opened and asked to
+/// check packages. A checked persona still needs a connection.
+#[derive(Clone, Default)]
+struct CountedConsumer {
+    opens: Arc<AtomicUsize>,
+    checks: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl ConsumerDiscovery for CountedConsumer {
+    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({
+            "module_id":WRITER_MODULE,"display_name":"Agent Coordination","ready":true,
+            "roles":[crate::catalog_agent::tests::consumer_role()],"control_ops":[],
+            "capabilities":{"provides":[crate::catalog_consumer::PERSONA,crate::catalog_consumer::SKILL],"requires":[]},
+        })]).catalog)
+    }
+    async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+        assert_eq!(module, WRITER_MODULE);
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(self.clone()))
+    }
+}
+
+#[async_trait::async_trait]
+impl LogTransport for CountedConsumer {
+    async fn call(&self, method: &str, _: Value) -> Result<Vec<u8>, TransportError> {
+        assert_eq!(method, "catalog_consumer.check");
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"result":{
+            "ok":true,"card_section":"Review","needs":[{"provider":"notion"}],
+        }})
+        .to_string()
+        .into_bytes())
+    }
+}
+
+impl ProjectsHandler {
+    /// Loads a signed default that only a person can install, on a computer
+    /// whose consumer accepts every package in it.
+    pub(crate) async fn load_github_default(&mut self, fake: &FakeRegistry) -> String {
+        let package = fake.serve_github_default(2);
+        load_signed_install_fixture(self, fake).await;
+        self.catalog_agent.consumers = Arc::new(CountedConsumer::default());
+        package
+    }
+}
+
+#[tokio::test]
+async fn catalog_default_install_refuses_third_party_skill_without_asking_consumers() {
+    let mut f = Fixture::new("signed-default-github-skill").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    let counted = CountedConsumer::default();
+    f.handler.catalog_agent.consumers = Arc::new(counted.clone());
+    let failures = || -> Vec<(String, String)> {
+        store
+            .default_install_failures()
+            .unwrap()
+            .into_iter()
+            .map(|failure| (failure.name, failure.code))
+            .collect()
+    };
+    let refused = || (GITHUB_PERSONA.into(), "publisher_trust_required".into());
+
+    fake.serve_github_default(2);
+    poll(&f, &store).await.unwrap();
+    let worker = f.handler.kind_default_work();
+    worker.reconcile_signed_installs().await.unwrap();
+    assert_eq!(failures(), vec![refused()]);
+    assert_eq!(counted.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(counted.checks.load(Ordering::SeqCst), 0);
+
+    // A certified default is still checked, and still refused when a consumer
+    // says it needs a connection.
+    serve_personas(&fake, true, &[SECOND]);
+    signed_list(&fake, 3, &[GITHUB_PERSONA, SECOND]);
+    poll(&f, &store).await.unwrap();
+    worker.reconcile_signed_installs().await.unwrap();
+    assert_eq!(
+        failures(),
+        vec![refused(), (SECOND.into(), "install_review_required".into())]
+    );
+    assert_eq!(counted.checks.load(Ordering::SeqCst), 1);
+    assert!(store.catalog_install_selection().unwrap().pins.is_empty());
 
     f.handler.catalog_sql.wait().await;
 }

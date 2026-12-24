@@ -1091,3 +1091,71 @@ async fn catalog_poll_clock_sql_does_not_occupy_runtime() {
     held.finish().await;
     assert_eq!(finish(request).await.unwrap(), 600_000);
 }
+
+/// Lets sockets and blocking SQL jobs finish while the paused clock stands still.
+async fn until(what: &str, ready: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Moves the paused clock one second at a time, giving any work that each
+/// second starts some real time to run.
+async fn advance_seconds(seconds: u64) {
+    for _ in 0..seconds {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let until = std::time::Instant::now() + Duration::from_millis(20);
+        while std::time::Instant::now() < until {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
+    let _clock = crate::fake_registry::hold_paused_clock();
+    let (root, descriptor) = crate::tests::scratch_descriptor("signed-install-idle");
+    let fake = FakeRegistry::start().await;
+    let mut handler = ProjectsHandler::with_runtime("signed-install-idle".into(), clock);
+    *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+    let package = handler.load_github_default(&fake).await;
+    let worker = Arc::new(handler.catalog_poll_worker());
+    worker.listen();
+    let passes = || {
+        let calls = fake.calls.lock().unwrap();
+        calls.iter().filter(|path| **path == package).count()
+    };
+
+    let lane = worker.clone();
+    let task = tokio::spawn(async move { lane.run_signed_installs().await });
+    until("the first pass did not record its refusal", || {
+        let failures = handler.health.catalog.default_install_failures();
+        failures
+            .iter()
+            .any(|failure| failure.code == "publisher_trust_required")
+    })
+    .await;
+    assert_eq!(passes(), 1);
+    advance_seconds(30).await;
+    assert_eq!(passes(), 1, "the refused pass woke itself");
+
+    // A newer signed list is a change from outside the pass.
+    fake.serve_github_default(3);
+    worker.defaults().await.unwrap();
+    advance_seconds(2).await;
+    until("a new signed list did not start a pass", || passes() == 2).await;
+    advance_seconds(30).await;
+    assert_eq!(passes(), 2, "the woken pass woke itself");
+    // The retry timer starts when the pass ends, some steps after it was seen.
+    advance_seconds(45).await;
+    until("the refused install was not retried", || passes() == 3).await;
+
+    task.abort();
+    task.await.unwrap_err();
+    handler.catalog_sql.wait().await;
+    drop(worker);
+    handler.store.lock().unwrap().take();
+    std::fs::remove_dir_all(root).unwrap();
+}

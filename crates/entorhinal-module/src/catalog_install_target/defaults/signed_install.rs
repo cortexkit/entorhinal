@@ -1,5 +1,5 @@
 use super::{DefaultWork, HubPreview};
-use crate::catalog_install_target::{Change, InstalledBy, ReviewUse, SET};
+use crate::catalog_install_target::{prepared_packages, Change, InstalledBy, ReviewUse, SET};
 use crate::hub_identity_log::TargetAppend;
 use crate::hub_write::{new_op_id, params_digest, Replanned};
 use crate::{catalog_sql, encode_result, invalid_params, HandlerError};
@@ -228,29 +228,35 @@ impl SignedInstall {
             self.entry.name.clone(),
             Some(self.entry.version.clone()),
         )?;
-        let (mut proposal, facts) = self
-            .work
-            .work
-            .propose_detailed(change, (self.work.clock)(), None, deadline, ReviewUse::App)
-            .await?;
+        let work = &self.work.work;
+        let now = (self.work.clock)();
+        let (old, plan) = work.resolve_change(&change, now, deadline).await?;
         // A locked dependency at any version also counts as already installed.
-        if facts
-            .old
-            .closure
-            .iter()
-            .any(|pin| pin.name == self.entry.name)
-        {
+        if old.closure.iter().any(|pin| pin.name == self.entry.name) {
             return Ok(None);
         }
-        if proposal.third_party.iter().any(|pin| {
-            pin.name == self.entry.name
-                || !facts.old.closure.iter().any(|held| held.same_content(pin))
-        }) {
+        // Refuse other publishers before asking any consumer to check the
+        // packages. This refusal repeats on every retry until a person installs
+        // the package, and consumer checks are expensive.
+        if prepared_packages(&plan.selection, &plan.candidates)
+            .iter()
+            .filter(|package| !package.root_certified)
+            .any(|package| {
+                package.pin.name == self.entry.name
+                    || !old
+                        .closure
+                        .iter()
+                        .any(|held| held.same_content(&package.pin))
+            })
+        {
             return Err(HandlerError::new(
                 "publisher_trust_required",
                 "a signed default and its new dependencies require CortexKit-certified publishers",
             ));
         }
+        let (mut proposal, _) = work
+            .propose_resolved(change, (old, plan), now, None, deadline, ReviewUse::App)
+            .await?;
         if proposal.review_detail.as_ref().is_some_and(|detail| {
             detail
                 .checks

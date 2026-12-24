@@ -1594,10 +1594,22 @@ impl Work {
         deadline: Instant,
         review_use: ReviewUse,
     ) -> Result<(Proposal, ProposeFacts), HandlerError> {
+        let resolved = self.resolve_change(&change, now, deadline).await?;
+        self.propose_resolved(change, resolved, now, connect_ref, deadline, review_use)
+            .await
+    }
+
+    /// The current selection, and the verified selection that `change` would
+    /// produce from it. This doesn't open or check any package consumer.
+    async fn resolve_change(
+        &self,
+        change: &Change,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<(InstallSelection, SelectionPlan), HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
-        let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
         let edit = change.edit();
         let resolution_edit = if change.update_roots.is_empty() {
             ResolutionEdit::Single(&edit)
@@ -1614,6 +1626,21 @@ impl Work {
                 change.approve.is_some(),
             )
             .await?;
+        Ok((old, plan))
+    }
+
+    /// Plans an edit already resolved by `resolve_change`, asking this
+    /// computer's consumers to check its packages.
+    async fn propose_resolved(
+        &self,
+        change: Change,
+        (old, plan): (InstallSelection, SelectionPlan),
+        now: i64,
+        connect_ref: Option<&str>,
+        deadline: Instant,
+        review_use: ReviewUse,
+    ) -> Result<(Proposal, ProposeFacts), HandlerError> {
+        let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
         let SelectionPlan {
             selection,
             candidates,

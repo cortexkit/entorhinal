@@ -221,6 +221,24 @@ fn delay(now: i64, offset: u64, failures: u64) -> Duration {
     };
     Duration::from_millis(ms)
 }
+/// How long a default-install pass waits after its inputs change before it
+/// runs again, so a burst of writes causes one pass.
+const DEFAULTS_SETTLE: Duration = Duration::from_secs(1);
+/// How often default installs are retried when nothing changed.
+const DEFAULTS_RETRY: Duration = Duration::from_secs(60);
+
+/// What decides the outcome of a default-install pass. Statuses, fetched
+/// registry keys and recorded failures are left out because a pass writes them
+/// itself while it verifies packages.
+#[derive(PartialEq)]
+struct DefaultInputs {
+    signed: Vec<entorhinal_catalog::defaults::InstallEntry>,
+    kinds: entorhinal_core::project_pack::defaults::FollowUp,
+    selection: entorhinal_core::catalog_install_target::InstallSelection,
+    registries: Vec<entorhinal_core::catalog::CatalogRegistry>,
+    hub_state: String,
+}
+
 struct Worker {
     store: Weak<Mutex<Option<RegistryStore>>>,
     sources: Arc<catalog_agent::TrustFactory>,
@@ -446,12 +464,49 @@ impl Worker {
         }
     }
 
+    /// `None` when the store is closed or could not be read.
+    async fn default_inputs(&self) -> Option<DefaultInputs> {
+        let store = self.store()?;
+        crate::catalog_sql::run(self.sql.tracked(move || {
+            let mut registries = store.catalog_registries()?;
+            for registry in &mut registries {
+                registry.keys.clear();
+            }
+            Ok::<_, HandlerError>(DefaultInputs {
+                signed: store.pending_default_installs()?,
+                kinds: store.project_defaults_request(None)?,
+                selection: store.catalog_install_selection()?,
+                registries,
+                hub_state: store.identity_log_status()?.state,
+            })
+        }))
+        .await
+        .ok()
+    }
+
+    /// Waits until a default-install pass that started from `before` is worth
+    /// repeating. A pass writes to the catalog itself, and the notifications
+    /// from those writes don't say who made them. Listening only once the pass
+    /// has ended ignores them, and comparing the inputs finds a change that
+    /// arrived from elsewhere while the pass was running.
+    async fn wait_for_default_inputs(&self, before: Option<DefaultInputs>) {
+        let wake = self.defaults_wake.notified();
+        let after = self.default_inputs().await;
+        if after.is_none() || after == before {
+            tokio::select! {
+                _ = wake => (),
+                _ = tokio::time::sleep(DEFAULTS_RETRY) => return,
+            }
+        }
+        tokio::time::sleep(DEFAULTS_SETTLE).await;
+    }
+
     async fn run_defaults(&self) {
         let Some(defaults) = &self.defaults else {
             return;
         };
         while self.store.upgrade().is_some() {
-            let wake = self.defaults_wake.notified();
+            let before = self.default_inputs().await;
             let deadline = Instant::now() + Duration::from_secs(30);
             if self.store().is_some() {
                 let result = tokio::time::timeout_at(deadline, defaults.reconcile(deadline)).await;
@@ -464,12 +519,7 @@ impl Worker {
                     }
                 }
             }
-            // Catalog verification can notify while the pass is still running.
-            // Bound retry traffic even if those writes wake the same worker.
-            tokio::select! {
-                _ = wake => tokio::time::sleep(Duration::from_secs(1)).await,
-                _ = tokio::time::sleep(Duration::from_secs(60)) => (),
-            }
+            self.wait_for_default_inputs(before).await;
         }
     }
 
@@ -478,17 +528,13 @@ impl Worker {
             return;
         };
         while self.store.upgrade().is_some() {
-            let wake = self.defaults_wake.notified();
+            let before = self.default_inputs().await;
             if self.store().is_some() {
                 if let Err(error) = Box::pin(defaults.reconcile_signed_installs()).await {
                     tracing::warn!(code = %error.code, "signed default install reconciliation will retry");
                 }
             }
-            // The checks themselves update held status and can wake this lane.
-            tokio::select! {
-                _ = wake => tokio::time::sleep(Duration::from_secs(1)).await,
-                _ = tokio::time::sleep(Duration::from_secs(60)) => (),
-            }
+            self.wait_for_default_inputs(before).await;
         }
     }
 
