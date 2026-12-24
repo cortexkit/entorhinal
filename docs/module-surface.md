@@ -318,13 +318,20 @@ name is known. When another known computer has the same name, the label is
 `‹name · prefix›`, where `prefix` is the shortest unique prefix of its machine
 ID, at least eight hexadecimal characters. The target checks and records its
 own approval. If the checked
-registration epoch or workspace root file identity changes before committing,
+registration epoch, workspace root path, or workspace root file identity changes before committing,
 the request refuses `operator_approval_stale`. The checked variants carry
 `expected_registration_epoch` / `expected_file_id` from the corresponding
 `enumerate` fields. If the expected value differs from the current one, they
 refuse `operator_approval_stale` with `detail: {expected, current}` before
 prompting. They also recheck the binding after confirmation, just like the
 unchecked variants.
+With `workspace-expected-root/v1`, `approve_workspace_root_confirmed` also
+accepts optional `expected_root` to bind the approval to the exact path shown
+on the asking device, even if a moved folder retains its `fileId`. A path
+mismatch uses the same stale error with the expected and current paths in
+`detail` (`current` is `null` if the root was cleared). An empty or
+whitespace-only `expected_root` is `invalid_params` before prompting. Omitting
+the field keeps the existing file-identity check; `enumerate` is unchanged.
 Registration and root additions approve bound folders in the same local
 transaction. Git checkouts use their Git token; plain folders outside a Git
 repository use the canonical path and filesystem identity. Neither binding
@@ -431,7 +438,7 @@ prints “nothing to seed” and does not prompt.
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without Verify it's you. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
-| `approve_workspace_root_confirmed` | mutate | Approve the current root with exactly `{workspaceId, expected_file_id}` when the `enumerate` `fileId` matches. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission is the same as for `approve_workspace_root`, but confirmation cannot be skipped. |
+| `approve_workspace_root_confirmed` | mutate | Approve the current root with required `{workspaceId, expected_file_id}` and optional `expected_root` when the `enumerate` `fileId` and any supplied path match. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission is the same as for `approve_workspace_root`, but confirmation cannot be skipped. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |
 | `set_owned_remotes` | mutate | Replace a root's owned remote names, or reset to `origin` with null. |
 | `upgrade_implicit` | mutate | Promote an implicit project to a registered one, keeping its id. |

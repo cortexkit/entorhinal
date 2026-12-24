@@ -52,6 +52,7 @@ pub enum WorkspaceRootWrite {
     ApproveChecked {
         workspace_id: String,
         expected_file_id: String,
+        expected_root: Option<String>,
     },
 }
 
@@ -298,6 +299,20 @@ impl WorkspaceRootWrite {
         let before = store
             .read(|conn| workspace(conn, &id))?
             .ok_or_else(|| domain("not_found", &id))?;
+        if let Self::ApproveChecked {
+            expected_root: Some(expected),
+            ..
+        } = self
+        {
+            let root = &before.root;
+            if root.as_deref() != Some(expected.as_str()) {
+                return Err(RegistryError::Domain {
+                    code: "operator_approval_stale".to_string(),
+                    message: "the workspace root path does not match the request".into(),
+                    detail: Some(json!({ "expected": expected, "current": root })),
+                });
+            }
+        }
         let root = self.target(&before)?.map(str::to_owned);
         let identity = root.as_deref().and_then(FolderIdentity::read);
         if let Self::ApproveChecked {
@@ -713,6 +728,86 @@ mod tests {
                 .commit(&store.with_principal("direct"), &plan, 42)
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn workspace_approval_checked_expected_root_rejects_a_cleared_root() {
+        let f = fixture();
+        let root = f.dir("folder");
+        let expected_file_id = FolderIdentity::read(&root).unwrap().file_id;
+        let write = WorkspaceRootWrite::ApproveChecked {
+            workspace_id: "studio".into(),
+            expected_file_id: expected_file_id.clone(),
+            expected_root: Some(root.clone()),
+        };
+        f.store
+            .set_workspace_root(set_request(Some(root.clone())))
+            .unwrap();
+        f.store.set_workspace_root(set_request(None)).unwrap();
+
+        assert!(matches!(
+            write.precheck(&f.store),
+            Err(RegistryError::Domain { code, detail: Some(detail), .. })
+                if code == "operator_approval_stale"
+                    && detail == json!({ "expected": root, "current": null })
+        ));
+        let legacy = WorkspaceRootWrite::ApproveChecked {
+            workspace_id: "studio".into(),
+            expected_file_id,
+            expected_root: None,
+        };
+        assert!(matches!(
+            legacy.precheck(&f.store),
+            Err(RegistryError::Domain { code, .. }) if code == "workspace_root_not_set"
+        ));
+    }
+
+    #[test]
+    fn workspace_approval_checked_commit_rechecks_path_and_file_identity() {
+        for move_root in [true, false] {
+            let f = fixture();
+            let root = f.dir("folder");
+            f.store
+                .set_workspace_root(set_request(Some(root.clone())))
+                .unwrap();
+            let expected_file_id = FolderIdentity::read(&root).unwrap().file_id;
+            let write = WorkspaceRootWrite::ApproveChecked {
+                workspace_id: "studio".into(),
+                expected_file_id: expected_file_id.clone(),
+                expected_root: Some(root.clone()),
+            };
+            let WorkspaceRootPrecheck::Ready(plan) = write.precheck(&f.store).unwrap() else {
+                panic!("matching root and file identity must allow a prompt");
+            };
+
+            let moved = f.root.join("moved-folder");
+            std::fs::rename(&root, &moved).unwrap();
+            if move_root {
+                let moved = moved.to_str().unwrap();
+                assert_eq!(
+                    FolderIdentity::read(moved).unwrap().file_id,
+                    expected_file_id
+                );
+                f.store
+                    .set_workspace_root(set_request(Some(moved.into())))
+                    .unwrap();
+            } else {
+                std::fs::create_dir(&root).unwrap();
+                assert_ne!(
+                    FolderIdentity::read(&root).unwrap().file_id,
+                    expected_file_id
+                );
+            }
+            assert!(matches!(
+                write.commit(&f.store.with_principal("direct"), &plan, 42),
+                Err(RegistryError::Domain { code, detail: None, .. })
+                    if code == "operator_approval_stale"
+            ));
+            assert_eq!(
+                f.store.enumerate(None).unwrap().workspaces[0].approval,
+                Some(approval(None))
+            );
+        }
     }
 
     #[cfg(unix)]

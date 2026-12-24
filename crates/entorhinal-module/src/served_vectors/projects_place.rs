@@ -1711,6 +1711,47 @@ async fn approve_confirmed_match_published_file() {
         assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_PHONE));
     }
 
+    let moved = f.path("renamed-studio");
+    std::fs::rename(&workspace, &moved).unwrap();
+    store
+        .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+            workspace_id: WORKSPACE.into(),
+            root: Some(moved.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(expected_file_id(Path::new(&moved)), current_file_id);
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "workspace-checked-expected-root-mismatch-phone",
+            PAIRED_PHONE,
+            "approve_workspace_root_confirmed",
+            json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id, "expected_root": workspace}),
+            Some("operator_approval_stale"),
+        )
+        .await;
+    assert_eq!(
+        reply["detail"],
+        json!({"expected": workspace, "current": moved})
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
+
+    let reply = f
+        .record(
+            "workspace-checked-expected-root-match-phone",
+            PAIRED_PHONE,
+            "approve_workspace_root_confirmed",
+            json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id, "expected_root": moved}),
+            None,
+        )
+        .await;
+    assert_eq!(reply["result"]["root"], json!(moved));
+    assert_eq!(reply["result"]["approval"]["state"], "approved");
+    assert_eq!(reply["result"]["noop"], false);
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+    assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_PHONE));
+
     f.publish("approve-confirmed.json");
 }
 
