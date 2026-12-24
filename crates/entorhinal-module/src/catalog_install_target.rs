@@ -11,8 +11,8 @@ use entorhinal_catalog::{
 };
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
 use entorhinal_core::catalog_agent::{
-    mint_connect_ref, review_expired, CatalogGeneration, CatalogPin, CatalogReviewApproval,
-    PersonaReview, PreparedPackage, PreparedPlan,
+    mint_connect_ref, review_expired, strip_minted_grant_fields, CatalogGeneration, CatalogPin,
+    CatalogReviewApproval, PersonaReview, PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstallEdit, InstallGenerationFacts,
@@ -72,7 +72,11 @@ pub(super) use replan::HubInstall;
 pub(super) enum ReviewUse {
     App,
     Hire,
-    TextCard,
+    /// `picks_grant` lets consumers offer signed permissions with their picks,
+    /// as long as Approvals can put them on the card.
+    TextCard {
+        picks_grant: bool,
+    },
     V2,
     V2Hire,
 }
@@ -1261,6 +1265,10 @@ pub(super) struct Proposal {
     pub(crate) review_fence: Option<entorhinal_core::catalog_review_v2::ReviewFence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     automatic: Option<entorhinal_core::catalog_auto_updates::AutomaticInstall>,
+    /// The consumers were asked for signed permissions. `stamp` covers what
+    /// they offered, so a later check of this proposal must ask the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) picks_grant: bool,
 }
 
 impl Proposal {
@@ -1635,7 +1643,7 @@ impl Work {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
-        let persona = if v2 || matches!(review_use, ReviewUse::TextCard) {
+        let persona = if v2 || matches!(review_use, ReviewUse::TextCard { .. }) {
             None
         } else {
             persona_review::PersonaClosure::new(&change, &packages, &candidates, &requires, &old)
@@ -1710,6 +1718,12 @@ impl Work {
                     .map(|before| (pin.kind, before))
             })
             .collect();
+        let picks_grant = matches!(review_use, ReviewUse::TextCard { picks_grant: true })
+            && catalog_consumer::approvals_declares(
+                self.daemon.as_ref(),
+                catalog_consumer::APPROVALS_OPTION_GRANT,
+            )
+            .await;
         let whole_check = if v2 || applicable.is_empty() {
             ReviewChecks::default()
         } else {
@@ -1726,6 +1740,7 @@ impl Work {
                     replacements: &replacements,
                     requires: &requires,
                     persona_flows: (share_checks && persona.is_some()).then_some(&[]),
+                    picks_grant,
                 },
                 if share_checks { connect_ref } else { None },
             )
@@ -1744,6 +1759,16 @@ impl Work {
             check.remove("needs");
             // The whole-generation check can cover a different subset than the review.
             check.remove("review_flow");
+            // Every check mints fresh grant ids and times for the same offer.
+            for grant in check
+                .get_mut("picks")
+                .and_then(|picks| picks.get_mut("section_grants"))
+                .and_then(Value::as_object_mut)
+                .into_iter()
+                .flat_map(|grants| grants.values_mut())
+            {
+                strip_minted_grant_fields(grant);
+            }
         }
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
@@ -1778,6 +1803,7 @@ impl Work {
                         replacements: &replacements,
                         requires: &requires,
                         persona_flows: persona.is_some().then_some(&present_flows),
+                        picks_grant,
                     },
                     connect_ref,
                 )
@@ -1829,6 +1855,7 @@ impl Work {
             third_party,
             added,
             approved_connect_refs: BTreeMap::new(),
+            picks_grant,
         };
         Ok((
             proposal,

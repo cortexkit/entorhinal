@@ -40,6 +40,20 @@ CREATE INDEX catalog_review_v2_attempt_review
     ON catalog_review_v2_attempt(review_id, updated_at_ms);
 "#;
 
+/// Every permission id an install review offered. An id serves one review and
+/// one approval, so approving a review again always asks the person again.
+/// The ids outlive their review: a consumer that reuses one is refused even
+/// after the review itself was dropped.
+pub(crate) const V71_CATALOG_REVIEW_GRANT_ID: &str = r#"
+CREATE TABLE catalog_review_grant_id (
+    grant_id TEXT PRIMARY KEY,
+    review_id TEXT NOT NULL,
+    consumed_at_ms INTEGER NULL,
+    recorded_at_ms INTEGER NOT NULL
+);
+CREATE INDEX catalog_review_grant_id_review ON catalog_review_grant_id(review_id);
+"#;
+
 /// Attempts are kept this long after their last change, so a client that lost
 /// a reply can still ask what happened.
 pub const ATTEMPT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -223,6 +237,22 @@ fn read_review(conn: &Connection, id: &str) -> rusqlite::Result<Option<StoredRev
         &format!("SELECT {REVIEW_COLUMNS} FROM catalog_review_v2 WHERE review_id=?1"),
         [id],
         review_row,
+    )
+    .optional()
+}
+
+/// Whether the review's permission id is still unused, or `None` when the
+/// review did not offer it.
+fn grant_id_unused(
+    conn: &Connection,
+    review_id: &str,
+    grant_id: &str,
+) -> rusqlite::Result<Option<bool>> {
+    conn.query_row(
+        "SELECT consumed_at_ms IS NULL FROM catalog_review_grant_id
+         WHERE grant_id=?1 AND review_id=?2",
+        [grant_id, review_id],
+        |row| row.get(0),
     )
     .optional()
 }
@@ -484,6 +514,73 @@ impl RegistryStore {
         })
     }
 
+    /// Records the permission ids a review offers, in the transaction that
+    /// saves the review. An id that another review offered is refused.
+    pub fn catalog_review_record_grant_ids(
+        tx: &Transaction<'_>,
+        review_id: &str,
+        grant_ids: &[&str],
+        now: i64,
+    ) -> Result<(), RegistryError> {
+        for grant_id in grant_ids {
+            tx.execute(
+                "INSERT INTO catalog_review_grant_id VALUES(?1,?2,NULL,?3)
+                 ON CONFLICT(grant_id) DO NOTHING",
+                params![grant_id, review_id, now],
+            )?;
+            if grant_id_unused(tx, review_id, grant_id)?.is_none() {
+                return Err(RegistryError::Domain {
+                    code: "consumer_contract_violation".into(),
+                    message: "a consumer offered a grant id from an earlier review".into(),
+                    detail: Some(json!({"field":"grant"})),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this review offered every one of the permission ids and none
+    /// was used by an approval yet.
+    pub fn catalog_review_grant_ids_unused(
+        &self,
+        review_id: &str,
+        grant_ids: &[&str],
+    ) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            for grant_id in grant_ids {
+                if grant_id_unused(conn, review_id, grant_id)? != Some(true) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Marks permission ids as used, in the transaction that commits the
+    /// approval. If any was already used or belongs to another review, this
+    /// fails and the caller must roll the whole transaction back.
+    pub fn catalog_review_consume_grant_ids(
+        tx: &Transaction<'_>,
+        review_id: &str,
+        grant_ids: &[&str],
+        now: i64,
+    ) -> Result<(), RegistryError> {
+        for grant_id in grant_ids {
+            let changed = tx.execute(
+                "UPDATE catalog_review_grant_id SET consumed_at_ms=?3
+                 WHERE grant_id=?1 AND review_id=?2 AND consumed_at_ms IS NULL",
+                params![grant_id, review_id, now],
+            )?;
+            if changed != 1 {
+                return Err(domain(
+                    "grant_id_used",
+                    "a permission of this review was already used or is unknown",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Test seam: overwrite a stored review's internal facts.
     #[doc(hidden)]
     pub fn catalog_review_v2_set_internal_for_test(
@@ -498,5 +595,58 @@ impl RegistryStore {
             )?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mutations::tests::Fixture;
+
+    fn code<T: std::fmt::Debug>(result: Result<T, RegistryError>) -> String {
+        match result {
+            Err(RegistryError::Domain { code, .. }) => code,
+            other => panic!("expected a domain refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn catalog_review_grant_ids_serve_one_review_and_one_approval() {
+        let f = Fixture::new("catalog-review-grant-id");
+        let store = &f.store;
+        let record = |review: &str, ids: &[&str]| {
+            store.review_transaction(|tx| {
+                RegistryStore::catalog_review_record_grant_ids(tx, review, ids, 1)
+            })
+        };
+        let consume = |review: &str, ids: &[&str]| {
+            store.review_transaction(|tx| {
+                RegistryStore::catalog_review_consume_grant_ids(tx, review, ids, 2)
+            })
+        };
+        let unused = |review: &str, ids: &[&str]| {
+            store.catalog_review_grant_ids_unused(review, ids).unwrap()
+        };
+        record("first", &["a", "b"]).unwrap();
+        assert!(unused("first", &["a", "b"]));
+        assert!(!unused("second", &["a"]), "another review's id");
+        assert!(!unused("first", &["a", "z"]), "an unknown id");
+
+        // The refused review leaves nothing behind, not even its new id.
+        assert_eq!(
+            code(record("second", &["c", "b"])),
+            "consumer_contract_violation"
+        );
+        assert!(!unused("second", &["c"]));
+
+        consume("first", &["a"]).unwrap();
+        assert!(!unused("first", &["a"]));
+        assert_eq!(code(consume("first", &["b", "a"])), "grant_id_used");
+        assert!(unused("first", &["b"]), "a failed approval uses no id");
+        assert_eq!(code(consume("second", &["b"])), "grant_id_used");
+        consume("first", &["b"]).unwrap();
+
+        // An id stays taken after it was used.
+        assert_eq!(code(record("third", &["a"])), "consumer_contract_violation");
     }
 }

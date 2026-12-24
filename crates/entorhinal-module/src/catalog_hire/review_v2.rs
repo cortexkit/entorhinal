@@ -321,6 +321,7 @@ impl ProjectsHandler {
                             id: legacy.id,
                             digest: legacy.digest,
                             selections: install.selections,
+                            grant_containers: vec![],
                         },
                     )),
                     tool_request: None,

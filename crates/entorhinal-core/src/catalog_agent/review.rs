@@ -3,8 +3,8 @@ use super::{
     CatalogInstallCard, PreparedPlan, RegistryStore,
 };
 use crate::agent::consent::{
-    self, ConsentRequest, ConsentTransaction, ConsentWrite, RecordedPicks, RecordedSettlement,
-    RequestIdentity, RequestState,
+    self, ConsentRequest, ConsentTransaction, ConsentWrite, GrantContainer, RecordedPicks,
+    RecordedSettlement, RequestIdentity, RequestState,
 };
 use crate::mutations::domain;
 use crate::RegistryError;
@@ -438,6 +438,50 @@ impl RegistryStore {
         })?;
         Ok(review)
     }
+
+    /// Replaces the signed containers of an approved review. Approvals keeps
+    /// the first container it saw for a permission, so another device's
+    /// signature can take the place of the one saved here. The new list must
+    /// name the same permissions in the same order.
+    pub fn update_catalog_approval_grant_containers(
+        &self,
+        review_id: &str,
+        grant_containers: &[GrantContainer],
+    ) -> Result<(), RegistryError> {
+        self.review_transaction(|tx| {
+            let saved = read(tx, review_id)?.ok_or_else(review_expired)?;
+            let mut settlement: RecordedSettlement = saved
+                .settlement
+                .map(decode)
+                .transpose()?
+                .ok_or_else(|| domain("consent_lost", "the install review was not approved"))?;
+            let permissions = |containers: &[GrantContainer]| -> Vec<_> {
+                containers
+                    .iter()
+                    .map(|container| (container.section.clone(), container.grant_id.clone()))
+                    .collect()
+            };
+            if permissions(&settlement.grant_containers) != permissions(grant_containers) {
+                return Err(domain(
+                    "grant_containers_mismatch",
+                    "the containers are not for the permissions of this approval",
+                ));
+            }
+            settlement.grant_containers = grant_containers.to_vec();
+            let identity = review_identity(&saved.agent, review_id);
+            tx.execute(
+                "UPDATE consent_request SET settlement_json=?4
+                 WHERE agent_id=?1 AND tool=?2 AND request_key=?3",
+                params![
+                    identity.agent_id,
+                    identity.tool,
+                    identity.request_key,
+                    json!(settlement).to_string()
+                ],
+            )?;
+            Ok(())
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -445,6 +489,8 @@ pub struct CatalogReviewApproval {
     pub id: String,
     pub digest: String,
     pub selections: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grant_containers: Vec<GrantContainer>,
 }
 
 impl CatalogReviewApproval {
@@ -517,6 +563,7 @@ pub(super) fn prepare_approved_review(
                     selections: approval.selections,
                 })
             }),
+            grant_containers: approval.grant_containers,
         },
     })
 }

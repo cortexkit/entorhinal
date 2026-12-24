@@ -126,6 +126,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_transition",
     "catalog_review_v2_attempt",
     "catalog_review_v2",
+    "catalog_review_grant_id",
     "user_request",
     "catalog_starter_proof",
     "catalog_status",

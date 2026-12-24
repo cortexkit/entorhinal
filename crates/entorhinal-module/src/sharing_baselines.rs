@@ -1283,6 +1283,24 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("register_many_receipt"),
             Value::Null,
         ],
+        vec![
+            json!("table"),
+            json!("catalog_review_grant_id"),
+            json!("catalog_review_grant_id"),
+            json!("CREATE TABLE catalog_review_grant_id (\n    grant_id TEXT PRIMARY KEY,\n    review_id TEXT NOT NULL,\n    consumed_at_ms INTEGER NULL,\n    recorded_at_ms INTEGER NOT NULL\n)"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_catalog_review_grant_id_1"),
+            json!("catalog_review_grant_id"),
+            Value::Null,
+        ],
+        vec![
+            json!("index"),
+            json!("catalog_review_grant_id_review"),
+            json!("catalog_review_grant_id"),
+            json!("CREATE INDEX catalog_review_grant_id_review ON catalog_review_grant_id(review_id)"),
+        ],
     ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
@@ -1336,6 +1354,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "agent_waiting_discard",
         "project_removal_receipt",
         "register_many_receipt",
+        "catalog_review_grant_id",
         "catalog_auto_updates",
         "catalog_auto_update_audit",
         "catalog_auto_update_provenance",

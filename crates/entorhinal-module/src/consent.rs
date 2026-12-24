@@ -12,8 +12,8 @@ use cortexkit_role_tool_provider::catalog::composition_digest;
 use entorhinal_core::{
     agent::{
         consent::{
-            CardPolicy, ConsentRequest, RecordedPicks, RecordedSettlement, RequestIdentity,
-            RequestState,
+            CardPolicy, ConsentRequest, GrantContainer, RecordedPicks, RecordedSettlement,
+            RequestIdentity, RequestState,
         },
         AgentMutationError,
     },
@@ -244,6 +244,12 @@ fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent:
         if let Some(section) = section.as_object_mut() {
             section.remove("note");
             section.remove("preselected");
+            let grant = section["key"]
+                .as_str()
+                .and_then(|key| picks.section_grants.get(key));
+            if let Some(grant) = grant {
+                section.insert("grant".into(), grant.clone());
+            }
         }
     }
     card["picks_digest"] = json!(picks.picks_digest);
@@ -257,6 +263,24 @@ fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent:
             }
         }
     }
+}
+
+/// Shortens the card's lifetime so that nobody can sign a permission after its
+/// `deliver_until_ms`, when no computer accepts it any more. Returns whether
+/// any time to answer is left.
+fn bound_card_lifetime(card: &mut Value, now: i64) -> bool {
+    let earliest = card["card_picks"]["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section["grant"]["deliver_until_ms"].as_i64())
+        .min();
+    let Some(earliest) = earliest else {
+        return true;
+    };
+    let left = earliest.saturating_sub(now).min(CARD_LIFETIME_MS);
+    card["expires_in_ms"] = json!(left);
+    left > 0
 }
 
 pub(super) const CATALOG_CARD_MAX_BYTES: usize = 1_310_720;
@@ -504,13 +528,22 @@ tokio::task_local! {
 async fn resolve_on_route(
     call: &ConsentCall<'_>,
     row: &ConsentRequest,
-    card: Value,
+    mut card: Value,
     inserted: bool,
     route: &dyn ConsentRoute,
     owner: &Owner,
 ) -> Result<ConsentDecision, AgentMutationError> {
     let mut current = row.clone();
     if inserted {
+        if !bound_card_lifetime(&mut card, (call.now_ms)()) {
+            // Forget the unsent card, so that a retry gets a new offer.
+            let identity = row.identity.clone();
+            sql(&call.store, call.deadline, move |store| {
+                store.consent_transaction(|tx| tx.delete_awaiting(&identity))
+            })
+            .await?;
+            return Ok(ConsentDecision::Refused("consent_expired"));
+        }
         match bounded_call(route, "consent.request", card, call.deadline).await {
             Ok(reply) => {
                 let Some(id) = reply
@@ -700,6 +733,10 @@ fn settlement(record: &Value) -> Option<RecordedSettlement> {
                 selections: record.get("selections").cloned(),
             })
         });
+    let grant_containers: Vec<GrantContainer> = match record.get("grant_containers") {
+        Some(containers) => serde_json::from_value(containers.clone()).ok()?,
+        None => vec![],
+    };
     Some(RecordedSettlement {
         state: state.into(),
         choice: if state == "answered" {
@@ -710,6 +747,7 @@ fn settlement(record: &Value) -> Option<RecordedSettlement> {
         elicitation_id: record["elicitation_id"].as_str()?.to_owned(),
         settled_at_ms: record["answered_at_ms"].as_i64()?,
         picks,
+        grant_containers,
     })
 }
 

@@ -209,6 +209,7 @@ impl CatalogHireInstall {
             id: self.review_id.clone(),
             digest: self.review_digest.clone(),
             selections: self.selections.clone(),
+            grant_containers: vec![],
         }
     }
 

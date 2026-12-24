@@ -1,8 +1,10 @@
-//! Call-bound Cingulate transport. No card operation uses an unscoped route.
+//! Call-bound Cingulate transport. No card operation uses an unscoped route;
+//! only calls that this module makes for itself do.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_client_rs::{CallError, CallOptions, CloseRouteOptions, RouteHandle, SubcConsumer};
 use subc_protocol::{
@@ -60,6 +62,90 @@ pub(super) trait ConsentConnector: Send + Sync {
         stamp: &ScopeStamp,
         deadline: Instant,
     ) -> Result<Box<dyn ConsentRoute>, ConsentError>;
+
+    /// Opens a route as this module itself, for calls that Approvals takes
+    /// from modules and that belong to no caller's card.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn open_unscoped(
+        &self,
+        _deadline: Instant,
+    ) -> Result<Box<dyn ConsentRoute>, ConsentError> {
+        Err(ConsentError::Refused("consent_unavailable".into()))
+    }
+}
+
+/// Whether Approvals still has to send the permission to the other computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) enum PublishState {
+    Queued,
+    Published,
+}
+
+/// What Approvals did with one signed permission.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct PublishedRecord {
+    pub id: String,
+    pub record_digest: String,
+    pub state: PublishState,
+    /// The container that counts when Approvals already had the same
+    /// permission signed by another device. It replaces the one sent.
+    pub stays_b64url: Option<String>,
+}
+
+/// Calls to Approvals that this module makes for itself.
+#[cfg_attr(not(test), allow(dead_code))] // Install reviews can't be signed yet.
+pub(super) struct ConsentClient<'a> {
+    pub connector: &'a dyn ConsentConnector,
+    pub deadline: Instant,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl ConsentClient<'_> {
+    /// Hands signed permissions to Approvals, which sends them to the
+    /// computers they name. The replies come in the order of the containers.
+    /// Sending the same container again is safe. A different permission under
+    /// an id already sent is refused `elicitation_request_conflict`.
+    ///
+    /// `subject_names` are display names by subject id. Pass them only when
+    /// Approvals declares `APPROVALS_PUBLISH_NAMES`: versions without it
+    /// refuse the member, so it is sent only when there are names.
+    pub async fn fleet_record_publish(
+        &self,
+        containers_b64url: &[String],
+        subject_names: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<PublishedRecord>, ConsentError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            records: Vec<PublishedRecord>,
+        }
+        if containers_b64url.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut params = json!({"containers_b64url":containers_b64url});
+        if let Some(names) = subject_names.filter(|names| !names.is_empty()) {
+            params["subject_names"] = json!(names);
+        }
+        let route = timeout_at(self.deadline, self.connector.open_unscoped(self.deadline))
+            .await
+            .map_err(|_| ConsentError::Ambiguous)??;
+        let reply = bounded_call(
+            route.as_ref(),
+            "fleet.record_publish",
+            params,
+            self.deadline,
+        )
+        .await;
+        // The outcome is known, so closing may not outlast the caller's wait.
+        let _ = timeout_at(self.deadline, route.close()).await;
+        serde_json::from_value::<Reply>(reply?)
+            .ok()
+            .map(|reply| reply.records)
+            .filter(|records| records.len() == containers_b64url.len())
+            .ok_or(ConsentError::InvalidReply)
+    }
 }
 
 pub(super) struct SubcCingulate {
@@ -83,6 +169,28 @@ impl ConsentConnector for SubcCingulate {
         stamp: &ScopeStamp,
         deadline: Instant,
     ) -> Result<Box<dyn ConsentRoute>, ConsentError> {
+        let selector = ScopeSelector::new(
+            stamp.owner.clone(),
+            stamp.scope_ref.clone(),
+            Some(stamp.scope_epoch),
+        );
+        self.open_route(Some(selector), deadline).await
+    }
+
+    async fn open_unscoped(
+        &self,
+        deadline: Instant,
+    ) -> Result<Box<dyn ConsentRoute>, ConsentError> {
+        self.open_route(None, deadline).await
+    }
+}
+
+impl SubcCingulate {
+    async fn open_route(
+        &self,
+        scope: Option<ScopeSelector>,
+        deadline: Instant,
+    ) -> Result<Box<dyn ConsentRoute>, ConsentError> {
         static NEXT_ROUTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let consumer = timeout_at(deadline, self.connector.consumer())
             .await
@@ -97,25 +205,23 @@ impl ConsentConnector for SubcCingulate {
             NEXT_ROUTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let identity = BindIdentity::new("ck-entorhinal", activity);
-        let selector = ScopeSelector::new(
-            stamp.owner.clone(),
-            stamp.scope_ref.clone(),
-            Some(stamp.scope_epoch),
-        );
-        let handle = timeout_at(
-            deadline,
-            consumer.open_route_scoped(
-                RouteTarget::ManagementSurface {
-                    module_id: "cingulate".into(),
-                },
-                identity,
-                selector,
-                CallOptions {
-                    timeout: deadline.saturating_duration_since(Instant::now()),
-                    ..Default::default()
-                },
-            ),
-        )
+        let target = RouteTarget::ManagementSurface {
+            module_id: "cingulate".into(),
+        };
+        let options = CallOptions {
+            timeout: deadline.saturating_duration_since(Instant::now()),
+            ..Default::default()
+        };
+        let handle = timeout_at(deadline, async {
+            match scope {
+                Some(scope) => {
+                    consumer
+                        .open_route_scoped(target, identity, scope, options)
+                        .await
+                }
+                None => consumer.open_route(target, identity, options).await,
+            }
+        })
         .await
         .map_err(|_| ConsentError::Ambiguous)?
         .map_err(|error| {

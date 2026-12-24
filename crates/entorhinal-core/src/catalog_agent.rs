@@ -237,7 +237,7 @@ pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -
 }
 
 mod card_picks;
-pub use card_picks::CardPicks;
+pub use card_picks::{strip_minted_grant_fields, CardPicks};
 mod generation_write;
 pub use generation_write::CatalogGenerationWrite;
 mod hire;

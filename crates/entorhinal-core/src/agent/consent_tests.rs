@@ -155,6 +155,7 @@ fn settlement_capture_matches_binding_and_page_failure_rolls_back_cursor() {
         elicitation_id: "card".into(),
         settled_at_ms: 200,
         picks: None,
+        grant_containers: vec![],
     };
     for (digest, scope, epoch) in [
         ("wrong", "scope", 1),

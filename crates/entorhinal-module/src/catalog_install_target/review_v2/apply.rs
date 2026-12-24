@@ -875,6 +875,7 @@ impl super::Work {
             id: legacy.id.clone(),
             digest: legacy.digest.clone(),
             selections,
+            grant_containers: vec![],
         };
         if let Some(connect_ref) = &legacy.connect_ref {
             let consumers: BTreeSet<_> = legacy.connection_consumers().collect();

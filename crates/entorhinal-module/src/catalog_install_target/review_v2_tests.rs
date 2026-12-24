@@ -3672,7 +3672,7 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
             &BTreeMap::new(),
             &BTreeMap::new(),
             None,
-            false,
+            review_v2::AcceptedPicks::default(),
         )
         .await;
         if let Some(code) = expected_error {

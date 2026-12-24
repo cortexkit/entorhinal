@@ -315,7 +315,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 70] = [
+const MIGRATIONS: [Migration; 71] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -595,6 +595,10 @@ const MIGRATIONS: [Migration; 70] = [
     Migration {
         version: 70,
         statements: register_many::V70_REGISTER_MANY_RECEIPTS,
+    },
+    Migration {
+        version: 71,
+        statements: catalog_review_v2::V71_CATALOG_REVIEW_GRANT_ID,
     },
 ];
 

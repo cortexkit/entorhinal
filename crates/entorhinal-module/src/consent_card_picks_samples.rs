@@ -24,6 +24,7 @@ fn card_picks(params: &Value) -> CardPicks {
     CardPicks {
         card_picks: params["card_picks"].clone(),
         picks_digest: params["picks_digest"].as_str().unwrap().into(),
+        section_grants: Default::default(),
     }
 }
 
@@ -126,6 +127,59 @@ fn install_card_leaves_out_review_preselected_picks() {
     let mut kept = install_card(card_picks(expected));
     kept["card_picks"] = offered;
     assert!(decoder::decode(kept).is_err());
+}
+
+fn grant(option: &str, grant_id: &str) -> Value {
+    json!({
+        "issuer":"garden-planner","fleet_id":"12".repeat(16),"computers":["10".repeat(16)],
+        "issued_at_ms":1_000,"deliver_until_ms":61_000,"expires_at_ms":null,
+        "access":[{"subject":{"kind":"package","id":"garden"},"actions":[{"id":"list",
+            "definition_digest":"ab".repeat(32),"label":"List plants","effect":"read"}]}],
+        "records":[{"grant_id":grant_id.repeat(16),
+            "holders":{(option):{"holder":{"kind":"computer"}}}}],
+        "subject_names":{"garden":"Garden Planner"},
+    })
+}
+
+/// Sections with a `grant` go onto the card with it, unchanged. The card's
+/// other pick fields stay as they are without grants.
+#[test]
+fn install_card_carries_section_grants_unchanged() {
+    let samples = samples();
+    let expected = &samples["request"]["params"];
+    let mut offered = expected["card_picks"].clone();
+    for (n, section) in offered["sections"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let option = section["options"][0]["id"].as_str().unwrap().to_owned();
+        section["provider_module"] = json!("garden-planner");
+        section["grant"] = grant(&option, &format!("{n:02x}"));
+    }
+    let picks = CardPicks::from_check_with_grants(&offered, "garden-planner").unwrap();
+    assert!(!picks.section_grants.is_empty());
+    let card = install_card(picks.clone());
+    assert_eq!(card["card_picks"], offered);
+    assert_eq!(card["picks_digest"], json!(picks.picks_digest));
+    assert!(card
+        .pointer("/scope/target/target/prepared/checks/0/picks")
+        .is_none());
+    decoder::decode(card.clone()).unwrap();
+
+    // Approvals refuses an offer that doesn't fit its card.
+    for (pointer, value) in [
+        ("/card_picks/sections/0/grant/issuer", json!("Garden")),
+        (
+            "/card_picks/sections/0/grant/records/0/holders",
+            json!({"nobody":{"holder":{"kind":"computer"}}}),
+        ),
+    ] {
+        let mut broken = card.clone();
+        *broken.pointer_mut(pointer).unwrap() = value;
+        assert!(decoder::decode(broken).is_err(), "{pointer}");
+    }
 }
 
 #[test]
