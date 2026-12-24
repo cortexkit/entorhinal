@@ -3688,7 +3688,12 @@ fn manifest() -> ModuleManifest {
             // `agent.register_session` accepts `role`. An older entorhinal
             // refuses the unknown field, so callers send it only while the
             // live provider declares this.
-            sessions::SESSION_ROLE_CAPABILITY.to_owned()],
+            sessions::SESSION_ROLE_CAPABILITY.to_owned(),
+            // `catalog.review_prepare` and `catalog.review_get` accept `accepts: ["picks.packages"]`.
+            "catalog-review-picks-packages/v1".to_owned(),
+            // `agent.set_github_identity` accepts `replace_app_id` and `expected_app_id`.
+            "agent-github-identity-cas/v1".to_owned(),
+        ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
         // (which omit protection advice then).
@@ -3869,7 +3874,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.update_tag" => "Change a Fonso's tag. The executive and trusted Alfonso Desktop skip Verify it's you; the terminal and Fonso shells ask for it.",
         "agent.set_labels" => "Replace a Fonso's labels. The executive and trusted Alfonso Desktop skip Verify it's you; the terminal and Fonso shells ask for it.",
         "agent.set_avatar" => "Set a Fonso's avatar. The executive and trusted Alfonso Desktop skip Verify it's you; the terminal and Fonso shells ask for it.",
-        "agent.set_github_identity" => "Bind or clear a Fonso's GitHub identity from the executive. The Credential Vault can bind a GitHub App to a live Fonso without replacing a different identity.",
+        "agent.set_github_identity" => "Bind or clear a Fonso's GitHub identity from the executive. The Credential Vault can bind a GitHub App to a live Fonso, and can replace or clear one when it names the App it expects.",
         "agent.set_supervisor" => "Set or clear a head's workspace supervisor. Direct callers must pass Verify it's you.",
         "agent.dispose" => "Retire a Fonso; its id stays reserved. Executive, or Direct after Verify it's you.",
         "agent.dispose_many" => "Retire up to 50 Fonsos with one Verify it's you. Direct only. Already retired or merged Fonsos are reported without writing; live Fonsos write separate agent.dispose entries.",
