@@ -2201,6 +2201,19 @@ impl Work {
                     && skipped_packages(&selection, &facts.requires, &catalog, &local)
                         == facts.skipped
             }) {
+                // Nothing will be built, so no activation will free the slot of
+                // a review whose package this generation already settled.
+                if card.is_some()
+                    && newest.is_some_and(|(g, _)| g.state != "ready")
+                    && self
+                        .db(|store| Ok(store.catalog_clear_active_pending_proof()?))
+                        .await?
+                {
+                    tracing::info!(
+                        "cleared a pending install review whose package is already active"
+                    );
+                    self.commits.notify_waiters();
+                }
                 return Ok(false);
             }
             self.prepare_generation(

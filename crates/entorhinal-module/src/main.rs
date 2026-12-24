@@ -3982,6 +3982,22 @@ fn install_store_with_time(
             health.store_refusal.publish(None);
             health.store_failed.store(false, Ordering::Relaxed);
             health.catalog.refresh_default_install_failures(&opened);
+            if !opened.is_foreign() {
+                // Older builds could leave a finished install review in the
+                // single pending slot, which refuses every later review.
+                match opened.catalog_clear_active_pending_proof() {
+                    Ok(true) => tracing::info!(
+                        target: "store",
+                        "cleared a pending install review whose package is already active"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(
+                        target: "store",
+                        error = %error,
+                        "checking for a finished pending install review"
+                    ),
+                }
+            }
             *guard = Some(opened);
             health.store_ready.store(true, Ordering::Release);
             if let Some(opened) = guard.as_ref() {

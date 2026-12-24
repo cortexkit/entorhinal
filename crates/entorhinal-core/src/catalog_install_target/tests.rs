@@ -665,3 +665,206 @@ fn catalog_install_target_pending_proof_serializes_until_error_activation_or_rem
     replace(&f.store, selection(vec![next]), "remove-first-root");
     assert_eq!(f.store.catalog_pending_install_card().unwrap(), None);
 }
+
+fn pending(store: &RegistryStore) -> Option<String> {
+    store.catalog_pending_install_card().unwrap()
+}
+
+fn approve(store: &RegistryStore, pin: &InstallPin, key: &str) -> Result<String, String> {
+    let current = store.catalog_install_selection().unwrap();
+    let write = offer(store, pin, &prepared(&current), key);
+    store
+        .catalog_record_local_install_approval(
+            &write,
+            &current.digest().unwrap(),
+            &json!({"noop":true}),
+            101,
+        )
+        .map(|()| write.review.unwrap().1.id)
+        .map_err(|error| error.code)
+}
+
+/// Builds a generation for the current selection that waits for plexus.
+fn ready(store: &RegistryStore, id: &str, skipped: &[&InstallPin]) {
+    let current = store.catalog_install_selection().unwrap();
+    let mut detail = prepared(&current);
+    detail
+        .packages
+        .retain(|package| skipped.iter().all(|pin| pin.name != package.pin.name));
+    let graph = InstallGenerationGraph {
+        skipped: skipped
+            .iter()
+            .map(|pin| {
+                let skip = SkippedInstallPackage {
+                    version: pin.version.clone(),
+                    reason: InstallSkipReason::NoConsumer,
+                };
+                (pin.name.clone(), skip)
+            })
+            .collect(),
+        ..InstallGenerationGraph::default()
+    };
+    let generation = store
+        .catalog_ready_install_generation(
+            id,
+            (
+                &current.digest().unwrap(),
+                &current.incarnation_digest(),
+                pending(store).as_deref(),
+            ),
+            graph,
+            &detail,
+            ["plexus".into()].into(),
+            102,
+        )
+        .unwrap();
+    assert_eq!(generation.state, "ready");
+}
+
+fn activate(store: &RegistryStore, id: &str, skipped: &[&InstallPin]) {
+    ready(store, id, skipped);
+    let generation = store
+        .catalog_ack_install_generation(id, "plexus", 103)
+        .unwrap();
+    assert_eq!(generation.state, "active");
+}
+
+fn active_pair(name: &str) -> (Fixture, InstallPin, InstallPin) {
+    let f = Fixture::new(name);
+    let (first, next) = (pin("@example/first"), pin("@example/next"));
+    replace(
+        &f.store,
+        selection(vec![first.clone(), next.clone()]),
+        "install",
+    );
+    activate(&f.store, "active", &[]);
+    (f, first, next)
+}
+
+#[test]
+fn catalog_install_target_review_of_an_active_package_leaves_no_pending_proof() {
+    let (f, first, next) = active_pair("install-target-active-review");
+    for (pin, key) in [(&first, "again"), (&next, "other"), (&first, "third")] {
+        assert_eq!(approve(&f.store, pin, key).map(|_| ()), Ok(()), "{key}");
+        assert_eq!(pending(&f.store), None, "{key}");
+    }
+}
+
+#[test]
+fn catalog_install_target_clears_a_pending_proof_left_for_an_active_package() {
+    let (f, first, next) = active_pair("install-target-stuck-proof");
+    // Older builds saved this row even though no generation was left to build.
+    let leave_behind = || {
+        f.store
+            .catalog_transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO catalog_install_pending_proof VALUES(1,?1,?2,'left-behind')",
+                    params![first.name, first.version],
+                )
+                .map_err(store_error)
+            })
+            .unwrap();
+    };
+    leave_behind();
+    let revision = f.store.catalog_install_revision().unwrap();
+    assert!(f.store.catalog_clear_active_pending_proof().unwrap());
+    assert_eq!(pending(&f.store), None);
+    assert!(f.store.catalog_install_revision().unwrap() > revision);
+
+    let revision = f.store.catalog_install_revision().unwrap();
+    assert!(!f.store.catalog_clear_active_pending_proof().unwrap());
+    assert_eq!(f.store.catalog_install_revision().unwrap(), revision);
+    approve(&f.store, &next, "after-clear").unwrap();
+    assert_eq!(pending(&f.store), None);
+
+    // The next approval also gets past a row that nothing has cleared yet.
+    leave_behind();
+    approve(&f.store, &next, "over-stuck-row").unwrap();
+    assert_eq!(pending(&f.store), None);
+}
+
+#[test]
+fn catalog_install_target_review_of_an_inactive_selection_stays_pending_until_activation() {
+    type Change = fn(&RegistryStore, &InstallPin, &InstallPin);
+    let changes: [(&str, Change); 5] = [
+        ("new-package", |store, first, next| {
+            let added = pin("@example/added");
+            replace(
+                store,
+                selection(vec![added, first.clone(), next.clone()]),
+                "add",
+            );
+        }),
+        ("version", |store, first, next| {
+            let mut first = first.clone();
+            first.version = "2.0.0".into();
+            replace(store, selection(vec![first, next.clone()]), "update");
+        }),
+        ("connect-ref", |store, first, next| {
+            let mut changed = selection(vec![first.clone(), next.clone()]);
+            changed
+                .connect_refs
+                .insert(first.name.clone(), "ab".repeat(16));
+            replace(store, changed, "connect");
+        }),
+        ("incarnation", |store, first, next| {
+            replace(store, selection(vec![next.clone()]), "remove");
+            replace(
+                store,
+                selection(vec![first.clone(), next.clone()]),
+                "add-back",
+            );
+        }),
+        // The active generation matches here, but another one is still waiting.
+        ("ready", |store, _, _| ready(store, "waiting", &[])),
+    ];
+    for (case, change) in changes {
+        let (f, first, next) = active_pair(&format!("install-target-pending-{case}"));
+        change(&f.store, &first, &next);
+        let pins = f.store.catalog_install_selection().unwrap().pins;
+        let reviewed = approve(&f.store, &pins[0], "reviewed").unwrap();
+        assert_eq!(
+            pending(&f.store).as_deref(),
+            Some(reviewed.as_str()),
+            "{case}"
+        );
+        assert!(
+            !f.store.catalog_clear_active_pending_proof().unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            approve(&f.store, &pins[1], "concurrent").unwrap_err(),
+            "install_review_pending",
+            "{case}"
+        );
+        assert_eq!(
+            pending(&f.store).as_deref(),
+            Some(reviewed.as_str()),
+            "{case}"
+        );
+        activate(&f.store, "replacement", &[]);
+        assert_eq!(pending(&f.store), None, "{case}");
+        approve(&f.store, &pins[1], "after-activation").unwrap();
+    }
+}
+
+#[test]
+fn catalog_install_target_activation_clears_the_proof_of_a_skipped_package() {
+    let f = Fixture::new("install-target-skipped-proof");
+    let (first, next) = (pin("@example/first"), pin("@example/next"));
+    replace(
+        &f.store,
+        selection(vec![first.clone(), next.clone()]),
+        "install",
+    );
+    let reviewed = approve(&f.store, &first, "reviewed").unwrap();
+    ready(&f.store, "without-first", &[&first]);
+    assert_eq!(pending(&f.store), Some(reviewed));
+    f.store
+        .catalog_ack_install_generation("without-first", "plexus", 103)
+        .unwrap();
+    assert_eq!(pending(&f.store), None);
+    approve(&f.store, &first, "skipped-again").unwrap();
+    assert_eq!(pending(&f.store), None);
+    approve(&f.store, &next, "next").unwrap();
+}

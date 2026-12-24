@@ -2,6 +2,8 @@ use super::*;
 use crate::catalog_hire::METHOD;
 use entorhinal_core::catalog_install_target::InstalledBy;
 
+#[path = "pending_proof.rs"]
+mod pending_proof;
 #[path = "wire_refusals.rs"]
 mod wire_refusals;
 

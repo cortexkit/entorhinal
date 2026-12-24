@@ -3,6 +3,7 @@ use crate::agent::consent::{
     AuditRow, Authorization, ConsentRequest, ConsentTransaction, RequestState,
 };
 use crate::agent::AgentMutationError;
+use crate::catalog::{store_error, CatalogWriteError};
 use crate::catalog_agent::{
     approve_saved_review, read_review_card, CatalogPin, CatalogReviewApproval,
 };
@@ -118,6 +119,15 @@ fn save_pending_card(
     {
         return Ok(true);
     }
+    // The slot is freed when a generation activates. If the active generation
+    // already matches the selection, no new one will be built, so a row saved
+    // here would never be cleared and would refuse every later review.
+    if let Some(active) = active_generation_matches_selection(conn, selection)? {
+        finish_activated_proof(conn, &active)?;
+        if generation_contains_card_package(conn, &active, &card.name, &card.version)? {
+            return Ok(true);
+        }
+    }
     let changed = conn.execute(
         "INSERT INTO catalog_install_pending_proof VALUES(1,?1,?2,?3) ON CONFLICT(slot) DO UPDATE SET card_id=excluded.card_id WHERE card_id=excluded.card_id",
         params![card.name, card.version, id],
@@ -132,16 +142,72 @@ pub(super) fn prune_missing_proof(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn finish_activated_proof(conn: &Connection, generation: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM catalog_install_pending_proof AS p WHERE EXISTS (
-         SELECT 1 FROM catalog_generation AS g, json_each(g.closure) AS root
-        WHERE g.generation_id=?1 AND json_extract(root.value,'$.name')=p.name
-           AND json_extract(root.value,'$.version')=p.version
-           AND (json_extract(root.value,'$.root') OR json_extract(root.value,'$.source')='github'))",
-        [generation],
-    )?;
-    Ok(())
+/// Returns the id of the active generation when it already is the current
+/// selection and no newer generation is waiting for its consumers. The install
+/// worker builds nothing for such a selection unless the set of packages
+/// skipped on this computer changes.
+fn active_generation_matches_selection(
+    conn: &Connection,
+    selection: &InstallSelection,
+) -> rusqlite::Result<Option<String>> {
+    let generations = super::read_install_generations(conn)?;
+    if generations.iter().any(|(g, _)| g.state == "ready") {
+        return Ok(None);
+    }
+    let digest = selection.digest()?;
+    let incarnation_digest = selection.incarnation_digest();
+    Ok(generations
+        .into_iter()
+        .find(|(g, facts)| {
+            g.pin_digest == digest
+                && facts.incarnation_digest.as_deref() == Some(incarnation_digest.as_str())
+                && facts.connect_refs == selection.connect_refs
+        })
+        .map(|(g, _)| g.generation_id))
+}
+
+/// Whether the generation settled this package as a selected root or a GitHub
+/// skill, either by applying it or by skipping it on this computer.
+fn generation_contains_card_package(
+    conn: &Connection,
+    generation_id: &str,
+    name: &str,
+    version: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM (
+           SELECT pin.value FROM catalog_generation AS g, json_each(g.closure) AS pin
+           WHERE g.generation_id=?1
+           UNION ALL
+           SELECT pin.value FROM catalog_generation AS g, json_each(g.install_pins,'$.skipped_pins') AS pin
+           WHERE g.generation_id=?1)
+         WHERE json_extract(value,'$.name')=?2 AND json_extract(value,'$.version')=?3
+           AND (json_extract(value,'$.root') OR json_extract(value,'$.source')='github'))",
+        params![generation_id, name, version],
+        |r| r.get(0),
+    )
+}
+
+/// Frees the pending review slot if this activated generation settled the
+/// reviewed package. Returns whether a row was removed.
+pub(super) fn finish_activated_proof(
+    conn: &Connection,
+    generation: &str,
+) -> rusqlite::Result<bool> {
+    let pending: Option<(String, String)> = conn
+        .query_row(
+            "SELECT name,version FROM catalog_install_pending_proof",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((name, version)) = pending else {
+        return Ok(false);
+    };
+    if !generation_contains_card_package(conn, generation, &name, &version)? {
+        return Ok(false);
+    }
+    Ok(conn.execute("DELETE FROM catalog_install_pending_proof", [])? != 0)
 }
 
 pub(crate) fn migrate_legacy_approvals(conn: &Connection) -> rusqlite::Result<()> {
@@ -348,6 +414,35 @@ impl RegistryStore {
 
     pub fn catalog_pending_install_card(&self) -> Result<Option<String>, RegistryError> {
         self.read(pending_card)
+    }
+
+    /// Frees the pending review slot when the active generation already
+    /// contains the reviewed package and matches the current selection. Older
+    /// builds could leave such a row behind, and no later activation removes
+    /// it. Returns whether a row was removed.
+    pub fn catalog_clear_active_pending_proof(&self) -> Result<bool, RegistryError> {
+        self.catalog_transaction(|tx| {
+            if pending_card(tx).map_err(store_error)?.is_none() {
+                return Ok(false);
+            }
+            let selection = read(tx).map_err(store_error)?;
+            let Some(active) =
+                active_generation_matches_selection(tx, &selection).map_err(store_error)?
+            else {
+                return Ok(false);
+            };
+            let cleared = finish_activated_proof(tx, &active).map_err(store_error)?;
+            if cleared {
+                super::advance_marker(tx).map_err(store_error)?;
+            }
+            Ok(cleared)
+        })
+        .map_err(|error| match error {
+            CatalogWriteError::Store(error) => error,
+            CatalogWriteError::Refused(code) => {
+                crate::mutations::domain(code, "clearing the settled install review was refused")
+            }
+        })
     }
 
     pub fn catalog_record_local_install_approval(
