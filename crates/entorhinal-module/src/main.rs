@@ -3171,93 +3171,92 @@ fn printed_manifest() -> serde_json::Result<String> {
     serde_json::to_string(&printed)
 }
 
+/// Audience and customer-facing labels for one entry in `PHONE_OPERATIONS`.
+/// Stored as the second tuple element so each `PHONE_OPERATIONS` entry stays
+/// a 2-tuple for callers that only read the operation name.
+struct PhoneOperationDetails {
+    audience: &'static [&'static str],
+    title: &'static str,
+    description: &'static str,
+}
+
 /// Management operations a paired phone (`phone`) or a desktop app paired to
 /// another computer (`app`) may call. Each name must be an operation this
-/// module serves.
-const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
-    ("add_root", &["app"]),
-    ("assign_workspace", &["app"]),
-    (archive_ops::ARCHIVE, &["app"]),
-    (archive_ops::ARCHIVE_CANCEL, &["app"]),
-    (archive_ops::ARCHIVE_STATUS, &["app"]),
-    (archive_targets::METHOD, &["app"]),
-    (watches::ARCHIVE, &["app"]),
-    ("agent.avatar_read", &["phone"]),
-    ("agent.fleet_identity", &["phone"]),
-    ("agent.fleet_identity_watch", &["phone"]),
-    ("agent.for_session", &["app"]),
-    (move_admission::MOVE, &["app"]),
-    (move_ops::ABORT, &["app"]),
-    (move_ops::STATUS, &["app"]),
-    (move_ops::MOVES, &["app"]),
-    ("agent.session_for_harness", &["app", "phone"]),
-    ("agent.sessions", &["app", "phone"]),
-    ("agent.sessions_watch", &["app"]),
-    ("agent.where", &["phone"]),
-    ("agent.where_many", &["phone"]),
-    ("agent.where_watch", &["phone"]),
-    ("approve_project", &["app", "phone"]),
-    ("approve_projects", &["app", "phone"]),
-    ("approve_root", &["app", "phone"]),
-    ("approve_root_confirmed", &["app", "phone"]),
-    (workspace_approval::APPROVE, &["app", "phone"]),
-    (workspace_approval::APPROVE_CONFIRMED, &["app", "phone"]),
-    ("attach_root", &["app", "phone"]),
-    (catalog_install_target::SET, &["phone"]),
-    (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
-    (catalog_installed::METHOD, &["app", "phone"]),
-    (catalog_auto_updates::SET, &["app", "phone"]),
-    (catalog_poll::CHECK_UPDATES, &["app", "phone"]),
-    (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
-    (
-        catalog_install_target::review_v2::APPLY_CHECKED,
-        &["app", "phone"],
-    ),
-    (
-        catalog_install_target::review_v2::COMPARE,
-        &["app", "phone"],
-    ),
-    (catalog_install_target::review_v2::GET, &["app", "phone"]),
-    (
-        catalog_install_target::review_v2::PREPARE,
-        &["app", "phone"],
-    ),
-    (catalog_install_target::review_v2::SOURCE, &["app", "phone"]),
-    (catalog_install_target::review_v2::STATUS, &["app", "phone"]),
-    (catalog_publish::PREVIEW_RELEASE, &["app", "phone"]),
-    (catalog_publish::PUBLISH_RELEASE, &["app", "phone"]),
-    (catalog_publish::PUBLISHABLE_SCOPES, &["app", "phone"]),
-    (watches::CATALOG_INSTALLED, &["app", "phone"]),
-    ("enumerate", &["app", "phone"]),
-    (folder_presence::METHOD, &["app", "phone"]),
-    (watches::PROJECT_COMPUTERS, &["app", "phone"]),
-    (project_folder::ADD, &["app"]),
-    (project_folder::JOB, &["app"]),
-    (project_folder::WATCH, &["app"]),
-    (project_folder::CANCEL, &["app"]),
-    (project_pack::CLEAR, &["phone"]),
-    ("project.get_domain", &["phone"]),
-    ("project.get_pack", &["phone"]),
-    ("project.kinds", &["phone"]),
-    (project_pack::PREVIEW, &["phone"]),
-    ("project.set_domain", &["phone"]),
-    (project_pack::SET, &["phone"]),
-    (project_remove::PROJECT_PREVIEW, &["app", "phone"]),
-    (project_remove::WORKSPACE_PREVIEW, &["app", "phone"]),
-    (project_remove::PROJECT, &["app", "phone"]),
-    (project_remove::WORKSPACE, &["app", "phone"]),
-    (project_remove::MERGE_PREVIEW, &["app", "phone"]),
-    (project_remove::MERGE, &["app", "phone"]),
-    (project_remove::RECEIPT, &["app"]),
-    (project_remove::RECEIPTS, &["app"]),
-    ("register", &["app"]),
-    ("remove_root", &["app"]),
-    // Lets a paired desktop find which registered root contains a folder on
-    // the holder (`matchedRoot`), without parsing another system's paths.
-    ("resolve", &["app"]),
-    ("set_workspace_root", &["app"]),
-    ("user.get", &["phone"]),
-    ("user.set", &["phone"]),
+/// module serves. Titles and descriptions are customer-facing labels shown
+/// where paired devices grant access to these operations.
+const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
+    ("add_root", PhoneOperationDetails { audience: &["app"], title: "Add a root folder", description: "Add and approve a project root folder on this computer after Verify it's you." }),
+    ("assign_workspace", PhoneOperationDetails { audience: &["app"], title: "Assign a project to a workspace", description: "Move a project into a workspace or clear its placement after Verify it's you." }),
+    (archive_ops::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Archive a Fonso", description: "Archive a Fonso held on this computer once its current turn finishes." }),
+    (archive_ops::ARCHIVE_CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a Fonso archive", description: "Cancel a Fonso archive on this computer before its data move begins." }),
+    (archive_ops::ARCHIVE_STATUS, PhoneOperationDetails { audience: &["app"], title: "Check Fonso archive progress", description: "Read the current progress and state of a Fonso archive on this computer." }),
+    (archive_targets::METHOD, PhoneOperationDetails { audience: &["app"], title: "List computers for an archived Fonso", description: "See which computers could restore a Fonso from an archive made on this computer." }),
+    (watches::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Follow Fonso archive progress", description: "Get live updates as a Fonso archive on this computer progresses until it ends." }),
+    ("agent.avatar_read", PhoneOperationDetails { audience: &["phone"], title: "View Fonso avatars", description: "Read profile pictures for up to 64 Fonsos at once." }),
+    ("agent.fleet_identity", PhoneOperationDetails { audience: &["phone"], title: "List Fonsos and their placement", description: "List active Fonsos across your computers with their project and workspace placement." }),
+    ("agent.fleet_identity_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso list changes", description: "Get live updates when the list of Fonsos or their placement changes." }),
+    ("agent.for_session", PhoneOperationDetails { audience: &["app"], title: "Find the Fonso for a session", description: "Look up which Fonso and session reference belong to a session id." }),
+    (move_admission::MOVE, PhoneOperationDetails { audience: &["app"], title: "Move a Fonso to another computer", description: "Move an idle Fonso from this computer to another computer in your fleet." }),
+    (move_ops::ABORT, PhoneOperationDetails { audience: &["app"], title: "Cancel a Fonso move", description: "Cancel a Fonso move before it becomes final and clean up its temporary state." }),
+    (move_ops::STATUS, PhoneOperationDetails { audience: &["app"], title: "Check a Fonso move", description: "Read the progress, holds, and warnings for a Fonso move on this computer." }),
+    (move_ops::MOVES, PhoneOperationDetails { audience: &["app"], title: "List recent Fonso moves", description: "List open Fonso moves and the last 32 finished moves on this computer." }),
+    ("agent.session_for_harness", PhoneOperationDetails { audience: &["app", "phone"], title: "Find a Fonso by session id", description: "Find the Fonso, project folder, and network access history for a session." }),
+    ("agent.sessions", PhoneOperationDetails { audience: &["app", "phone"], title: "List a Fonso's sessions", description: "List a Fonso's recent sessions with their activity status and network access." }),
+    ("agent.sessions_watch", PhoneOperationDetails { audience: &["app"], title: "Follow a Fonso's session changes", description: "Get live updates when a Fonso's session bindings change, including moves." }),
+    ("agent.where", PhoneOperationDetails { audience: &["phone"], title: "Find where a Fonso is running", description: "See which computer is holding a Fonso and whether that location is known." }),
+    ("agent.where_many", PhoneOperationDetails { audience: &["phone"], title: "Find where several Fonsos are", description: "See which computers are holding up to 64 Fonsos, in the order you ask." }),
+    ("agent.where_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso locations", description: "Get live updates when the computers holding your Fonsos change." }),
+    ("approve_project", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve a project", description: "Approve every folder of a project after Verify it's you, if all are identified." }),
+    ("approve_projects", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve several projects", description: "Approve the remaining folders of up to 100 projects with one Verify it's you." }),
+    ("approve_root", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve a project folder", description: "Approve a project folder for autonomous work after Verify it's you." }),
+    ("approve_root_confirmed", PhoneOperationDetails { audience: &["app", "phone"], title: "Confirm and approve a project folder", description: "Approve a project folder after Verify it's you, if its registration has not changed." }),
+    (workspace_approval::APPROVE, PhoneOperationDetails { audience: &["app", "phone"], title: "Approve a workspace folder", description: "Approve a workspace's current folder on this computer after Verify it's you." }),
+    (workspace_approval::APPROVE_CONFIRMED, PhoneOperationDetails { audience: &["app", "phone"], title: "Confirm and approve a workspace folder", description: "Approve a workspace folder after Verify it's you, if it still matches what you saw." }),
+    ("attach_root", PhoneOperationDetails { audience: &["app", "phone"], title: "Attach a folder to a project", description: "Attach a folder on this computer to a project root and approve it after Verify it's you." }),
+    (catalog_install_target::SET, PhoneOperationDetails { audience: &["phone"], title: "Add, remove, or update packages", description: "Change which packages are installed on this computer after Verify it's you." }),
+    (catalog_install_target::UPDATE_PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview package updates", description: "Preview the verified file changes and package usage affected by a package update." }),
+    (catalog_installed::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List installed packages", description: "List the packages installed on this computer and which Fonsos use them." }),
+    (catalog_auto_updates::SET, PhoneOperationDetails { audience: &["app", "phone"], title: "Turn automatic package updates on or off", description: "Change your fleet's automatic package updates setting after Verify it's you." }),
+    (catalog_poll::CHECK_UPDATES, PhoneOperationDetails { audience: &["app", "phone"], title: "Check for package updates", description: "Start or join a check for installable package updates on this computer." }),
+    (catalog_install_target::review_v2::APPLY, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed package change", description: "Apply a reviewed package install, update, or removal after Verify it's you." }),
+    (catalog_install_target::review_v2::APPLY_CHECKED, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed install or update", description: "Apply a reviewed package install or update, but not a removal, after Verify it's you." }),
+    (catalog_install_target::review_v2::COMPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Compare files in a package review", description: "Compare a package's verified files between two versions in a package review." }),
+    (catalog_install_target::review_v2::GET, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a package review", description: "Read the details of a saved package install or update review by its id." }),
+    (catalog_install_target::review_v2::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Prepare a package review", description: "Prepare a review of what a package install, update, or removal would change." }),
+    (catalog_install_target::review_v2::SOURCE, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a script in a package review", description: "Read a script named in a package review to inspect it before applying it." }),
+    (catalog_install_target::review_v2::STATUS, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a package review result", description: "Read the outcome of applying a package review by request key or review id." }),
+    (catalog_publish::PREVIEW_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview a package release", description: "Pack and check package folders on this computer to preview a release." }),
+    (catalog_publish::PUBLISH_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Publish a package release", description: "Confirm a previewed release after Verify it's you to sign and upload its packages." }),
+    (catalog_publish::PUBLISHABLE_SCOPES, PhoneOperationDetails { audience: &["app", "phone"], title: "List publisher scopes you can use", description: "List the publisher scopes you can publish packages to from this computer." }),
+    (watches::CATALOG_INSTALLED, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow installed package changes", description: "Get live updates when the packages installed on this computer change." }),
+    ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List all registered projects with their workspace assignments and tags." }),
+    (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See which computers in your fleet hold folders for each project or workspace." }),
+    (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Get live updates when the computers listed for projects or workspaces may change." }),
+    (project_folder::ADD, PhoneOperationDetails { audience: &["app"], title: "Create or clone a project folder", description: "Create or clone a project folder under an approved workspace folder after Verify it's you." }),
+    (project_folder::JOB, PhoneOperationDetails { audience: &["app"], title: "Check a project folder task", description: "Read the progress and result of creating or cloning a project folder." }),
+    (project_folder::WATCH, PhoneOperationDetails { audience: &["app"], title: "Follow project folder tasks", description: "Get live updates on project folder tasks running on this computer." }),
+    (project_folder::CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a project folder task", description: "Stop creating or cloning a project folder and remove its temporary files." }),
+    (project_pack::CLEAR, PhoneOperationDetails { audience: &["phone"], title: "Clear a project's memory pack", description: "Remove a project's recorded memory pack after Verify it's you." }),
+    ("project.get_domain", PhoneOperationDetails { audience: &["phone"], title: "Read a project's kind", description: "Read a project's recorded kind, or null if it has no kind set." }),
+    ("project.get_pack", PhoneOperationDetails { audience: &["phone"], title: "Read a project's memory pack", description: "Read which memory pack a project uses and whether it is available on this computer." }),
+    ("project.kinds", PhoneOperationDetails { audience: &["phone"], title: "List project kinds", description: "List available project kinds, their titles, and their default memory packs." }),
+    (project_pack::PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview a memory pack change", description: "Preview a project's new memory pack and how many memories upkeep would skip." }),
+    ("project.set_domain", PhoneOperationDetails { audience: &["phone"], title: "Set a project's kind", description: "Set or clear a project's kind after Verify it's you." }),
+    (project_pack::SET, PhoneOperationDetails { audience: &["phone"], title: "Set a project's memory pack", description: "Assign an installed memory pack to a project after Verify it's you." }),
+    (project_remove::PROJECT_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a project", description: "Preview removing a project's registration and choosing what happens to its data, keeping files." }),
+    (project_remove::WORKSPACE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a workspace", description: "Preview removing a workspace while keeping its projects registered and all files." }),
+    (project_remove::PROJECT, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a project registration", description: "Remove a project from your registered projects without deleting its files or folders." }),
+    (project_remove::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a workspace", description: "Remove a previewed workspace, keeping its projects registered and all files intact." }),
+    (project_remove::MERGE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview merging two projects", description: "Preview merging one project into another and reassigning folders without moving files." }),
+    (project_remove::MERGE, PhoneOperationDetails { audience: &["app", "phone"], title: "Merge two projects", description: "Merge a project into another project you previewed, keeping all folders and files." }),
+    (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read the recorded outcome and choices for a past project removal by its id." }),
+    (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List past project removals and their recorded outcomes, optionally for one project." }),
+    ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
+    ("remove_root", PhoneOperationDetails { audience: &["app"], title: "Remove a root folder", description: "Remove a root folder from a project, retiring its binding and worker containers." }),
+    ("resolve", PhoneOperationDetails { audience: &["app"], title: "Find the project for a folder", description: "Find which registered project and root folder contain a given folder path." }),
+    ("set_workspace_root", PhoneOperationDetails { audience: &["app"], title: "Set a workspace's root folder", description: "Set and approve a workspace's folder on this computer, or clear its folder." }),
+    ("user.get", PhoneOperationDetails { audience: &["phone"], title: "Read your profile and preferences", description: "Read your shared profile details and expertise notes for projects or workspaces." }),
+    ("user.set", PhoneOperationDetails { audience: &["phone"], title: "Update your profile", description: "Update your name, pronouns, time zone, or expertise notes shared across your Fonsos." }),
 ];
 
 /// The provider-owned entries entorhinal requests in its manifest.
@@ -3272,7 +3271,15 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
 fn provider_declarations() -> subc_protocol::provider_declarations::ProviderDeclarations {
     let operations: Vec<_> = PHONE_OPERATIONS
         .iter()
-        .map(|(name, audience)| serde_json::json!({"surface": "management", "name": name, "audience": audience}))
+        .map(|(name, details)| {
+            serde_json::json!({
+                "surface": "management",
+                "name": name,
+                "audience": details.audience,
+                "title": details.title,
+                "description": details.description,
+            })
+        })
         .collect();
     serde_json::from_value(serde_json::json!({
         "callosum": {"version": 1, "phone_operations": operations},
@@ -6676,6 +6683,69 @@ mod tests {
             &json!({"manifest": value}),
         )
         .expect("the daemon accepts the declaration");
+    }
+
+    #[test]
+    fn phone_operations_declare_customer_readable_titles_and_descriptions() {
+        let value = serde_json::to_value(manifest()).expect("manifest serializes");
+        let declared = &value["provider_declarations"]["callosum"];
+        let phone = declared["phone_operations"]
+            .as_array()
+            .expect("phone_operations is an array");
+        assert_eq!(phone.len(), PHONE_OPERATIONS.len());
+
+        let mut titles = std::collections::BTreeSet::new();
+        for ((name, details), entry) in PHONE_OPERATIONS.iter().zip(phone.iter()) {
+            assert_eq!(entry["surface"], json!("management"));
+            assert_eq!(entry["name"], json!(name));
+            assert_eq!(entry["audience"], json!(details.audience));
+            assert_eq!(entry["title"], json!(details.title));
+            assert_eq!(entry["description"], json!(details.description));
+
+            for (field, max_chars) in [("title", 60), ("description", 120)] {
+                let text = entry[field]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name} {field} must be a string"));
+                assert!(!text.is_empty(), "{name} {field} must not be empty");
+                assert!(
+                    text.chars().count() <= max_chars,
+                    "{name} {field} exceeds {max_chars} characters: {text}"
+                );
+                assert_eq!(text.trim(), text, "{name} {field} must be trimmed");
+                assert!(
+                    !text.contains('\n') && !text.contains('\r'),
+                    "{name} {field} must be single-line"
+                );
+                assert!(
+                    text.chars().all(|c| !c.is_control()),
+                    "{name} {field} must not contain control characters"
+                );
+                assert!(
+                    !text.contains('—'),
+                    "{name} {field} must not contain an em-dash"
+                );
+                let lower = text.to_lowercase();
+                assert!(
+                    !lower.contains("alfonso") && !lower.contains("agent"),
+                    "{name} {field} must use Fonso wording for Fonsos"
+                );
+                assert!(
+                    !text.contains("Mac"),
+                    "{name} {field} must not use Mac wording"
+                );
+            }
+            assert!(
+                titles.insert(entry["title"].as_str().unwrap()),
+                "duplicate phone operation title for {name}"
+            );
+        }
+
+        // Titles and descriptions must still fit the daemon's compact JSON
+        // budget per provider entry, or HELLO is refused at registration.
+        subc_protocol::provider_declarations::validate_hello_provider_declarations(
+            &json!({"manifest": value}),
+        )
+        .expect("the daemon accepts the declaration with titles and descriptions");
     }
 
     #[test]
