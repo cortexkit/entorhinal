@@ -190,6 +190,85 @@ struct Prepare {
     review: String,
     #[serde(default)]
     replaces: Option<String>,
+    #[serde(default)]
+    accepts: Accepts,
+}
+
+/// The optional review features an app says it can show. A name this build
+/// doesn't know changes nothing, so a newer app can list it to any computer.
+#[derive(Default, Deserialize)]
+#[serde(try_from = "Vec<String>")]
+struct Accepts(Vec<String>);
+
+impl TryFrom<Vec<String>> for Accepts {
+    type Error = &'static str;
+
+    fn try_from(features: Vec<String>) -> Result<Self, Self::Error> {
+        let token = |feature: &String| {
+            (1..=64).contains(&feature.len())
+                && feature.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+                })
+        };
+        if features.len() > 16 {
+            return Err("accepts must list at most 16 features");
+        }
+        if !features.iter().all(token) {
+            return Err("accepts must list lowercase ASCII feature names of 1 to 64 bytes");
+        }
+        if features.iter().collect::<BTreeSet<_>>().len() != features.len() {
+            return Err("accepts must list each feature once");
+        }
+        Ok(Self(features))
+    }
+}
+
+impl Accepts {
+    fn picks_packages(&self) -> bool {
+        self.0
+            .iter()
+            .any(|feature| feature == consumer_v2::PICKS_PACKAGES)
+    }
+}
+
+/// An app that can't show a pick section about several plugins must not offer
+/// the review: the person would approve plugins the app didn't name.
+fn check_shown_by(review: &StoredReview, accepts: &Accepts) -> Result<(), HandlerError> {
+    let shared = review.body["picks"]["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|section| section.get("packages").is_some());
+    if shared && !accepts.picks_packages() {
+        return Err(HandlerError {
+            code: "review_requires_newer_app".into(),
+            message: "This review requires a newer version of Alfonso.".into(),
+            detail: Some(json!({"feature":consumer_v2::PICKS_PACKAGES})),
+        });
+    }
+    Ok(())
+}
+
+/// How one review build asks the consumers.
+#[derive(Clone, Copy)]
+pub(super) struct CheckOptions<'a> {
+    pub(super) connect_ref: &'a str,
+    /// Refuse when a stopped module's declared kinds are unknown.
+    pub(super) require_known_kinds: bool,
+    /// The app that prepared the review can show a pick section about several
+    /// plugins.
+    pub(super) picks_packages: bool,
+}
+
+/// Whether the review was prepared by an app that lists `picks.packages`. Later
+/// checks of the same review must ask the same way, or an unchanged review
+/// would look changed.
+fn accepts_picks_packages(internal: &Value) -> bool {
+    internal["accepts"].as_array().is_some_and(|features| {
+        features
+            .iter()
+            .any(|feature| feature == consumer_v2::PICKS_PACKAGES)
+    })
 }
 
 /// What a stored review is bound to besides its visible content.
@@ -521,6 +600,7 @@ impl Work {
         connect_ref: Option<&str>,
         deadline: Instant,
         require_known_kinds: bool,
+        picks_packages: bool,
     ) -> Result<Result<Vec<consumer_v2::Section>, Unchecked>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Ok(vec![]));
@@ -553,6 +633,7 @@ impl Work {
                     requires,
                     &replacements,
                     connect_ref,
+                    picks_packages,
                 )
                 .await
             };
@@ -601,6 +682,30 @@ impl Work {
         deadline: Instant,
         require_known_kinds: bool,
     ) -> Result<UpdateReview, HandlerError> {
+        let options = CheckOptions {
+            connect_ref,
+            require_known_kinds,
+            picks_packages: false,
+        };
+        self.build_review_with(change, binding, options, now, deadline)
+            .await
+    }
+
+    /// Builds a review the way `options` says. The other builders never accept
+    /// a pick section about several plugins: no app asked for one there.
+    pub(super) async fn build_review_with(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        options: CheckOptions<'_>,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<UpdateReview, HandlerError> {
+        let CheckOptions {
+            connect_ref,
+            require_known_kinds,
+            picks_packages,
+        } = options;
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
         let review_use = if binding.hire.is_some() {
@@ -747,6 +852,7 @@ impl Work {
                 Some(connect_ref),
                 deadline,
                 require_known_kinds,
+                picks_packages,
             )
             .await?;
         if let Err(reason) = &sections {
@@ -836,6 +942,9 @@ impl Work {
         let mut internal = json!({"connect_ref":connect_ref,"sources":sources});
         if let Some(hire) = &binding.hire {
             internal["hire"] = hire.clone();
+        }
+        if picks_packages {
+            internal["accepts"] = json!([consumer_v2::PICKS_PACKAGES]);
         }
         if let Some(picks) = picks {
             internal["card_picks"] = picks;
@@ -1011,8 +1120,10 @@ pub(crate) fn assemble(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ById {
+struct Get {
     review_id: String,
+    #[serde(default)]
+    accepts: Accepts,
 }
 
 #[derive(Deserialize)]
@@ -1054,9 +1165,11 @@ impl ProjectsHandler {
         match method {
             PREPARE => Box::pin(self.review_prepare(params, received)).await,
             GET => {
-                let ById { review_id } = serde_json::from_value(params).map_err(invalid_params)?;
+                let Get { review_id, accepts } =
+                    serde_json::from_value(params).map_err(invalid_params)?;
                 let review = self.stored_review(&review_id, received).await?;
                 check_review_route(&review, peer.is_some())?;
+                check_shown_by(&review, &accepts)?;
                 encode_result(review.reply())
             }
             SOURCE => self.review_source(params, peer.is_some(), received).await,
@@ -1095,6 +1208,7 @@ impl ProjectsHandler {
             change,
             review,
             replaces,
+            accepts,
         } = serde_json::from_value(params).map_err(invalid_params)?;
         if review != "v2" {
             return Err(HandlerError::new("invalid_params", "review must be \"v2\""));
@@ -1134,8 +1248,19 @@ impl ProjectsHandler {
                     .await?
                     .store(&change, &binding, None, now),
                 _ => work
-                    .build_review(&change, &binding, &connect_ref, now, deadline)
+                    .build_review_with(
+                        &change,
+                        &binding,
+                        CheckOptions {
+                            connect_ref: &connect_ref,
+                            require_known_kinds: false,
+                            picks_packages: accepts.picks_packages(),
+                        },
+                        now,
+                        deadline,
+                    )
                     .await?
+                    .built
                     .store(&change, &binding, None, now),
             }
         })

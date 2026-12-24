@@ -26,6 +26,8 @@ mod auto_updates;
 mod desktop_update;
 #[path = "review_v2_tests/flow_asks.rs"]
 mod flow_asks;
+#[path = "review_v2_tests/github_updates.rs"]
+mod github_updates;
 #[path = "review_v2_tests/google_slack.rs"]
 mod google_slack;
 #[path = "review_v2_tests/incomplete.rs"]
@@ -725,6 +727,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "multi-update-direct.json"
             | "multi-update-flows.json"
             | "phone.json"
+            | "plugin-picks-packages.json"
             | "plugin-update-connector-added.json"
             | "plugin-update-connector-dropped.json"
             | "plugin-update-picks-note.json"
@@ -738,6 +741,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "plugin-update-url.json"
             | "removal.json"
             | "sections.json"
+            | "update-removed-and-github.json"
     ) {
         mask_review_digests(&mut records);
     }
@@ -3668,6 +3672,7 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
             &BTreeMap::new(),
             &BTreeMap::new(),
             None,
+            false,
         )
         .await;
         if let Some(code) = expected_error {

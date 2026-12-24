@@ -27,6 +27,11 @@ pub(crate) const REVIEW: &str = "compact/v2";
 /// optional `preselected` list of option ids an app ticks when it opens the
 /// review.
 pub(crate) const ACCEPTS: &[&str] = &["picks.note", "picks.preselected"];
+/// One `card_picks` section that asks about several plugins and names them in
+/// `packages`. Unlike `ACCEPTS`, this is sent only when the app that prepared
+/// the review listed it, because an app that doesn't know the member would show
+/// the question without saying which plugins it covers.
+pub(crate) const PICKS_PACKAGES: &str = "picks.packages";
 /// Each consumer's whole reply, in canonical JSON.
 pub(crate) const MAX_CONSUMER_REPLY: usize = 1_048_576;
 pub(crate) const MAX_SCRIPT_BYTES: u64 = 1_048_576;
@@ -105,6 +110,7 @@ async fn request<'a>(
     requires: &BTreeMap<String, Vec<String>>,
     replacements: &Replacements,
     connect_ref: Option<&str>,
+    picks_packages: bool,
 ) -> (Vec<&'a ReviewPackage<'a>>, Result<Value, HandlerError>) {
     let required = dependency_closure(
         packages
@@ -133,7 +139,12 @@ async fn request<'a>(
             row["replaces"] = wire_package(held);
         }
     }
-    let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW,"accepts":ACCEPTS});
+    let mut accepts = ACCEPTS.to_vec();
+    if picks_packages {
+        accepts.push(PICKS_PACKAGES);
+        accepts.sort_unstable();
+    }
+    let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW,"accepts":accepts});
     if let Some(connect_ref) = connect_ref {
         params["connect_ref"] = json!(connect_ref);
     }
@@ -187,7 +198,8 @@ async fn request<'a>(
 }
 
 /// Runs every consumer's v2 check in parallel and validates the replies in
-/// module order, so the first reported problem is deterministic.
+/// module order, so the first reported problem is deterministic. A pick section
+/// may name several plugins only when `picks_packages` is set.
 pub(crate) async fn check(
     consumers: &[Consumer],
     plan_id: &str,
@@ -195,6 +207,7 @@ pub(crate) async fn check(
     requires: &BTreeMap<String, Vec<String>>,
     replacements: &Replacements,
     connect_ref: Option<&str>,
+    picks_packages: bool,
 ) -> Result<Vec<Section>, HandlerError> {
     let mut ordered: Vec<_> = consumers
         .iter()
@@ -215,6 +228,7 @@ pub(crate) async fn check(
             requires,
             replacements,
             connect_ref,
+            picks_packages,
         )
     };
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
@@ -251,7 +265,7 @@ pub(crate) async fn check(
             .into_iter()
             .filter(|pkg| !pkg.context_only())
             .collect();
-        let section = validate(consumer, &displayed, replacements, &reply)?;
+        let section = validate(consumer, &displayed, replacements, &reply, picks_packages)?;
         if section.picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(violation(
                 &consumer.module,
@@ -301,6 +315,7 @@ fn validate(
     checked: &[&ReviewPackage<'_>],
     replacements: &Replacements,
     reply: &Value,
+    picks_packages: bool,
 ) -> Result<Section, HandlerError> {
     let module = consumer.module.as_str();
     let added: Vec<_> = checked.iter().filter(|pkg| !pkg.present).collect();
@@ -387,11 +402,11 @@ fn validate(
     }
     let picks = reply
         .get("card_picks")
-        .map(|picks| pick_packages(module, checked, picks))
+        .map(|picks| pick_packages(module, checked, picks, picks_packages))
         .transpose()?;
     let proof_picks = picks
         .as_ref()
-        .map(|picks| CardPicks::from_review_check(&consumer_picks(picks)))
+        .map(CardPicks::from_review_check)
         .transpose()?;
     let mut needs = Vec::new();
     let plugin_facts = matches!(&content, Content::Facts(_))
@@ -662,54 +677,86 @@ fn owner(
     }
 }
 
-/// Each pick section names its package; a consumer that checked one added
-/// package may leave it out.
+/// Each pick section names its package, or several plugins that share one
+/// question; a consumer that checked one added package may leave it out.
 fn pick_packages(
     module: &str,
     checked: &[&ReviewPackage<'_>],
     picks: &Value,
+    picks_packages: bool,
 ) -> Result<Value, HandlerError> {
     let added: Vec<_> = checked.iter().filter(|pkg| !pkg.present).collect();
+    let plugin = |name: &str, version: &str| {
+        checked.iter().any(|pkg| {
+            let pin = &pkg.package.pin;
+            pin.kind == Kind::Plugin && pin.name == name && pin.version == version
+        })
+    };
     let mut picks = picks.clone();
     let sections = picks
         .get_mut("sections")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| violation(module, "card_picks", "returned no pick sections"))?;
+    // Two questions about the Fonsos of one plugin could be answered
+    // differently, and nothing says which answer would count.
+    let mut asked = BTreeSet::new();
     for section in sections {
-        let (name, version) = owner(
-            module,
-            checked,
-            match added.as_slice() {
-                [only] => Some(*only),
-                _ => None,
-            },
-            section,
-        )
-        .map_err(|_| violation(module, "card_picks", "returned a pick without its package"))?;
-        let fields = section
-            .as_object_mut()
-            .ok_or_else(|| violation(module, "card_picks", "returned an invalid pick section"))?;
-        fields.insert("package".into(), json!(name));
-        fields.insert("version".into(), json!(version));
-    }
-    Ok(picks)
-}
-
-/// Consumer proof retains the offered picks without the app's package labels.
-pub(crate) fn consumer_picks(picks: &Value) -> Value {
-    let mut picks = picks.clone();
-    for section in picks
-        .get_mut("sections")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(fields) = section.as_object_mut() {
-            fields.remove("package");
-            fields.remove("version");
+        let pins = if section.get("packages").is_some() {
+            if !picks_packages {
+                return Err(violation(
+                    module,
+                    "packages",
+                    "returned a pick section for several plugins that the check did not accept",
+                ));
+            }
+            let pins = CardPicks::section_packages(section).map_err(|_| {
+                violation(
+                    module,
+                    "packages",
+                    "returned a pick section with invalid packages",
+                )
+            })?;
+            if !pins.iter().all(|(name, version)| plugin(name, version)) {
+                return Err(violation(
+                    module,
+                    "packages",
+                    "returned a pick section for a plugin it did not check",
+                ));
+            }
+            pins.into_iter()
+                .map(|(name, version)| (name.to_owned(), version.to_owned()))
+                .collect()
+        } else {
+            let (name, version) = owner(
+                module,
+                checked,
+                match added.as_slice() {
+                    [only] => Some(*only),
+                    _ => None,
+                },
+                section,
+            )
+            .map_err(|_| violation(module, "card_picks", "returned a pick without its package"))?;
+            let fields = section.as_object_mut().ok_or_else(|| {
+                violation(module, "card_picks", "returned an invalid pick section")
+            })?;
+            fields.insert("package".into(), json!(name));
+            fields.insert("version".into(), json!(version));
+            vec![(name, version)]
+        };
+        if section["kind"] == "alfonso" {
+            for (name, version) in pins {
+                if plugin(&name, &version) && !asked.insert(name) {
+                    return Err(violation(
+                        module,
+                        "card_picks",
+                        "asked which Fonsos may use one plugin in several pick sections",
+                    ));
+                }
+            }
         }
     }
-    picks
+    Ok(picks)
 }
 
 fn strings(value: &Value) -> bool {
@@ -1026,9 +1073,15 @@ mod tests {
         let mut reply = json!({"facts":[notion_fact, other_fact], "needs":notion_fact["needs"]});
         let plexus = consumer("plexus", Kind::Plugin, false);
         let manual = |reply: &Value, other: &ReviewPackage<'_>| {
-            validate(&plexus, &[&notion, other], &Replacements::new(), reply)
-                .unwrap()
-                .manual_needs
+            validate(
+                &plexus,
+                &[&notion, other],
+                &Replacements::new(),
+                reply,
+                false,
+            )
+            .unwrap()
+            .manual_needs
         };
 
         // Two unchanged facts list the same provider and resource, so the
@@ -1222,6 +1275,7 @@ mod tests {
                 &BTreeMap::new(),
                 &Replacements::new(),
                 None,
+                false,
             )
             .await
             .and_then(|checked| assemble(checked, &Default::default(), "test-connect-ref"));
@@ -1281,7 +1335,7 @@ mod tests {
         let consumer = consumer("plexus", Kind::Plugin, false);
         let reply = json!({"ok":true,"review":REVIEW,"facts":[plexus_fact()]});
         let replacements = Replacements::new();
-        let section = validate(&consumer, &refs, &replacements, &reply).unwrap();
+        let section = validate(&consumer, &refs, &replacements, &reply, false).unwrap();
         assert!(matches!(&section.content, Content::Facts(facts) if facts[0] == plexus_fact()));
         assert_eq!(section.needs.len(), 1);
         assert_eq!(section.needs[0].1, "@example/plugin-notion");
@@ -1293,7 +1347,7 @@ mod tests {
         // Every added package needs its entry; `[]` alone is not an answer.
         let missing = json!({"ok":true,"review":REVIEW,"facts":[]});
         assert_eq!(
-            validate(&consumer, &refs, &replacements, &missing)
+            validate(&consumer, &refs, &replacements, &missing, false)
                 .err()
                 .unwrap()
                 .code,
@@ -1302,7 +1356,7 @@ mod tests {
         // An old-shape answer keeps the consumer's text.
         let old = json!({"ok":true,"card_section":"Connects Notion"});
         assert!(matches!(
-            validate(&consumer, &refs, &replacements, &old).unwrap().content,
+            validate(&consumer, &refs, &replacements, &old, false).unwrap().content,
             Content::Text(text) if text == "Connects Notion"
         ));
     }
@@ -1335,7 +1389,7 @@ mod tests {
         };
         let row = || json!({"package":"@example/memory-pack","version":"1.0.0","asks":false});
         let error = |reply: &Value| {
-            let error = validate(&memory_consumer, &refs, &replacements, reply)
+            let error = validate(&memory_consumer, &refs, &replacements, reply, false)
                 .err()
                 .expect("invalid package_asks must refuse");
             assert_eq!(error.code, "consumer_contract_violation");
@@ -1345,7 +1399,7 @@ mod tests {
             );
         };
 
-        let without = validate(&memory_consumer, &refs, &replacements, &text(None)).unwrap();
+        let without = validate(&memory_consumer, &refs, &replacements, &text(None), false).unwrap();
         assert!(without.no_new_asks.is_empty());
         assert!(matches!(without.content, Content::Text(text) if text == "Adds project memory"));
         for (rows, expected) in [
@@ -1356,8 +1410,14 @@ mod tests {
             ),
             (json!([]), false),
         ] {
-            let section =
-                validate(&memory_consumer, &refs, &replacements, &text(Some(rows))).unwrap();
+            let section = validate(
+                &memory_consumer,
+                &refs,
+                &replacements,
+                &text(Some(rows)),
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 section
                     .no_new_asks
@@ -1402,7 +1462,7 @@ mod tests {
         let flows = json!({"ok":true,"review":REVIEW,"flows":[{
             "name":"@example/flow-watch","version":"1.0.0","status":"added","flow":view}],
             "package_asks":[]});
-        let refusal = validate(&flow_consumer, &refs, &replacements, &flows)
+        let refusal = validate(&flow_consumer, &refs, &replacements, &flows, false)
             .err()
             .expect("flows cannot carry package_asks");
         assert_eq!(refusal.code, "consumer_contract_violation");
@@ -1421,7 +1481,7 @@ mod tests {
         let consumer = consumer("basal", Kind::Flow, true);
         let old = json!({"ok":true,"card_section":"Installs flows"});
         let replacements = Replacements::new();
-        let refused = validate(&consumer, &refs, &replacements, &old)
+        let refused = validate(&consumer, &refs, &replacements, &old, false)
             .err()
             .unwrap();
         assert_eq!(refused.code, "consumer_unavailable");
@@ -1432,12 +1492,12 @@ mod tests {
         let entry =
             json!({"name":"@example/flow-watch","version":"1.0.0","status":"present","flow":view});
         let reply = json!({"ok":true,"review":REVIEW,"flows":[entry.clone()]});
-        assert!(validate(&consumer, &refs, &replacements, &reply).is_ok());
+        assert!(validate(&consumer, &refs, &replacements, &reply, false).is_ok());
         let mut added = entry;
         added["status"] = json!("added");
         let wrong_status = json!({"ok":true,"review":REVIEW,"flows":[added]});
         assert_eq!(
-            validate(&consumer, &refs, &replacements, &wrong_status)
+            validate(&consumer, &refs, &replacements, &wrong_status, false)
                 .err()
                 .unwrap()
                 .code,
@@ -1445,7 +1505,7 @@ mod tests {
         );
         let empty = json!({"ok":true,"review":REVIEW,"flows":[]});
         assert_eq!(
-            validate(&consumer, &refs, &replacements, &empty)
+            validate(&consumer, &refs, &replacements, &empty, false)
                 .err()
                 .unwrap()
                 .code,

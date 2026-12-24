@@ -1,7 +1,7 @@
 //! Applying v2 install reviews, including approvals on this computer.
 use super::{
-    change_digest, check_review_route, Binding, Built, ReviewChange, UpdateReview, APPLY,
-    BUDGET_AFTER_CONFIRMATION,
+    accepts_picks_packages, change_digest, check_review_route, Binding, Built, CheckOptions,
+    ReviewChange, UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
 };
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
@@ -125,8 +125,7 @@ pub(crate) fn check_selections(
     check_complete(review)?;
     match review.internal.get("card_picks") {
         Some(picks) => {
-            let picks = crate::catalog_consumer::review_v2::consumer_picks(picks);
-            CardPicks::from_review_check(&picks)?.verify_selections(selections)?;
+            CardPicks::from_review_check(picks)?.verify_selections(selections)?;
         }
         None if selections.is_some() => {
             return Err(HandlerError::new(
@@ -385,14 +384,16 @@ impl ProjectsHandler {
         attempt_key: Option<&str>,
     ) -> Result<UpdateReview, HandlerError> {
         let work = self.install_work();
-        let connect_ref = review.internal["connect_ref"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let connect_ref = review.internal["connect_ref"].as_str().unwrap_or_default();
+        let options = CheckOptions {
+            connect_ref,
+            require_known_kinds: false,
+            picks_packages: accepts_picks_packages(&review.internal),
+        };
         let now = (self.clock)();
         let current = timeout_at(
             deadline,
-            work.build_update_review(change, binding, &connect_ref, now, deadline, false),
+            work.build_review_with(change, binding, options, now, deadline),
         )
         .await
         .map_err(|_| crate::catalog_sql::expired("recheck install review"))??;

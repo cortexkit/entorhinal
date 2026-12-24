@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "plugin_picks/several.rs"]
+mod several;
+
 const VERSION: &str = "1.0.0";
 const PUBLISHED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/published-linear-with-picks.json");
@@ -1087,7 +1090,10 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
         assert_eq!(row["to"]["version"], UPDATE, "{case}");
         // Without the package members that the review adds to each section, the
         // served picks have Service Connections' own recorded digest.
-        let offered = crate::catalog_consumer::review_v2::consumer_picks(&review["picks"]);
+        let offered =
+            entorhinal_core::catalog_agent::CardPicks::from_review_check(&review["picks"])
+                .unwrap()
+                .card_picks;
         assert_eq!(
             sha256_hex(entorhinal_catalog::jcs::to_string(&offered).unwrap()),
             check["picks_digest"].as_str().unwrap(),

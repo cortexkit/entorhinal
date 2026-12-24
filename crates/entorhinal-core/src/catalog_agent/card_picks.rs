@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 
 use crate::{agent::consent::RecordedSettlement, RegistryError};
 
+/// The most packages one review pick section can name.
+const MAX_SECTION_PACKAGES: usize = 16;
+
 /// Keep the original value alongside the digest returned to the card server.
 /// The typed view is only for validation; it never replaces the consumer value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +113,11 @@ fn violation(field: &str) -> RegistryError {
     }
 }
 
+/// One `{package, version}` object with both members as text.
+fn package_pin(row: &Value) -> Option<(&str, &str)> {
+    Some((row.get("package")?.as_str()?, row.get("version")?.as_str()?))
+}
+
 fn too_large(field: &str) -> RegistryError {
     RegistryError::Domain {
         code: "card_picks_too_large".into(),
@@ -130,8 +138,54 @@ impl CardPicks {
     /// a plain-text `note` held to the same rules as a section label, and a
     /// `preselected` list of the option ids an app ticks when it opens the
     /// review. Only submitted selections pick anything.
+    ///
+    /// A section may also say which packages it is about (see
+    /// [`Self::section_packages`]). Those members are checked and then left
+    /// out: neither the kept `card_picks` nor `picks_digest` has them.
     pub fn from_review_check(value: &Value) -> Result<Self, RegistryError> {
-        Self::read(value, true)
+        let mut picks = value.clone();
+        for section in picks
+            .get_mut("sections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            Self::section_packages(section)?;
+            if let Some(members) = section.as_object_mut() {
+                for member in ["package", "version", "packages"] {
+                    members.remove(member);
+                }
+            }
+        }
+        Self::read(&picks, true)
+    }
+
+    /// The `(package, version)` pairs that a review pick section is about: the
+    /// one in `package` and `version`, the 2 to 16 in `packages`, or none. A
+    /// section has one form or the other, and `packages` is sorted by package
+    /// name with each name once.
+    pub fn section_packages(section: &Value) -> Result<Vec<(&str, &str)>, RegistryError> {
+        let single = section.get("package").is_some() || section.get("version").is_some();
+        let Some(rows) = section.get("packages") else {
+            return if single {
+                package_pin(section)
+                    .map(|pin| vec![pin])
+                    .ok_or_else(|| violation("package"))
+            } else {
+                Ok(vec![])
+            };
+        };
+        rows.as_array()
+            .filter(|rows| !single && (2..=MAX_SECTION_PACKAGES).contains(&rows.len()))
+            .and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        package_pin(row).filter(|_| row.as_object().is_some_and(|m| m.len() == 2))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|pins| pins.windows(2).all(|pair| pair[0].0 < pair[1].0))
+            .ok_or_else(|| violation("packages"))
     }
 
     fn read(value: &Value, review: bool) -> Result<Self, RegistryError> {
@@ -491,6 +545,127 @@ mod tests {
             assert_eq!(
                 refusal(CardPicks::from_check(&preselecting(ids))),
                 preselected_refusal()
+            );
+        }
+    }
+
+    fn about(members: Value) -> Value {
+        let mut value = picks();
+        value["sections"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(members.as_object().unwrap().clone());
+        value
+    }
+
+    fn pins(names: &[&str]) -> Value {
+        names
+            .iter()
+            .map(|name| json!({"package":name,"version":"1.0.0"}))
+            .collect()
+    }
+
+    #[test]
+    fn review_card_picks_package_names_are_left_out_of_the_picks_digest() {
+        let bare = CardPicks::from_review_check(&picks()).unwrap();
+        let sixteen: Vec<_> = (10..26).map(|n| format!("@example/plugin-{n}")).collect();
+        let sixteen: Vec<_> = sixteen.iter().map(String::as_str).collect();
+        for members in [
+            json!({"package":"@example/plugin-a","version":"1.0.0"}),
+            json!({"packages":pins(&["@example/plugin-a", "@example/plugin-b"])}),
+            json!({"packages":pins(&sixteen)}),
+        ] {
+            let read = CardPicks::from_review_check(&about(members)).unwrap();
+            assert_eq!(read, bare);
+        }
+        // Everything else in a section that names several packages is covered.
+        let mut shared = about(json!({
+            "packages":pins(&["@example/plugin-a", "@example/plugin-b"])
+        }));
+        for (member, value) in [
+            ("note", json!(NOTE)),
+            ("preselected", json!(["agent_0000000000000001"])),
+        ] {
+            let before = CardPicks::from_review_check(&shared).unwrap().picks_digest;
+            shared["sections"][0][member] = value.clone();
+            let read = CardPicks::from_review_check(&shared).unwrap();
+            assert_eq!(read.card_picks["sections"][0][member], value);
+            assert_ne!(read.picks_digest, before, "{member}");
+        }
+    }
+
+    #[test]
+    fn review_card_picks_refuse_a_malformed_packages_list() {
+        let seventeen: Vec<_> = (10..27).map(|n| format!("@example/plugin-{n}")).collect();
+        let seventeen: Vec<_> = seventeen.iter().map(String::as_str).collect();
+        let two = pins(&["@example/plugin-a", "@example/plugin-b"]);
+        for (case, members) in [
+            (
+                "both forms",
+                json!({"package":"@example/plugin-a","version":"1.0.0","packages":two}),
+            ),
+            (
+                "with package",
+                json!({"package":"@example/plugin-a","packages":two}),
+            ),
+            ("with version", json!({"version":"1.0.0","packages":two})),
+            ("null", json!({"packages":null})),
+            ("object", json!({"packages":{}})),
+            ("empty", json!({"packages":[]})),
+            ("one", json!({"packages":pins(&["@example/plugin-a"])})),
+            ("seventeen", json!({"packages":pins(&seventeen)})),
+            (
+                "unsorted",
+                json!({"packages":pins(&["@example/plugin-b", "@example/plugin-a"])}),
+            ),
+            (
+                "duplicate",
+                json!({"packages":pins(&["@example/plugin-a", "@example/plugin-a"])}),
+            ),
+            (
+                "two versions of one package",
+                json!({"packages":[{"package":"@example/plugin-a","version":"1.0.0"},
+                    {"package":"@example/plugin-a","version":"2.0.0"}]}),
+            ),
+            (
+                "no version",
+                json!({"packages":[{"package":"@example/plugin-a"},two[1]]}),
+            ),
+            (
+                "extra member",
+                json!({"packages":[
+                    {"package":"@example/plugin-a","version":"1.0.0","kind":"plugin"},two[1]]}),
+            ),
+        ] {
+            assert_eq!(
+                refusal(CardPicks::from_review_check(&about(members))),
+                (
+                    "consumer_contract_violation".to_owned(),
+                    Some(json!({"field":"packages"}))
+                ),
+                "{case}"
+            );
+        }
+        for half in [
+            json!({"package":"@example/plugin-a"}),
+            json!({"version":"1.0.0"}),
+        ] {
+            assert_eq!(
+                refusal(CardPicks::from_review_check(&about(half))).0,
+                "consumer_contract_violation"
+            );
+        }
+    }
+
+    #[test]
+    fn consent_card_picks_refuse_package_names() {
+        for members in [
+            json!({"package":"@example/plugin-a","version":"1.0.0"}),
+            json!({"packages":pins(&["@example/plugin-a", "@example/plugin-b"])}),
+        ] {
+            assert_eq!(
+                refusal(CardPicks::from_check(&about(members))).0,
+                "consumer_contract_violation"
             );
         }
     }

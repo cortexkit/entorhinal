@@ -1,0 +1,5 @@
+Service Connections (PLEX), plexus repository, plugin-picks-several-v1
+SHA-256 of upstream SHA256SUMS: fcf313ae0306a7e8e66994f6af92d2222359391c7c6eb002ca237881a2a04dd2
+
+README.md, SHA256SUMS, check.json and activation.json are the upstream files,
+byte for byte. SOURCE.txt is local provenance.

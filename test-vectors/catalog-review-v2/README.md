@@ -16,12 +16,14 @@ identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
 `cto-pair.json`, `compare.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
 `multi-update-flows.json`, `phone.json`, `removal.json`,
+`plugin-picks-packages.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
 `plugin-update-connector-added.json`,
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
 `plugin-update-picks-note.json`, `plugin-update-picks-preselected.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
-`plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, and `states.json`.
+`plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, `states.json`, and
+`update-removed-and-github.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -269,8 +271,9 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   request this build sends, naming the installed 1.0.0 package in `replaces`;
   `reply_bytes` is the synthetic keeps-access reply with the pick section
   `note`, not a Service Connections recording. Every compact/v2 check
-  request carries `accepts: ["picks.note", "picks.preselected"]`, the sorted
-  list of optional reply members this build accepts. A consumer adds a pick
+  request carries at least `accepts: ["picks.note", "picks.preselected"]`, the
+  sorted list of optional reply members this build accepts. It also has
+  `picks.packages` when the app that prepared the review listed that. A consumer adds a pick
   section `note` or `preselected` only when the request lists the matching
   feature, because older builds refuse them.
   `connect_ref` is masked as in the other samples.
@@ -290,7 +293,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   by itself: apply sends the options ticked at approval in `selections`, and
   only those are stored. Both the review digest and `picks_digest` cover the list.
 
-  Check requests from this build carry `accepts: ["picks.note", "picks.preselected"]`,
+  Check requests from this build list `picks.note` and `picks.preselected` in `accepts`,
   so Service Connections sends `preselected` in live reviews. The first two
   cases replay replies recorded for requests that listed it. `not_accepted`
   replays a reply recorded for a request that listed only `picks.note`, so its
@@ -342,6 +345,32 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `catalog.card_status` read by `reserved:plexus` using the approval proof's
   `card_id`, not the v2 `review_id`. Its reply contains the approved selections
   and the digest of Service Connections' original `card_picks`.
+- `plugin-picks-packages.json`: a paired phone prepares, reads back and applies a
+  change of `@example/skill-plugin-set`, a skill that requires several plugins.
+  Service Connections' replies are its
+  [recorded checks](../../crates/entorhinal-module/src/catalog_install_target/review_v2_tests/fixtures/plugin-picks-several-v1/)
+  except in `phone-shared-and-single`:
+  - `phone-three-new` (`three_new`): three new plugins share one pick section. It
+    names them in `packages` and has no `preselected`.
+  - `phone-two-updates` (`two_updates_end_access_same_fonsos`): two updates share
+    a section whose `preselected` lists the Fonso that has access now.
+  - `phone-shared-and-single`: two new plugins share a section, and an update of a
+    third has its own with `package`, `version` and `preselected`. No recorded
+    check has this shape. The test joins the shared section of `three_new`,
+    without its third plugin, and the Gamma update of `every_section_answered`,
+    and computes `picks_digest` for the result.
+  - `phone-three-new-split` (`three_new_split`): the same three plugins, prepared
+    without `accepts`. Each plugin has its own section, and `catalog.review_get`
+    needs no `accepts`.
+
+  A section has either `package` and `version` or `packages`, which holds 2–16
+  `{package, version}` objects sorted by name. An app gets `packages` only if it
+  lists `picks.packages` in `accepts` when it prepares the review. Reading such a
+  review without it is refused with `review_requires_newer_app`, as in the cases
+  whose names end in `-get-without-accepts`, so an older app doesn't show a
+  question without the plugins it covers. The one answer to a shared section counts for each of its
+  plugins. `picks_digest` leaves out `package`, `version` and `packages`; the
+  review digest covers them.
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.
@@ -367,6 +396,17 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   are missing. After an apply commits but its reply is lost, status by the
   same request key and an apply retry return `applied` with the original
   generation and no new confirmation.
+- `update-removed-and-github.json`: three update reviews on a paired phone, only
+  prepared:
+  - `phone-update-removes-package`: a persona release that no longer uses a flow.
+    The flow's row has `status: "removed"` and its catalog `publisher`.
+  - `phone-update-removes-github-skill`: a persona release that no longer uses one
+    of its two GitHub skills. That row has `status: "removed"`,
+    `source: "github"` and `content_sha256`, an empty `summary`, and no
+    `publisher`. Its `version` is the commit.
+  - `phone-update-moves-github-skill`: the other skill moves to another commit.
+    `from` and `to` in `update.rows` are `{version, content_sha256}`, without
+    `archive_sha256`.
 
 ### Google Workspace and Slack reviews
 
@@ -427,6 +467,7 @@ test route, not a paired device. No apply case invokes the terminal CLI.
 | `plugin-connectorless.json` | `phone-connectorless-apply-empty-selections`, `phone-connectorless-apply` | Phone |
 | `plugin-install-scopes-google.json`, `plugin-install-slack.json` | `phone-plugin-install-scopes-google-apply`, `phone-plugin-install-slack-apply` | Phone |
 | `plugin-picks-empty.json` | `phone-picks-empty-apply-empty-object`, `phone-picks-empty-apply-omitted`, `phone-picks-empty-apply` | Phone |
+| `plugin-picks-packages.json` | `phone-three-new-apply`, `phone-two-updates-apply`, `phone-shared-and-single-apply`, `phone-three-new-split-apply` | Phone |
 | `plugin-picks.json` | `published-linear-with-picks-apply-invalid`, `published-linear-with-picks-apply`, `linear-with-picks-apply` | Paired Desktop |
 | `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json` | `phone-plugin-update-action-rows-apply`, `phone-plugin-update-action-rows-keeps-access-apply` | Phone |
 | `plugin-update-connector-added.json`, `plugin-update-connector-dropped.json` | `phone-plugin-update-connector-added-apply`, `phone-plugin-update-connector-dropped-apply` | Phone |
