@@ -1,5 +1,5 @@
 //! The computer keeps one approved install review pending until its generation
-//! activates. A hire that changes nothing must not hold that slot.
+//! activates, and refuses other reviews with disclosures until then.
 use super::*;
 
 const SECOND: &str = "@cortexkit/second-persona";
@@ -70,7 +70,7 @@ fn leave_stuck_row(db: &rusqlite::Connection) {
 }
 
 #[tokio::test]
-async fn catalog_hire_with_an_active_persona_leaves_no_pending_review() {
+async fn catalog_hire_of_a_new_persona_holds_the_pending_review_until_activation() {
     let mut f = facts_fixture().await;
     f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
     installed(&f, PERSONA, 1).await;
@@ -84,16 +84,6 @@ async fn catalog_hire_with_an_active_persona_leaves_no_pending_review() {
     assert_eq!(pending(&f), None);
 
     installed(&f, PERSONA, 3).await;
-    assert_eq!(pending(&f), None);
-
-    // Reinstalling through a computer install review changes nothing either.
-    use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
-    let change = json!({"change":{"add":{"name":PERSONA,"version":"1.0.0"}},"review":"v2"});
-    let review = result(app(&f, PREPARE, change).await);
-    let approve = json!({"request_key":"reinstall","review_id":review["review_id"],
-        "review_digest":review["review_digest"]});
-    let applied = result(app(&f, APPLY, approve).await);
-    assert_eq!(applied["state"], "applied", "{applied}");
     assert_eq!(pending(&f), None);
 
     assert!(!reconcile(&f, "unneeded").await);

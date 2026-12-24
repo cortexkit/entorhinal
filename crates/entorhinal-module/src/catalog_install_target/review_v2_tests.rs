@@ -14,6 +14,8 @@ const CTO: &str = "@example/persona-cto";
 const BOARD_TIDY: &str = "@example/flow-board-tidy";
 const REMIND_AT: &str = "@example/flow-remind-at";
 
+#[path = "review_v2_tests/active_persona.rs"]
+mod active_persona;
 #[path = "review_v2_tests/agent_plugins.rs"]
 mod agent_plugins;
 #[path = "review_v2_tests/approve_here.rs"]
