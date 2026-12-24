@@ -145,6 +145,7 @@ pub(super) struct Gauges {
     kv_watch_live: AtomicBool,
     failures: AtomicU64,
     bucket_reset: AtomicBool,
+    awaiting_hub_id: AtomicBool,
     reset_notified: Notify,
     installed_notified: Notify,
     pub(super) kv_records_refused: AtomicU64,
@@ -209,7 +210,7 @@ impl Gauges {
     /// future operator re-seed must verify and install the new hub before
     /// clearing this latch and restarting either watch. The latch is
     /// process-local; a restart retains the verified records, not this flag.
-    fn mark_bucket_reset(&self) {
+    pub(super) fn mark_bucket_reset(&self) {
         if !self.bucket_reset.swap(true, Ordering::AcqRel) {
             self.kv_watch_live.store(false, Ordering::Relaxed);
             tracing::warn!(target: "hub_transport", bucket = BUCKET, code = BUCKET_RESET,
@@ -222,8 +223,16 @@ impl Gauges {
         self.bucket_reset.load(Ordering::Acquire)
     }
 
+    /// Record whether the log tail is waiting for the bus client to report
+    /// which hub it is connected to. Returns true only when a wait starts, so
+    /// the tail's one-second retries log a single warning per wait.
+    pub(super) fn set_awaiting_hub_id(&self, waiting: bool) -> bool {
+        !self.awaiting_hub_id.swap(waiting, Ordering::AcqRel) && waiting
+    }
+
     pub(super) fn finish_move(&self, id: String) {
         self.bucket_reset.store(false, Ordering::Release);
+        self.awaiting_hub_id.store(false, Ordering::Release);
         self.movement.installed_new_hub(id);
         self.installed_notified.notify_waiters();
     }
@@ -904,7 +913,7 @@ pub(super) struct Session {
 
 impl Session {
     #[cfg(test)]
-    fn new(client: async_nats::Client, health: Arc<HealthGauges>) -> Self {
+    pub(super) fn new(client: async_nats::Client, health: Arc<HealthGauges>) -> Self {
         let mut js = jetstream::with_domain(client.clone(), DOMAIN);
         js.set_timeout(REQUEST_TIMEOUT);
         let hub = health.hub.movement.connection().hub;
@@ -974,11 +983,15 @@ impl Session {
                 .get_stream_no_info(LOG_STREAM)
                 .await
                 .map_err(|error| Failure::kind("log_stream", error.kind()))?;
-            // The leader sees a winning append immediately, unlike a replica
-            // serving DIRECT.GET just after a losing compare-and-set.
-            match stream.get_raw_message(sequence).await {
+            // The hub credential that ck-bus, the message bus module, issues to
+            // this module allows DIRECT.GET on the identity log, but not
+            // STREAM.MSG.GET, which NATS refuses with a permissions violation.
+            // A hub is a single JetStream server, so a direct get has no lagging
+            // replica: it sees a winning append right after a losing
+            // compare-and-set.
+            match stream.direct_get(sequence).await {
                 Ok(message) => Ok(Some(message.payload.to_vec())),
-                Err(error) if error.kind() == RawMessageErrorKind::NoMessageFound => Ok(None),
+                Err(error) if error.kind() == DirectGetErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Failure::kind("seed_log_entry", error.kind())),
             }
         })

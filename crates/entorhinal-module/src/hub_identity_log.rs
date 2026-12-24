@@ -2059,6 +2059,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             .await?;
         self.health.hub.movement.set_installed(installed.clone());
         let head = self.link.transport.log_head(deadline).await?;
+        let mut first_hub = None;
         if let Some(hub) = self.health.hub.movement.connection().hub {
             if let Some(target) = self.health.hub.movement.join_target() {
                 if hub != target.hub {
@@ -2071,15 +2072,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 }
             }
             match installed {
-                None => {
-                    let id = hub.id.clone();
-                    self.sql
-                        .run(deadline, "record_first_hub_id", move |store| {
-                            Ok(store.record_first_hub_id(&id)?)
-                        })
-                        .await?;
-                    self.health.hub.movement.set_installed(Some(hub.id));
-                }
+                None => first_hub = Some(hub.id),
                 Some(old) if old != hub.id => {
                     if self
                         .health
@@ -2098,6 +2091,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 }
                 Some(_) => {}
             }
+        }
+        self.require_installed_log(deadline).await?;
+        if let Some(id) = first_hub {
+            let recorded = id.clone();
+            self.sql
+                .run(deadline, "record_first_hub_id", move |store| {
+                    Ok(store.record_first_hub_id(&recorded)?)
+                })
+                .await?;
+            self.health.hub.movement.set_installed(Some(id));
         }
         if head < self.sequence() {
             return Err(HandlerError::new(
@@ -2130,6 +2133,49 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         }
         self.connected_head = Some(head);
         Ok(())
+    }
+
+    /// Refuse to resume from a hub that does not hold the installed fleet's
+    /// log. NATS can switch the leaf connection to another hub minutes before
+    /// the bus client reports the new hub id, and until then the reported id
+    /// still matches the installed one. Reading on would apply another fleet's
+    /// entries, or stop the tail for good on one this vault cannot open. The
+    /// refusal is retryable: once the new id is reported, the next reconnect
+    /// installs or joins that hub instead.
+    async fn require_installed_log(&self, deadline: Instant) -> Result<(), HandlerError> {
+        if self.sequence() == 0 {
+            return Ok(());
+        }
+        let hub = &self.health.hub;
+        let reason = if hub.bucket_was_reset() {
+            "hub bucket was replaced; waiting for hub identity refresh"
+        } else {
+            let position = registry_position(self.base, 1)?;
+            let retained = self
+                .sql
+                .run(deadline, "hub_log_wire", move |store| {
+                    Ok(store.hub_log_wire(position)?)
+                })
+                .await?;
+            // A store that applied its log before entry bytes were retained has
+            // nothing to compare yet. The backfill checks each hub entry
+            // against the journal before retaining it.
+            let same = match retained {
+                None => true,
+                Some(first) => {
+                    self.link.transport.log_entry(1, deadline).await?.as_ref() == Some(&first)
+                }
+            };
+            if same {
+                hub.set_awaiting_hub_id(false);
+                return Ok(());
+            }
+            "connected hub log entry 1 differs from installed fleet; waiting for hub identity refresh"
+        };
+        if hub.set_awaiting_hub_id(true) {
+            tracing::warn!(target: "identity_log", sequence = self.sequence(), cause = reason, "hub identity-log tail paused; retrying until the connected hub is identified");
+        }
+        Err(HandlerError::new("hub_unavailable", reason))
     }
 
     /// Name the vault's current fleet after this hub log. Naming must never
