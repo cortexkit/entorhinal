@@ -3,7 +3,10 @@
 A Fonso is your long-lived AI partner.
 
 These are real module handler responses to `project.register_many`, which
-creates new workspaces and registers projects after one Verify it's you. Each
+creates new workspaces and registers projects after one Verify it's you. In
+every reply, `workspaces` stays in the exact index order of `newWorkspaces` and
+`projects` stays in the exact index order of `projects` (one row per request
+entry, 1-to-1). Each
 record has the `request` parameters, the `prompts` the call caused and the
 `reply` bytes. A prompt whose `operation` is null always asks on the calling
 route. The daemon may skip a prompt with a named `operation` for a trusted local

@@ -188,6 +188,7 @@ impl RegistryClient {
             .redirect(Policy::none())
             .connect_timeout(limits.connect)
             .no_proxy()
+            .proxy(registry_proxy())
             .build()
             .map_err(transport)?;
         let instance = Self {
@@ -590,6 +591,20 @@ fn registry_tls_config() -> Result<rustls::ClientConfig, CatalogError> {
     // has no http2 feature, so offer HTTP/1.1 only.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
+}
+
+fn registry_proxy_url(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    let port = url.port_or_known_default()?;
+    cortexkit_tls::proxy::for_target(url.scheme(), host, port).map(|proxy| proxy.url())
+}
+
+fn registry_proxy() -> reqwest::Proxy {
+    // Package registries are ordinary internet connections: route through the
+    // computer's proxy settings (environment variables first, then macOS or
+    // Windows settings). Local and private addresses always go direct, and an
+    // unreachable or unsupported proxy fails rather than bypassing silently.
+    reqwest::Proxy::custom(registry_proxy_url)
 }
 
 fn transport(e: reqwest::Error) -> CatalogError {
