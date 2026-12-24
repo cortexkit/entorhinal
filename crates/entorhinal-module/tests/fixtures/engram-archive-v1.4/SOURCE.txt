@@ -1,0 +1,7 @@
+Cut history refusal reply records copied from ENGRAM tag engram-archive-v1.4,
+commit 2e828bed. The source SHA256SUMS sha256 is
+4d7eec314bde19cdaff167555e999a755089ae18fa6eba7ee5eb03777bce012b.
+
+Copied file sha256s:
+6838d8038b257631e5b248579be77401d90b7ee125a6d73ed850af7334acadf2  seal-history-lost.json
+a548a14aadf9b4dd0c925f08db85ac56f59c7eb23ad4a62cda23b240f461a628  status-write-history-untrusted.json

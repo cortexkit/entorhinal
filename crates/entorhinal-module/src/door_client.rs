@@ -252,6 +252,14 @@ impl Request {
             _ => false,
         }
     }
+
+    fn archive_ticket(&self) -> Option<&ArchiveTicket> {
+        match self {
+            Self::Seal(request) => request.archive.as_ref()?.ticket.as_ref(),
+            Self::Takeover(request) => request.archive.as_ref()?.ticket.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,8 +311,9 @@ pub(crate) enum ArchiveWriteState {
 }
 
 /// Engram's archive write progress. On `failed`, `code` is `disk_full`,
-/// `verify_failed` or `interrupted`, and `detail`, when present, names the
-/// failing stage (a string such as `"fsync"` or `"account"`).
+/// `verify_failed`, `interrupted` or `cut_history_untrusted`; `detail`, when
+/// present, names the failing stage (a string such as `"fsync"` or
+/// `"account"`); and `message`, when present, is a sentence for the person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ArchiveProgress {
     pub(crate) state: ArchiveWriteState,
@@ -312,6 +321,8 @@ pub(crate) struct ArchiveProgress {
     pub(crate) code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) detail: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) message: Option<String>,
 }
 
 // The serving handler returns the full local status from cut.seal.
@@ -344,7 +355,8 @@ pub(crate) struct HubStatusReply {
 }
 
 impl HubStatusReply {
-    pub(crate) fn upload_failure(&self) -> Option<(&str, Option<&Value>)> {
+    /// The failed upload's code, detail and message for the person.
+    pub(crate) fn upload_failure(&self) -> Option<(&str, Option<&Value>, Option<&str>)> {
         let upload = self
             .upload
             .as_ref()
@@ -352,6 +364,7 @@ impl HubStatusReply {
         Some((
             upload.code.as_deref().unwrap_or("failed"),
             upload.detail.as_ref(),
+            upload.message.as_deref(),
         ))
     }
 }
@@ -361,6 +374,7 @@ pub(crate) struct UploadProgress {
     state: String,
     code: Option<String>,
     detail: Option<Value>,
+    message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -497,11 +511,25 @@ pub(crate) enum DoorError {
 }
 
 impl DoorError {
-    fn redact_protection_refusal(self) -> Self {
+    /// Whether engram refused because the older part of a stream was lost or
+    /// can't be verified. Trying the same cut again can't bring it back.
+    pub(crate) fn cut_history_refused(&self) -> bool {
+        matches!(self, Self::Refused { code, .. }
+            if matches!(code.as_str(), "cut_history_lost" | "cut_history_untrusted"))
+    }
+
+    fn redact_protection_refusal(self, ticket: Option<&ArchiveTicket>) -> Self {
+        let history = self.cut_history_refused();
         match self {
             // Only these fixed reason tokens are diagnostic data, never the
-            // peer's text or arbitrary detail, which may echo the ticket.
-            Self::Refused { code, detail, .. } => {
+            // peer's text or arbitrary detail, which may echo the ticket. The
+            // exception is a cut history refusal: its message is written for
+            // the person, so it is kept unless it contains the ticket.
+            Self::Refused {
+                code,
+                detail,
+                message,
+            } => {
                 let detail = detail.as_ref().and_then(|detail| {
                     match (code.as_str(), detail["reason"].as_str()) {
                         (
@@ -511,10 +539,13 @@ impl DoorError {
                         _ => None,
                     }
                 });
+                let message = message.filter(|message| {
+                    history && ticket.is_none_or(|ticket| !message.contains(&ticket.0))
+                });
                 Self::Refused {
                     code,
                     detail,
-                    message: None,
+                    message,
                 }
             }
             other => other,
@@ -598,7 +629,7 @@ impl DoorClient {
         let refusal = |error| {
             let error = map_transport(error);
             if protected {
-                error.redact_protection_refusal()
+                error.redact_protection_refusal(request.archive_ticket())
             } else {
                 error
             }
@@ -1374,6 +1405,110 @@ mod tests {
                 );
                 assert_eq!(stub.calls.lock().unwrap()[0].0, "cut.abort", "{name}");
             }
+        }
+
+        #[test]
+        fn engram_archive_v14_samples_match_their_checksums() {
+            for (sample, sum) in [
+                (
+                    include_bytes!("../tests/fixtures/engram-archive-v1.4/seal-history-lost.json")
+                        .as_slice(),
+                    "6838d8038b257631e5b248579be77401d90b7ee125a6d73ed850af7334acadf2",
+                ),
+                (
+                    include_bytes!(
+                        "../tests/fixtures/engram-archive-v1.4/status-write-history-untrusted.json"
+                    )
+                    .as_slice(),
+                    "a548a14aadf9b4dd0c925f08db85ac56f59c7eb23ad4a62cda23b240f461a628",
+                ),
+            ] {
+                assert_eq!(format!("{:x}", Sha256::digest(sample)), sum);
+            }
+        }
+
+        #[tokio::test]
+        async fn engram_archive_v14_history_failures_keep_their_message() {
+            const LOST: &str = "This Fonso can't be moved or archived: the older part of a long conversation was only in the cloud backup, and that has ended. The chat itself goes on working here.";
+            const UNTRUSTED: &str = "This Fonso can't be moved or archived: part of the older history of a conversation in the cloud backup couldn't be verified.";
+
+            let recorded: Value = serde_json::from_str(include_str!(
+                "../tests/fixtures/engram-archive-v1.4/seal-history-lost.json"
+            ))
+            .unwrap();
+            assert_eq!(recorded["method"], "cut.seal");
+            let body = &recorded["reply"];
+            let refused = |message: &str| {
+                Stub::new(vec![Err(TransportError::Refusal {
+                    code: body["code"].as_str().unwrap().into(),
+                    detail: Some(body["detail"].clone()),
+                    message: Some(message.into()),
+                })])
+            };
+            let message = body["message"].as_str().unwrap();
+            let error = refused(message).client().seal(&seal()).await.unwrap_err();
+            assert!(!error.retryable());
+            assert_eq!(
+                error,
+                DoorError::Refused {
+                    code: "cut_history_lost".into(),
+                    detail: Some(json!({"endOffset":22,"sessionRef":"0e".repeat(16),
+                        "stream":"reserved:entorhinal"})),
+                    message: Some(LOST.into()),
+                }
+            );
+
+            // A seal that carries an archive ticket drops engram's text, except
+            // this sentence, and drops even that if it repeats the ticket.
+            let mut archive = seal();
+            archive.archive = Some(SealArchive {
+                ticket: Some(ArchiveTicket(TICKET.into())),
+                label: label(),
+            });
+            for (sent, kept) in [
+                (message.to_owned(), Some(LOST.to_owned())),
+                (format!("{message} {TICKET}"), None),
+            ] {
+                let error = refused(&sent).client().seal(&archive).await.unwrap_err();
+                assert_eq!(
+                    error,
+                    DoorError::Refused {
+                        code: "cut_history_lost".into(),
+                        detail: None,
+                        message: kept,
+                    }
+                );
+            }
+
+            let recorded: Value = serde_json::from_str(include_str!(
+                "../tests/fixtures/engram-archive-v1.4/status-write-history-untrusted.json"
+            ))
+            .unwrap();
+            assert_eq!(recorded["method"], "cut.status");
+            let stub = Stub::new(vec![Ok(serde_json::to_vec(&recorded["reply"]).unwrap())]);
+            assert_eq!(
+                stub.client().status(&cut()).await.unwrap().archive,
+                Some(ArchiveProgress {
+                    state: ArchiveWriteState::Failed,
+                    code: Some("cut_history_untrusted".into()),
+                    detail: None,
+                    message: Some(UNTRUSTED.into()),
+                })
+            );
+            // A hub cut reports the same failure under `upload`.
+            let upload = &recorded["reply"]["result"]["archive"];
+            let stub = Stub::new(vec![Ok(serde_json::to_vec(
+                &json!({"result":{"state":"pending","upload":upload}}),
+            )
+            .unwrap())]);
+            assert_eq!(
+                stub.client()
+                    .status_hub(&cut())
+                    .await
+                    .unwrap()
+                    .upload_failure(),
+                Some(("cut_history_untrusted", None, Some(UNTRUSTED)))
+            );
         }
 
         #[test]

@@ -404,6 +404,21 @@ impl Failure {
         }
         detail
     }
+    /// The detail stored for a failed archive save. It is the peer's own
+    /// detail; a message from the door is added as `message`, because nothing
+    /// else in the stored row keeps it.
+    fn archive_detail(&self) -> Value {
+        let Some(message) = self.message().filter(|_| self.module.is_none()) else {
+            return self.detail.clone();
+        };
+        let mut detail = match &self.detail {
+            Value::Null => json!({}),
+            Value::Object(_) => self.detail.clone(),
+            other => json!({"detail":other}),
+        };
+        detail["message"] = json!(message);
+        detail
+    }
     fn action(&self) -> Option<DriverAction> {
         if self.op == "route.open" {
             // No participant answered, so there is no participant refusal to map to a
@@ -929,7 +944,7 @@ impl Source {
             } else {
                 &error.code
             };
-            row.abort_requested = Some(json!({"reason":code,"detail":error.detail}));
+            row.abort_requested = Some(json!({"reason":code,"detail":error.archive_detail()}));
             plan.source.failed_step = Some(archive_step(row, plan, Some(&error)).into());
             Duration::ZERO
         };
@@ -1486,7 +1501,7 @@ impl Source {
                             progress.code.as_deref().unwrap_or("door_protocol"),
                         );
                         failure.detail = progress.detail.unwrap_or(Value::Null);
-                        failure.refuse(None);
+                        failure.refuse(progress.message);
                         return Err(failure);
                     }
                     _ => return Err(Failure::new("cut.status", "door_protocol")),
@@ -1631,12 +1646,12 @@ impl Source {
     }
 
     fn check_hub_upload(status: HubStatusReply) -> Result<StatusReply, Failure> {
-        if let Some((code, detail)) = status.upload_failure() {
+        if let Some((code, detail, message)) = status.upload_failure() {
             // The upload job is terminal for this cut, even if the same code
             // would be retryable from a different door operation.
             let mut failure = Failure::new("cut.status", code);
             failure.detail = detail.cloned().unwrap_or(Value::Null);
-            failure.refuse(None);
+            failure.refuse(message.map(str::to_owned));
             failure.terminal_hub_seal = true;
             return Err(failure);
         }
@@ -2719,6 +2734,146 @@ mod tests {
                     .any(|line| line.contains("WARN") && line.contains("cut.abort")));
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cut_history_failures_stop_at_once_and_keep_engrams_message() {
+        const LOST: &str = "This Fonso can't be moved or archived: the older part of a long conversation was only in the cloud backup, and that has ended. The chat itself goes on working here.";
+        const UNTRUSTED: &str = "This Fonso can't be moved or archived: part of the older history of a conversation in the cloud backup couldn't be verified.";
+        let lost: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/engram-archive-v1.4/seal-history-lost.json"
+        ))
+        .unwrap();
+        let untrusted: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/engram-archive-v1.4/status-write-history-untrusted.json"
+        ))
+        .unwrap();
+        let lost = &lost["reply"];
+        let refusal = || {
+            DoorEffect::FailBefore(TransportError::Refusal {
+                code: lost["code"].as_str().unwrap().into(),
+                detail: Some(lost["detail"].clone()),
+                message: Some(lost["message"].as_str().unwrap().into()),
+            })
+        };
+        let untrusted = &untrusted["reply"]["result"];
+        let aborted = || DoorEffect::Reply(json!({"outcome":"aborted","reservationDropped":true}));
+
+        // Each case: archive or move, the step it stops at, the stored reason
+        // and message, and every door call from the first try to the abort.
+        for (archive, step, reason, message, ops) in [
+            (
+                true,
+                Step::Exported,
+                "cut_history_lost",
+                LOST,
+                &["cut.seal"][..],
+            ),
+            (
+                true,
+                Step::Sealed,
+                "cut_history_untrusted",
+                UNTRUSTED,
+                &["cut.status", "cut.abort"],
+            ),
+            (
+                false,
+                Step::Exported,
+                "door_refused",
+                LOST,
+                &["cut.status", "cut.seal"],
+            ),
+            (
+                false,
+                Step::Exported,
+                "cut_history_untrusted",
+                UNTRUSTED,
+                &["cut.status", "cut.abort"],
+            ),
+        ] {
+            let f = Fixture::new();
+            let mut row = f.row();
+            row.step = step;
+            row.seal_sent = true;
+            row.plan["_source"]["items"] = json!([CutItem {
+                session_ref: "11".repeat(16),
+                stream: "reserved:data".into(),
+                end_offset: 1,
+                digest: "a".repeat(64),
+                floor: None,
+            }]);
+            if archive {
+                f.store_archive(row);
+            } else {
+                assert!(f
+                    .slot
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .update_agent_move(&row)
+                    .unwrap());
+            }
+            if message == LOST {
+                f.door
+                    .script("cut.status", DoorEffect::Refuse("not_found".into()));
+                f.door.script("cut.seal", refusal());
+            } else {
+                f.door.script(
+                    "cut.status",
+                    DoorEffect::Reply(if archive {
+                        untrusted.clone()
+                    } else {
+                        json!({"state":"pending","upload":untrusted["archive"]})
+                    }),
+                );
+                f.door.script("cut.abort", aborted());
+            }
+
+            let mut source = f.source();
+            source.last_poll = Some(tokio::time::Instant::now());
+            assert_eq!(source.tick().await.unwrap(), Some(Duration::ZERO));
+            let stopping = f.row();
+            assert_eq!(stopping.plan["_source"]["retry_at_ms"], 0, "{reason}");
+            let request = stopping.abort_requested.unwrap();
+            assert_eq!(request["reason"], reason, "archive: {archive}");
+            assert_eq!(request["detail"]["message"], message, "archive: {archive}");
+            assert_eq!(source.tick().await.unwrap(), None);
+            let failed = f.row();
+            assert_eq!(failed.step, Step::Aborted);
+            assert_eq!(failed.reason.as_deref(), Some(reason));
+            assert_eq!(failed.detail.unwrap()["message"], message);
+            assert_eq!(
+                f.door
+                    .calls()
+                    .iter()
+                    .map(|call| call.request.op())
+                    .collect::<Vec<_>>(),
+                ops,
+                "archive: {archive}, {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_detail_adds_only_a_door_message_and_keeps_the_doors_detail() {
+        let mut failure = Failure::new("archive.write", "verify_failed");
+        failure.detail = json!("fsync");
+        failure.refuse(None);
+        assert_eq!(failure.archive_detail(), json!("fsync"));
+        failure.refuse(Some("Try again.".into()));
+        assert_eq!(
+            failure.archive_detail(),
+            json!({"detail":"fsync","message":"Try again."})
+        );
+        failure.detail = json!({"stream":"reserved:data"});
+        assert_eq!(
+            failure.archive_detail(),
+            json!({"stream":"reserved:data","message":"Try again."})
+        );
+        // Participants' messages were never part of an archive's detail.
+        failure.module = Some("data".into());
+        assert_eq!(failure.archive_detail(), json!({"stream":"reserved:data"}));
     }
 
     #[tokio::test(start_paused = true)]

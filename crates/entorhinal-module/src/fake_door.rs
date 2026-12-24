@@ -1252,6 +1252,7 @@ fn seal_archive(
                     state: ArchiveWriteState::Writing,
                     code: None,
                     detail: None,
+                    message: None,
                 },
                 outcome: None,
             },
@@ -1323,6 +1324,7 @@ fn archive_op(
                             state: ArchiveWriteState::Written,
                             code: None,
                             detail: None,
+                            message: None,
                         },
                     );
                 }
@@ -2465,6 +2467,7 @@ mod archive_tests {
                     state: ArchiveWriteState::Failed,
                     code: Some(code.into()),
                     detail,
+                    message: None,
                 }),
             );
             answers(&door, "cut.status", id(cut), name);
