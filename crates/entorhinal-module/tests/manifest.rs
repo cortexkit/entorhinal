@@ -84,8 +84,8 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "agent-data/v1",
             "call-modes/v1",
             "agent-session-role/v1",
-            "agent-github-identity-cas/v1",
-            "catalog-review-picks-packages/v1"
+            "catalog-review-picks-packages/v1",
+            "agent-github-identity-cas/v1"
         ])
     );
     assert_eq!(
