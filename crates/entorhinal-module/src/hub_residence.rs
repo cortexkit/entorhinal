@@ -155,6 +155,7 @@ pub(super) struct Runtime {
     role_leases: Arc<role_leases::Leases>,
     move_wake: Arc<crate::move_driver::MoveWake>,
     watches: Weak<crate::watches::Watches>,
+    removal_wake: Arc<Notify>,
 }
 
 #[async_trait]
@@ -403,6 +404,7 @@ impl ProjectsHandler {
             role_leases: self.role_leases.clone(),
             move_wake: self.move_wake.clone(),
             watches: Arc::downgrade(&self.watches),
+            removal_wake: self.device_removed_wake.clone(),
         }
     }
 }
@@ -451,6 +453,9 @@ impl Runtime {
             epochs,
             service: service.clone(),
         });
+        if running.as_ref().is_some_and(|hub| hub.epochs.is_some()) {
+            self.removal_wake.notify_one();
+        }
         self.role_leases.attach(Some(service.clone()));
         self.move_wake.attach_hub(Some(&service));
         Ok(service)
@@ -493,19 +498,28 @@ pub(super) fn running_service(slot: &Mutex<Option<Running>>) -> Option<Arc<Resid
 }
 
 impl ProjectsHandler {
+    fn device_removal_intake(&self) -> Option<Arc<dyn crate::hub_epoch::RemovalIntake>> {
+        if self.health.origin.is_foreign() {
+            return None;
+        }
+        let running = self.hub_residence.lock().unwrap();
+        let (intake, _) = running.as_ref()?.epochs.as_ref()?;
+        Some(intake.clone())
+    }
+
+    pub(super) fn has_device_removal_intake(&self) -> bool {
+        self.device_removal_intake().is_some()
+    }
+
     pub(super) async fn hub_device_removed(
         &self,
         bytes: &[u8],
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        let intake = self
-            .hub_residence
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|running| running.epochs.as_ref().map(|(intake, _)| intake.clone()))
-            .ok_or_else(not_ready)?;
-        intake.deliver(bytes, deadline).await
+        self.device_removal_intake()
+            .ok_or_else(not_ready)?
+            .deliver(bytes, deadline)
+            .await
     }
 
     pub(super) fn residence(&self) -> Option<Arc<Residence>> {

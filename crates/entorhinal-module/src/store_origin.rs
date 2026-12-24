@@ -99,6 +99,7 @@ impl ProjectsHandler {
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();
+            self.start_device_removed();
         }
         if let Ok(store) = self.with_store(|s| Ok(s.clone())) {
             crate::catalog_builtin::start(
