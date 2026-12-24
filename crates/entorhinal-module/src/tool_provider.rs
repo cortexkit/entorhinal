@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 use cortexkit_role_tool_provider::{
-    call::{check_call, ToolCallRequest},
+    call::{check_versioned_call, ToolCallRequest, ToolMajorPin, VersionedSchemaPin},
     catalog::{
         check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
         CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
@@ -27,6 +27,8 @@ use subc_protocol::{
 };
 
 const REPLY_MAX_MS: u64 = 120_000;
+// Accept pins for the first tool major before advertising a version in the catalog.
+const TOOL_PIN_MAJOR: u64 = 1;
 const ASSISTANT_CAPABILITY_TAG: &str = "entorhinal:agents.create/v1";
 const CATALOG_INSTALL_CAPABILITY_TAG: &str = "entorhinal:catalog.install/v1";
 
@@ -425,7 +427,7 @@ impl ProjectsHandler {
         };
         let request: ToolCallRequest = serde_json::from_value(value)
             .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
-        let pin = check_call(&request).map_err(provider_error)?;
+        let pin = check_versioned_call(&request).map_err(provider_error)?;
         let arguments = request
             .arguments
             .as_object()
@@ -447,13 +449,36 @@ impl ProjectsHandler {
             ));
         }
         if let Some(pin) = pin {
-            if pin.schema_digest != definition.schema_digest {
+            let (schema_digest, semantics) = match &pin {
+                VersionedSchemaPin::Tp1(pin) => (&pin.schema_digest, Some(pin.semantics)),
+                VersionedSchemaPin::Tp2(pin) => {
+                    if pin.major != TOOL_PIN_MAJOR {
+                        let current =
+                            ToolMajorPin::new(tool.name, &definition.schema_digest, TOOL_PIN_MAJOR)
+                                .encode()
+                                .expect("catalog tool and digest form a canonical pin");
+                        return Err(provider_error(errors::tool_major_changed(
+                            tool.name,
+                            request.schema_pin.as_deref().expect("pin was parsed"),
+                            &current,
+                        )));
+                    }
+                    (&pin.schema_digest, None)
+                }
+                _ => {
+                    return Err(provider_error(errors::invalid_request(
+                        "schema_pin",
+                        "unsupported schema pin scheme",
+                    )));
+                }
+            };
+            if schema_digest != &definition.schema_digest {
                 return Err(HandlerError::new(
                     "tool_schema_changed",
                     "the tool schema no longer matches the pin",
                 ));
             }
-            if pin.semantics != definition.semantics {
+            if semantics.is_some_and(|semantics| semantics != definition.semantics) {
                 return Err(HandlerError::new(
                     "tool_semantics_changed",
                     "the tool semantics no longer match the pin",

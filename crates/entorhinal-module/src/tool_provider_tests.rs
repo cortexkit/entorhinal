@@ -667,6 +667,44 @@ async fn tool_arguments_match_the_flat_schemas_without_caller_or_role_overrides(
 }
 
 #[tokio::test]
+async fn tool_call_accepts_tp1_and_tp2_schema_pins() {
+    use cortexkit_role_tool_provider::call::{SchemaPin, ToolMajorPin};
+
+    let f = Fixture::new();
+    f.admit(Some(&f.stamp(0)));
+    let catalog = tool_result(f.call(ops::TOOL_CATALOG, json!({})).await);
+    let name = "projects_create_workspace";
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .unwrap();
+    assert!(tool.get("version").is_none());
+    let digest = tool["schema_digest"].as_str().unwrap();
+    let semantics = tool["semantics"].as_u64().unwrap();
+    let tp1 = SchemaPin::new(name, digest, semantics).encode().unwrap();
+    let tp2 = ToolMajorPin::new(name, digest, 1).encode().unwrap();
+    let tp2_wrong_digest = ToolMajorPin::new(name, "0".repeat(64), 1).encode().unwrap();
+    let tp2_wrong_major = ToolMajorPin::new(name, digest, 2).encode().unwrap();
+    let before = f.counts();
+    for (case, pin, expected) in [
+        ("tp1", tp1, "consent_unavailable"),
+        ("tp2", tp2, "consent_unavailable"),
+        ("tp2 wrong digest", tp2_wrong_digest, "tool_schema_changed"),
+        ("tp2 wrong major", tp2_wrong_major, "tool_major_changed"),
+    ] {
+        let body = json!({"name":name, "arguments":arguments(name), "schema_pin":pin});
+        let outcome = f
+            .handler
+            .handle_served_request(&serde_json::to_vec(&body).unwrap(), ROUTE)
+            .await;
+        assert_eq!(error_code(outcome), expected, "{case}");
+    }
+    assert_eq!(f.counts(), before);
+}
+
+#[tokio::test]
 async fn schema_pins_and_call_modes_are_checked_after_agent_admission() {
     let f = Fixture::new();
     f.admit(Some(&f.stamp(0)));
