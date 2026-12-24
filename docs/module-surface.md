@@ -277,8 +277,8 @@ path order across both file sets. A match adds `expect_matched: true` beside
 ## Projects
 
 Most project mutations are admitted from Direct or the executive; anyone else
-gets `write_not_permitted`. `register`, `add_root`, and `set_workspace_root`
-are admitted from Direct and paired Alfonso Desktop. `remove_root` and
+gets `write_not_permitted`. `register`, `project.register_many`, `add_root`, and
+`set_workspace_root` are admitted from Direct and paired Alfonso Desktop. `remove_root` and
 `assign_workspace` also admit paired Desktop, in addition to Direct and the
 local executive. `attach_root`,
 `approve_root`, `approve_root_confirmed`, `approve_project`, `approve_projects`,
@@ -307,8 +307,8 @@ trimming or longer than 512 UTF-8 bytes refuses with `invalid_workspace_id`
 before the write. Journal replay uses the IDs already recorded, even if a new
 request would refuse them.
 
-`register`, `attach_root`, `add_root`, `approve_root`, `approve_project`,
-`approve_projects`, non-null `set_workspace_root`, and `approve_workspace_root`
+`register`, `project.register_many`, `attach_root`, `add_root`, `approve_root`,
+`approve_project`, `approve_projects`, non-null `set_workspace_root`, and `approve_workspace_root`
 use named Verify it's you for Direct calls. The daemon can skip
 Verify it's you for trusted local Alfonso Desktop. With `ck`, Verify it's you
 names the change. `approve_root_confirmed` and `approve_workspace_root_confirmed`
@@ -355,6 +355,59 @@ are roots to approve. The reply is
 project or folder changes before the confirmed write commits, the entire batch refuses
 `operator_approval_stale`. Retrying a batch that wrote approvals with the same
 `requestKey` returns the original reply without Verify it's you again.
+
+`project.register_many` creates new workspaces and registers projects after one
+confirmation. It takes
+
+```json
+{
+  "requestKey": "import-1",
+  "newWorkspaces": [{"workspaceId": "wk-studio", "name": "Studio"}],
+  "projects": [{"projectId": "pj-alpha", "name": "alpha", "workspaceId": "wk-studio", "roots": ["/work/alpha"]}]
+}
+```
+
+`newWorkspaces` can be omitted. Each project takes the fields of `register`
+except `requestKey`; unknown fields refuse. `requestKey` is required, up to 200
+characters after trimming. A batch has 1 to 200 projects and at most 200 new
+workspaces, each with a different `workspaceId`. A request outside these limits
+refuses `invalid_params` before prompting. The prompt gives the number of
+projects and workspaces and as many names and folders as fit.
+
+After confirmation, workspaces are created first, then projects are registered,
+both in request order. Each is its own journal entry, or its own shared entry
+when sharing is on, so one refusal does not undo or stop the others. The reply
+has one row per request entry, in the same order:
+
+```json
+{
+  "workspaces": [
+    {"status": "created", "workspaceId": "wk-studio", "name": "Studio"},
+    {"status": "refused", "workspaceId": "wk-old", "error": {"code": "workspace_exists", "message": "wk-old"}}
+  ],
+  "projects": [
+    {"status": "registered", "project": {"projectId": "pj-alpha", "...": "the register reply"}},
+    {"status": "refused", "name": "beta", "error": {"code": "root_not_found", "message": "..."}}
+  ]
+}
+```
+
+`error.detail` is present only when the refusal has one. A project gets the same
+refusals as with `register`. If its workspace was refused in this batch, it is
+not registered and its row has `workspace_not_created` with
+`detail: {workspace_id}`, even when a workspace with that ID already exists.
+
+When every entry has an outcome, the reply is saved on this computer. The same
+`requestKey` with the same request returns those bytes without a prompt; with a
+different request it refuses `request_key_reused` without a prompt. Declining
+refuses `operator_declined`. An unanswered or unavailable prompt refuses
+`operator_presence_unavailable`. Both create nothing.
+
+If the store or hub becomes unavailable, or the caller's route closes, the
+batch stops and refuses the whole call. Entries already written stay, and no
+reply is saved. Send the same request with the same `requestKey` again: it asks
+for confirmation once more, keeps the entries already written and finishes the
+rest.
 
 Setting or approving a workspace root requests one confirmation, naming the
 workspace and folder. A workspace root, like a plain project folder, is
@@ -428,6 +481,7 @@ prints “nothing to seed” and does not prompt.
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?, domain?}` previews a verified target pack or, with no `name` or `version`, the fallback pack. Omit `domain` to use the current kind, pass a canonical kind name to preview a change, or pass `null` to preview no kind. Combining `domain` with `name` or `version` returns `invalid_params`. The reply keeps `current_pack` so callers can tell when an explicit pack still takes precedence. Magic Context reports how many memories nightly upkeep would skip when it can count them. Direct, app, and paired phone callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. |
+| `project.register_many` | mutate | Create up to 200 workspaces and register up to 200 projects after one prompt, with an outcome for each. Same admission as `register`; trusted local Alfonso Desktop can skip the prompt. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without Verify it's you. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |

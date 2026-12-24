@@ -1270,6 +1270,20 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ],
     ]);
     add_v67_auto_update_tables(&mut expected_schema);
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("register_many_receipt"),
+            json!("register_many_receipt"),
+            json!("CREATE TABLE register_many_receipt (\n        request_key TEXT PRIMARY KEY,\n        request_digest TEXT NOT NULL,\n        response_json TEXT NOT NULL,\n        created_at INTEGER NOT NULL\n    )"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_register_many_receipt_1"),
+            json!("register_many_receipt"),
+            Value::Null,
+        ],
+    ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
         [
@@ -1321,6 +1335,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "agent_waiting",
         "agent_waiting_discard",
         "project_removal_receipt",
+        "register_many_receipt",
         "catalog_auto_updates",
         "catalog_auto_update_audit",
         "catalog_auto_update_provenance",

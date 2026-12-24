@@ -28,6 +28,7 @@ mod move_samples;
 mod move_watch_lag;
 mod paired_app_actions;
 mod project_computers;
+mod project_register_many;
 mod project_removal_receipt;
 mod project_remove;
 mod project_unplace;

@@ -5,6 +5,7 @@ pub(super) const PROJECT_WRITES: &[&str] = &[
     "add_root",
     "remove_root",
     "register",
+    crate::register_many::METHOD,
     "assign_workspace",
     "set_workspace_root",
     crate::project_folder::ADD,

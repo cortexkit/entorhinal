@@ -488,17 +488,28 @@ impl super::JournalWriter<'_> {
         req: CreateWorkspaceRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.create_workspace_keyed_at(req, None, now)
+    }
+
+    /// Create a workspace, or return the saved reply if `request_key` already
+    /// created one.
+    pub fn create_workspace_keyed_at(
+        &self,
+        req: CreateWorkspaceRequest,
+        request_key: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
         let workspace_id = validate_workspace_id(&req.workspace_id)?;
         let name = req.name.trim().to_owned();
         if name.is_empty() {
             return Err(domain("invalid_name", "workspace name must not be empty"));
         }
         let payload = json!({"workspace_id":workspace_id,"name":name});
-        self.mutation("create_workspace", None, |tx| {
+        self.mutation("create_workspace", request_key, |tx| {
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM workspace WHERE workspace_id=?1)", [&workspace_id], |r| r.get::<_,bool>(0))? {
                 return Err(domain("workspace_exists", &workspace_id));
             }
-            let seq = append(tx, "create_workspace", &payload, "module", None, now, self.principal)?;
+            let seq = append(tx, "create_workspace", &payload, "module", request_key, now, self.principal)?;
             tx.execute("INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)", params![workspace_id,name,now])?;
             Ok(Action { changed:true, seq:Some(seq), value:json!({"workspaceId":workspace_id,"name":name}), payload })
         })
