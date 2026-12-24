@@ -496,6 +496,13 @@ const LEASE_HELD_RETRY_FIRST_DELAY: Duration = Duration::from_millis(50);
 const LEASE_HELD_RETRY_MAX_DELAY: Duration = Duration::from_secs(1);
 const SLOW_REQUEST_US: u64 = 500_000;
 const VERY_SLOW_REQUEST_US: u64 = 3_000_000;
+/// Most methods share the `other` latency bucket, which alone cannot tell an
+/// operator which operation is busy. Track a bounded per-method table for that
+/// bucket: at most `OTHER_METHOD_CAP` distinct method names get their own entry
+/// and any further or unloggable names fold into `OTHER_OVERFLOW_METHOD`.
+const OTHER_METHOD_CAP: usize = 64;
+const OTHER_TOP_LIMIT: usize = 5;
+const OTHER_OVERFLOW_METHOD: &str = "_other";
 
 #[derive(Default)]
 struct LatencyCounters {
@@ -568,6 +575,8 @@ struct RequestLatency {
     enumerate: LatencyCounters,
     agent_resolve: LatencyCounters,
     other: LatencyCounters,
+    /// Per-method `(count, total_us)` for requests in the `other` bucket.
+    other_methods: Mutex<BTreeMap<String, (u64, u64)>>,
 }
 
 impl RequestLatency {
@@ -581,6 +590,50 @@ impl RequestLatency {
         }
     }
 
+    fn record(&self, operation: RequestOperation, method: Option<&str>, elapsed_us: u64) {
+        self.counters(operation).record(elapsed_us);
+        if !matches!(operation, RequestOperation::Other) {
+            return;
+        }
+        // `method` comes from `loggable_method`, so named entries are always
+        // short plain identifiers. This std mutex is held only for integer map
+        // updates, never across an await, I/O, or SQL.
+        let mut methods = self
+            .other_methods
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tracked = method.filter(|name| {
+            *name != OTHER_OVERFLOW_METHOD
+                && (methods.contains_key(*name) || methods.len() < OTHER_METHOD_CAP)
+        });
+        let key = tracked.unwrap_or(OTHER_OVERFLOW_METHOD);
+        let entry = methods.entry(key.to_owned()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(elapsed_us);
+    }
+
+    fn other_top_report(&self) -> Value {
+        // Health probes never wait on request recording: if the map is locked
+        // this instant, report an empty breakdown for this probe.
+        let Ok(methods) = self.other_methods.try_lock() else {
+            return Value::Array(Vec::new());
+        };
+        let mut rows: Vec<(String, u64, u64)> = methods
+            .iter()
+            .filter(|(_, (count, _))| *count > 0)
+            .map(|(method, (count, total_us))| (method.clone(), *count, *total_us))
+            .collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Value::Array(
+            rows.into_iter()
+                .take(OTHER_TOP_LIMIT)
+                .map(|(method, count, total_us)| {
+                    json!({"method": method, "count": count, "totalUs": total_us})
+                })
+                .collect(),
+        )
+    }
+
     fn report(&self) -> Value {
         json!({
             "resolve": self.resolve.report(),
@@ -588,6 +641,7 @@ impl RequestLatency {
             "enumerate": self.enumerate.report(),
             "agent.resolve": self.agent_resolve.report(),
             "other": self.other.report(),
+            "otherTop": self.other_top_report(),
         })
     }
 }
@@ -2376,7 +2430,9 @@ impl ProjectsHandler {
             return;
         }
         let operation = request.operation;
-        self.health.latency.counters(operation).record(elapsed_us);
+        self.health
+            .latency
+            .record(operation, request.method.as_deref(), elapsed_us);
         if elapsed_us > SLOW_REQUEST_US {
             let op = request.method.as_deref().unwrap_or(operation.label());
             if matches!(operation, RequestOperation::Resolve) {
@@ -4227,6 +4283,123 @@ mod tests {
         assert_eq!(metrics["latency"]["agent.resolve"]["over500ms"], 1);
         assert_eq!(metrics["latency"]["agent.resolve"]["over3s"], 1);
         assert_eq!(metrics["latency"]["other"]["count"], 1);
+        assert_eq!(
+            metrics["latency"]["otherTop"],
+            json!([{"method": "_other", "count": 1, "totalUs": 10_000}])
+        );
+    }
+
+    #[tokio::test]
+    async fn other_top_latency_ranks_other_methods_and_excludes_dedicated_buckets() {
+        let mut handler = ProjectsHandler::new().unwrap();
+        let calls: [(&str, usize); 10] = [
+            ("zeta.list", 5),
+            ("alpha.list", 4),
+            ("gamma.list", 3),
+            ("beta.list", 3),
+            ("delta.list", 2),
+            ("epsilon.list", 1),
+            ("resolve", 1),
+            ("enumerate", 1),
+            ("agent.resolve", 1),
+            ("resolve_project_id", 1),
+        ];
+        let total_requests: usize = calls.iter().map(|(_, count)| count).sum();
+        let mut schedule = Vec::with_capacity(total_requests * 2);
+        for i in 0..total_requests {
+            let start = (i as u64) * 2_000;
+            schedule.push(start);
+            schedule.push(start + 1_000);
+        }
+        let ticks = Arc::new(Mutex::new(std::collections::VecDeque::from(schedule)));
+        let clock_ticks = Arc::clone(&ticks);
+        handler.request_clock = Arc::new(move || {
+            clock_ticks
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("request clock has a start and finish tick for every request")
+        });
+
+        for (method, count) in calls {
+            let body = serde_json::to_vec(&json!({"method": method, "params": {}})).unwrap();
+            for _ in 0..count {
+                handler.handle_request(&body, (770, 1));
+            }
+        }
+
+        let metrics = handler.health().await.metrics.unwrap();
+        assert_eq!(metrics["latency"]["other"]["count"], 18);
+        assert_eq!(metrics["latency"]["resolve"]["count"], 1);
+        assert_eq!(metrics["latency"]["enumerate"]["count"], 1);
+        assert_eq!(metrics["latency"]["agent.resolve"]["count"], 1);
+        assert_eq!(metrics["latency"]["resolve_project_id"]["count"], 1);
+        // Top 5 by count descending, ties broken by method ascending; epsilon.list
+        // (6th, count 1) and the dedicated buckets are omitted.
+        assert_eq!(
+            metrics["latency"]["otherTop"],
+            json!([
+                {"method": "zeta.list", "count": 5, "totalUs": 5_000},
+                {"method": "alpha.list", "count": 4, "totalUs": 4_000},
+                {"method": "beta.list", "count": 3, "totalUs": 3_000},
+                {"method": "gamma.list", "count": 3, "totalUs": 3_000},
+                {"method": "delta.list", "count": 2, "totalUs": 2_000},
+            ])
+        );
+    }
+
+    #[test]
+    fn other_top_latency_caps_tracked_methods_and_folds_overflow() {
+        let latency = RequestLatency::default();
+        assert_eq!(latency.report()["otherTop"], json!([]));
+
+        for operation in [
+            RequestOperation::Resolve,
+            RequestOperation::ResolveProjectId,
+            RequestOperation::Enumerate,
+            RequestOperation::AgentResolve,
+        ] {
+            latency.record(operation, Some("resolve"), 1_000);
+        }
+        assert_eq!(latency.report()["otherTop"], json!([]));
+
+        for i in 0..100 {
+            latency.record(
+                RequestOperation::Other,
+                Some(&format!("method.{i:03}")),
+                1_000,
+            );
+        }
+        for _ in 0..7 {
+            latency.record(RequestOperation::Other, None, 2_000);
+        }
+        // Once full, methods already in the table keep their own entry.
+        latency.record(RequestOperation::Other, Some("method.000"), 1_000);
+
+        {
+            let methods = latency.other_methods.lock().unwrap();
+            assert_eq!(methods.len(), OTHER_METHOD_CAP + 1);
+            assert_eq!(
+                methods
+                    .keys()
+                    .filter(|key| key.as_str() != OTHER_OVERFLOW_METHOD)
+                    .count(),
+                OTHER_METHOD_CAP
+            );
+            assert_eq!(methods.get("method.000"), Some(&(2, 2_000)));
+            // 36 overflow method names plus 7 unloggable requests.
+            assert_eq!(methods.get(OTHER_OVERFLOW_METHOD), Some(&(43, 50_000)));
+        }
+        assert_eq!(latency.other.count.load(Ordering::Relaxed), 108);
+        let report = latency.report();
+        assert_eq!(
+            report["otherTop"][0],
+            json!({"method": "_other", "count": 43, "totalUs": 50_000})
+        );
+        assert_eq!(
+            report["otherTop"].as_array().unwrap().len(),
+            OTHER_TOP_LIMIT
+        );
     }
 
     /// Collects the fields of each warning on the `fleet` target as one line.

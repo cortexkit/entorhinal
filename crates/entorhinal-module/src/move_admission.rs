@@ -642,6 +642,34 @@ pub(super) fn check_live_ref_cap(refs: &[MoveRef]) -> Result<(), HandlerError> {
     Ok(())
 }
 
+const REFUSAL_MESSAGE_MAX_CHARS: usize = 240;
+
+/// The participant's own explanation for a refusal, flattened to one line and
+/// length-capped so an untrusted message cannot inject line breaks, terminal
+/// control sequences, or unbounded text into error surfaces.
+fn participant_refusal_message(error: &participant_client::ClientError) -> Option<String> {
+    let participant_client::ClientError::Refused(refusal) = error else {
+        return None;
+    };
+    let raw = refusal.message.as_deref()?;
+    let mut cleaned = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(ch);
+    }
+    let capped: String = cleaned.chars().take(REFUSAL_MESSAGE_MAX_CHARS).collect();
+    let capped = capped.trim_end();
+    (!capped.is_empty()).then(|| capped.to_owned())
+}
+
 pub(super) async fn plan_move_participants(
     available: &[Participant],
     agent_id: &str,
@@ -656,16 +684,23 @@ pub(super) async fn plan_move_participants(
     if carry_bindings {
         wire_refs.push(AgentRef::new(SESSION_BINDINGS_KIND, agent_id));
     }
-    let plan_error = |e| {
-        let detail = match e {
-            participant_client::PlanError::RefKindUnavailable(kind) => json!({"ref_kind":kind}),
+    let plan_error = |e: participant_client::PlanError| {
+        let (detail, message) = match e {
+            participant_client::PlanError::RefKindUnavailable(kind) => (
+                json!({"ref_kind":kind}),
+                "participant cannot cover move refs".into(),
+            ),
             participant_client::PlanError::Participant { module_id, error } => {
-                json!({"module_id":module_id,"op":"agent_data.describe","error":format!("{error:?}")})
+                let message = participant_refusal_message(&error)
+                    .map(|msg| format!("{module_id}: {msg}"))
+                    .unwrap_or_else(|| "participant cannot cover move refs".into());
+                let detail = json!({"module_id":module_id,"op":"agent_data.describe","error":format!("{error:?}")});
+                (detail, message)
             }
         };
         HandlerError {
             code: "participant_unavailable".into(),
-            message: "participant cannot cover move refs".into(),
+            message,
             detail: Some(detail),
         }
     };
@@ -1201,6 +1236,102 @@ mod tests {
             .unwrap_err();
         assert_eq!(refusal.code, "agent_busy");
         refusal.detail.unwrap()
+    }
+
+    async fn describe_plan_error(module_id: &str, effect: Effect) -> HandlerError {
+        let fake = Arc::new(FakeParticipant::new(&["session"], vec![]));
+        fake.script("agent_data.describe", effect);
+        let transport: Arc<dyn LogTransport> = fake;
+        let participants = [Participant {
+            module_id: module_id.into(),
+            transport,
+        }];
+        plan_move_participants(&participants, "agent_0000000000000042", &[], true)
+            .await
+            .err()
+            .expect("expected participant plan refusal")
+    }
+
+    #[tokio::test]
+    async fn plan_move_participants_surfaces_describe_refusal_message() {
+        let error = describe_plan_error(
+            "opencode",
+            Effect::Refuse(participant_client::Refusal {
+                code: "unavailable".into(),
+                detail: None,
+                message: Some("OpenCode isn't installed on this computer".into()),
+            }),
+        )
+        .await;
+        assert_eq!(error.code, "participant_unavailable");
+        assert_eq!(
+            error.message,
+            "opencode: OpenCode isn't installed on this computer"
+        );
+        let detail = error.detail.as_ref().unwrap();
+        assert_eq!(detail["module_id"], "opencode");
+        assert_eq!(detail["op"], "agent_data.describe");
+        assert!(detail["error"]
+            .as_str()
+            .unwrap()
+            .contains("OpenCode isn't installed on this computer"));
+    }
+
+    #[tokio::test]
+    async fn plan_move_participants_refusal_message_is_cleaned_capped_and_fallback_kept() {
+        let messy = describe_plan_error(
+            "opencode",
+            Effect::Refuse(participant_client::Refusal {
+                code: "unavailable".into(),
+                detail: None,
+                message: Some(format!(
+                    "  OpenCode\n\t isn't\r\ninstalled \x1b[31mhere\x1b[0m: {} ",
+                    "a".repeat(300)
+                )),
+            }),
+        )
+        .await;
+        let msg = messy.message.strip_prefix("opencode: ").unwrap();
+        assert_eq!(msg.chars().count(), REFUSAL_MESSAGE_MAX_CHARS);
+        assert!(!msg.chars().any(char::is_control));
+        assert!(!msg.contains("  "));
+        assert!(
+            msg.starts_with("OpenCode isn't installed [31mhere [0m:"),
+            "{msg}"
+        );
+        assert_eq!(messy.detail.unwrap()["module_id"], "opencode");
+
+        for effect in [
+            Effect::Refuse(participant_client::Refusal {
+                code: "unavailable".into(),
+                detail: None,
+                message: Some(" \n\t \r\n ".into()),
+            }),
+            Effect::Refuse(participant_client::Refusal {
+                code: "unavailable".into(),
+                detail: None,
+                message: None,
+            }),
+            Effect::Reply(json!({"unexpected": true})),
+        ] {
+            let error = describe_plan_error("opencode", effect).await;
+            assert_eq!(error.code, "participant_unavailable");
+            assert_eq!(error.message, "participant cannot cover move refs");
+            let detail = error.detail.unwrap();
+            assert_eq!(detail["module_id"], "opencode");
+            assert_eq!(detail["op"], "agent_data.describe");
+        }
+
+        let uncovered = plan_move_participants(&[], "agent_0000000000000042", &[], true)
+            .await
+            .err()
+            .expect("expected uncovered ref kind refusal");
+        assert_eq!(uncovered.code, "participant_unavailable");
+        assert_eq!(uncovered.message, "participant cannot cover move refs");
+        assert_eq!(
+            uncovered.detail,
+            Some(json!({"ref_kind": SESSION_BINDINGS_KIND}))
+        );
     }
 
     #[tokio::test]

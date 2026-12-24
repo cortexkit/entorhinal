@@ -76,7 +76,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"participant_unavailable\",\"detail\":{\"error\":\"Refused(Refusal { code: \\\"unavailable\\\", detail: None, message: Some(\\\"Runner is not ready\\\") })\",\"module_id\":\"runner\",\"op\":\"agent_data.describe\"},\"message\":\"participant cannot cover move refs\"}",
+    "reply_bytes": "{\"code\":\"participant_unavailable\",\"detail\":{\"error\":\"Refused(Refusal { code: \\\"unavailable\\\", detail: None, message: Some(\\\"Runner is not ready\\\") })\",\"module_id\":\"runner\",\"op\":\"agent_data.describe\"},\"message\":\"runner: Runner is not ready\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-unavailable\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
