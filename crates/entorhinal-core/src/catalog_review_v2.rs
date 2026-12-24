@@ -528,7 +528,7 @@ impl RegistryStore {
                  ON CONFLICT(grant_id) DO NOTHING",
                 params![grant_id, review_id, now],
             )?;
-            if grant_id_unused(tx, review_id, grant_id)?.is_none() {
+            if grant_id_unused(tx, review_id, grant_id)? != Some(true) {
                 return Err(RegistryError::Domain {
                     code: "consumer_contract_violation".into(),
                     message: "a consumer offered a grant id from an earlier review".into(),
