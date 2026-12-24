@@ -62,6 +62,12 @@ impl ProjectsHandler {
            + 'static {
         let health = self.health.clone();
         let slot = self.hub_shared_log.clone();
+        let own_box = self
+            .health
+            .origin
+            .daemon_id()
+            .unwrap_or_default()
+            .to_owned();
         move |saved| {
             let incarnation = || health.hub_membership_incarnation.load(Ordering::Acquire);
             let before = incarnation();
@@ -72,7 +78,7 @@ impl ProjectsHandler {
             else {
                 return Ok(BTreeSet::new());
             };
-            let cached = cached_members(saved, &peers).map_err(|error| {
+            let cached = cached_members(saved, &peers, &own_box).map_err(|error| {
                 entorhinal_core::RegistryError::Domain {
                     code: error.code,
                     message: error.message,
@@ -143,7 +149,11 @@ impl ProjectsHandler {
                 .filter(|(base, _)| same_tail && Some(*base) == saved.base)
                 .map(|(_, peers)| peers.as_slice());
             reply.installed_hub_id = Some(&saved.hub_id);
-            let cached = cached_members(saved, roster.unwrap_or_default())?;
+            let cached = cached_members(
+                saved,
+                roster.unwrap_or_default(),
+                self.health.origin.daemon_id().unwrap_or_default(),
+            )?;
             reply.members = cached.members;
             reply.verified_through = cached.verified_through;
             reply.stale =
@@ -162,6 +172,7 @@ struct CachedMembers {
 fn cached_members(
     saved: &HubMembershipRead,
     roster: &[PeerAnchor],
+    own_box: &str,
 ) -> Result<CachedMembers, HandlerError> {
     let Some(applied) = saved
         .base
@@ -183,8 +194,14 @@ fn cached_members(
         .filter_map(|(seq, bytes)| Some((*seq, Candidate::parse(bytes)?)))
         .collect();
     // A roster key may label a member, but only persisted anchors can prove
-    // records on this read path. Discovery owns validation and persistence.
-    let (proof, _) = resolve(&candidates, &saved.anchors, &[], applied)?;
+    // records on this read path. Discovery owns validation and persistence. The
+    // roster also tells which vouches count, as it does for discovery.
+    let direct = Direct {
+        own_box,
+        fleet_id: saved.fleet.as_deref(),
+        roster,
+    };
+    let (proof, _) = resolve(&candidates, &saved.anchors, &[], applied, &direct)?;
     Ok(CachedMembers {
         members: members_from_proof(&proof, roster, applied),
         verified_through: (proof.verified.len() == count).then_some(saved.applied),
@@ -209,10 +226,20 @@ fn members_from_proof(proof: &Proof, roster: &[PeerAnchor], applied: u64) -> Vec
             let removed = state.closed.is_some();
             let episode = (id.clone(), state.episode);
             let anchors = proof.anchors.get(&episode);
-            let publication = proof.last_publication.get(&episode).map(|(_, key)| Key {
-                version: key.version.clone(),
-                public: key.public.clone(),
-            });
+            // Callers use these keys outside the log, where a vouch proves
+            // nothing, so a computer known only through one is not listed.
+            let publication = proof
+                .last_publication
+                .get(&episode)
+                .filter(|(_, key)| {
+                    [&proof.anchors, &proof.history]
+                        .iter()
+                        .any(|keys| lookup(keys, &episode, &key.version).is_some())
+                })
+                .map(|(_, key)| Key {
+                    version: key.version.clone(),
+                    public: key.public.clone(),
+                });
             if anchors.is_none() && publication.is_none() && !proof.timeline.boxes.contains_key(id)
             {
                 return None;

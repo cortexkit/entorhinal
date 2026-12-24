@@ -140,6 +140,14 @@ start a streak, and failures inside the bus SDK's automatic reconnect loop
 are not visible to the module. The federated hub is still reported separately,
 including `hubConnected` and `hubResetBucket`.
 
+While the hub log waits at an entry it can't verify yet, `hubLogHold` is
+`{code, writer}`: `writer_unknown` when this computer has no key for the writer,
+or `vouch_conflict` when the computers vouching for it disagree, with their ids
+in `vouchers`. Pairing this computer directly with `writer` ends either hold.
+`hubVouchBlockedBy` names the computers that keep this one from
+[vouching for its peers](hub-log-contract.md#vouching-for-another-computers-key),
+usually because they need an upgrade. Both are omitted when they don't apply.
+
 ## Bus change markers
 
 Entorhinal writes the account-local `entorhinal.changes` KV bucket, whose
@@ -874,7 +882,8 @@ records a readmission after removal. A removed machine keeps the episode it
 was removed from.
 `on_roster` is true only when that exact key is on the loaded Callosum roster or
 matches this computer's own loaded key. A false value does not mean the member
-was removed; use `removed` to check for a signed removal. When a removal only
+was removed; use `removed` to check for a signed removal. A member this computer
+knows only through another computer's vouch is not listed. When a removal only
 certifies a list of keys, `key.history` is present but `pub` and `version` are
 omitted. Removals do not supply a timestamp. `verified_through` is the applied
 identity-log position covered by the cached membership proof. If the hub or

@@ -10,6 +10,7 @@ use std::{
 use cortexkit_bus_naming::federation::BoxId;
 use cortexkit_claustrum_client::CredentialResolver;
 use entorhinal_core::{
+    hub_store::MEMBER_VOUCH,
     remote_apply::{snapshot_part_info, snapshot_supersedes_through, RemoteEntry},
     RegistryStore,
 };
@@ -44,6 +45,9 @@ const KEY_RETRY_MAX: Duration = Duration::from_secs(30);
 /// `log_state` while the tail waits to retry a failed fleet-record key read.
 /// Health reports the hub sync as degraded; nothing is fenced.
 const KEY_READ_RETRYING: u64 = 7;
+/// How long to wait before asking again whether every member can read a vouch.
+/// A computer that needs an upgrade can hold it back for days.
+const VOUCH_GATE_RETRY: Duration = Duration::from_secs(30);
 
 mod install_hub;
 mod join;
@@ -342,7 +346,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .movement
             .breach
             .store(false, Ordering::Release);
-        self.health.hub.set_writer_hold(None);
+        self.health.hub.set_log_hold(None);
+        self.health.hub.set_vouch_blocked_by(Vec::new());
         tokio::spawn(tail.run(feed))
     }
 
@@ -1090,7 +1095,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         bootstrap: bool,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        let members = self.current_member_episodes(applied).ok_or_else(|| {
+        let members = self.membership.shared_op_members(applied).ok_or_else(|| {
             HandlerError::new("hub_not_ready", "hub membership barrier has not passed")
         })?;
         let boxes = members.iter().map(|(id, _)| id.clone()).collect();
@@ -1116,10 +1121,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     .await?
                     .and_then(|entry| entry.value)
                 else {
-                    return Ok(false);
+                    // A computer publishes both its key and this record only
+                    // after it has caught up with the log. One that has done
+                    // neither may be waiting for this very vouch, and an older
+                    // build there isn't following the log anyway.
+                    return Ok(op == MEMBER_VOUCH
+                        && !self
+                            .membership
+                            .published_in_open_episode(&box_id, episode, applied));
                 };
                 let record = self
-                    .verify_kv(&key, &bytes, Sight::FirstOrAfterGap, deadline)
+                    .verify_kv(&key, &bytes, Sight::SharedOpSupport, deadline)
                     .await?;
                 let header = record.record.header();
                 let node: crate::hub_moves::Node =
@@ -1756,14 +1768,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut tasks = JoinSet::new();
         tasks.spawn(watch_own_key(self.link.signer.clone(), keys));
         tasks.spawn(
-            KeyPublisher {
+            KeyPublisher(IdentityLog {
                 link: self.link.clone(),
                 sql: self.sql.clone(),
+                health: self.health.clone(),
                 writer: self.writer.clone(),
+                commits: self.commits.clone(),
+                box_id: self
+                    .membership
+                    .own_box()
+                    .parse()
+                    .expect("this computer's own box id"),
                 base: self.base,
                 membership: self.membership.clone(),
                 epoch: self.epoch.clone(),
-            }
+            })
             .run(publications),
         );
         let mut retry_at = None;
@@ -1771,6 +1790,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut peer_retry = None;
         let mut blocked = false;
         let mut held = None;
+        let mut replayed_for = 0;
         let mut key_retry = KEY_RETRY_MIN;
         loop {
             if !self.sql.available() {
@@ -1811,7 +1831,19 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     }
                     // Keep polling for a reconnect, but do not apply anything
                     // after the held entry. Reopening replays from the durable cursor.
-                    FeedEvent::Item(_) if blocked => {}
+                    // A new membership entry may name the key the held entry
+                    // needs. Reopen once for each, so discovery reads it.
+                    FeedEvent::Item(delivery) if blocked => {
+                        if held.is_some()
+                            && delivery.sequence > replayed_for
+                            && UnverifiedRecord::membership_kind(&delivery.bytes)
+                            && self.membership.through().is_some_and(|through| through < delivery.sequence)
+                        {
+                            replayed_for = delivery.sequence;
+                            self.snapshot = Snapshot::default();
+                            feed.replay();
+                        }
+                    }
                     FeedEvent::Item(delivery) => {
                         let sequence = delivery.sequence;
                         match self.apply(delivery).await {
@@ -1819,13 +1851,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 if committed { feed.applied(sequence); }
                                 if held == Some(sequence) {
                                     held = None;
-                                    self.health.hub.set_writer_hold(None);
+                                    self.health.hub.set_log_hold(None);
                                     self.health.log_state.store(0, Ordering::Relaxed);
                                 }
                             }
-                            Err(error) if error.code == "writer_unknown" => {
-                                self.health.hub.set_writer_hold(error.detail.as_ref()
-                                    .and_then(|detail| detail["writer"].as_str()).map(str::to_owned));
+                            Err(error) if matches!(error.code.as_str(), "writer_unknown" | "vouch_conflict") => {
+                                self.health.hub.set_log_hold(Some(&error));
                                 self.health.log_state.store(9, Ordering::Relaxed);
                                 tracing::debug!(target: "identity_log", sequence, message = error.message, "hub identity-log tail held");
                                 held = Some(sequence);
@@ -1953,7 +1984,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
 
     fn stop(&self, sequence: u64, error: HandlerError) {
         self.set_barrier(false);
-        self.health.hub.set_writer_hold(None);
+        self.health.hub.set_log_hold(None);
         let state = match error.code.as_str() {
             "hub_log_gap" => 4,
             "signature_invalid" | "member_episode_invalid" | "membership_discovery_unresolved" => 5,
@@ -2244,32 +2275,42 @@ async fn watch_own_key(signer: Arc<dyn CredentialResolver>, changes: watch::Send
     }
 }
 
-struct KeyPublisher<T, U> {
-    link: Arc<Link<T, U>>,
-    sql: HubSql,
-    writer: Arc<tokio::sync::Mutex<()>>,
-    base: i64,
-    membership: Arc<Membership<T>>,
-    epoch: Option<Arc<EpochReader<T>>>,
-}
+/// Publishes this computer's own key, then its vouches for the computers a
+/// person paired with it.
+struct KeyPublisher<T, U>(IdentityLog<T, U>);
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
     async fn run(self, mut cursor: watch::Receiver<Option<u64>>) {
+        let mut gate_until = None;
         loop {
-            if !self.sql.available() {
+            if !self.0.sql.available() {
                 return;
             }
             let sequence = *cursor.borrow_and_update();
+            let mut retry_at = None;
             if let Some(sequence) = sequence {
                 if self.publish_key(sequence).await {
-                    tokio::select! {
-                        _ = cursor.changed() => {},
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                    retry_at = Some(Instant::now() + Duration::from_secs(1));
+                } else if self.0.membership.publication(sequence).is_none() {
+                    // The cursor also moves for unrelated entries. Do not ask
+                    // every member again each time.
+                    if gate_until.is_none_or(|at| at <= Instant::now()) {
+                        gate_until = self
+                            .publish_vouch(sequence)
+                            .await
+                            .map(|wait| Instant::now() + wait);
                     }
-                    continue;
+                    retry_at = gate_until;
                 }
             }
-            if cursor.changed().await.is_err() {
+            let changed = match retry_at {
+                Some(at) => tokio::select! {
+                    changed = cursor.changed() => changed,
+                    () = tokio::time::sleep_until(at) => Ok(()),
+                },
+                None => cursor.changed().await,
+            };
+            if changed.is_err() {
                 return;
             }
         }
@@ -2277,12 +2318,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
 
     // Return true when publication is deferred and should be retried.
     async fn publish_key(&self, sequence: u64) -> bool {
-        let Some((episode, key)) = self.membership.publication(sequence) else {
+        let log = &self.0;
+        let Some((episode, key)) = log.membership.publication(sequence) else {
             return false;
         };
         let deadline = Instant::now() + READ_BUDGET;
-        let base = self.base;
-        match self
+        let base = log.base;
+        match log
             .sql
             .run(deadline, "hub_snapshot_applied", move |store| {
                 Ok(store.hub_snapshot_applied(base)?)
@@ -2294,8 +2336,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
             Err(error) => return error.code != "store_unavailable",
         }
         if let (Some(reader), Some(request)) = (
-            &self.epoch,
-            self.membership.episode_join_request(&key.box_id, sequence),
+            &log.epoch,
+            log.membership.episode_join_request(&key.box_id, sequence),
         ) {
             if !reader
                 .admission_wrap_imported(&request, deadline)
@@ -2305,37 +2347,99 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
                 return true;
             }
         }
-        let Ok(_guard) = self.writer.try_lock() else {
-            return true;
-        };
         let digest = entorhinal_catalog::sha256_hex(
             serde_json::to_vec(&key).expect("serializable member.key"),
         );
-        let request_key = format!("member.key:{}:{sequence}:{digest}", key.box_id);
-        let trust = MemberTrust {
-            epoch: self.link.trust.as_ref(),
-            epoch_reader: self.epoch.as_deref(),
-            membership: &self.membership,
-            sql: &self.sql,
-            base: self.base,
+        let body = serde_json::to_value(&key).expect("serializable member.key");
+        self.write("member.key", body, &digest, episode, sequence, deadline)
+            .await
+    }
+
+    /// Publish one vouch this computer owes the log. A landed entry moves the
+    /// cursor, which asks for the next. Returns how long to wait before trying
+    /// again if the vouch had to be put off.
+    async fn publish_vouch(&self, sequence: u64) -> Option<Duration> {
+        let log = &self.0;
+        let soon = Some(Duration::from_secs(1));
+        let deadline = Instant::now() + READ_BUDGET;
+        let (episode, vouch) = match log.membership.next_vouch(sequence, deadline).await {
+            Ok(Some(next)) => next,
+            Ok(None) => {
+                log.health.hub.set_vouch_blocked_by(Vec::new());
+                return None;
+            }
+            Err(error) => {
+                tracing::debug!(target: "identity_log", code = error.code, "could not prepare a hub member vouch");
+                return Some(VOUCH_GATE_RETRY);
+            }
         };
-        let result = self
+        if !log.membership_ready() {
+            return soon;
+        }
+        // An older build can't read this unsealed entry and would stop its tail.
+        if let Err(error) = log.require_shared_op(MEMBER_VOUCH, deadline).await {
+            let computers = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail["computers"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect();
+            log.health.hub.set_vouch_blocked_by(computers);
+            tracing::debug!(target: "identity_log", code = error.code, "holding back a hub member vouch");
+            return Some(VOUCH_GATE_RETRY);
+        }
+        log.health.hub.set_vouch_blocked_by(Vec::new());
+        let body = serde_json::to_value(&vouch).expect("serializable member.vouch");
+        let digest = entorhinal_catalog::sha256_hex(body.to_string());
+        self.write(MEMBER_VOUCH, body, &digest, episode, sequence, deadline)
+            .await
+            .then_some(())
+            .and(soon)
+    }
+
+    /// Append one unsealed membership entry at the applied head. Returns true
+    /// if it was not written and should be retried.
+    async fn write(
+        &self,
+        kind: &str,
+        body: Value,
+        digest: &str,
+        episode: u64,
+        sequence: u64,
+        deadline: Instant,
+    ) -> bool {
+        let log = &self.0;
+        let Ok(_guard) = log.writer.try_lock() else {
+            return true;
+        };
+        let writer = log.membership.own_box();
+        let request_key = format!("{kind}:{writer}:{sequence}:{digest}");
+        let trust = MemberTrust {
+            epoch: log.link.trust.as_ref(),
+            epoch_reader: log.epoch.as_deref(),
+            membership: &log.membership,
+            sql: &log.sql,
+            base: log.base,
+        };
+        let result = log
             .link
-            .writer(&self.sql, &trust)
+            .writer(&log.sql, &trust)
             .run(
                 &hub_write::Request {
                     request_key: &request_key,
-                    params_digest: &digest,
-                    writer: &key.box_id,
+                    params_digest: digest,
+                    writer,
                     writer_ep: episode,
                 },
                 &Step {
-                    name: "member.key".into(),
+                    name: kind.into(),
                     key: LOG_KEY.into(),
                     expected: sequence,
                     payload: Payload::Record {
-                        kind: "member.key".into(),
-                        body: serde_json::to_value(&key).expect("serializable member.key"),
+                        kind: kind.into(),
+                        body,
                         snapshot_id: None,
                     },
                 },
@@ -2344,7 +2448,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
             )
             .await;
         if let Err(error) = result {
-            tracing::debug!(target: "identity_log", code = error.code, "hub member key not published yet");
+            tracing::debug!(target: "identity_log", kind, code = error.code, "hub membership entry not published yet");
             return true;
         }
         false

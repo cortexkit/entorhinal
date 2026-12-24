@@ -1,6 +1,11 @@
 use super::*;
 use futures_util::poll;
-use std::{future::Future, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use subc_protocol::{Flags, Frame, FrameType, Priority};
 use subc_transport::{
     authenticate_server, generate_daemon_id, generate_key, read_frame, write_atomic, write_frame,
@@ -16,6 +21,10 @@ struct Daemon {
     task: JoinHandle<()>,
     requests: mpsc::UnboundedReceiver<String>,
     replies: mpsc::UnboundedSender<(FrameType, Value)>,
+    /// Answers to `callosum.computers_read` in order. With none left, this
+    /// module is refused, as by a Callosum without introduced computers.
+    computers: Arc<std::sync::Mutex<VecDeque<Result<Value, &'static str>>>>,
+    computers_reads: Arc<AtomicUsize>,
 }
 
 impl Daemon {
@@ -38,6 +47,9 @@ impl Daemon {
         write_atomic(&path, &info).unwrap();
         let (observed, requests) = mpsc::unbounded_channel();
         let (replies, mut scripted) = mpsc::unbounded_channel();
+        let computers = Arc::<std::sync::Mutex<VecDeque<Result<Value, &'static str>>>>::default();
+        let computers_reads = Arc::<AtomicUsize>::default();
+        let (scripted_computers, counted) = (computers.clone(), computers_reads.clone());
         let task = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             stream.set_nodelay(true).unwrap();
@@ -103,6 +115,16 @@ impl Daemon {
                     assert_eq!(frame.header.channel, 41);
                     assert_eq!(body["params"], json!({}));
                     let method = body["method"].as_str().unwrap();
+                    if method == COMPUTERS {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                        let answer = scripted_computers.lock().unwrap().pop_front();
+                        let (ty, body) = match answer.unwrap_or(Err("fed_not_authorized")) {
+                            Ok(reply) => (FrameType::Response, json!({"result":reply})),
+                            Err(code) => (FrameType::Error, json!({"code":code,"message":code})),
+                        };
+                        reply(&mut writer, &frame, ty, body).await;
+                        continue;
+                    }
                     if method != BARRIER {
                         observed.send(method.into()).unwrap();
                     }
@@ -122,6 +144,7 @@ impl Daemon {
         let callosum = Arc::new(Callosum {
             connector: SubcConnector::from_args(["--subc".into(), path.into_os_string()]),
             local: Arc::new(LocalIdentity::default()),
+            person_paired: PersonPaired::default(),
         });
         callosum
             .connector
@@ -137,6 +160,8 @@ impl Daemon {
                 task,
                 requests,
                 replies,
+                computers,
+                computers_reads,
             },
             callosum,
         )
@@ -264,6 +289,46 @@ async fn hub_membership_peer_keys_live_watch_performs_no_periodic_reads() {
     assert_eq!(changed[0].generation, Some(2));
     daemon.notice(0);
     assert!(drive(updates.next()).await.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hub_membership_computers_read_follows_the_watch_and_retries_a_failure() {
+    let (mut daemon, callosum) = Daemon::start().await;
+    let listed = |verified: bool| {
+        Ok(
+            json!({"computers":[{"machine_id":"cd".repeat(16), "fingerprint":"ab".repeat(16),
+                                "verified_by_person":verified, "introduced_by":{"name":"other"}}]}),
+        )
+    };
+    daemon
+        .computers
+        .lock()
+        .unwrap()
+        .extend([listed(true), Err("fed_internal"), listed(false)]);
+    time::pause();
+    let mut updates = callosum.peer_key_updates();
+    observe_request(&mut daemon, &mut updates, WATCH_METHOD).await;
+    daemon.notice(1);
+    let peers = drive(updates.next()).await.unwrap().unwrap();
+    assert!(peers[0].verified_by_person);
+
+    // A failed read keeps the last answer and does not fail the roster.
+    daemon.notice(2);
+    let peers = drive(updates.next()).await.unwrap().unwrap();
+    assert_eq!(peers[0].generation, Some(2));
+    assert!(peers[0].verified_by_person);
+    assert_eq!(daemon.computers_reads.load(Ordering::Relaxed), 2);
+
+    // The watch won't repeat the roster, so the read is retried without it.
+    assert!(poll!(updates.next()).is_pending());
+    time::advance(PERSON_PAIRED_RETRY).await;
+    let peers = drive(updates.next()).await.unwrap().unwrap();
+    assert_eq!(peers[0].generation, Some(2));
+    assert!(!peers[0].verified_by_person);
+    assert!(poll!(updates.next()).is_pending());
+    time::advance(Duration::from_secs(600)).await;
+    assert!(poll!(updates.next()).is_pending());
+    assert_eq!(daemon.computers_reads.load(Ordering::Relaxed), 3);
 }
 
 async fn observe_request(

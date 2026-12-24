@@ -3,6 +3,7 @@
 
 pub(super) mod peers;
 mod read;
+mod vouch;
 pub(super) use read::{admit, METHOD};
 #[cfg(test)]
 pub(super) mod tests;
@@ -32,6 +33,7 @@ use crate::{
     hub_write::Transport,
     HandlerError,
 };
+use vouch::{Direct, MemberVouch, Vouch, VouchedKey};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +107,7 @@ enum Event {
     Key(MemberKey),
     Removed(Removed),
     Admitted(Admitted),
+    Vouch(MemberVouch),
 }
 
 fn valid_key(key: &Key) -> bool {
@@ -163,6 +166,13 @@ impl Event {
                     return Err(bad_body());
                 }
                 Ok(Self::Admitted(admitted))
+            }
+            entorhinal_core::hub_store::MEMBER_VOUCH => {
+                let vouch: MemberVouch = decode(body).ok_or_else(bad_body)?;
+                if !vouch.valid(&record.header().writer) {
+                    return Err(bad_body());
+                }
+                Ok(Self::Vouch(vouch))
             }
             _ => Err(bad_body()),
         }
@@ -224,9 +234,18 @@ impl Timeline {
             .unwrap_or_default()
     }
 
+    /// The sequence of the removal that closed this episode.
+    fn closed_at(&self, (box_id, episode): &Episode) -> Option<u64> {
+        self.boxes
+            .get(box_id)?
+            .iter()
+            .find(|(_, state)| state.episode == *episode && state.closed.is_some())
+            .map(|(sequence, _)| *sequence)
+    }
+
     fn transition(&mut self, sequence: u64, event: &Event) -> Result<Option<u64>, HandlerError> {
         match event {
-            Event::Key(_) => Ok(None),
+            Event::Key(_) | Event::Vouch(_) => Ok(None),
             Event::Removed(removal) => {
                 let mut state = self.before(&removal.box_id, sequence);
                 if self.duplicate_before(removal, sequence) {
@@ -295,6 +314,9 @@ pub(super) struct PeerAnchor {
     pub fingerprint: String,
     pub generation: Option<u64>,
     pub fleet_record_ed25519: Key,
+    /// False for a computer another computer introduced. It signs its own
+    /// entries like any member, but it can't vouch for others.
+    pub verified_by_person: bool,
 }
 
 /// Return current computer peers only, with the key bound to Callosum's machine id.
@@ -365,6 +387,7 @@ impl AnchorSource {
                 version: public.key_id,
                 public: public.public_key_hex,
             },
+            verified_by_person: true,
         })
     }
 
@@ -426,6 +449,22 @@ struct Proof {
     last_publication: BTreeMap<Episode, (u64, MemberKey)>,
     fingerprints: BTreeMap<String, BTreeMap<u64, String>>,
     verified: BTreeMap<u64, [u8; 32]>,
+    /// Latest vouch per voucher and subject, from directly verified entries.
+    vouches: BTreeMap<(String, Episode), Vouch>,
+    /// Keys known only through vouches. Never merged into `anchors` or
+    /// `history`, which may verify a vouch.
+    vouched: BTreeMap<Episode, BTreeMap<String, VouchedKey>>,
+    /// Subjects whose vouchers disagree, with the computers that do.
+    vouch_conflicts: BTreeMap<Episode, BTreeSet<String>>,
+    /// Key histories from directly verified removals, to check vouches against.
+    removed_keys: Keys,
+}
+
+/// Which keys a verification pass may use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Direct,
+    Vouched,
 }
 
 impl Proof {
@@ -463,17 +502,23 @@ impl Proof {
         if MEMBERSHIP_OPS.contains(&record.header().kind.as_str()) {
             Event::decode(record)?;
         }
-        let key = self.key(record, &episode, sequence).ok_or_else(|| {
-            if lookup(&self.anchors, &episode, record.key_version()).is_some()
-                || lookup(&self.history, &episode, record.key_version()).is_some()
-            {
-                // This key is known but cannot authorize an ordinary entry
-                // before its publication in the new episode.
-                unknown_key()
-            } else {
-                writer_unknown(&record.header().writer)
-            }
-        })?;
+        let key = if let Some(key) = self.key(record, &episode, sequence) {
+            key
+        } else if lookup(&self.anchors, &episode, record.key_version()).is_some()
+            || lookup(&self.history, &episode, record.key_version()).is_some()
+        {
+            // This key is known but cannot authorize an ordinary entry
+            // before its publication in the new episode.
+            return Err(unknown_key());
+        } else if let Some(vouchers) = self.vouch_conflicts.get(&episode) {
+            return Err(vouch::conflict(&episode.0, vouchers));
+        } else if let Some(key) = self.vouched_key(record, &episode, sequence) {
+            key
+        } else if self.covering_key(record, &episode, sequence).is_some() {
+            return Err(unknown_key());
+        } else {
+            return Err(writer_unknown(&record.header().writer));
+        };
         if MEMBERSHIP_OPS.contains(&record.header().kind.as_str())
             && self.verified.get(&sequence) != Some(&record.signing_id())
         {
@@ -504,6 +549,8 @@ fn derive(
     timeline: &Timeline,
     candidates: &BTreeMap<u64, Candidate>,
     anchors: impl IntoIterator<Item = HubAnchor>,
+    direct: &Direct<'_>,
+    removed_vouchers: &BTreeSet<Episode>,
 ) -> Result<Proof, HandlerError> {
     let mut proof = Proof {
         timeline: timeline.clone(),
@@ -544,67 +591,12 @@ fn derive(
         }
     }
 
-    // Removal copies can lead to other removal copies. Start with roots each
-    // time; a cycle of copies without an independent signature proves nothing.
-    while proof.verified.len() < candidates.len() {
-        let before = proof.verified.len();
-        for (&sequence, candidate) in candidates {
-            if proof.verified.contains_key(&sequence) {
-                continue;
-            }
-            let Ok(episode) = proof.check_episode(&candidate.record, sequence) else {
-                continue;
-            };
-            if !proof
-                .key(&candidate.record, &episode, sequence)
-                .is_some_and(|key| candidate.record.signed_by(key))
-            {
-                continue;
-            }
-            match &candidate.event {
-                Event::Key(key) => {
-                    if proof.key(&candidate.record, &episode, sequence) != Some(&key.public) {
-                        continue;
-                    }
-                    proof
-                        .published
-                        .entry(episode)
-                        .and_modify(|first| *first = (*first).min(sequence))
-                        .or_insert(sequence);
-                    proof
-                        .fingerprints
-                        .entry(key.fingerprint.clone())
-                        .or_default()
-                        .insert(sequence, key.box_id.clone());
-                    let latest = proof
-                        .last_publication
-                        .entry((key.box_id.clone(), candidate.record.header().writer_ep))
-                        .or_insert_with(|| (sequence, key.clone()));
-                    if latest.0 < sequence {
-                        *latest = (sequence, key.clone());
-                    }
-                }
-                Event::Removed(removed) => {
-                    let target = timeline.before(&removed.box_id, sequence);
-                    if target.closed.is_none() && !timeline.duplicate_before(removed, sequence) {
-                        for key in &removed.key_history {
-                            insert(
-                                &mut proof.history,
-                                &(removed.box_id.clone(), target.episode),
-                                key,
-                            )?;
-                        }
-                    }
-                }
-                Event::Admitted(_) => {}
-            }
-            proof
-                .verified
-                .insert(sequence, candidate.record.signing_id());
-        }
-        if before == proof.verified.len() {
-            break;
-        }
+    verify_candidates(&mut proof, timeline, candidates, Pass::Direct, direct)?;
+    // A vouch usually lands after the entries it explains, so read every
+    // directly verified vouch before checking any entry with a vouched key.
+    proof.collect_vouched(direct, removed_vouchers);
+    if !proof.vouched.is_empty() {
+        verify_candidates(&mut proof, timeline, candidates, Pass::Vouched, direct)?;
     }
 
     let mut next = Timeline::default();
@@ -616,11 +608,138 @@ fn derive(
     Ok(proof)
 }
 
+fn verify_candidates(
+    proof: &mut Proof,
+    timeline: &Timeline,
+    candidates: &BTreeMap<u64, Candidate>,
+    pass: Pass,
+    direct: &Direct<'_>,
+) -> Result<(), HandlerError> {
+    // Removal copies can lead to other removal copies. Start with roots each
+    // time; a cycle of copies without an independent signature proves nothing.
+    while proof.verified.len() < candidates.len() {
+        let before = proof.verified.len();
+        for (&sequence, candidate) in candidates {
+            if proof.verified.contains_key(&sequence) {
+                continue;
+            }
+            let Ok(episode) = proof.check_episode(&candidate.record, sequence) else {
+                continue;
+            };
+            let signer = match pass {
+                Pass::Direct => proof.key(&candidate.record, &episode, sequence),
+                Pass::Vouched => proof
+                    .key(&candidate.record, &episode, sequence)
+                    .or_else(|| proof.vouched_key(&candidate.record, &episode, sequence)),
+            };
+            let Some(signer) = signer.filter(|key| candidate.record.signed_by(key)) else {
+                continue;
+            };
+            match &candidate.event {
+                Event::Key(key) => {
+                    if signer != key.public {
+                        continue;
+                    }
+                    proof
+                        .published
+                        .entry(episode)
+                        .and_modify(|first| *first = (*first).min(sequence))
+                        .or_insert(sequence);
+                    // Fingerprints name computers outside the log too, where a
+                    // vouch proves nothing.
+                    if pass == Pass::Direct {
+                        proof
+                            .fingerprints
+                            .entry(key.fingerprint.clone())
+                            .or_default()
+                            .insert(sequence, key.box_id.clone());
+                    }
+                    let latest = proof
+                        .last_publication
+                        .entry((key.box_id.clone(), candidate.record.header().writer_ep))
+                        .or_insert_with(|| (sequence, key.clone()));
+                    if latest.0 < sequence {
+                        *latest = (sequence, key.clone());
+                    }
+                }
+                // The removal itself counts in either pass, but keys copied by a
+                // vouched computer would be a second hop.
+                Event::Removed(_) if pass == Pass::Vouched => {}
+                Event::Removed(removed) => {
+                    let target = timeline.before(&removed.box_id, sequence);
+                    if target.closed.is_none() && !timeline.duplicate_before(removed, sequence) {
+                        let episode = (removed.box_id.clone(), target.episode);
+                        for key in &removed.key_history {
+                            insert(&mut proof.history, &episode, key)?;
+                            insert(&mut proof.removed_keys, &episode, key)?;
+                        }
+                    }
+                }
+                Event::Vouch(vouch) if pass == Pass::Direct && direct.accepts_fleet(vouch) => {
+                    let latest = Vouch {
+                        sequence,
+                        writer_ep: candidate.record.header().writer_ep,
+                        body: vouch.clone(),
+                    };
+                    let id = (candidate.record.header().writer.clone(), vouch.subject());
+                    let known = proof.vouches.entry(id).or_insert_with(|| latest.clone());
+                    if known.sequence < sequence {
+                        *known = latest;
+                    }
+                }
+                Event::Admitted(_) | Event::Vouch(_) => {}
+            }
+            proof
+                .verified
+                .insert(sequence, candidate.record.signing_id());
+        }
+        if before == proof.verified.len() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn resolve(
     candidates: &BTreeMap<u64, Candidate>,
     persisted: &[HubAnchor],
     current: &[PeerAnchor],
     head: u64,
+    direct: &Direct<'_>,
+) -> Result<(Proof, Vec<HubAnchor>), HandlerError> {
+    // The roster drops a removed computer, but its removal may be signed by a
+    // computer that only its own vouch explains. Start by taking every voucher
+    // that left the roster for a removed one, then drop those whose removal the
+    // log does not show: a computer a person merely unpaired can't vouch.
+    let mut removed: BTreeSet<Episode> = persisted
+        .iter()
+        .filter(|anchor| direct.peer(&anchor.box_id).is_none())
+        .map(|anchor| (anchor.box_id.clone(), anchor.episode))
+        .collect();
+    loop {
+        let result = converge(candidates, persisted, current, head, direct, &removed);
+        let kept: BTreeSet<Episode> = match &result {
+            Ok((proof, _)) => removed
+                .iter()
+                .filter(|episode| proof.timeline.closed_at(episode).is_some())
+                .cloned()
+                .collect(),
+            Err(_) => BTreeSet::new(),
+        };
+        if kept == removed {
+            return result;
+        }
+        removed = kept;
+    }
+}
+
+fn converge(
+    candidates: &BTreeMap<u64, Candidate>,
+    persisted: &[HubAnchor],
+    current: &[PeerAnchor],
+    head: u64,
+    direct: &Direct<'_>,
+    removed_vouchers: &BTreeSet<Episode>,
 ) -> Result<(Proof, Vec<HubAnchor>), HandlerError> {
     let mut timeline = Timeline::default();
     for _ in 0..=candidates.len() {
@@ -629,6 +748,8 @@ fn resolve(
             &timeline,
             candidates,
             persisted.iter().chain(&scoped).cloned(),
+            direct,
+            removed_vouchers,
         )?;
         if proof.timeline == timeline {
             return Ok((proof, scoped));
@@ -663,6 +784,7 @@ pub(super) struct Membership<T> {
     view: RwLock<View>,
     changed: watch::Sender<u64>,
     commit_wake: Option<Arc<Notify>>,
+    fleet: RwLock<Option<String>>,
 }
 
 impl<T: Transport> Membership<T> {
@@ -679,6 +801,7 @@ impl<T: Transport> Membership<T> {
             view: RwLock::default(),
             changed: watch::channel(0).0,
             commit_wake: None,
+            fleet: RwLock::default(),
         }
     }
 
@@ -826,7 +949,26 @@ impl<T: Transport> Membership<T> {
             .sql
             .run(deadline, "hub_anchors", |store| Ok(store.hub_anchors()?))
             .await?;
-        let result = resolve(&scan.candidates, &anchors, &current, through);
+        let vouching = scan
+            .candidates
+            .values()
+            .any(|candidate| matches!(candidate.event, Event::Vouch(_)));
+        let fleet = if vouching {
+            Some(self.fleet_id(deadline).await?)
+        } else {
+            None
+        };
+        let result = resolve(
+            &scan.candidates,
+            &anchors,
+            &current,
+            through,
+            &Direct {
+                own_box: &self.source.own_box,
+                fleet_id: fleet.as_deref(),
+                roster: &current,
+            },
+        );
         match result {
             Ok((proof, scoped)) => {
                 self.sql
@@ -906,7 +1048,10 @@ impl<T: Transport> Membership<T> {
         if key.as_ref().is_err_and(|error| {
             matches!(
                 error.code.as_str(),
-                "writer_unknown" | "signature_invalid" | "member_episode_invalid"
+                "writer_unknown"
+                    | "vouch_conflict"
+                    | "signature_invalid"
+                    | "member_episode_invalid"
             )
         }) {
             let head = self.transport.log_head(deadline).await?;
@@ -985,6 +1130,15 @@ impl<T: Transport> Membership<T> {
                 })
                 .collect(),
         )
+    }
+
+    /// The current members, plus those this computer knows only through a
+    /// vouch. A shared operation needs support from all of them; nothing else
+    /// may treat a vouched computer as a member.
+    pub(super) fn shared_op_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        let mut members = self.current_member_episodes(applied)?;
+        members.extend(self.view.read().unwrap().proof.vouched_members(applied));
+        Some(members)
     }
 
     pub(super) fn require_known_member(
@@ -1108,6 +1262,9 @@ pub(super) enum Sight {
     FirstOrAfterGap,
     ReplacesCached,
     ReconfirmsCached,
+    /// Only reads which shared operations a member's build supports. The one
+    /// KV read that may use a vouched key.
+    SharedOpSupport,
 }
 
 impl<T: Transport> Membership<T> {
@@ -1226,6 +1383,11 @@ impl<T: Transport> Membership<T> {
         } else {
             None
         }
+        .or_else(|| {
+            matches!(sight, Sight::SharedOpSupport)
+                .then(|| view.proof.vouched_node_key(record, applied))
+                .flatten()
+        })
         .map(str::to_owned))
     }
 

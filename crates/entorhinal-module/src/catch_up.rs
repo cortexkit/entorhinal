@@ -592,6 +592,7 @@ mod tests {
                 version: "1".into(),
                 public: "01".repeat(32),
             },
+            verified_by_person: true,
         }
     }
 

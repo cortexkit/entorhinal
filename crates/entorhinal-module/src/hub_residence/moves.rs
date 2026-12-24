@@ -751,6 +751,7 @@ impl Residence {
             entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),
             entorhinal_core::folder_presence::OP.into(),
+            entorhinal_core::hub_store::MEMBER_VOUCH.into(),
             entorhinal_core::project_removal_receipt::SHARED_OP.into(),
             entorhinal_core::PROJECT_ROOTLESS_OP.into(),
             entorhinal_core::UNPLACE_PROJECT_OP.into(),
