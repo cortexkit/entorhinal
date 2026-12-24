@@ -7,11 +7,13 @@ Run from the repository root with:
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile, ZipInfo
 
 try:
     from scripts.release import assets, remap_paths, third_party_notices
@@ -304,6 +306,77 @@ class ReleaseTextAndNoticesConsistency(unittest.TestCase):
         heading = next(line for line in docs.splitlines() if line.startswith("# "))
         self.assertEqual(third_party_notices.PROGRAM_NAME, heading[2:].strip())
         self.assertRegex(third_party_notices.PIN, r"^[0-9a-f]{40}$")
+
+
+class MacosModuleAppArchive(unittest.TestCase):
+    def write_app_zip(self, path, entries):
+        with ZipFile(path, "w") as archive:
+            for name, content, mode in entries:
+                info = ZipInfo(name)
+                info.external_attr = mode << 16
+                archive.writestr(info, content)
+
+    def test_valid_macos_app_zip_passes_and_extracts_whole_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_path = root / f"{BINARY}-darwin-arm64.zip"
+            manifest = json.dumps({
+                "module_id": "entorhinal",
+                "module_version": VERSION,
+                "registration_channel": True,
+                "provenance": {"build_git_sha": REVISION},
+            }).replace("'", "'\"'\"'")
+            # Probe checks that Info.plist sits beside MacOS/ck-entorhinal,
+            # proving verify_target unpacked the entire CortexKit.app bundle.
+            program = (
+                "#!/bin/sh\n"
+                "test -f \"$(dirname \"$0\")/../Info.plist\" || exit 9\n"
+                "case \"$1\" in\n"
+                f"  --version) printf '%s\\n' '{BINARY} {VERSION}' ;;\n"
+                f"  --manifest) printf '%s\\n' '{manifest}' ;;\n"
+                "  *) exit 2 ;;\n"
+                "esac\n"
+            ).encode()
+            entries = [
+                ("CortexKit.app/Contents/Info.plist", b"<plist/>", stat.S_IFREG | 0o644),
+                (f"CortexKit.app/Contents/MacOS/{BINARY}", program, stat.S_IFREG | 0o755),
+                ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
+                ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+                ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
+                ("CortexKit.app/Contents/CodeResources", b"ticket", stat.S_IFREG | 0o644),
+            ]
+            self.write_app_zip(archive_path, entries)
+            with patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}, clear=True):
+                args = type("Args", (), {
+                    "directory": root,
+                    "target": "darwin-arm64",
+                    "version": VERSION,
+                    "revision": REVISION,
+                })()
+                assets.verify_target(args)
+            self.assertTrue(archive_path.with_suffix(".zip.sha256").is_file())
+
+    def test_macos_app_zip_refuses_bare_binary_or_extra_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp) / "bare.zip"
+            self.write_app_zip(bare, [
+                (BINARY, b"bin", stat.S_IFREG | 0o755),
+                ("THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+            ])
+            with ZipFile(bare) as archive:
+                with self.assertRaisesRegex(ValueError, "unexpected or empty entry"):
+                    assets.archive_member(archive, "darwin-arm64")
+
+            missing_plist = Path(tmp) / "missing.zip"
+            self.write_app_zip(missing_plist, [
+                (f"CortexKit.app/Contents/MacOS/{BINARY}", b"bin", stat.S_IFREG | 0o755),
+                ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
+                ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+                ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
+            ])
+            with ZipFile(missing_plist) as archive:
+                with self.assertRaisesRegex(ValueError, "missing required app files"):
+                    assets.archive_member(archive, "darwin-arm64")
 
 
 if __name__ == "__main__":
