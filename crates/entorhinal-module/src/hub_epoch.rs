@@ -163,8 +163,8 @@ pub(super) fn committed_seed_epoch(body: &Value) -> Result<u64, HandlerError> {
     Ok(epoch.committed_key().map_or(0, |(e, _)| e))
 }
 
+// Callosum may add fields to `device_removed.v1`, so unknown ones are ignored.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RemovalEvent {
     fingerprint: String,
     box_id: Option<String>,
@@ -185,9 +185,34 @@ impl RemovalEvent {
     }
 }
 
-/// Feed the bus controller's `m_entorhinal` durable for
-/// `ck.{acct}.event.callosum.device_removed.v1` into `deliver`. A successful
-/// result can be acknowledged; a failure leaves the delivery for retry.
+/// What a well-formed removal event asked of this hub.
+enum Removal {
+    /// The hub needs nothing more for this event: any epoch rotation and
+    /// `member.removed` entry it called for are stored.
+    Settled,
+    /// Nothing links the device to a computer, as for a removed phone.
+    UnknownBox,
+    OwnBox,
+}
+
+impl Removal {
+    fn into_result(self) -> Result<(), HandlerError> {
+        match self {
+            Self::Settled => Ok(()),
+            Self::UnknownBox => Err(HandlerError::new(
+                "removal_box_unknown",
+                "device removal has no known box id",
+            )),
+            Self::OwnBox => Err(HandlerError::new(
+                "member_episode_invalid",
+                "removed box cannot rotate its own fleet epoch",
+            )),
+        }
+    }
+}
+
+/// `device_removed` reads the bus controller's `m_entorhinal` durable for
+/// `ck.{acct}.event.callosum.device_removed.v1` into `RemovalIntake::deliver`.
 pub(super) struct Controller<T, U> {
     log: Arc<IdentityLog<T, U>>,
     reader: Arc<EpochReader<T>>,
@@ -196,13 +221,38 @@ pub(super) struct Controller<T, U> {
 
 #[async_trait::async_trait]
 pub(super) trait RemovalIntake: Send + Sync {
+    /// `Ok` means the removal is stored and its event can be acknowledged.
+    /// `record_invalid` means the event itself is malformed;
+    /// `removal_box_unknown` and `member_episode_invalid` mean this hub has
+    /// nothing to do for it. Any other error leaves the event for a retry.
     async fn deliver(&self, bytes: &[u8], deadline: Instant) -> Result<(), HandlerError>;
 }
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> RemovalIntake for Controller<T, U> {
     async fn deliver(&self, bytes: &[u8], deadline: Instant) -> Result<(), HandlerError> {
-        Controller::deliver(self, bytes, deadline).await
+        let event = RemovalEvent::decode(bytes)?;
+        self.remove(event, deadline)
+            .await
+            .map_err(retryable)?
+            .into_result()
+    }
+}
+
+/// Hub records can fail with the same codes that tell the event reader to
+/// discard an event. A sound event must survive those failures, or the removed
+/// computer would keep access to the fleet key.
+fn retryable(error: HandlerError) -> HandlerError {
+    if matches!(
+        error.code.as_str(),
+        "record_invalid" | "member_episode_invalid" | "removal_box_unknown"
+    ) {
+        HandlerError::new(
+            "hub_unavailable",
+            format!("hub state refused: {}: {}", error.code, error.message),
+        )
+    } else {
+        error
     }
 }
 
@@ -220,7 +270,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         bytes: &[u8],
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        let event = RemovalEvent::decode(bytes)?;
+        self.remove(RemovalEvent::decode(bytes)?, deadline)
+            .await?
+            .into_result()
+    }
+
+    async fn remove(
+        &self,
+        event: RemovalEvent,
+        deadline: Instant,
+    ) -> Result<Removal, HandlerError> {
+        // A removed computer can lose its hub access, so recognize its own
+        // removal before reading the hub.
+        if event.box_id.as_ref() == Some(&self.reader.own_box) {
+            return Ok(Removal::OwnBox);
+        }
         let _guard = timeout_at(deadline, self.changing.lock())
             .await
             .map_err(|_| busy())?;
@@ -228,52 +292,59 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         // after the previous mint's removals have been appended.
         let observed = self.reader.read(deadline).await?.ok_or_else(unavailable)?;
         let applied = self.caught_up(deadline).await?;
+        let listed = observed.epoch.contains_removal(&event.removal_id);
+        if listed && observed.epoch.state == State::Pending {
+            return Err(rotation_pending());
+        }
         if self
             .reader
             .membership
             .removal_applied("", 0, Some(&event.removal_id), applied)
         {
-            return Ok(());
+            return Ok(Removal::Settled);
         }
-        if observed.epoch.contains_removal(&event.removal_id) {
-            return Ok(());
+        if listed {
+            // The epoch was committed, but its minter may have stopped before
+            // it appended the removal.
+            self.reader.ensure(&observed, deadline).await?;
+            self.append_missing(&observed, deadline).await?;
+            return Ok(Removal::Settled);
         }
-        let peer_box = if event.box_id.is_none() {
-            timeout_at(deadline, self.log.peer_keys().fleet_peers())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .and_then(|peers| {
+        let box_id = match event.box_id {
+            Some(id) => id,
+            None => {
+                let peers = timeout_at(deadline, self.log.peer_keys().fleet_peers())
+                    .await
+                    .unwrap_or_else(|_| Err(busy()));
+                let paired = peers.as_ref().ok().and_then(|peers| {
                     peers
-                        .into_iter()
-                        .find_map(|(id, fp)| (fp == event.fingerprint).then_some(id))
-                })
-        } else {
-            None
+                        .iter()
+                        .find_map(|(id, fp)| (*fp == event.fingerprint).then(|| id.clone()))
+                });
+                match paired.or_else(|| {
+                    self.reader
+                        .membership
+                        .box_for_fingerprint(&event.fingerprint, applied)
+                }) {
+                    Some(id) => id,
+                    None => {
+                        // Without the roster this could still be a computer.
+                        peers?;
+                        return Ok(Removal::UnknownBox);
+                    }
+                }
+            }
         };
-        let box_id = event
-            .box_id
-            .or(peer_box)
-            .or_else(|| {
-                self.reader
-                    .membership
-                    .box_for_fingerprint(&event.fingerprint, applied)
-            })
-            .ok_or_else(|| {
-                HandlerError::new("removal_box_unknown", "device removal has no known box id")
-            })?;
         if box_id == self.reader.own_box {
-            return Err(HandlerError::new(
-                "member_episode_invalid",
-                "removed box cannot rotate its own fleet epoch",
-            ));
+            return Ok(Removal::OwnBox);
         }
         let removal = DropBox {
             box_id,
             removal_id: Some(event.removal_id),
         };
         self.rotate_for_removal(&observed, &removal, &event.fingerprint, applied, deadline)
-            .await
+            .await?;
+        Ok(Removal::Settled)
     }
 
     async fn rotate_for_removal(
@@ -289,14 +360,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             return self.append_removal(removal, epoch, deadline).await;
         }
         if observed.epoch.state == State::Pending {
-            return Err(HandlerError::new(
-                "epoch_rotation_pending",
-                "removal will be retried after the pending mint",
-            ));
+            return Err(rotation_pending());
         }
         self.reconcile(Some(observed), deadline).await?;
         self.append_missing(observed, deadline).await?;
         if !observed.epoch.recipients.contains(&removal.box_id) {
+            if self.never_joined(&removal.box_id, applied) {
+                return Ok(());
+            }
             return self
                 .append_removal(removal, observed.epoch.e, deadline)
                 .await;
@@ -304,6 +375,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         self.reader.ensure(observed, deadline).await?;
         self.rotate(Some(observed), Some((removal, fingerprint)), deadline)
             .await
+    }
+
+    /// Whether this hub knows the box is absent and has no record of it: no
+    /// admission, no place in the current roster and no verified key. A closed
+    /// episode or an unloaded membership view is not proof, so both are `false`.
+    fn never_joined(&self, box_id: &str, applied: u64) -> bool {
+        let membership = &self.reader.membership;
+        membership.open_episode(box_id, applied) == Some(0)
+            && membership.current_member_episode(box_id, applied).is_none()
+            && membership.history(box_id, 0).is_empty()
     }
 
     async fn retry_reseed_removals(&self, deadline: Instant) -> Result<(), HandlerError> {
@@ -410,19 +491,25 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             ) {
                 return Ok(());
             }
-            let (closing_episode, closing_epoch) = if let Some((episode, old_epoch, None)) =
-                self.reader.membership.removed_at(&removal.box_id, applied)
-            {
-                (episode, old_epoch)
-            } else {
-                (
-                    self.reader
-                        .membership
-                        .open_episode(&removal.box_id, applied)
-                        .ok_or_else(|| invalid("removal would close an already closed episode"))?,
-                    epoch,
-                )
-            };
+            let (closing_episode, closing_epoch) =
+                match self.reader.membership.removed_at(&removal.box_id, applied) {
+                    Some((episode, old_epoch, None)) => (episode, old_epoch),
+                    // Another removal event already closed this episode. A
+                    // second one for the same computer has nothing to add.
+                    Some((_, _, Some(_))) => return Ok(()),
+                    None => (
+                        self.reader
+                            .membership
+                            .open_episode(&removal.box_id, applied)
+                            .ok_or_else(|| {
+                                HandlerError::new(
+                                    "hub_membership_stale",
+                                    "hub membership view is not loaded",
+                                )
+                            })?,
+                        epoch,
+                    ),
+                };
             let body = serde_json::to_value(Removed {
                 box_id: removal.box_id.clone(),
                 removal_id: removal.removal_id.clone(),
@@ -760,7 +847,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                             .iter()
                             .all(|removal| current.epoch.removed.contains(removal))
                         {
-                            return Ok(());
+                            // The winning minter may have stopped before it
+                            // appended the removals.
+                            return self.append_missing(&current, deadline).await;
                         }
                     }
                 }
@@ -1239,6 +1328,13 @@ fn mint_id(value: &str) -> bool {
 
 fn invalid(message: &str) -> HandlerError {
     HandlerError::new("record_invalid", message)
+}
+
+fn rotation_pending() -> HandlerError {
+    HandlerError::new(
+        "epoch_rotation_pending",
+        "removal will be retried after the pending mint",
+    )
 }
 
 fn unavailable() -> HandlerError {
@@ -1980,5 +2076,561 @@ mod tests {
         .unwrap();
         assert!(old.box_id.is_none());
         assert_eq!(old.removal_id, one.removal_id);
+    }
+
+    #[test]
+    fn hub_epoch_removal_intake_ignores_fields_callosum_adds_later() {
+        let event = RemovalEvent::decode(br#"{"fingerprint":"72cd6e8422c407fb6d098690f1130b7d","removal_id":"100:permanent:7","box_id":"0123456789abcdef0123456789abcdef","removed_at_ms":1,"reason":{"code":"lost"}}"#).unwrap();
+        assert_eq!(event.box_id.as_deref(), Some(A));
+        assert_eq!(event.removal_id, "100:permanent:7");
+    }
+
+    /// A bucket value and its revision; `None` marks a deleted key.
+    type Revisioned = (u64, Option<Vec<u8>>);
+
+    /// The shared hub, held in memory: the identity log and the epoch bucket.
+    #[derive(Default)]
+    struct MemoryHub {
+        log: std::sync::Mutex<Vec<Vec<u8>>>,
+        kv: std::sync::Mutex<BTreeMap<String, Revisioned>>,
+        appended: Notify,
+        mints: std::sync::atomic::AtomicU64,
+    }
+
+    impl MemoryHub {
+        fn register(&self) -> (u64, Epoch) {
+            let kv = self.kv.lock().unwrap();
+            let (revision, value) = &kv[KEY];
+            let record = UnverifiedRecord::parse(KEY, value.as_ref().unwrap()).unwrap();
+            let epoch = serde_json::from_value(record.unsealed().unwrap().clone()).unwrap();
+            (*revision, epoch)
+        }
+
+        /// The box and removal id of every `member.removed` entry.
+        fn removals(&self) -> Vec<(String, String)> {
+            self.log
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|bytes| UnverifiedRecord::parse(LOG_KEY, bytes).unwrap())
+                .filter(|record| record.header().kind == "member.removed")
+                .map(|record| {
+                    let body = record.unsealed().unwrap();
+                    let text = |key: &str| body[key].as_str().unwrap().to_owned();
+                    (text("box_id"), text("removal_id"))
+                })
+                .collect()
+        }
+    }
+
+    type Hold = (
+        &'static str,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
+    /// One computer's connection to the hub.
+    struct MemoryLink {
+        hub: Arc<MemoryHub>,
+        health: Arc<HealthGauges>,
+        /// Refuse writes whose request key starts with this.
+        refuse: std::sync::Mutex<Option<&'static str>>,
+        /// Hold the next write whose request key starts with the first value.
+        hold: std::sync::Mutex<Option<Hold>>,
+    }
+
+    impl Transport for MemoryLink {
+        async fn log_entry(
+            &self,
+            sequence: u64,
+            _: Instant,
+        ) -> Result<Option<Vec<u8>>, HandlerError> {
+            let log = self.hub.log.lock().unwrap();
+            Ok(log.get(sequence as usize - 1).cloned())
+        }
+        async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
+            Ok(self.hub.log.lock().unwrap().len() as u64)
+        }
+        async fn kv_entry(
+            &self,
+            key: &str,
+            deadline: Instant,
+        ) -> Result<Option<hub_write::KvEntry>, HandlerError> {
+            self.kv_fence_entry(key, deadline).await
+        }
+        async fn kv_fence_entry(
+            &self,
+            key: &str,
+            _: Instant,
+        ) -> Result<Option<hub_write::KvEntry>, HandlerError> {
+            let kv = self.hub.kv.lock().unwrap();
+            Ok(kv.get(key).map(|(revision, value)| hub_write::KvEntry {
+                revision: *revision,
+                value: value.clone(),
+            }))
+        }
+        async fn send(
+            &self,
+            write: &entorhinal_core::hub_store::HubAttemptWrite,
+            _: &str,
+            _: Instant,
+        ) -> Result<Option<u64>, HandlerError> {
+            let matches = |prefix: &str| write.request_key.starts_with(prefix);
+            if self.refuse.lock().unwrap().is_some_and(matches) {
+                return Err(HandlerError::new("hub_write_refused", "fixture refusal"));
+            }
+            let held = self
+                .hold
+                .lock()
+                .unwrap()
+                .take_if(|(prefix, ..)| matches(prefix));
+            if let Some((_, reached, release)) = held {
+                reached.send(()).unwrap();
+                release.await.unwrap();
+            }
+            if write.key == LOG_KEY {
+                let mut log = self.hub.log.lock().unwrap();
+                if log.len() as u64 != write.expected {
+                    return Err(hub_write::moved());
+                }
+                log.push(write.value.clone());
+                self.hub.appended.notify_waiters();
+                return Ok(Some(log.len() as u64));
+            }
+            let mut kv = self.hub.kv.lock().unwrap();
+            if kv.get(&write.key).map_or(0, |(revision, _)| *revision) != write.expected {
+                return Err(HandlerError::new("revision_moved", "fixture revision"));
+            }
+            let revision = kv.values().map(|(revision, _)| *revision).max();
+            let revision = revision.unwrap_or(0) + 1;
+            let value = (!write.value.is_empty()).then(|| write.value.clone());
+            let landed = value.as_ref().map(|_| revision);
+            kv.insert(write.key.clone(), (revision, value));
+            Ok(landed)
+        }
+    }
+
+    impl LogTransport for MemoryLink {
+        fn tail(self: &Arc<Self>, applied: u64) -> Feed<crate::hub_transport::LogDelivery> {
+            let hub = self.hub.clone();
+            crate::hub_transport::test_tail_feed(self.health.clone(), applied, move |cursor| {
+                futures_util::stream::unfold((hub.clone(), cursor), |(hub, cursor)| async move {
+                    let sequence = cursor + 1;
+                    let bytes = loop {
+                        let appended = hub.appended.notified();
+                        tokio::pin!(appended);
+                        appended.as_mut().enable();
+                        let entry = hub.log.lock().unwrap().get(cursor as usize).cloned();
+                        if let Some(bytes) = entry {
+                            break bytes;
+                        }
+                        appended.await;
+                    };
+                    let delivery = crate::hub_transport::LogDelivery { sequence, bytes };
+                    Some((Some(delivery), (hub, sequence)))
+                })
+            })
+        }
+    }
+
+    type Paired = Arc<std::sync::Mutex<Vec<crate::hub_membership::PeerAnchor>>>;
+
+    struct Peers {
+        own: String,
+        paired: Paired,
+        offline: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::hub_membership::PeerKeysRead for Peers {
+        async fn peer_keys_read(
+            &self,
+        ) -> Result<Vec<crate::hub_membership::PeerAnchor>, HandlerError> {
+            if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(HandlerError::new("callosum_unavailable", "fixture outage"));
+            }
+            Ok(self.paired.lock().unwrap().clone())
+        }
+        async fn own_fingerprint(&self) -> Result<String, HandlerError> {
+            Ok(self.own.clone())
+        }
+    }
+
+    struct MemoryVault {
+        own: String,
+        hub: Arc<MemoryHub>,
+        keys: std::sync::Mutex<(BTreeSet<u64>, Option<PendingMint>)>,
+    }
+
+    #[async_trait::async_trait]
+    impl EpochVault for MemoryVault {
+        fn control(&self) -> Option<&dyn EpochControl> {
+            Some(self)
+        }
+        async fn seal(
+            &self,
+            _: &[u8],
+            _: &[u8],
+        ) -> Result<crate::fleet_record::SealedBody, HandlerError> {
+            unreachable!("removals write only unsealed records")
+        }
+        async fn open(
+            &self,
+            _: &[u8],
+            _: &crate::fleet_record::SealedBody,
+        ) -> Result<Vec<u8>, HandlerError> {
+            unreachable!("removals read only unsealed records")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EpochControl for MemoryVault {
+        async fn status(&self) -> Result<EpochStatus, HandlerError> {
+            let keys = self.keys.lock().unwrap();
+            Ok(EpochStatus {
+                current: keys.0.last().copied(),
+                held: keys.0.iter().copied().collect(),
+                pending: keys.1.clone(),
+                sealing_blocked_by: vec![],
+            })
+        }
+        async fn mint(
+            &self,
+            members: &[String],
+            _: &[String],
+        ) -> Result<crate::fleet_record::vault::Minted, HandlerError> {
+            let mut keys = self.keys.lock().unwrap();
+            assert!(keys.1.is_none(), "discard a pending mint first");
+            let epoch = keys.0.last().copied().unwrap_or(0) + 1;
+            let mint = self
+                .hub
+                .mints
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mint_id = URL_SAFE_NO_PAD.encode(u128::from(mint).to_be_bytes());
+            keys.1 = Some(PendingMint {
+                epoch,
+                mint_id: mint_id.clone(),
+            });
+            let own = format!("fed-computer:{}", self.own);
+            Ok(crate::fleet_record::vault::Minted {
+                epoch,
+                mint_id,
+                wraps: members
+                    .iter()
+                    .filter(|member| **member != own)
+                    .map(|member| crate::fleet_record::vault::MintedWrap {
+                        member_id: member.clone(),
+                        wrap: json!({ "fixture_epoch": epoch }),
+                    })
+                    .collect(),
+            })
+        }
+        async fn commit(&self, mint: &PendingMint) -> Result<(), HandlerError> {
+            let mut keys = self.keys.lock().unwrap();
+            if keys.0.insert(mint.epoch) {
+                assert_eq!(keys.1.take().unwrap().mint_id, mint.mint_id);
+            }
+            Ok(())
+        }
+        async fn discard(&self, mint: &PendingMint) -> Result<(), HandlerError> {
+            let mut keys = self.keys.lock().unwrap();
+            keys.1.take_if(|pending| pending.mint_id == mint.mint_id);
+            Ok(())
+        }
+        async fn import(
+            &self,
+            wrap: &Value,
+        ) -> Result<crate::fleet_record::vault::Imported, HandlerError> {
+            let epoch = wrap["fixture_epoch"].as_u64().unwrap();
+            let added = self.keys.lock().unwrap().0.insert(epoch);
+            Ok(crate::fleet_record::vault::Imported {
+                epochs: added.then_some(epoch).into_iter().collect(),
+                already_held: !added,
+            })
+        }
+        async fn wrap_for(&self, _: &str) -> Result<Value, HandlerError> {
+            unreachable!("these tests admit no computer through a join")
+        }
+    }
+
+    struct Computer {
+        handler: crate::ProjectsHandler,
+        link: Arc<MemoryLink>,
+        peers: Arc<Peers>,
+        controller: Arc<Controller<MemoryLink, crate::hub_write::tests::TestKeys>>,
+        path: std::path::PathBuf,
+    }
+
+    impl Computer {
+        async fn new(hub: &Arc<MemoryHub>, paired: &Paired, own: &str) -> Self {
+            let (path, descriptor) = crate::tests::scratch_descriptor("epoch-removal");
+            let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
+            store.apply_entry("agent.cutover", "{}", "test", None, |tx| {
+                tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=0,last_seen_head=0", [])?;
+                Ok(())
+            }).unwrap();
+            let handler = crate::ProjectsHandler::with_runtime(own.into(), || 700);
+            *handler.store.lock().unwrap() = Some(store);
+            let link = Arc::new(MemoryLink {
+                hub: hub.clone(),
+                health: handler.health.clone(),
+                refuse: std::sync::Mutex::default(),
+                hold: std::sync::Mutex::default(),
+            });
+            let peers = Arc::new(Peers {
+                own: own.into(),
+                paired: paired.clone(),
+                offline: false.into(),
+            });
+            let keys = Arc::new(crate::hub_write::tests::TestKeys::new());
+            let signer = cortexkit_claustrum_client::ClaustrumCredentialResolver::with_target(
+                keys.clone(),
+                0,
+            );
+            let log = handler
+                .activate_hub_identity_log(
+                    own.parse().unwrap(),
+                    crate::hub_identity_log::Link {
+                        transport: link.clone(),
+                        trust: keys,
+                        signer: Arc::new(signer),
+                        vault: Arc::new(MemoryVault {
+                            own: own.into(),
+                            hub: hub.clone(),
+                            keys: std::sync::Mutex::default(),
+                        }),
+                        peers: peers.clone(),
+                    },
+                )
+                .unwrap();
+            timeout_at(within(), async {
+                while !log.membership_ready() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("membership is ready");
+            Self {
+                handler,
+                link,
+                peers,
+                controller: Controller::new(Arc::new(log)).unwrap(),
+                path,
+            }
+        }
+
+        async fn deliver(&self, box_id: &str, removal_id: &str) -> Result<(), HandlerError> {
+            self.controller
+                .deliver(&removal(box_id, removal_id), within())
+                .await
+        }
+
+        async fn write(&self, name: &str, key: &str, expected: u64, body: Value) {
+            let step = Step {
+                name: name.into(),
+                key: key.into(),
+                expected,
+                payload: Payload::Record {
+                    kind: name.into(),
+                    body,
+                    snapshot_id: None,
+                },
+            };
+            self.controller
+                .log
+                .write_epoch_step(&format!("fixture.{name}"), "digest", &step, within())
+                .await
+                .unwrap();
+            self.controller.caught_up(within()).await.unwrap();
+        }
+
+        async fn stop(self) {
+            crate::tests::stop_store_tasks(&self.handler).await;
+            drop(self.controller);
+            drop(self.handler);
+            std::fs::remove_dir_all(self.path).unwrap();
+        }
+    }
+
+    fn within() -> Instant {
+        Instant::now() + Duration::from_secs(15)
+    }
+
+    fn removal(box_id: &str, removal_id: &str) -> Vec<u8> {
+        json!({"box_id":box_id,"fingerprint":box_id,"removal_id":removal_id})
+            .to_string()
+            .into_bytes()
+    }
+
+    fn pair(paired: &Paired, boxes: &[&str]) {
+        let keys = crate::hub_write::tests::TestKeys::new();
+        *paired.lock().unwrap() = boxes
+            .iter()
+            .map(|id| crate::hub_membership::PeerAnchor {
+                fingerprint: (*id).into(),
+                ..crate::hub_membership::tests::anchor(id, &keys)
+            })
+            .collect();
+    }
+
+    /// A hub at epoch 1 shared by A, B and C, seen from A.
+    async fn shared_hub() -> (Arc<MemoryHub>, Paired, Computer) {
+        let hub = Arc::new(MemoryHub::default());
+        let paired = Paired::default();
+        pair(&paired, &[A, B, C]);
+        let a = Computer::new(&hub, &paired, A).await;
+        a.controller.bootstrap(within()).await.unwrap();
+        assert_eq!(hub.register().1.e, 1);
+        (hub, paired, a)
+    }
+
+    fn one(box_id: &str, removal_id: &str) -> Vec<(String, String)> {
+        vec![(box_id.into(), removal_id.into())]
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_redelivery_appends_the_removal_a_crash_left_out() {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        // The epoch commits, then the minter stops before the log append.
+        *a.link.refuse.lock().unwrap() = Some("epoch.removed:");
+        a.deliver(C, "100:permanent:7").await.unwrap_err();
+        let committed = hub.register();
+        assert_eq!((committed.1.e, committed.1.state), (2, State::Committed));
+        assert!(hub.removals().is_empty());
+        a.deliver(C, "100:permanent:7").await.unwrap_err();
+
+        *a.link.refuse.lock().unwrap() = None;
+        a.deliver(C, "100:permanent:7").await.unwrap();
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        assert_eq!(hub.register().0, committed.0);
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_redelivery_waits_for_its_own_pending_mint() {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        *a.link.refuse.lock().unwrap() = Some("epoch.commit:");
+        a.deliver(C, "100:permanent:7").await.unwrap_err();
+        assert_eq!(hub.register().1.state, State::Pending);
+        *a.link.refuse.lock().unwrap() = None;
+        let error = a.deliver(C, "100:permanent:7").await.unwrap_err();
+        assert_eq!(error.code, "epoch_rotation_pending");
+        assert!(hub.removals().is_empty());
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_lost_mint_appends_the_removals_its_winner_left_out() {
+        let (hub, paired, a) = shared_hub().await;
+        let b = Computer::new(&hub, &paired, B).await;
+        pair(&paired, &[A, B]);
+        let (reached, held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        *b.link.hold.lock().unwrap() = Some(("epoch.pending:", reached, released));
+        let controller = b.controller.clone();
+        let losing = tokio::spawn(async move {
+            controller
+                .deliver(&removal(C, "100:permanent:7"), within())
+                .await
+        });
+        timeout_at(within(), held).await.unwrap().unwrap();
+
+        // A wins epoch 2, then stops before the log append.
+        *a.link.refuse.lock().unwrap() = Some("epoch.removed:");
+        a.deliver(C, "100:permanent:7").await.unwrap_err();
+        assert!(hub.removals().is_empty());
+        release.send(()).unwrap();
+        losing.await.unwrap().unwrap();
+        assert_eq!(hub.register().1.minter, A);
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        b.stop().await;
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_removal_of_a_computer_that_never_joined_changes_nothing() {
+        let (hub, _paired, a) = shared_hub().await;
+        let before = hub.register();
+        let stranger = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        a.deliver(stranger, "100:permanent:7").await.unwrap();
+        assert_eq!(hub.register(), before);
+        assert!(hub.removals().is_empty());
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_second_removal_id_for_a_removed_computer_changes_nothing() {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        a.deliver(C, "100:permanent:7").await.unwrap();
+        let rotated = hub.register();
+        assert_eq!(rotated.1.e, 2);
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        a.deliver(C, "200:9:8").await.unwrap();
+        assert_eq!(hub.register(), rotated);
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_old_removal_does_not_remove_a_readmitted_computer() {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        a.deliver(C, "100:permanent:7").await.unwrap();
+        pair(&paired, &[A, B, C]);
+        let head = hub.log.lock().unwrap().len() as u64;
+        let admission =
+            json!({"box_id":C,"after_removal_id":"100:permanent:7","request_id":"rejoin"});
+        a.write("member.admitted", LOG_KEY, head, admission).await;
+        let (revision, mut epoch) = hub.register();
+        epoch.recipients.insert(C.into());
+        a.write(KEY, KEY, revision, json!(epoch)).await;
+
+        let joined = hub.register();
+        a.deliver(C, "100:permanent:7").await.unwrap();
+        assert_eq!(hub.register(), joined);
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        let applied = a.controller.caught_up(within()).await.unwrap();
+        let membership = &a.controller.reader.membership;
+        assert_eq!(membership.open_episode(C, applied), Some(1));
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_removal_intake_discards_only_events_that_can_never_apply() {
+        let (hub, _paired, a) = shared_hub().await;
+        let intake: &dyn RemovalIntake = a.controller.as_ref();
+        let code = async |bytes: &[u8]| intake.deliver(bytes, within()).await.unwrap_err().code;
+        assert_eq!(code(b"{}").await, "record_invalid");
+        assert_eq!(
+            code(&removal(A, "100:permanent:7")).await,
+            "member_episode_invalid"
+        );
+        let phone =
+            json!({"fingerprint":"72cd6e8422c407fb6d098690f1130b7d","removal_id":"200:9:8"})
+                .to_string();
+        assert_eq!(code(phone.as_bytes()).await, "removal_box_unknown");
+        // Without the roster, the same event could still name a computer.
+        a.peers
+            .offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(code(phone.as_bytes()).await, "callosum_unavailable");
+        a.peers
+            .offline
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // A corrupt epoch register is the hub's fault, not the event's.
+        let revision = hub.register().0;
+        hub.kv
+            .lock()
+            .unwrap()
+            .insert(KEY.into(), (revision + 1, None));
+        let sound = removal(C, "300:permanent:9");
+        let error = a.controller.deliver(&sound, within()).await.unwrap_err();
+        assert_eq!(error.code, "record_invalid");
+        assert_eq!(code(&sound).await, "hub_unavailable");
+        a.stop().await;
     }
 }

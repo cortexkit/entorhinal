@@ -87,6 +87,7 @@ mod catalog_use;
 mod catch_up;
 mod claims;
 mod cli;
+mod device_removed;
 mod doctor;
 #[cfg(test)]
 mod fake_registry;
@@ -754,6 +755,8 @@ struct ProjectsHandler {
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     grant_revoke_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     grant_revoke_drain: Arc<grant_revokes::FirstDrain>,
+    device_removed_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    device_removed_wake: Arc<tokio::sync::Notify>,
     permission_revoke_sql: Arc<move_driver::SqlOperations>,
     bus_changes_sql: Arc<move_driver::SqlOperations>,
     feed_waits: tokio::sync::Semaphore,
@@ -1301,6 +1304,8 @@ impl ProjectsHandler {
             liveness_bus_task: Mutex::new(None),
             grant_revoke_task: Mutex::new(None),
             grant_revoke_drain: Arc::default(),
+            device_removed_task: Mutex::new(None),
+            device_removed_wake: Arc::default(),
             permission_revoke_sql: Arc::default(),
             bus_changes_sql: Arc::default(),
             feed_waits: tokio::sync::Semaphore::new(8),
@@ -1768,6 +1773,7 @@ impl ModuleHandler for ProjectsHandler {
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();
+            self.start_device_removed();
             self.start_role_declarations();
         }
     }
@@ -4383,6 +4389,7 @@ mod tests {
         handler.project_folders.stop().await;
         handler.stop_liveness_bus().await;
         handler.stop_grant_revokes().await;
+        handler.stop_device_removed().await;
         stop_catch_up(handler).await;
         handler.stop_hub_residence().await;
         handler.stop_move_driver().await;
