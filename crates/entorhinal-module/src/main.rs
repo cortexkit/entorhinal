@@ -6875,7 +6875,9 @@ mod tests {
                 "tool-provider/v1",
                 "agent-data/v1",
                 "call-modes/v1",
-                "agent-session-role/v1"
+                "agent-session-role/v1",
+                "catalog-review-picks-packages/v1",
+                "agent-github-identity-cas/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));
