@@ -471,11 +471,12 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
     let err = |f: &str| Refusal::field(RefusalCode::ManifestInvalid, f);
     let m = decode_manifest(v)?;
     // Summary length and display characters are publish-only checks.
-    // Packages already signed before them must stay readable and installable.
+    // Packages already signed before them must stay readable and installable,
+    // while empty summaries remain refused on every path.
     if publishing && !crate::defaults::is_display_text(&m.summary, SUMMARY_MAX_BYTES) {
         return Err(err("summary"));
     }
-    if m.license.is_empty() {
+    if m.summary.is_empty() || m.license.is_empty() {
         return Err(err("summary/license"));
     }
     if !m.source.split_once(':').is_some_and(|(scheme, rest)| {

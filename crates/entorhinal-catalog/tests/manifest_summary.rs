@@ -138,10 +138,13 @@ fn assert_read_ok(pkg: &SignedPackage, expected_summary: &str) {
 }
 
 #[test]
-fn manifest_summary_empty_refused_at_publish_accepted_on_read() {
+fn manifest_summary_empty_refused_at_publish_and_on_read() {
     let pkg = signed_package("");
     assert_publish_refused(&pkg);
-    assert_read_ok(&pkg, "");
+    assert_eq!(
+        record::parse_manifest(&pkg.manifest_bytes).err(),
+        Some(Refusal::field(RefusalCode::ManifestInvalid, "summary/license"))
+    );
 
     // The lower byte boundary itself (1 byte) is valid at publish.
     let one = signed_package("x");
