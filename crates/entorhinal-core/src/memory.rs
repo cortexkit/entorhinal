@@ -78,18 +78,22 @@ fn prompt_text_project_domain_escapes_project_name() {
         |name| domain_summary(name, None).unwrap(),
     );
 }
-fn plan_domain(conn: &Connection, req: &SetProjectDomainRequest) -> Result<String, RegistryError> {
+/// Return the prompt text for a domain write and the project's current domain.
+fn plan_domain(
+    conn: &Connection,
+    req: &SetProjectDomainRequest,
+) -> Result<(String, Option<String>), RegistryError> {
     key(&req.request_key)?;
     validate_domain(req.domain.as_deref())?;
-    let name: String = conn
+    let (name, current): (String, Option<String>) = conn
         .query_row(
-            "SELECT name FROM project WHERE project_id=?1",
+            "SELECT name,domain FROM project WHERE project_id=?1",
             [&req.project_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or_else(|| domain("project_unknown", &req.project_id))?;
-    domain_summary(&name, req.domain.as_deref())
+    Ok((domain_summary(&name, req.domain.as_deref())?, current))
 }
 
 impl RegistryStore {
@@ -104,21 +108,29 @@ impl RegistryStore {
         {
             return Ok(AgentPrecheck::Cached(bytes));
         }
-        let text = self.read(|c| Ok(plan_domain(c, &req)))??;
-        Ok(AgentPrecheck::Ready(text))
+        let (summary, prior_domain) = self.read(|c| Ok(plan_domain(c, &req)))??;
+        Ok(AgentPrecheck::Domain {
+            summary,
+            prior_domain,
+        })
     }
 }
 impl JournalWriter<'_> {
-    fn approve_domain(&self, text: &str) -> Result<(), RegistryError> {
-        if matches!(self.principal, "direct" | "reserved:callosum")
-            && !matches!(&self.confirmation, PlacementConfirmation::Approved(a) if a.approves(text))
-        {
-            return Err(domain(
-                "operator_approval_stale",
-                "operator approval is missing or the approved summary changed",
-            ));
+    /// Writes from the operator, on this computer or a paired phone, need an
+    /// approval of this exact text, given while the project still had the
+    /// domain now stored.
+    fn approve_domain(&self, text: &str, current: Option<&str>) -> Result<(), RegistryError> {
+        if !matches!(self.principal, "direct" | "reserved:callosum") {
+            return Ok(());
         }
-        Ok(())
+        let message = match &self.confirmation {
+            PlacementConfirmation::Approved(a) if a.approves_domain(text, current) => return Ok(()),
+            PlacementConfirmation::Approved(a) if a.approves(text) => {
+                "the project's domain changed while the prompt was open"
+            }
+            _ => "operator approval is missing or the approved summary changed",
+        };
+        Err(domain("operator_approval_stale", message))
     }
     pub fn set_project_domain_at(
         &self,
@@ -166,8 +178,8 @@ impl JournalWriter<'_> {
                     return Err(domain("domain_already_set", "project already has a kind"));
                 }
             } else {
-                let text = plan_domain(tx, &req)?;
-                self.approve_domain(&text)?;
+                let (text, current) = plan_domain(tx, &req)?;
+                self.approve_domain(&text, current.as_deref())?;
             }
             let seq = append(
                 tx,

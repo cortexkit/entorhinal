@@ -65,7 +65,10 @@ impl Fixture {
             .unwrap()
         {
             AgentPrecheck::Placement(plan) => OperatorApproval::for_placement(plan),
-            AgentPrecheck::Ready(summary) => OperatorApproval::new(summary),
+            AgentPrecheck::Domain {
+                summary,
+                prior_domain,
+            } => OperatorApproval::for_domain(summary, prior_domain),
             _ => panic!("expected confirmation"),
         };
         PlacementConfirmation::Approved(approval)
@@ -219,6 +222,59 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
         ),
         "project_unknown"
     );
+}
+
+#[test]
+fn memory_domain_approval_refuses_a_domain_changed_while_the_prompt_was_open() {
+    const SOFTWARE: &str = "@example/software";
+    const PERSONAL: &str = "@example/personal";
+    let f = Fixture::new();
+    let request = |domain: Option<&str>, key: String| SetProjectDomainRequest {
+        project_id: "pj-P".into(),
+        domain: domain.map(str::to_owned),
+        request_key: key,
+    };
+    let current = || f.store.context_project(&f.folder(), "fixed").unwrap()["domain"].clone();
+    for principal in ["direct", "reserved:callosum"] {
+        for prior in [None, Some(SOFTWARE)] {
+            let key = |step: &str| format!("{principal}-{prior:?}-{step}");
+            let other_device = |domain: Option<&str>, step: &str| {
+                f.store
+                    .with_principal("reserved:prefrontal")
+                    .set_project_domain_at(request(domain, key(step)), 700)
+                    .unwrap();
+            };
+            other_device(prior, "prior");
+
+            let stale = request(Some("@example/research"), key("stale"));
+            let approval = f.approval("project.set_domain", json!(stale));
+            other_device(Some(PERSONAL), "intervening");
+            let before = f.store.generation().unwrap();
+            assert_eq!(
+                code(
+                    f.store
+                        .with_principal(principal)
+                        .with_confirmation(approval)
+                        .set_project_domain_at(stale.clone(), 701)
+                        .unwrap_err()
+                ),
+                "operator_approval_stale"
+            );
+            assert_eq!(current(), PERSONAL);
+            assert_eq!(f.store.generation().unwrap(), before);
+
+            // The refusal is not cached: approving against the current domain
+            // lets the same request commit.
+            let approval = f.approval("project.set_domain", json!(stale));
+            f.store
+                .with_principal(principal)
+                .with_confirmation(approval)
+                .set_project_domain_at(stale, 702)
+                .unwrap();
+            assert_eq!(current(), "@example/research");
+        }
+    }
+    f.verify();
 }
 
 #[test]

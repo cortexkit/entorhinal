@@ -834,6 +834,37 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn project_domain_refuses_a_change_made_while_the_prompt_is_open() {
+            let mut f = Fixture::new("domain-stale");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            f.handler
+                .seed_project(
+                    json!({"projectId":"pj-P","name":"P"}),
+                    "reserved:prefrontal",
+                )
+                .unwrap();
+            let domain = |value: &str, key: &str| json!({"project_id":"pj-P","domain":value,"request_key":key});
+            let request = domain("@example/software", "prompted");
+            let mut waiting = Box::pin(write(&f, "project.set_domain", request.clone()));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            f.call("project.set_domain", domain("@example/personal", "other"))
+                .await
+                .unwrap();
+            let before = image(&f);
+            prompt.answer(0);
+            assert_eq!(waiting.await.unwrap_err().code, "operator_approval_stale");
+            assert_eq!(image(&f), before);
+
+            let mut waiting = Box::pin(write(&f, "project.set_domain", request));
+            pending(waiting.as_mut());
+            prompt.answer(1);
+            let reply: Value = serde_json::from_slice(&waiting.await.unwrap()).unwrap();
+            assert_eq!(reply["result"]["domain"], "@example/software");
+        }
+
+        #[tokio::test]
         async fn carrying_approval_rechecks_summary_under_writer_lock() {
             let mut f = Fixture::new("carry-stale");
             let prompt = Prompt::new(None);
@@ -3304,6 +3335,10 @@ impl ProjectsHandler {
                     summary,
                     agent_generation,
                 } => Some(OperatorApproval::for_avatar(summary, agent_generation)),
+                AgentPrecheck::Domain {
+                    summary,
+                    prior_domain,
+                } => Some(OperatorApproval::for_domain(summary, prior_domain)),
                 // A confirmable method whose precheck found nothing needing approval.
                 AgentPrecheck::NoPrompt => None,
             }
