@@ -193,6 +193,245 @@ async fn catalog_hire_workspace_placement_binds_both_review_forms() {
     }
 }
 
+async fn hire_v2_for_person(f: &Fixture, package: &str, agent: &str, key: &str) -> Value {
+    let mut prepare = request(package, &format!("{key}-prepare"), Some(agent));
+    prepare["review"] = json!("v2");
+    let review = result(hire(f, METHOD, prepare).await);
+    assert_eq!(review["state"], "review", "{review}");
+    let mut create = create(&review, &format!("{key}-create"));
+    create["agent_id"] = json!(agent);
+    create["install"].as_object_mut().unwrap().remove("ask_id");
+    let created = result(hire(f, "agent.create", create).await);
+    assert_eq!(created["install"]["state"], "installed", "{created}");
+    review
+}
+
+async fn select_package_direct(f: &Fixture, package: &str, key: &str) {
+    let target = crate::catalog_install_target::SET;
+    let mut edit = json!({"request_key":key,"add":[{"name":package,"version":"1.0.0"}]});
+    let reply = result(f.op(Principal::Direct, target, edit.clone()).await);
+    if reply["state"] == "review" {
+        edit["approve"] = json!({"review_digest": reply["review_digest"]});
+        result(f.op(Principal::Direct, target, edit).await);
+    }
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .iter()
+        .any(|pin| pin.name == package));
+}
+
+fn hire_consumer_check_calls(f: &Fixture) -> usize {
+    f.consumers
+        .consumer
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "catalog_consumer.check")
+        .count()
+}
+
+#[tokio::test]
+async fn catalog_hire_review_v2_already_skips_consumer_checks_and_new_generation() {
+    let mut f = fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+    hire_v2_for_person(&f, PERSONA, AGENT, "v2-already-first").await;
+
+    // Build Fonso 1's install generation without acknowledging it on consumers'
+    // behalf: it is `ready` while consumers are still switching over.
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("fonso-1-ready".into()), clock())
+        .await
+        .unwrap());
+    let generations = f.store().catalog_install_generations().unwrap();
+    assert_eq!(generations.len(), 1);
+    assert_eq!(generations[0].0.state, "ready");
+
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        json!({"ok":false,"refusals":[{"reason":"still activating"}]});
+    f.consumers.consumer.calls.lock().unwrap().clear();
+
+    let mut prepare = request(PERSONA, "v2-already-second-prepare", Some(OTHER));
+    prepare["review"] = json!("v2");
+    let already = result(hire(&f, METHOD, prepare).await);
+    assert_eq!(
+        already,
+        json!({
+            "agent_id": OTHER,
+            "already": true,
+            "persona": {"name": PERSONA, "version": "1.0.0"},
+        })
+    );
+    assert_eq!(hire_consumer_check_calls(&f), 0);
+
+    let selection_before = f.store().catalog_install_selection().unwrap();
+    let generations_before = serde_json::to_value(&generations).unwrap();
+    let create = json!({
+        "role":"hiree", "name":"Second catalog hire", "tag":"test", "project_id":"P",
+        "agent_id": already["agent_id"], "request_key":"v2-already-second-create",
+        "install":{"persona":already["persona"]},
+    });
+    let created = result(hire(&f, "agent.create", create).await);
+    assert_eq!(created["agent"]["agent_id"], OTHER);
+    assert_eq!(created["install"]["state"], "installed");
+    assert_eq!(created["install"]["package"], PERSONA);
+    assert_eq!(created["install"]["version"], "1.0.0");
+    assert!(created["install"].get("generation").is_none(), "{created}");
+    assert_eq!(
+        f.store().catalog_install_selection().unwrap(),
+        selection_before
+    );
+    assert_eq!(
+        serde_json::to_value(f.store().catalog_install_generations().unwrap()).unwrap(),
+        generations_before
+    );
+    assert_eq!(hire_consumer_check_calls(&f), 0);
+    assert!(f.store().agent_row(AGENT).unwrap().is_some());
+    assert!(f.store().agent_row(OTHER).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn catalog_hire_review_v2_already_request_key_replay_and_conflict() {
+    let mut f = fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+    select_package_direct(&f, PERSONA, "select-for-replay").await;
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("replay-ready".into()), clock())
+        .await
+        .unwrap());
+
+    f.consumers.consumer.calls.lock().unwrap().clear();
+    let mut prepare = request(PERSONA, "v2-already-replay", Some(OTHER));
+    prepare["review"] = json!("v2");
+    let first = result(hire(&f, METHOD, prepare.clone()).await);
+    assert_eq!(
+        first,
+        json!({
+            "agent_id": OTHER,
+            "already": true,
+            "persona": {"name": PERSONA, "version": "1.0.0"},
+        })
+    );
+    assert_eq!(result(hire(&f, METHOD, prepare.clone()).await), first);
+
+    // Replaying after `agent.create` has used the id returns the saved offer too.
+    let create = json!({
+        "role":"hiree", "name":"Replay hire", "tag":"test", "project_id":"P",
+        "agent_id": first["agent_id"], "request_key":"v2-already-replay-create",
+        "install":{"persona":first["persona"]},
+    });
+    assert_eq!(
+        result(hire(&f, "agent.create", create).await)["install"]["state"],
+        "installed"
+    );
+    assert_eq!(result(hire(&f, METHOD, prepare.clone()).await), first);
+    assert_eq!(hire_consumer_check_calls(&f), 0);
+
+    let mut wrong_version = prepare.clone();
+    wrong_version["version"] = json!("1.0.0");
+    assert_eq!(
+        error_code(hire(&f, METHOD, wrong_version).await),
+        "request_key_conflict"
+    );
+    let mut wrong_package = prepare.clone();
+    wrong_package["package"] = json!(OUTSIDE);
+    assert_eq!(
+        error_code(hire(&f, METHOD, wrong_package).await),
+        "request_key_conflict"
+    );
+    let mut wrong_agent = prepare.clone();
+    wrong_agent["agent_id"] = json!(AGENT);
+    assert_eq!(
+        error_code(hire(&f, METHOD, wrong_agent).await),
+        "request_key_conflict"
+    );
+    assert!(f.store().agent_row(AGENT).unwrap().is_none());
+    assert_eq!(hire_consumer_check_calls(&f), 0);
+}
+
+#[tokio::test]
+async fn catalog_hire_review_v2_already_version_mismatch_refuses_pin_conflict() {
+    let mut f = fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+    select_package_direct(&f, PERSONA, "select-for-version").await;
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("version-ready".into()), clock())
+        .await
+        .unwrap());
+    f.consumers.consumer.calls.lock().unwrap().clear();
+
+    let mut prepare = request(PERSONA, "v2-already-wrong-version", Some(OTHER));
+    prepare["review"] = json!("v2");
+    prepare["version"] = json!("2.0.0");
+    let outcome = hire(&f, METHOD, prepare).await;
+    assert_eq!(error_code(outcome), "pin_conflict");
+    assert!(f
+        .store()
+        .catalog_hire_prepare_request("v2-already-wrong-version")
+        .unwrap()
+        .is_none());
+    assert!(f
+        .store()
+        .catalog_review_v2_for_hire("v2-already-wrong-version")
+        .unwrap()
+        .is_none());
+    assert_eq!(hire_consumer_check_calls(&f), 0);
+}
+
+#[tokio::test]
+async fn catalog_hire_review_v2_already_requires_local_generation() {
+    let mut f = fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+    select_package_direct(&f, PERSONA, "select-not-local").await;
+    assert!(f.store().catalog_install_generations().unwrap().is_empty());
+
+    // A selection pin with no local generation covering it still gets a review.
+    let mut prepare = request(PERSONA, "v2-not-local-review", Some(AGENT));
+    prepare["review"] = json!("v2");
+    let review = result(hire(&f, METHOD, prepare).await);
+    assert_eq!(review["state"], "review", "{review}");
+    assert!(review.get("already").is_none());
+    assert!(review["review_id"].is_string());
+    assert!(f
+        .store()
+        .catalog_hire_prepare_request("v2-not-local-review")
+        .unwrap()
+        .is_none());
+
+    // Once a local generation carries the persona, the next hire is `already`.
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("now-local".into()), clock())
+        .await
+        .unwrap());
+    assert_eq!(
+        f.store().catalog_install_generations().unwrap()[0].0.state,
+        "ready"
+    );
+    let mut next = request(PERSONA, "v2-now-local-already", Some(OTHER));
+    next["review"] = json!("v2");
+    let already = result(hire(&f, METHOD, next).await);
+    assert_eq!(already["already"], json!(true), "{already}");
+    assert_eq!(
+        already["persona"],
+        json!({"name": PERSONA, "version": "1.0.0"})
+    );
+}
+
 #[tokio::test]
 async fn catalog_hire_review_publisher_marks_only_root_certified_signers() {
     let f = fixture().await;

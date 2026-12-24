@@ -26,6 +26,10 @@ async fn hire_persona(f: &Fixture, package: &str, number: u8) -> HandlerOutcome 
     let mut create = create(&review, &format!("create-{number}"));
     create["name"] = json!(format!("Catalog hire {number}"));
     create["install"].as_object_mut().unwrap().remove("ask_id");
+    if review["already"] == json!(true) {
+        create["agent_id"] = review["agent_id"].clone();
+        create["install"] = json!({"persona": review["persona"]});
+    }
     hire(f, "agent.create", create).await
 }
 
@@ -85,10 +89,64 @@ async fn catalog_hire_of_a_new_persona_holds_the_pending_review_until_activation
 
     installed(&f, PERSONA, 3).await;
     assert_eq!(pending(&f), None);
+    let rehire = f
+        .store()
+        .catalog_hire_prepare_request("prepare-3")
+        .unwrap()
+        .and_then(|row| row.outcome)
+        .expect("rehiring an active persona saves an installed offer");
+    assert_eq!(rehire["already"], json!(true), "{rehire}");
 
     assert!(!reconcile(&f, "unneeded").await);
     installed(&f, SECOND, 4).await;
     assert!(pending(&f).is_some());
+}
+
+#[tokio::test]
+async fn catalog_hire_prepare_v2_already_while_pending_proof_awaits_activation() {
+    let mut f = facts_fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+    installed(&f, PERSONA, 1).await;
+    assert!(reconcile(&f, "first-ready").await);
+    let generations = f.store().catalog_install_generations().unwrap();
+    assert_eq!(generations.len(), 1);
+    assert_eq!(generations[0].0.state, "ready");
+    let held = pending(&f).expect("consumer facts keep the first review pending until activation");
+
+    // A second Fonso hiring the same persona gets the installed offer immediately,
+    // without asking consumers that are still activating the first generation.
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        json!({"ok":false,"refusals":[{"reason":"still activating"}]});
+    f.consumers.consumer.calls.lock().unwrap().clear();
+    let mut prepare = request(PERSONA, "prepare-already-pending", Some(&agent_id(2)));
+    prepare["review"] = json!("v2");
+    let already = result(hire(&f, METHOD, prepare).await);
+    assert_eq!(
+        already,
+        json!({
+            "agent_id": agent_id(2),
+            "already": true,
+            "persona": {"name": PERSONA, "version": "1.0.0"},
+        })
+    );
+    assert!(f
+        .consumers
+        .consumer
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(method, _)| method != "catalog_consumer.check"));
+
+    // A different persona is not in the local generation, so its hire still waits
+    // for the pending review to activate.
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        serde_json::from_str(PERSONA_FACTS).unwrap();
+    assert_eq!(
+        error_code(hire_persona(&f, SECOND, 4).await),
+        "install_review_pending"
+    );
+    assert_eq!(pending(&f).as_deref(), Some(held.as_str()));
 }
 
 #[tokio::test]
