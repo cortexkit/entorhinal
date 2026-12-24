@@ -198,7 +198,8 @@ impl SwitchEntry {
 }
 
 pub(crate) fn replay(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()> {
-    let entry: SwitchEntry = serde_json::from_value(value["entry"].clone())
+    // A local journal payload wraps the entry; bytes from the shared log are the bare entry.
+    let entry: SwitchEntry = serde_json::from_value(value.get("entry").cloned().unwrap_or(value))
         .map_err(crate::shared_entry::decode_error)?;
     entry.restore(tx)
 }
@@ -814,7 +815,8 @@ impl TriedEntry {
 }
 
 pub(crate) fn replay_tried(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()> {
-    let entry: TriedEntry = serde_json::from_value(value["entry"].clone())
+    // A local journal payload wraps the entry; bytes from the shared log are the bare entry.
+    let entry: TriedEntry = serde_json::from_value(value.get("entry").cloned().unwrap_or(value))
         .map_err(crate::shared_entry::decode_error)?;
     entry.restore(tx)
 }

@@ -1590,6 +1590,248 @@ mod tests {
         assert_eq!(before, image(f));
     }
 
+    /// `check_rebuild` for a journal holding a catalog removal. Replaying one
+    /// advances the machine-local install marker, which is not rebuilt from the
+    /// journal, so only the journal-derived tables must stay equal.
+    fn check_rebuild_derived(f: &Fixture) {
+        let derived = || {
+            let mut tables = image(f);
+            tables.retain(|name, _| crate::derived_tables::DERIVED_TABLES.contains(&name.as_str()));
+            assert_eq!(tables.len(), crate::derived_tables::DERIVED_TABLES.len());
+            tables
+        };
+        let verified = f.store.verify().unwrap();
+        assert!(verified.ok, "{verified:?}");
+        let before = derived();
+        let rebuilt = f.store.rebuild().unwrap();
+        assert!(rebuilt.replay.ok, "{rebuilt:?}");
+        assert_eq!(before, derived());
+    }
+
+    fn column(f: &Fixture, sql: &str) -> Vec<String> {
+        f.store
+            .read(|conn| conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect())
+            .unwrap()
+    }
+
+    #[test]
+    fn received_auto_updates_switch_verifies_and_rebuilds() {
+        let f = Fixture::new("remote-auto-updates-switch");
+        enable(&f);
+        for (position, on) in [(1, true), (2, false), (3, true)] {
+            let body = json!({"op":"catalog.auto_updates_set","on":on,"changed_at_ms":100 + position,
+                "changed_on":"01".repeat(16),"log_position":position});
+            f.store
+                .apply_remote_entry(&envelope(position, &body, false), None)
+                .unwrap();
+            check_rebuild(&f);
+            let setting = f.store.catalog_auto_updates().unwrap();
+            assert_eq!((setting.on, setting.log_position), (on, position));
+        }
+    }
+
+    #[test]
+    fn received_auto_update_failure_verifies_and_rebuilds() {
+        let f = Fixture::new("remote-auto-update-tried");
+        enable(&f);
+        let body = json!({"op":"catalog.auto_update_tried","records":[
+            {"package":"@x/plugin","version":"1.0.1","reason":"activation_failed",
+             "computer":"01".repeat(16),"at_ms":100}]});
+        f.store
+            .apply_remote_entry(&envelope(1, &body, false), None)
+            .unwrap();
+        check_rebuild(&f);
+        assert_eq!(
+            column(
+                &f,
+                "SELECT package||' '||version||' '||reason FROM catalog_auto_update_tried"
+            ),
+            ["@x/plugin 1.0.1 activation_failed"]
+        );
+    }
+
+    #[test]
+    fn received_catalog_removal_verifies_and_rebuilds() {
+        use crate::catalog_install_target::tests::{pin, selection};
+        use crate::catalog_use::{Changes, Detach, Row, RowKey, User, UserKind};
+        let f = Fixture::new("remote-catalog-remove");
+        enable(&f);
+        register(&f, "pj-P", vec![], None);
+        let mut profile = pin("@x/profile");
+        profile.kind = entorhinal_catalog::Kind::MemoryProfile;
+        profile.role = Some(entorhinal_catalog::record::MemoryRole::Project);
+        let mut before = selection(vec![pin("@x/plugin"), profile.clone()]);
+        before.incarnations = before
+            .closure
+            .iter()
+            .map(|pin| (pin.name.clone(), "install-1".into()))
+            .collect();
+        let install = json!({"op":crate::catalog_install_target::SET_OP,"selection":before});
+        f.store
+            .apply_remote_entry(&envelope(1, &install, false), None)
+            .unwrap();
+        check_rebuild(&f);
+
+        let mut after = selection(vec![profile]);
+        after
+            .incarnations
+            .insert("@x/profile".into(), "install-1".into());
+        let uses = Changes {
+            delete: vec![],
+            write: vec![Row {
+                key: RowKey {
+                    package: "@x/profile".into(),
+                    user: User {
+                        kind: UserKind::Project,
+                        id: "pj-P".into(),
+                    },
+                    owner: "entorhinal".into(),
+                },
+                incarnation: "install-1".into(),
+                detach: Detach::Auto,
+            }],
+        };
+        let remove = json!({"op":crate::catalog_remove::OP,
+            "request":{"package":"@x/plugin","plan_digest":"ab".repeat(32)},
+            "selection":after,
+            "resets":[{"project":"pj-P","package":"@x/profile","version":"1.0.0"}],
+            "uses":uses,"set_at_ms":200,
+            "automatic_tried":[{"package":"@x/plugin","version":"1.0.0","reason":"removed",
+                "computer":"01".repeat(16),"at_ms":200}]});
+        f.store
+            .apply_remote_entry(&envelope(2, &remove, false), None)
+            .unwrap();
+        check_rebuild_derived(&f);
+        for (sql, expected) in [
+            ("SELECT name FROM catalog_install_pin", "@x/profile"),
+            ("SELECT name FROM catalog_install_lock", "@x/profile"),
+            ("SELECT name FROM project_pack", "@x/profile"),
+            ("SELECT user_id FROM catalog_use", "pj-P"),
+            ("SELECT reason FROM catalog_auto_update_tried", "removed"),
+        ] {
+            assert_eq!(column(&f, sql), [expected], "{sql}");
+        }
+    }
+
+    #[test]
+    fn received_member_box_verifies_and_rebuilds() {
+        let f = Fixture::new("remote-member-box");
+        enable(&f);
+        let author = "01".repeat(16);
+        let body = json!({"op":"member.set_box","author":author,"box_id":"ab".repeat(16)});
+        f.store
+            .apply_remote_entry(&envelope(1, &body, false), None)
+            .unwrap();
+        check_rebuild(&f);
+        assert_eq!(f.store.member_box(&author).unwrap(), Some("ab".repeat(16)));
+    }
+
+    #[test]
+    fn local_automatic_update_history_and_removal_verify_and_rebuild() {
+        use crate::catalog_auto_updates::{AutomaticInstall, FailedActivation, SetRequest};
+        use crate::catalog_install_target::{
+            tests::{pin, replace, selection},
+            InstallEditCheck, InstallPinRequest, InstallSelection,
+        };
+        use crate::catalog_remove::{Checked, Plan, Request};
+        use crate::catalog_use::Membership;
+        let f = Fixture::new("local-automatic-updates");
+        let computer = "01".repeat(16);
+        let writer = f.store.with_principal("test");
+        let set = SetRequest {
+            on: true,
+            expect_log_position: 0,
+            expect_fleet: None,
+            request_key: "switch".into(),
+        };
+        writer
+            .set_catalog_auto_updates(&set, &computer, 100)
+            .unwrap();
+        check_rebuild(&f);
+
+        replace(&f.store, selection(vec![pin("@x/plugin")]), "install");
+        let mut newer = pin("@x/plugin");
+        newer.version = "1.0.1".into();
+        let next = selection(vec![newer]);
+        let before = f.store.catalog_install_selection().unwrap();
+        let setting = f.store.catalog_auto_updates().unwrap();
+        writer
+            .catalog_set_install_pins_automatic(
+                InstallPinRequest {
+                    request_key: "automatic".into(),
+                    request_digest: "fixture".into(),
+                    base_pin_digest: before.digest().unwrap(),
+                    base_incarnation_digest: before.incarnation_digest(),
+                    confirmation_stamp: f
+                        .store
+                        .catalog_install_confirmation_stamp(&next.closure)
+                        .unwrap(),
+                    selection: next,
+                },
+                InstallEditCheck {
+                    edit: None,
+                    membership: Membership::Local(None),
+                    used_by_digest: None,
+                },
+                None,
+                200,
+                &AutomaticInstall {
+                    switch_position: setting.log_position,
+                    switch_fleet: setting.fleet,
+                    package: "@x/plugin".into(),
+                    version: "1.0.1".into(),
+                    review_digest: "ab".repeat(32),
+                    computer: computer.clone(),
+                    first_party: ["@x/plugin".to_owned()].into(),
+                },
+            )
+            .unwrap();
+        check_rebuild(&f);
+
+        let installed = f.store.catalog_install_selection().unwrap();
+        writer
+            .catalog_record_automatic_activation_failure(
+                &FailedActivation {
+                    pin_digest: installed.digest().unwrap(),
+                    incarnation_digest: installed.incarnation_digest(),
+                    packages: Default::default(),
+                    computer,
+                },
+                300,
+            )
+            .unwrap();
+        let reason = "SELECT reason FROM catalog_auto_update_tried WHERE version='1.0.1'";
+        assert_eq!(column(&f, reason), ["activation_failed"]);
+        check_rebuild(&f);
+
+        let empty = InstallSelection::default();
+        let inputs = f
+            .store
+            .catalog_remove_inputs(&empty, Membership::Local(None))
+            .unwrap();
+        let plan = Plan::new("@x/plugin", &inputs, &empty, vec![]);
+        writer
+            .catalog_remove_from_all(
+                Checked {
+                    request: Request {
+                        package: "@x/plugin".into(),
+                        plan_digest: plan.plan_digest.clone(),
+                    },
+                    key: "remove",
+                    request_digest: "fixture",
+                    inputs,
+                    plan,
+                    selection: empty,
+                    membership: Membership::Local(None),
+                },
+                400,
+            )
+            .unwrap();
+        assert!(f.store.catalog_install_selection().unwrap().pins.is_empty());
+        assert_eq!(column(&f, reason), ["removed"]);
+        check_rebuild_derived(&f);
+    }
+
     #[test]
     fn supersede_replaces_shared_rows_cascades_local_rows_and_replays_cleared_keys() {
         let source = Fixture::new("supersede-cascade-source");

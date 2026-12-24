@@ -424,7 +424,7 @@ pub fn check_vault_github_write(params: Value) -> Result<(), AgentMutationError>
 fn placement(conn: &Connection, project: &str) -> Result<String, AgentMutationError> {
     conn.query_row("SELECT w.workspace_id FROM project_workspace pw JOIN workspace w ON w.workspace_id=pw.workspace_id WHERE pw.project_id=?1", [project], |r| r.get::<_, String>(0))
         .optional().map_err(|error| AgentMutationError::new("activation_gap", error.to_string()))?
-        .ok_or_else(|| AgentMutationError::new("unresolved_workspace", "project has no resolved workspace"))
+        .ok_or_else(|| AgentMutationError::new("unresolved_workspace", "project has no resolved workspace; run 'ck workspaces assign' first"))
 }
 
 fn project(conn: &Connection, id: &str) -> Result<String, AgentMutationError> {

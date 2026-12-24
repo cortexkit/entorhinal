@@ -951,12 +951,36 @@ fn remotes_from_common(common: &Path) -> Result<Vec<GitRemote>, String> {
     Ok(remotes)
 }
 
+/// The path of an `https://` or `http://` URL on github.com. The URL may carry
+/// a user name or token before the host (`https://<name>@github.com/...`); it is
+/// dropped here, so a credential never reaches a stored root key or a reply.
+fn github_http_path(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    // Split off the path first: an `@` after the first `/` belongs to the path
+    // and must not make another host look like github.com.
+    let (authority, path) = rest.split_once('/')?;
+    let host = match authority.split_once('@') {
+        Some((userinfo, host)) => {
+            let malformed =
+                |c: char| matches!(c, '?' | '#' | '\\') || c.is_whitespace() || c.is_control();
+            if userinfo.is_empty() || userinfo.contains(malformed) {
+                return None;
+            }
+            // A second `@` stays in the host, which then isn't github.com.
+            host
+        }
+        None => authority,
+    };
+    (host == "github.com").then_some(path)
+}
+
 pub(crate) fn parse_github_url(url: &str) -> Option<(String, String)> {
     let rest = url
         .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("https://github.com/"))
-        .or_else(|| url.strip_prefix("http://github.com/"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| github_http_path(url))?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let (owner, repo) = rest.split_once('/')?;
@@ -3687,6 +3711,66 @@ mod tests {
         ] {
             assert_eq!(parse_github_url(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn github_http_remotes_accept_userinfo_and_never_expose_it() {
+        for url in [
+            "https://user@github.com/owner/repo.git",
+            "https://user:token@github.com/owner/repo",
+            "https://x-access-token@github.com/owner/repo.git",
+            "https://user@github.com/owner/repo.git/",
+            "http://user@github.com/owner/repo",
+            "http://user:token@github.com/owner/repo.git",
+        ] {
+            assert_eq!(
+                parse_github_url(url),
+                Some(("owner".into(), "repo".into())),
+                "{url}"
+            );
+            let key = crate::project_folder::source_key(Some(url), "label");
+            assert_eq!(
+                (key.kind.as_str(), key.root_key.as_str()),
+                ("remote", "owner/repo"),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://@github.com/owner/repo",
+            "http://@github.com/owner/repo",
+            "https://evil.com/@github.com/owner/repo",
+            "https://user/x@github.com/owner/repo",
+            "https://evil.com?@github.com/owner/repo",
+            "https://evil.com#@github.com/owner/repo",
+            "https://evil.com\\@github.com/owner/repo",
+            "https://a@b@github.com/owner/repo",
+            "https://us er@github.com/owner/repo",
+            "https://us\ter@github.com/owner/repo",
+            "https://us\u{7}er@github.com/owner/repo",
+            "https://user@evil.com/owner/repo",
+            "https://user@github.com.evil.com/owner/repo",
+            "https://github.com@evil.com/owner/repo",
+            "https://user@github.com",
+            "https://user@github.com/onlyowner",
+            "https://user@github.com/owner/repo/extra",
+        ] {
+            assert_eq!(parse_github_url(url), None, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn checkout_remote_with_a_token_reports_only_owner_and_repo() {
+        let f = store("remote-userinfo");
+        let root = repo(
+            &f,
+            "alpha",
+            Some("https://person:secret-token@github.com/owner/repo.git"),
+        );
+        let remotes = github_remotes(Path::new(&root)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&remotes).unwrap(),
+            json!([{"name":"origin","owner":"owner","repo":"repo","owned":true}])
+        );
     }
 
     fn token_of(root: &str) -> String {

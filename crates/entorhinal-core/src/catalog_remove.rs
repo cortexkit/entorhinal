@@ -250,9 +250,10 @@ impl Entry {
 }
 
 pub(crate) fn replay(tx: &Transaction<'_>, payload: Value) -> rusqlite::Result<()> {
-    serde_json::from_value::<Entry>(payload["entry"].clone())
-        .map_err(decode_error)?
-        .apply(tx)
+    // A local journal payload wraps the entry; bytes from the shared log are the bare entry.
+    let entry: Entry = serde_json::from_value(payload.get("entry").cloned().unwrap_or(payload))
+        .map_err(decode_error)?;
+    entry.apply(tx)
 }
 
 fn reset_uses(
