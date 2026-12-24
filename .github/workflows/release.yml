@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Compare the tag against the entorhinal-module crate version
         id: source
@@ -133,7 +133,7 @@ jobs:
           ref: ${{ needs.verify.outputs.revision }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           # notices.py reads the standard library's sources and lockfile.
           components: rust-src
