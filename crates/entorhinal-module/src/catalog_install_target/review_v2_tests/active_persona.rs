@@ -6,7 +6,8 @@ fn pending(f: &Fixture) -> Option<String> {
     f.store().catalog_pending_install_card().unwrap()
 }
 
-/// Hires for the person, whose approval here also trusts the publisher.
+/// Hires without a requesting Fonso, so this computer's user approves the hire
+/// and thereby also trusts the package's publisher.
 async fn hire(f: &Fixture, package: &str, number: u8) {
     let prefrontal = crate::tests::reserved("prefrontal");
     let agent = format!("agent_5f000000000001{number:02}");
