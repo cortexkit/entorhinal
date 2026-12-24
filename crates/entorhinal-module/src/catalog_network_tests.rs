@@ -111,6 +111,18 @@ fn production_tls_offers_hybrid_key_exchange_first() {
         .any(|group| group.name() == rustls::NamedGroup::X25519));
     assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
     assert!(config.enable_sni);
+
+    // Local, private, and .local targets always stay direct through
+    // cortexkit-tls's proxy selector regardless of computer proxy settings.
+    for direct in [
+        "https://127.0.0.1/status",
+        "https://localhost/status",
+        "https://192.168.1.10/status",
+        "https://registry.local/status",
+    ] {
+        let url = Url::parse(direct).unwrap();
+        assert_eq!(registry_proxy_url(&url), None, "{direct}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

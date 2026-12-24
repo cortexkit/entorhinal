@@ -72,6 +72,7 @@ mod ownership;
 pub mod placement;
 mod project_unplace;
 mod read_connection;
+pub mod register_many;
 pub mod remote_apply;
 pub mod retired_chats;
 pub mod role_cache;
@@ -314,7 +315,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 69] = [
+const MIGRATIONS: [Migration; 70] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -590,6 +591,10 @@ const MIGRATIONS: [Migration; 69] = [
     Migration {
         version: 69,
         statements: log_schema::V69_JOURNAL_LOOKUP_INDEXES,
+    },
+    Migration {
+        version: 70,
+        statements: register_many::V70_REGISTER_MANY_RECEIPTS,
     },
 ];
 

@@ -2001,6 +2001,7 @@ mod tests {
             "agent.apply_avatar_manifest",
             "agent.dispose_many",
             "register",
+            "project.register_many",
             "project.folder_add",
             "project.folder_cancel",
             "assign_workspace",
