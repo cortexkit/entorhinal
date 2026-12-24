@@ -3,6 +3,7 @@ use super::catalog_blob::CatalogError;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 pub const DEFAULT_RETRY_AFTER_SECONDS: u64 = 60;
 pub const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
@@ -182,6 +183,7 @@ impl RegistryClient {
         #[cfg(test)]
         crate::install_test_tls_provider();
         let client = Client::builder()
+            .use_preconfigured_tls(registry_tls_config()?)
             .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(limits.connect)
@@ -572,6 +574,22 @@ impl crate::ProjectsHandler {
         client.clock = self.clock;
         Ok(client)
     }
+}
+
+fn registry_tls_config() -> Result<rustls::ClientConfig, CatalogError> {
+    // Package registries are ordinary internet connections: an antivirus or
+    // company proxy root installed on the computer must be accepted alongside
+    // bundled WebPKI roots. cortexkit-tls checks the bundled roots first and
+    // only consults the computer's list when the issuer is unknown. Only this
+    // registry transport uses it; NATS hub TLS, signatures, and local service
+    // connections keep their own trust rules.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = cortexkit_tls::client_config(provider)
+        .map_err(|e| CatalogError::new("registry_transport", e.to_string()))?;
+    // cortexkit-tls leaves ALPN empty so callers choose it. This reqwest build
+    // has no http2 feature, so offer HTTP/1.1 only.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 fn transport(e: reqwest::Error) -> CatalogError {

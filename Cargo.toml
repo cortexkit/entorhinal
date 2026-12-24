@@ -24,6 +24,7 @@ cortexkit-log = "0.3.8"
 tracing = "0.1"
 cortexkit-lease = "0.1.2"
 cortexkit-trust = "0.1.2"
+cortexkit-tls = "0.1.0"
 blake3 = "1"
 getrandom = "0.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
