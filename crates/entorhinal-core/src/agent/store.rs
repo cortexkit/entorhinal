@@ -255,8 +255,43 @@ struct Github {
     // distinguishes an explicit clear from a malformed request with no edit.
     #[serde(deserialize_with = "required_value")]
     github_identity: Value,
+    // Preconditions on the identity being replaced or cleared. They are checked
+    // in the write transaction and never journaled.
+    replace_app_id: Option<i64>,
+    expected_app_id: Option<i64>,
     request_key: Option<String>,
     actor: Option<String>,
+}
+impl Github {
+    /// Refuse a precondition that does not fit the requested identity, for
+    /// every caller. `replace_app_id` guards binding an App and
+    /// `expected_app_id` guards a clear.
+    fn check_preconditions(
+        &self,
+        identity: Option<&GithubIdentity>,
+    ) -> Result<(), AgentMutationError> {
+        let invalid = |message| Err(AgentMutationError::new("invalid_request", message));
+        if self.replace_app_id.is_some() && self.expected_app_id.is_some() {
+            return invalid("replace_app_id and expected_app_id cannot be combined");
+        }
+        if let Some(app_id) = self.replace_app_id {
+            if !matches!(identity, Some(GithubIdentity::App { .. })) {
+                return invalid("replace_app_id requires an app github_identity");
+            }
+            if app_id <= 0 {
+                return invalid("replace_app_id must be positive");
+            }
+        }
+        if let Some(app_id) = self.expected_app_id {
+            if identity.is_some() {
+                return invalid("expected_app_id requires a null github_identity");
+            }
+            if app_id <= 0 {
+                return invalid("expected_app_id must be positive");
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -365,6 +400,7 @@ impl Mutation {
             "agent.set_github_identity" => {
                 let request: Github = decode(params)?;
                 let identity = decode_github_identity(request.github_identity.clone())?;
+                request.check_preconditions(identity.as_ref())?;
                 Self::Github(request, identity)
             }
             super::SET_SUPERVISOR_OP => Self::Supervisor(decode(params)?),
@@ -388,14 +424,17 @@ impl Mutation {
         }
     }
 
-    fn vault_app_id(&self) -> Result<Option<i64>, AgentMutationError> {
+    /// The vault manages GitHub App identities only: it may bind an App, or
+    /// clear a binding when it names the App it expects to remove.
+    fn check_vault_request(&self) -> Result<(), AgentMutationError> {
         match self {
-            Self::Github(_, Some(GithubIdentity::App { app_id, .. })) => Ok(Some(*app_id)),
+            Self::Github(_, Some(GithubIdentity::App { .. })) => Ok(()),
+            Self::Github(request, None) if request.expected_app_id.is_some() => Ok(()),
             Self::Github(..) => Err(AgentMutationError::new(
                 "caller_forbidden",
                 "the Credential Vault can only set a GitHub App identity",
             )),
-            _ => Ok(None),
+            _ => Ok(()),
         }
     }
 
@@ -417,8 +456,7 @@ impl Mutation {
 /// Apply the vault's request restriction before returning a cached hub reply.
 /// The writer checks the live agent and its current binding in the transaction.
 pub fn check_vault_github_write(params: Value) -> Result<(), AgentMutationError> {
-    Mutation::decode("agent.set_github_identity", params)?.vault_app_id()?;
-    Ok(())
+    Mutation::decode("agent.set_github_identity", params)?.check_vault_request()
 }
 
 fn placement(conn: &Connection, project: &str) -> Result<String, AgentMutationError> {
@@ -621,6 +659,10 @@ pub struct OperatorApproval {
     avatar_generation: Option<i64>,
     avatar_manifest_digest: Option<blake3::Hash>,
     placement_fingerprint: Option<String>,
+    /// The project's domain when the prompt was prepared. The outer `None`
+    /// means this approval was not prepared for a domain write; the inner one
+    /// means the project had no domain.
+    prior_domain: Option<Option<String>>,
 }
 impl OperatorApproval {
     pub fn new(summary: String) -> Self {
@@ -629,15 +671,14 @@ impl OperatorApproval {
             avatar_generation: None,
             avatar_manifest_digest: None,
             placement_fingerprint: None,
+            prior_domain: None,
         }
     }
 
     pub fn for_avatar(summary: String, agent_generation: i64) -> Self {
         Self {
-            summary,
             avatar_generation: Some(agent_generation),
-            avatar_manifest_digest: None,
-            placement_fingerprint: None,
+            ..Self::new(summary)
         }
     }
 
@@ -650,11 +691,24 @@ impl OperatorApproval {
 
     pub fn for_placement(plan: super::PlacementPlan) -> Self {
         Self {
-            summary: plan.summary,
-            avatar_generation: None,
-            avatar_manifest_digest: None,
             placement_fingerprint: Some(plan.fingerprint),
+            ..Self::new(plan.summary)
         }
+    }
+
+    pub fn for_domain(summary: String, prior_domain: Option<String>) -> Self {
+        Self {
+            prior_domain: Some(prior_domain),
+            ..Self::new(summary)
+        }
+    }
+
+    pub(crate) fn approves_domain(&self, summary: &str, current: Option<&str>) -> bool {
+        self.approves(summary)
+            && self
+                .prior_domain
+                .as_ref()
+                .is_some_and(|prior| prior.as_deref() == current)
     }
 
     pub(super) fn placement_fingerprint(&self) -> Option<&str> {
@@ -702,6 +756,12 @@ pub enum AgentPrecheck {
         summary: String,
         agent_generation: i64,
     },
+    /// A domain prompt describes only the new domain. Carry the current one
+    /// separately so the write cannot overwrite an intervening change.
+    Domain {
+        summary: String,
+        prior_domain: Option<String>,
+    },
     /// A confirmable placement write that, as things stand, carries no live
     /// agent: it needs no operator prompt.
     NoPrompt,
@@ -745,26 +805,49 @@ struct Prepared {
     old_name: Option<String>,
 }
 
-fn check_vault_app_update(row: &AgentRow, app_id: i64) -> Result<(), AgentMutationError> {
-    let detail = match &row.github_identity {
-        None => return Ok(()),
-        Some(GithubIdentity::App {
-            app_id: current, ..
-        }) if *current == app_id => return Ok(()),
-        Some(GithubIdentity::App {
-            app_id: current, ..
-        }) => {
-            json!({"agent_id":row.agent_id,"current_kind":"app","current_app_id":current})
-        }
-        Some(GithubIdentity::UserToken { .. }) => {
-            json!({"agent_id":row.agent_id,"current_kind":"user_token"})
-        }
+/// Compare the stored identity with what the caller expects to change. A
+/// binding already at its requested result also passes, so a caller that lost
+/// the reply can retry with a fresh request key. Without a precondition the
+/// vault may only bind an unset identity or update the same App, while the
+/// executive may replace anything.
+fn check_github_app_update(
+    row: &AgentRow,
+    request: &Github,
+    identity: Option<&GithubIdentity>,
+    vault: bool,
+) -> Result<(), AgentMutationError> {
+    let app_id = |identity: Option<&GithubIdentity>| match identity {
+        Some(GithubIdentity::App { app_id, .. }) => Some(*app_id),
+        _ => None,
     };
-    Err(AgentMutationError::new(
-        "github_identity_conflict",
-        "Fonso already has a different GitHub identity",
-    )
-    .with_detail(detail))
+    let stored = row.github_identity.as_ref();
+    let current = app_id(stored);
+    let already_bound = current.is_some() && current == app_id(identity);
+    let allowed = if request.replace_app_id.is_some() {
+        already_bound || current == request.replace_app_id
+    } else if request.expected_app_id.is_some() {
+        stored.is_none() || current == request.expected_app_id
+    } else {
+        !vault || stored.is_none() || already_bound
+    };
+    if allowed {
+        return Ok(());
+    }
+    let (message, detail) = match stored {
+        None => (
+            "Fonso has no GitHub identity to replace",
+            json!({"agent_id":row.agent_id,"current_kind":"none"}),
+        ),
+        Some(GithubIdentity::App { app_id, .. }) => (
+            "Fonso already has a different GitHub identity",
+            json!({"agent_id":row.agent_id,"current_kind":"app","current_app_id":app_id}),
+        ),
+        Some(GithubIdentity::UserToken { .. }) => (
+            "Fonso already has a different GitHub identity",
+            json!({"agent_id":row.agent_id,"current_kind":"user_token"}),
+        ),
+    };
+    Err(AgentMutationError::new("github_identity_conflict", message).with_detail(detail))
 }
 
 fn validate(
@@ -1217,7 +1300,7 @@ impl JournalWriter<'_> {
         take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
         if self.principal == VAULT_PRINCIPAL {
-            request.vault_app_id()?;
+            request.check_vault_request()?;
         }
         let key = request
             .meta()
@@ -1308,11 +1391,11 @@ impl JournalWriter<'_> {
         }
         let hire = take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
-        let vault_app_id = if self.principal == VAULT_PRINCIPAL {
-            request.vault_app_id()?
-        } else {
-            None
-        };
+        let vault = self.principal == VAULT_PRINCIPAL;
+        if vault {
+            request.check_vault_request()?;
+        }
+        let vault_github = vault && matches!(request, Mutation::Github(..));
         let (_, actor) = request.meta();
         let key = required_key(&request)?;
         self.mutation_with_error(op, Some(key), |tx| {
@@ -1325,13 +1408,13 @@ impl JournalWriter<'_> {
                 _ => None,
             };
             let mut prepared = validate(tx, &request, now, avatar_generation)?;
-            if let Some(app_id) = vault_app_id {
+            if let Mutation::Github(github, identity) = &request {
                 let previous = prepared
                     .previous
                     .as_ref()
                     .expect("GitHub writes target an agent");
-                check_vault_app_update(previous, app_id)?;
-                if prepared.row.github_identity == previous.github_identity {
+                check_github_app_update(previous, github, identity.as_ref(), vault)?;
+                if vault && prepared.row.github_identity == previous.github_identity {
                     return Ok(Action {
                         changed: false,
                         seq: None,
@@ -1376,7 +1459,7 @@ impl JournalWriter<'_> {
             }
             let (row, claims, mut value, old_name) =
                 prepared.apply(tx, self, &request, now, hire_agent.as_deref().or(agent_id))?;
-            if vault_app_id.is_some() {
+            if vault_github {
                 value["changed"] = json!(true);
             }
             let mut entry = AgentChangeEntry::new(op, row, claims);
@@ -2917,6 +3000,182 @@ mod tests {
             .unwrap();
         assert_eq!(result(&noop)["changed"], false);
         assert_eq!(f.store.generation().unwrap(), head);
+    }
+
+    fn github_app(app_id: i64) -> Value {
+        json!({"kind":"app","app_id":app_id,"app_slug":"app","credential_ref":"ref","coauthor_line":"line"})
+    }
+
+    #[test]
+    fn github_identity_preconditions_compare_the_stored_app_for_vault_and_executive() {
+        let op = "agent.set_github_identity";
+        for principal in [VAULT_PRINCIPAL, "reserved:prefrontal"] {
+            let f = fixture("github-preconditions");
+            let id = assistant(&f, "Agent", "create");
+            let step = std::cell::Cell::new(0);
+            let write = |identity: Value, guard: Option<(&str, i64)>| {
+                step.set(step.get() + 1);
+                let mut params = json!({"agent_id":id,"github_identity":identity,"request_key":format!("write-{}", step.get())});
+                if let Some((field, app_id)) = guard {
+                    params[field] = json!(app_id);
+                }
+                f.store
+                    .with_principal(principal)
+                    .agent_mutation(op, params, 30)
+                    .map(|body| result(&body))
+            };
+            let conflict = |identity: Value, guard: (&str, i64), detail: Value| {
+                let before = (projection(&f), f.store.generation().unwrap());
+                let error = write(identity, Some(guard)).unwrap_err();
+                assert_eq!(error.code, "github_identity_conflict", "{principal}");
+                let mut expected = json!({"agent_id":id});
+                for (key, value) in detail.as_object().unwrap() {
+                    expected[key] = value.clone();
+                }
+                assert_eq!(error.detail, Some(expected));
+                assert_eq!((projection(&f), f.store.generation().unwrap()), before);
+            };
+            let stored = || serde_json::to_value(row(&f, &id).github_identity).unwrap();
+
+            // An unset identity has no App to replace, but is already cleared.
+            conflict(
+                github_app(2),
+                ("replace_app_id", 1),
+                json!({"current_kind":"none"}),
+            );
+            write(Value::Null, Some(("expected_app_id", 1))).unwrap();
+            assert_eq!(stored(), Value::Null);
+
+            write(github_app(1), None).unwrap();
+            conflict(
+                github_app(3),
+                ("replace_app_id", 2),
+                json!({"current_kind":"app","current_app_id":1}),
+            );
+            conflict(
+                Value::Null,
+                ("expected_app_id", 2),
+                json!({"current_kind":"app","current_app_id":1}),
+            );
+
+            // The second write is a retry whose first reply was lost.
+            for changed in [true, false] {
+                let reply = write(github_app(2), Some(("replace_app_id", 1))).unwrap();
+                assert_eq!(stored(), github_app(2));
+                if principal == VAULT_PRINCIPAL {
+                    assert_eq!(reply["changed"], changed);
+                }
+            }
+            for changed in [true, false] {
+                let reply = write(Value::Null, Some(("expected_app_id", 2))).unwrap();
+                assert_eq!(stored(), Value::Null);
+                if principal == VAULT_PRINCIPAL {
+                    assert_eq!(reply["changed"], changed);
+                }
+            }
+
+            let token = json!({"kind":"user_token","login":"alice","credential_ref":"ref","coauthor_line":null});
+            call(
+                &f,
+                op,
+                json!({"agent_id":id,"github_identity":token,"request_key":"token"}),
+                40,
+            );
+            for (identity, field) in [
+                (github_app(2), "replace_app_id"),
+                (Value::Null, "expected_app_id"),
+            ] {
+                conflict(identity, (field, 1), json!({"current_kind":"user_token"}));
+            }
+
+            // Preconditions belong to the request, not to the recorded change.
+            let feed = serde_json::to_string(&f.store.agent_changes(0, None).unwrap()).unwrap();
+            let journal: String = f
+                .store
+                .read(|conn| {
+                    conn.query_row(
+                        "SELECT group_concat(payload_json) FROM registry_journal WHERE op=?1",
+                        [op],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap();
+            for text in [&feed, &journal] {
+                assert!(text.contains("github_identity"));
+                assert!(!text.contains("replace_app_id") && !text.contains("expected_app_id"));
+            }
+
+            call(
+                &f,
+                "agent.dispose",
+                json!({"agent_id":id,"request_key":"dispose"}),
+                50,
+            );
+            assert_eq!(
+                write(Value::Null, Some(("expected_app_id", 1)))
+                    .unwrap_err()
+                    .code,
+                "gone"
+            );
+        }
+    }
+
+    #[test]
+    fn github_identity_preconditions_refuse_mismatched_requests_and_unguarded_vault_clears() {
+        let f = fixture("github-precondition-shapes");
+        let id = assistant(&f, "Agent", "create");
+        let token = json!({"kind":"user_token","login":"alice","credential_ref":"ref"});
+        let invalid = "invalid_request";
+        for (identity, guards, vault_code) in [
+            (Value::Null, json!({"replace_app_id":1}), invalid),
+            (token.clone(), json!({"replace_app_id":1}), invalid),
+            (github_app(2), json!({"replace_app_id":0}), invalid),
+            (github_app(2), json!({"replace_app_id":-1}), invalid),
+            (github_app(2), json!({"expected_app_id":1}), invalid),
+            (token.clone(), json!({"expected_app_id":1}), invalid),
+            (Value::Null, json!({"expected_app_id":0}), invalid),
+            (
+                github_app(2),
+                json!({"replace_app_id":1,"expected_app_id":1}),
+                invalid,
+            ),
+            (
+                Value::Null,
+                json!({"replace_app_id":1,"expected_app_id":1}),
+                invalid,
+            ),
+            (Value::Null, json!({}), "caller_forbidden"),
+            (token, json!({}), "caller_forbidden"),
+        ] {
+            let mut params =
+                json!({"agent_id":id,"github_identity":identity,"request_key":"shape"});
+            for (key, value) in guards.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            assert_eq!(
+                check_vault_github_write(params.clone()).unwrap_err().code,
+                vault_code,
+                "{params}"
+            );
+            let writer = f.store.with_principal(VAULT_PRINCIPAL);
+            assert_eq!(
+                writer
+                    .probe_agent_mutation("agent.set_github_identity", params.clone())
+                    .unwrap_err()
+                    .code,
+                vault_code
+            );
+            assert_eq!(
+                writer
+                    .agent_mutation("agent.set_github_identity", params.clone(), 30)
+                    .unwrap_err()
+                    .code,
+                vault_code
+            );
+            if vault_code == invalid {
+                refuse(&f, "agent.set_github_identity", params, invalid);
+            }
+        }
     }
 
     #[test]

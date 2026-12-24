@@ -88,11 +88,39 @@ request key returns `changed: false` without appending to the journal or hub.
 Reusing the key of a changed write replays its saved reply. A no-op is not
 cached: it is evaluated again and carries the current registry `generation`.
 
-The recorded refusals cover a different App ID, a pre-existing user-token
-binding, attempts to submit a user token or clear a binding, retired and merged
-Fonsos, and a call from `reserved:plexus`. `github_identity_conflict` identifies
-the Fonso and the existing identity kind; `current_app_id` appears only when the
-stored identity is an App. The existing identity is left unchanged.
+The first group of refusals covers a different App ID, a pre-existing user-token
+binding, attempts to submit a user token or clear a binding without naming its
+App, retired and merged Fonsos, and a call from `reserved:plexus`.
+`github_identity_conflict` identifies the Fonso and the existing identity kind
+(`none`, `app` or `user_token`); `current_app_id` appears only when the stored
+identity is an App. The existing identity is left unchanged.
+
+The last ten records replace and clear an App by naming the App the vault
+expects to find. The Fonso starts bound to App `314159`:
+
+1. `vault-replace` sends the App `161803` with `replace_app_id: 314159` and
+   returns `changed: true`.
+2. `vault-replace-retry` sends the same change with a fresh request key. The
+   Fonso is already on the new App, so it returns `changed: false`.
+3. `vault-replace-other-app` finds an App that is neither the named one nor the
+   requested one, and refuses `github_identity_conflict`.
+4. `vault-replace-token` refuses `github_identity_conflict` with
+   `current_kind: "user_token"`.
+5. `vault-clear-other-app` sends `github_identity: null` with
+   `expected_app_id: 314159` while App `161803` is bound, and refuses
+   `github_identity_conflict`.
+6. `vault-clear-token` refuses `github_identity_conflict` with
+   `current_kind: "user_token"`.
+7. `vault-clear-retired` refuses `gone`.
+8. `vault-clear-app` names the bound App `161803` and returns `changed: true`
+   with `github_identity: null`.
+9. `vault-clear-app-retry` repeats the clear with a fresh request key and
+   returns `changed: false`.
+10. `vault-replace-unset` finds no identity to replace, and refuses
+    `github_identity_conflict` with `current_kind: "none"`.
+
+`replace_app_id` and `expected_app_id` are checked against the stored identity
+but never recorded: they do not appear in the journal or `agent.changes`.
 
 ## Reproduce and verify
 

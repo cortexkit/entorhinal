@@ -19,6 +19,12 @@ fn params(agent_id: &str, identity: Value, key: &str) -> Value {
     json!({"agent_id":agent_id,"github_identity":identity,"request_key":key})
 }
 
+fn guarded(agent_id: &str, identity: Value, field: &str, app_id: u64, key: &str) -> Value {
+    let mut params = params(agent_id, identity, key);
+    params[field] = json!(app_id);
+    params
+}
+
 fn record(request: &Value, module_id: &str, reply: &str) -> String {
     format!(
         "  {{\"op\":{},\"request\":{},\"principal\":{},\"reply\":{reply}}}",
@@ -222,5 +228,127 @@ async fn github_identity_vault_writes_match_published_file() {
         )
         .await;
     assert_eq!(identity["github_identity"], updated);
+    record_app_changes(&fixture, &mut records).await;
     published_file("agent-github-identity-v1", "vault-writes.json", records);
+}
+
+/// Record the vault replacing the App bound to the assistant and then clearing
+/// it. Each request names the App it expects to find.
+async fn record_app_changes(fixture: &Fixture, records: &mut Vec<String>) {
+    const REPLACE: &str = "replace_app_id";
+    const EXPECT: &str = "expected_app_id";
+    const OLD: u64 = 314159;
+    const NEW: u64 = 161803;
+    let head = || {
+        fixture
+            .handler
+            .with_store(|store| store.generation())
+            .unwrap()
+    };
+    let new_app = app_identity(NEW);
+    let conflict = "github_identity_conflict";
+    let new_app_detail = json!({"agent_id":ASSISTANT,"current_kind":"app","current_app_id":NEW});
+    let token_detail = json!({"agent_id":NO_AVATAR,"current_kind":"user_token"});
+    let writes = [
+        (
+            guarded(ASSISTANT, new_app.clone(), REPLACE, OLD, "vault-replace"),
+            Ok((&new_app, true)),
+        ),
+        (
+            guarded(
+                ASSISTANT,
+                new_app.clone(),
+                REPLACE,
+                OLD,
+                "vault-replace-retry",
+            ),
+            Ok((&new_app, false)),
+        ),
+        (
+            guarded(
+                ASSISTANT,
+                app_identity(1234),
+                REPLACE,
+                OLD,
+                "vault-replace-other-app",
+            ),
+            Err((conflict, new_app_detail.clone())),
+        ),
+        (
+            guarded(
+                NO_AVATAR,
+                new_app.clone(),
+                REPLACE,
+                OLD,
+                "vault-replace-token",
+            ),
+            Err((conflict, token_detail.clone())),
+        ),
+        (
+            guarded(ASSISTANT, Value::Null, EXPECT, OLD, "vault-clear-other-app"),
+            Err((conflict, new_app_detail)),
+        ),
+        (
+            guarded(NO_AVATAR, Value::Null, EXPECT, OLD, "vault-clear-token"),
+            Err((conflict, token_detail)),
+        ),
+        (
+            guarded(RETIRED, Value::Null, EXPECT, OLD, "vault-clear-retired"),
+            Err(("gone", json!({"reason":"deleted","at":700}))),
+        ),
+        (
+            guarded(ASSISTANT, Value::Null, EXPECT, NEW, "vault-clear-app"),
+            Ok((&Value::Null, true)),
+        ),
+        (
+            guarded(ASSISTANT, Value::Null, EXPECT, NEW, "vault-clear-app-retry"),
+            Ok((&Value::Null, false)),
+        ),
+        (
+            guarded(
+                ASSISTANT,
+                new_app.clone(),
+                REPLACE,
+                OLD,
+                "vault-replace-unset",
+            ),
+            Err((
+                conflict,
+                json!({"agent_id":ASSISTANT,"current_kind":"none"}),
+            )),
+        ),
+    ];
+    for (request, expected) in writes {
+        let before = head();
+        let outcome = fixture.outcome(READER, SET, request.clone()).await;
+        let reply = match expected {
+            Ok((identity, changed)) => {
+                let HandlerOutcome::Response(bytes) = outcome else {
+                    panic!("{request} refused: {}", refusal(outcome));
+                };
+                let reply: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(&reply["result"]["github_identity"], identity, "{request}");
+                assert_eq!(reply["result"]["changed"], changed, "{request}");
+                let feed = changes(fixture, before).await;
+                let entries = feed["entries"].as_array().unwrap();
+                assert_eq!(entries.len(), usize::from(changed), "{request}");
+                if changed {
+                    assert_eq!(&entries[0]["row"]["github_identity"], identity);
+                    let entry = entries[0].to_string();
+                    assert!(!entry.contains(REPLACE) && !entry.contains(EXPECT));
+                } else {
+                    assert_eq!(head(), before);
+                }
+                String::from_utf8(bytes).unwrap()
+            }
+            Err((code, detail)) => {
+                let reply = refusal(outcome);
+                assert_eq!(reply["code"], code, "{request}");
+                assert_eq!(reply["detail"], detail, "{request}");
+                assert_eq!(head(), before);
+                reply.to_string()
+            }
+        };
+        records.push(record(&request, VAULT, &reply));
+    }
 }
