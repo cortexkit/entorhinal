@@ -179,6 +179,8 @@ pub struct HubMembershipRead {
     pub applied: i64,
     pub anchors: Vec<HubAnchor>,
     pub scan: HubMembershipScan,
+    /// The id of the first hub log entry, once this store has applied it.
+    pub fleet: Option<String>,
 }
 
 fn membership_scan(conn: &Connection) -> rusqlite::Result<HubMembershipScan> {
@@ -198,6 +200,23 @@ fn membership_scan(conn: &Connection) -> rusqlite::Result<HubMembershipScan> {
         }
     }
     Ok(scan)
+}
+
+/// A scan row for the first sequence marks a scan that records `member.vouch`.
+/// Older builds delete that row when they move the cursor. The first log entry
+/// starts the fleet's snapshot, so an older build has no membership entry to
+/// keep there either.
+const VOUCH_SCAN_MARK: i64 = 1;
+
+fn save_scan_cursor(tx: &Transaction<'_>, through: i64) -> rusqlite::Result<()> {
+    for sequence in [VOUCH_SCAN_MARK, through] {
+        tx.execute(
+            "INSERT INTO hub_membership_scan(sequence,candidate) VALUES(?1,NULL)
+             ON CONFLICT(sequence) DO NOTHING",
+            [sequence],
+        )?;
+    }
+    Ok(())
 }
 
 fn membership_anchors(conn: &Connection) -> rusqlite::Result<Vec<HubAnchor>> {
@@ -235,7 +254,16 @@ impl HubEpochSource<'_> {
     }
 }
 
-pub const MEMBERSHIP_OPS: &[&str] = &["member.key", "member.removed", "member.admitted"];
+/// One computer's signed statement of another computer's fleet-record keys. It
+/// is also the `shared_ops` token a build lists once it can read the entry.
+pub const MEMBER_VOUCH: &str = "member.vouch";
+
+pub const MEMBERSHIP_OPS: &[&str] = &[
+    "member.key",
+    "member.removed",
+    "member.admitted",
+    MEMBER_VOUCH,
+];
 
 pub(crate) fn record_log_writer(
     tx: &Transaction<'_>,
@@ -883,8 +911,43 @@ impl RegistryStore {
         })
     }
 
+    /// Load the saved scan. Builds that don't know `member.vouch` skipped such
+    /// entries and saved a cursor past them, so forget the part of their scan
+    /// this store has not applied: the caller then reads those entries again.
+    /// Entries already applied can't include a skipped vouch, because those
+    /// builds stop at one.
     pub fn hub_membership_scan(&self) -> Result<HubMembershipScan, RegistryError> {
-        self.read(membership_scan)
+        let (scan, complete) = self.read(|conn| {
+            let scan = membership_scan(conn)?;
+            let complete = scan.through == 0
+                || conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hub_membership_scan WHERE sequence=?1)",
+                    [VOUCH_SCAN_MARK],
+                    |row| row.get(0),
+                )?;
+            Ok((scan, complete))
+        })?;
+        if complete {
+            return Ok(scan);
+        }
+        self.db
+            .with_conn_fenced(|tx| {
+                let applied: i64 = tx.query_row(
+                    "SELECT MAX(COALESCE(last_applied_position - hub_log_base, 0), 0)
+                       FROM identity_log_state WHERE id=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                tx.execute(
+                    "DELETE FROM hub_membership_scan WHERE candidate IS NULL OR sequence > ?1",
+                    [applied],
+                )?;
+                if applied > 0 {
+                    save_scan_cursor(tx, applied)?;
+                }
+                membership_scan(tx)
+            })
+            .map_err(RegistryError::Store)
     }
 
     /// Read all proof inputs together so a hub switch can't mix logs and anchors.
@@ -904,7 +967,12 @@ impl RegistryStore {
         let Some(hub_id) = hub_id else {
             return Ok(None);
         };
+        let fleet = match fleet_identity(conn) {
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            result => result?,
+        };
         Ok(Some(HubMembershipRead {
+            fleet,
             hub_id,
             base,
             applied,
@@ -922,8 +990,9 @@ impl RegistryStore {
             .with_conn_fenced(|tx| {
                 let through = to_i64(through)?;
                 tx.execute(
-                    "DELETE FROM hub_membership_scan WHERE candidate IS NULL AND sequence < ?1",
-                    [through],
+                    "DELETE FROM hub_membership_scan
+                      WHERE candidate IS NULL AND sequence < ?1 AND sequence != ?2",
+                    [through, VOUCH_SCAN_MARK],
                 )?;
                 for (sequence, value) in candidates {
                     tx.execute(
@@ -932,12 +1001,7 @@ impl RegistryStore {
                         params![to_i64(*sequence)?, value],
                     )?;
                 }
-                tx.execute(
-                    "INSERT INTO hub_membership_scan(sequence,candidate) VALUES(?1,NULL)
-                 ON CONFLICT(sequence) DO NOTHING",
-                    [through],
-                )?;
-                Ok(())
+                save_scan_cursor(tx, through)
             })
             .map_err(RegistryError::Store)
     }

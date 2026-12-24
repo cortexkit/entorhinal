@@ -23,12 +23,20 @@ use tokio::time::{self, Instant};
 const METHOD: &str = "callosum.peer_keys_read";
 const WATCH: &str = "callosum.peer_keys_watch";
 const IDENTITY: &str = "callosum.identity_read";
+const COMPUTERS: &str = "callosum.computers_read";
+/// Without a peer-key watch, how long an answer from `COMPUTERS` serves an
+/// unchanged roster, so the roster poll does not repeat that read every time.
+const PERSON_PAIRED_MAX_AGE: Duration = Duration::from_secs(60);
+const PERSON_PAIRED_RETRY: Duration = Duration::from_secs(30);
 const WATCH_RETRY_MIN: Duration = Duration::from_secs(1);
 const WATCH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod watch_tests;
+
+mod person_paired;
+pub(crate) use person_paired::PersonPaired;
 
 pub(in crate::hub_membership) fn key_id(bytes: &[u8]) -> String {
     entorhinal_catalog::hex(&Sha256::digest(bytes)[..8])
@@ -37,6 +45,7 @@ pub(in crate::hub_membership) fn key_id(bytes: &[u8]) -> String {
 pub(crate) struct Callosum {
     pub connector: SubcConnector,
     pub local: Arc<dyn LocalComputer>,
+    pub person_paired: PersonPaired,
 }
 
 #[async_trait]
@@ -126,6 +135,7 @@ mod identity_tests {
         let callosum = Callosum {
             connector: SubcConnector::default(),
             local: Arc::new(TestComputer(reply)),
+            person_paired: PersonPaired::default(),
         };
         assert_eq!(callosum.own_fingerprint().await.unwrap(), "ab".repeat(16));
         for fingerprint in ["AB".repeat(16), "ab".repeat(15), "g0".repeat(16)] {
@@ -163,7 +173,8 @@ mod identity_tests {
 #[async_trait]
 impl PeerKeysRead for Callosum {
     async fn peer_keys_read(&self) -> Result<Vec<PeerAnchor>, HandlerError> {
-        decode(&self.read().await?)
+        let peers = decode(&self.read().await?)?;
+        Ok(self.person_paired.mark(&self.connector, peers).await)
     }
 
     fn peer_key_updates(self: Arc<Self>) -> BoxStream<'static, PeerRoster> {
@@ -206,7 +217,12 @@ impl PeerKeysRead for Callosum {
 
 enum PeerUpdates {
     Starting,
-    Watching(Subscription),
+    Watching {
+        watch: Subscription,
+        /// The last roster and when to ask again which of its computers a
+        /// person paired. The watch does not repeat an unchanged roster.
+        retry: Option<(Instant, Vec<PeerAnchor>)>,
+    },
     Polling {
         reads: BoxStream<'static, PeerRoster>,
         open: BoxFuture<'static, Option<OpenWatch>>,
@@ -220,16 +236,29 @@ impl PeerUpdates {
     async fn next(&mut self, source: &Arc<Callosum>) -> PeerRoster {
         match self {
             Self::Starting => {
-                if let Some((watch, peers)) = open_watch(source).await {
-                    *self = Self::Watching(watch);
-                    return Ok(peers);
+                if let Some(opened) = open_watch(source).await {
+                    return Ok(self.watching(source, opened).await);
                 }
             }
-            Self::Watching(watch) => {
-                if let Some(peers) = next_notice(watch).await {
-                    return Ok(peers);
+            Self::Watching { watch, retry } => loop {
+                let retry_at = retry.as_ref().map(|(at, _)| *at);
+                tokio::select! {
+                    biased;
+                    notice = next_notice(watch) => match notice {
+                        Some(peers) => return Ok(refresh_person_paired(source, retry, peers).await),
+                        None => break,
+                    },
+                    () = async { time::sleep_until(retry_at.expect("scheduled retry")).await },
+                        if retry_at.is_some() =>
+                    {
+                        let (_, peers) = retry.take().expect("scheduled retry");
+                        let peers = refresh_person_paired(source, retry, peers).await;
+                        if retry.is_none() {
+                            return Ok(peers);
+                        }
+                    }
                 }
-            }
+            },
             Self::Polling { .. } => {}
         }
         if !matches!(self, Self::Polling { .. }) {
@@ -251,9 +280,8 @@ impl PeerUpdates {
             tokio::select! {
                 biased;
                 reopened = &mut *open => {
-                    if let Some((watch, peers)) = reopened {
-                        *self = Self::Watching(watch);
-                        return Ok(peers);
+                    if let Some(opened) = reopened {
+                        return Ok(self.watching(source, opened).await);
                     }
                     *open = reopen_after(source.clone(), *next_delay);
                     *next_delay = (*next_delay * 2).min(WATCH_RETRY_MAX);
@@ -262,6 +290,24 @@ impl PeerUpdates {
             }
         }
     }
+
+    async fn watching(&mut self, source: &Callosum, (watch, peers): OpenWatch) -> Vec<PeerAnchor> {
+        let mut retry = None;
+        let peers = refresh_person_paired(source, &mut retry, peers).await;
+        *self = Self::Watching { watch, retry };
+        peers
+    }
+}
+
+/// Mark a roster from the watch, scheduling another read if this one fails.
+async fn refresh_person_paired(
+    source: &Callosum,
+    retry: &mut Option<(Instant, Vec<PeerAnchor>)>,
+    peers: Vec<PeerAnchor>,
+) -> Vec<PeerAnchor> {
+    let (peers, read) = source.person_paired.refresh(&source.connector, peers).await;
+    *retry = (!read).then(|| (Instant::now() + PERSON_PAIRED_RETRY, peers.clone()));
+    peers
 }
 
 fn reopen_after(source: Arc<Callosum>, delay: Duration) -> BoxFuture<'static, Option<OpenWatch>> {
@@ -427,6 +473,8 @@ fn decode(reply: &Value) -> Result<Vec<PeerAnchor>, HandlerError> {
                     version: key_id(&entorhinal_catalog::decode_hex::<32>(public)?),
                     public: public.into(),
                 },
+                // `PersonPaired` decides this from a separate read.
+                verified_by_person: false,
             })
         })
         .collect())

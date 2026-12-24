@@ -50,7 +50,7 @@ impl Header {
         if self.key == LOG_KEY {
             return Ok(!matches!(
                 self.kind.as_str(),
-                "member.key" | "member.removed" | "member.admitted"
+                "member.key" | "member.removed" | "member.admitted" | "member.vouch"
             ));
         }
         if self.key.split('.').next() != Some(self.kind.as_str()) {

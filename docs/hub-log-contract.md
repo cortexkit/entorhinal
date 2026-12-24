@@ -155,6 +155,56 @@ without starting a new fleet or replacing its contents.
 
 Test: `hub_served_enable_guards`.
 
+## Vouching for another computer's key
+
+A computer that joins a fleet by pairing with one member can read log entries
+from members it never paired with. The member it paired with vouches for them:
+it writes a signed `member.vouch` entry naming the other computer's fleet-record
+keys. Like `member.key`, `member.removed` and `member.admitted`, the entry is
+unsealed, so a computer can read it before it holds the fleet key. Its body
+rejects unknown fields:
+
+| Field | Value |
+|---|---|
+| `vouch_kind` | `ck-fleet-member-vouch/v1` |
+| `fleet_id` | entry id of the first log entry; a vouch for another fleet is ignored |
+| `box_id`, `episode` | the computer vouched for, never the writer, and its membership episode |
+| `fingerprint` | its Connected Devices fingerprint, 32 lowercase hex digits |
+| `version`, `pub` | its current key |
+| `history` | every key the writer verified for that episode as `{version, pub}`, including the current one |
+
+A vouch verifies that computer's log entries and grants nothing else: no
+pairing, tools, approvals, vault keys, residence, roles or moves. The one KV
+read that uses it is the check that a member supports a shared operation.
+
+- Direct knowledge wins. Vouches for a computer this one has paired with, now
+  or earlier, are ignored.
+- Trust is one hop. The voucher must itself be known directly, and a person must
+  have paired it (`verified_by_person` in Callosum's `callosum.computers_read`).
+  Vouched keys are never saved as direct ones and can't support another vouch.
+- A vouch does not outlast a removal. It covers one episode, so it can't
+  readmit a removed computer. When the voucher is removed, its vouches cover
+  only entries up to and including that removal.
+- Each voucher's latest vouch counts. Two vouchers agree if either one's current
+  key is in the other's `history`; a different fingerprint alone is no conflict.
+  If they disagree, or the keys contradict a signed removal, none of the vouches
+  count and the log is held with `vouch_conflict`. Pair the two computers
+  directly to resolve it.
+
+The remaining risk is a compromised voucher: it can sign as a computer it
+vouches for until the reader pairs with that computer.
+
+A computer vouches for every computer a person paired with it, and for departed
+ones whose keys it verified, once every member lists `member.vouch` in its
+`shared_ops`. Older builds stop at an entry they can't read, so one that has
+caught up but does not list it blocks publication. A computer that has published
+neither a key in the log nor a node record has never caught up and does not
+block, since it may be waiting for the vouch. The `hubVouchBlockedBy` health
+metric names the computers that do block.
+
+Tests: `hub_membership_vouch_lets_a_third_computer_follow_an_offline_member`,
+`hub_membership_vouch_rescues_a_computer_already_held_at_an_unknown_writer`.
+
 ## Machine names
 
 `member.set_name {display_name}` names this machine through the log. It is

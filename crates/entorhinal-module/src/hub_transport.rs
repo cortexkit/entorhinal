@@ -149,7 +149,8 @@ pub(super) struct Gauges {
     installed_notified: Notify,
     pub(super) kv_records_refused: AtomicU64,
     pub(super) epoch_held: AtomicU64,
-    writer_hold: std::sync::RwLock<Option<String>>,
+    log_hold: std::sync::RwLock<Option<Value>>,
+    vouch_blocked_by: std::sync::RwLock<Vec<String>>,
 }
 
 impl Gauges {
@@ -169,15 +170,38 @@ impl Gauges {
         metrics["kvRecordsRefused"] = json!(self.kv_records_refused.load(Ordering::Relaxed));
         let epoch = self.epoch_held.load(Ordering::Relaxed);
         metrics["epochHeld"] = json!((epoch != 0).then_some(epoch));
-        if let Ok(hold) = self.writer_hold.try_read() {
-            if let Some(writer) = hold.as_ref() {
-                metrics["hubLogHold"] = json!({"code": "writer_unknown", "writer": writer});
+        if let Ok(hold) = self.log_hold.try_read() {
+            if let Some(hold) = hold.as_ref() {
+                metrics["hubLogHold"] = hold.clone();
+            }
+        }
+        if let Ok(computers) = self.vouch_blocked_by.try_read() {
+            if !computers.is_empty() {
+                metrics["hubVouchBlockedBy"] = json!(*computers);
             }
         }
     }
 
-    pub(super) fn set_writer_hold(&self, writer: Option<String>) {
-        *self.writer_hold.write().unwrap() = writer;
+    /// Report why the log tail is held, or clear it. Pairing directly with
+    /// `writer` ends either kind of hold.
+    pub(super) fn set_log_hold(&self, error: Option<&HandlerError>) {
+        let hold = error.and_then(|error| {
+            let detail = error.detail.as_ref()?;
+            Some(match error.code.as_str() {
+                "vouch_conflict" => json!({
+                    "code": error.code,
+                    "writer": detail["subject_box_id"],
+                    "vouchers": detail["vouchers"],
+                }),
+                _ => json!({"code": error.code, "writer": detail["writer"]}),
+            })
+        });
+        *self.log_hold.write().unwrap() = hold;
+    }
+
+    /// Computers that keep this one from vouching for its peers in the log.
+    pub(super) fn set_vouch_blocked_by(&self, computers: Vec<String>) {
+        *self.vouch_blocked_by.write().unwrap() = computers;
     }
 
     /// A replacement restarts the KV revisions. They cannot be compared to the

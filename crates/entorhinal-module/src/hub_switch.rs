@@ -195,6 +195,7 @@ impl Switch {
                 peers: Arc::new(Callosum {
                     connector: SubcConnector::from_args(std::env::args_os().skip(1)),
                     local: Arc::new(LocalIdentity::default()),
+                    person_paired: Default::default(),
                 }),
             }),
         }

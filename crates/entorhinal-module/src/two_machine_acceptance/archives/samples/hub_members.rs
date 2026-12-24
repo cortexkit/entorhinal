@@ -6,6 +6,8 @@ use crate::{
 };
 use entorhinal_core::hub_store::HubAttemptWrite;
 
+mod vouch;
+
 const HUB: &str = "fixture-hub";
 const CALLOSUM: RouteKey = (99, 2);
 
