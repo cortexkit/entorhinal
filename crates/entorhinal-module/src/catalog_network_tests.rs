@@ -12,7 +12,7 @@ fn client(registry: &FakeRegistry) -> RegistryClient {
     )
 }
 #[test]
-fn production_https_bundled_roots_and_limits() {
+fn production_https_root_policy_and_limits() {
     for url in [
         "http://a.test",
         "https://user@a.test",
@@ -27,11 +27,11 @@ fn production_https_bundled_roots_and_limits() {
     assert!(
         RegistryClient::new("https://a.test", &["https://b.test".into()], Limits::MODULE).is_err()
     );
-    // The catalog trusts only the bundled web roots, so an operating-system
-    // trust store (where any local admin can add a root) must never reach the
-    // registry client. The bus client's NATS crate links the platform store for
-    // its own loopback connection, so the check is on the HTTPS stack's own
-    // dependencies rather than on the whole lockfile.
+    // Registry HTTPS accepts the computer's certificate list as a fallback
+    // for issuers missing from bundled WebPKI roots, through cortexkit-tls's
+    // custom verifier. Reqwest itself keeps its webpki-only rustls feature so
+    // no other reqwest client silently gains operating-system roots, and
+    // native-tls/OpenSSL never enter the dependency graph.
     let lock = include_str!("../../../Cargo.lock");
     let dependencies = |package: &str| -> Vec<&str> {
         let start = lock
@@ -76,6 +76,9 @@ fn production_https_bundled_roots_and_limits() {
         }
     }
     assert!(dependencies("reqwest").contains(&"webpki-roots"));
+    let tls_deps = dependencies("cortexkit-tls");
+    assert!(tls_deps.contains(&"rustls-native-certs"));
+    assert!(tls_deps.contains(&"webpki-roots"));
     assert_eq!(Limits::MODULE.connect, Duration::from_secs(10));
     assert_eq!(Limits::MODULE.archive_timeout, Duration::from_secs(120));
     assert_eq!(Limits::MODULE.json_timeout, Duration::from_secs(30));
@@ -94,10 +97,10 @@ fn production_tls_offers_hybrid_key_exchange_first() {
     let registry = "https://a.test";
     RegistryClient::new(registry, &[registry.into()], Limits::MODULE).unwrap();
 
-    // Reqwest builds its TLS config with the installed provider.
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
+    // Check the exact rustls config RegistryClient hands to reqwest, not just
+    // the process-default builder: passing a provider explicitly to
+    // cortexkit-tls must keep aws-lc-rs post-quantum groups and HTTP/1.1 ALPN.
+    let config = registry_tls_config().unwrap();
     let groups = &config.crypto_provider().kx_groups;
     assert_eq!(
         groups.first().map(|group| group.name()),
@@ -106,6 +109,8 @@ fn production_tls_offers_hybrid_key_exchange_first() {
     assert!(groups
         .iter()
         .any(|group| group.name() == rustls::NamedGroup::X25519));
+    assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+    assert!(config.enable_sni);
 }
 
 #[tokio::test(start_paused = true)]
