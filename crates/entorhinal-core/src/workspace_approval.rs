@@ -783,13 +783,14 @@ mod tests {
             let moved = f.root.join("moved-folder");
             std::fs::rename(&root, &moved).unwrap();
             if move_root {
-                let moved = moved.to_str().unwrap();
+                let moved =
+                    RegistryStore::canonical_mutation_root(moved.to_str().unwrap()).unwrap();
                 assert_eq!(
-                    FolderIdentity::read(moved).unwrap().file_id,
+                    FolderIdentity::read(&moved).unwrap().file_id,
                     expected_file_id
                 );
                 f.store
-                    .set_workspace_root(set_request(Some(moved.into())))
+                    .set_workspace_root(set_request(Some(moved)))
                     .unwrap();
             } else {
                 std::fs::create_dir(&root).unwrap();

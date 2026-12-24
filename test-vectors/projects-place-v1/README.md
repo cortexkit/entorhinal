@@ -93,19 +93,19 @@ serves the request.
 | Retire a Fonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired Fonso succeeds with the same `gone` value and a new generation. Unknown Fonso, stale approval, and unrelated reserved principal refused. |
 | Set a Fonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired Fonso, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
-`approve_root_confirmed` takes exactly `{root, expected_registration_epoch}` and
-`approve_workspace_root_confirmed` requires `{workspaceId, expected_file_id}`.
-Use the root record's `registrationEpoch` or the workspace's `fileId` from
-`enumerate`, respectively. A mismatch refuses `operator_approval_stale` with
-`detail: {expected, current}` before prompting.
-If the target advertises `workspace-expected-root/v1`, the caller can include
-`expected_root` with the exact path shown to the operator. The phone samples
-show the old path refusing approval after a rename that preserves `fileId`,
-and the new path succeeding with the same `expected_file_id`. Older builds
-without `workspace-expected-root/v1` refuse `expected_root` before prompting
-with the exact `invalid_params` shape shown in `workspace-checked-strict-shape`:
-`detail: null` and the message
-`` unknown field `expected_root`, expected `workspaceId` or `expected_file_id` ``.
+`approve_root_confirmed` takes `{root, expected_registration_epoch}`.
+`approve_workspace_root_confirmed` requires `{workspaceId, expected_file_id}`
+and, when the target advertises `workspace-expected-root/v1`, also accepts
+optional `expected_root` with the exact path shown to the operator. Use the
+root record's `registrationEpoch` or the workspace's `fileId` from `enumerate`,
+respectively. A mismatch refuses `operator_approval_stale` with
+`detail: {expected, current}` before prompting. The phone samples show the old
+path refusing approval after a rename that preserves `fileId`, and the new path
+succeeding with the same `expected_file_id`. Both current and older builds
+refuse unknown fields before prompting with `invalid_params` and `detail: null`
+(shown in `workspace-checked-strict-shape` with the current field list; builds
+before `workspace-expected-root/v1` refuse `expected_root` the same way with
+`` unknown field `expected_root`, expected `workspaceId` or `expected_file_id` ``).
 The confirmed approval samples also cover retries on already approved folders
 and a workspace and project using the same folder path.
 
