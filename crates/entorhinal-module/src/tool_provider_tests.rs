@@ -302,6 +302,9 @@ async fn stamped_caller_is_required_and_body_identity_cannot_supply_it() {
     let mut unauthorized = f.stamp(0);
     unauthorized.owner_authorized = false;
     cases.push(Some(unauthorized));
+    let mut nondelegating_run = f.stamp(0);
+    nondelegating_run.attributes.run_id = Some("run_test".into());
+    cases.push(Some(nondelegating_run));
     for stamp in cases {
         f.admit(stamp.as_ref());
         for tool in TOOL_NAMES {

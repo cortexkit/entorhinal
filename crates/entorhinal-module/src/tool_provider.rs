@@ -326,15 +326,16 @@ impl ProjectsHandler {
         let scope = admission.claim_scope().ok_or_else(|| {
             HandlerError::new("caller_forbidden", "a Fonso scope stamp is required")
         })?;
-        // A Fonso program can call codemode tools as its stamped Fonso without
-        // being allowed to delegate that identity to another actor.
+        // A Fonso program running over a codemode route can call codemode tools
+        // as its stamped Fonso without being allowed to delegate that identity
+        // to another actor. Non-codemode runs without delegation stay refused.
+        let codemode_call =
+            matches!(admission.call_mode, Some(CallMode::Codemode)) && tool.allows_codemode();
         if scope.attributes.federated.is_some()
             || !scope.owner_authorized
             || scope.kind == ScopeKind::Worker
             || scope.attributes.flow_id.is_some()
-            || (scope.attributes.run_id.is_some()
-                && !scope.attributes.delegates
-                && !tool.allows_codemode())
+            || (scope.attributes.run_id.is_some() && !scope.attributes.delegates && !codemode_call)
         {
             return Err(HandlerError::new(
                 "caller_forbidden",
