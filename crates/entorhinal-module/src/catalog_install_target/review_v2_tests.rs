@@ -32,6 +32,8 @@ mod github_updates;
 mod google_slack;
 #[path = "review_v2_tests/incomplete.rs"]
 mod incomplete;
+#[path = "review_v2_tests/option_grants.rs"]
+mod option_grants;
 #[path = "review_v2_tests/phone_key_provider.rs"]
 mod phone_key_provider;
 #[path = "review_v2_tests/plugin_picks.rs"]
@@ -63,6 +65,10 @@ struct Modules {
     /// The daemon's installed module list cannot be read, while the running
     /// list that capability tokens come from still can.
     installed_unreadable: std::sync::atomic::AtomicBool,
+    /// More daemon catalog rows, for modules that consume no package kind.
+    listed: Mutex<Vec<Value>>,
+    /// More capabilities of Service Connections.
+    plexus_provides: Mutex<Vec<&'static str>>,
 }
 
 struct Route(Arc<Modules>, &'static str);
@@ -164,6 +170,9 @@ impl ConsumerDiscovery for Daemon {
                 {
                     provides.push(replaces::CAPABILITY);
                 }
+                if module == "plexus" {
+                    provides.extend(self.0.plexus_provides.lock().unwrap().iter());
+                }
                 if module == "magic-context"
                     && self
                         .0
@@ -175,6 +184,7 @@ impl ConsumerDiscovery for Daemon {
                 modules.push(json!({"module_id":module,"display_name":label,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":provides,"requires":[]}}));
             }
         }
+        modules.extend(self.0.listed.lock().unwrap().iter().cloned());
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
 

@@ -1064,11 +1064,15 @@ update?}`:
 
 `accepts` lists the optional review features the app can show: up to 16 distinct
 names of 1–64 lowercase ASCII letters, digits, `_`, `-` and `.`. Unknown names are
-ignored; anything else refuses `invalid_params`. The only feature is
-`picks.packages`: one pick section about several plugins. Consumers are told of it
+ignored; anything else refuses `invalid_params`. Consumers are told of a feature
 only for a review whose app listed it, and again for every check that applying the
-review runs. A caller without it gets one section for each plugin. Automatic
-updates, hires and Fonsos' install cards never accept it.
+review runs. Automatic updates and hires accept none. The features are:
+
+- `picks.packages`: one pick section about several plugins. A caller without it
+  gets one section for each plugin. Fonsos' install cards never accept it.
+- `picks.grant`: permissions that the app shows and signs; see
+  [Signed permissions](#signed-permissions-in-a-review). Consumers are asked for
+  them only while Approvals (`cingulate`) declares `option-grant/v1`.
 
 `complete` is false when a required consumer check was skipped or unavailable;
 an incomplete review cannot be applied. `review_digest` binds the canonical
@@ -1092,9 +1096,9 @@ and a different change refuses `replace_mismatch`. A review with a pending
 apply refuses replacement with `review_applying`; try again after it settles.
 
 `catalog.review_get {review_id, accepts?}` returns the stored review. Apps use it
-for a proposal's review too. If the review has a pick section with `packages` and
-`accepts` doesn't list `picks.packages`, it refuses `review_requires_newer_app`
-with `detail: {feature: "picks.packages"}`. `catalog.review_source {review_id, source_ref,
+for a proposal's review too. If the review has a pick section with `packages` or
+`grant` and `accepts` doesn't list `picks.packages` or `picks.grant`, it refuses
+`review_requires_newer_app` with the missing name in `detail.feature`. `catalog.review_source {review_id, source_ref,
 offset?, length?}` returns `{bytes, offset, total, sha256, language,
 expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
 is hashed again on every read; a member that no longer hashes to the
@@ -1105,15 +1109,17 @@ replaced or expired reviews before opening blobs. Compare reports the reviewed
 package's stored use total even when the displayed list was clipped.
 
 On a paired phone, apply only with
-`catalog.review_apply_checked {request_key, review_id, review_digest, selections?}`.
+`catalog.review_apply_checked {request_key, review_id, review_digest, selections?,
+grant_containers?}`.
 It accepts installs, updates, and `approve_here` on the same routes as prepare.
-A new approval always asks for Verify it's you on the asking device; it does not rely on the
+A new approval always asks for Verify it's you on the asking device, unless signed
+permissions already prove it (see below); it does not rely on the
 daemon's operation policy, which can skip prompts at some safety levels. Paired
 Desktop's prompt still names the target and asking devices. Do not fall back
 to `catalog.review_apply` if an older computer lacks the checked operation.
 
 On a computer, `catalog.review_apply {request_key, review_id, review_digest,
-selections?}` keeps its existing Verify it's you checks, including the trusted local
+selections?, grant_containers?}` keeps its existing Verify it's you checks, including the trusted local
 Desktop's one-press path for eligible CortexKit installs and updates. An update
 of one or more packages is eligible when every changed release is certified by
 CortexKit and keeps its publisher, no package joins or leaves the install set,
@@ -1145,8 +1151,8 @@ Success is `{state:
 "applied", generation, pin_digest}`. The generation's `card_id` names the
 install proof consumers read through `catalog.card_status`, from the same v2
 check as the approved review. `request_key` is
-bound to `(review_id, review_digest, selections)`; another binding refuses
-`request_key_conflict`, and the same key returns the same reply. A refusal
+bound to `(review_id, review_digest, selections, grant_containers)`; another
+binding refuses `request_key_conflict`, and the same key returns the same reply. A refusal
 before the write is final for that key; an uncertain write leaves the attempt
 `pending`, and the same key resumes it. A committed result is recoverable from
 its receipt without a new prompt.
@@ -1160,6 +1166,67 @@ the pre-write refusal above reads `{state: "refused", code: "consumer_unavailabl
 Attempts are kept for 30 days after their last update. `catalog.installed` and
 `catalog.installed_watch` are also open to a paired desktop, so an app can
 follow readiness on each computer.
+
+### Signed permissions in a review
+
+With `picks.grant` accepted, a pick section can carry the consumer's `grant`
+unchanged: `{issuer, fleet_id, computers, issued_at_ms, deliver_until_ms,
+expires_at_ms, access, records: [{grant_id, holders}], subject_names?}`. It says
+which holder stands behind each option and what the holder would be allowed. The
+app builds nothing itself: it asks for the records of the ticked options, signs
+them, and sends them with the apply. See the
+[served samples](../test-vectors/catalog-option-grants-v1/). The capability
+`catalog-review-picks-grant/v1` announces all of this.
+
+Every check mints new `issued_at_ms`, `deliver_until_ms` and `grant_id` values, so
+`review_digest` leaves out those three and covers the rest of the grant, names
+included. `picks_digest` leaves out the whole grant. All grants of a review
+together take at most 256 KiB of canonical JSON, beside the 2 MiB for the rest of
+the review; more refuses `review_too_large` with `detail.field: "grant"`. A
+`grant_id` belongs to one review for good: a consumer that offers one from an
+earlier review is refused `consumer_contract_violation`.
+
+`catalog.review_picked_grants {review_id, review_digest, selections}` returns
+`{review_id, review_digest, selections, selections_digest, signatureList, grants}`
+on the same routes as `catalog.review_get`. It writes nothing, so an app can call
+it after every tick. `grants` has one `{section, grant_id, record_b64url,
+payload_b64url, card, signing: "check"}` for each record with a ticked option, in
+the order of the sections and of each grant's `records`; it is empty if nothing
+ticked needs a permission. The records come from the grants the review showed.
+`card` is the rendered permission: Fonso names come from this registry
+(`name_source: "directory"`), computer names from the fleet's member names
+(`"paired"`), and subject names from the consumer's `subject_names` (`"guard"`);
+an id without a name reads `"unknown"`. `signatureList` is true if Callosum and
+every issuer in the review declare `signature-list/v1`, so that one signature
+over the list of records will do. It is false if the daemon's module list can't
+be read. `selections_digest` is the SHA-256 of the canonical selections.
+Refusals are `review_unknown`, `review_expired`, `review_replaced`,
+`review_changed`, `review_incomplete`, `pick_invalid`, and `reply_too_large`
+above 1 MiB.
+
+Both apply operations take the signed permissions as `grant_containers:
+[{section, grant_id, container_b64url}]`, at most 1 MiB. There must be exactly one
+for each record of the ticked options, with the record and payload bytes
+unchanged, and none otherwise. Anything else refuses `grant_containers_mismatch`
+before any check, prompt or install.
+
+The signatures take the place of Verify it's you if all of this holds:
+
+- every package the change brings in is certified by CortexKit;
+- `callosum.fleet_keybook_read` answers now, and each container verifies against
+  a device in its `devices` that is registered and not removed;
+- none of the permissions was used by an earlier approval.
+
+In every other case, and when nothing is signed, apply asks as usual.
+
+The install and the signed permissions are saved together, and the review's
+`grant_id` values are used up in the same transaction. A second approval with one
+of them refuses `grant_id_used`. Only after that does Entorhinal hand the
+permissions to Approvals with `fleet.record_publish`, so a failed install allows
+nobody anything. If Approvals already has a permission from another device, that
+container replaces the saved one. If it can't be reached, the install stands,
+`catalog.card_status` adds `grant_publish_pending: true`, and sending the same
+apply again publishes the permissions without a prompt.
 
 ### Approving a selected release on this computer
 
@@ -1619,6 +1686,9 @@ review digest covers them, but `picks_digest` leaves out `package`, `version` an
 `packages`. A reply that breaks these rules, or that sends `packages` when the
 request didn't list it, is refused `consumer_contract_violation`. So is any of the
 three in a check for a consent card.
+
+A section may also carry a `grant` if the request's `accepts` lists `picks.grant`;
+see [Signed permissions](#signed-permissions-in-a-review).
 
 Entorhinal stores the picks unchanged with the checked plan and the pending card
 target. The outgoing `consent.request` params add `card_picks`, `picks_digest`

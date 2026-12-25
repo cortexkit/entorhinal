@@ -650,6 +650,7 @@ impl ProjectsHandler {
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(HandlerError::from(OperatorConfirmError::Declined).into()),
                 checked = self.recheck(&review, &change, &binding, deadline, Some(&input.request_key)) => checked?,
             };
+            review.check_current((self.clock)())?;
             // The review digest leaves out whether a package asks for more. If that
             // answer changed, the daemon may have skipped a prompt it now needs.
             if direct_operation.is_some() && !allows_desktop_press(&after) {
@@ -657,7 +658,6 @@ impl ProjectsHandler {
             }
             (after, Some(guard), source, deadline)
         };
-        review.check_current((self.clock)())?;
         let mut proposal = after.built.proposal;
         let grant_containers: Vec<_> = signed
             .into_iter()
