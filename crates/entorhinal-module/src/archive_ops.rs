@@ -8,11 +8,12 @@ use super::{
     liveness_bus::Read,
     move_admission::{
         busy_refusal, carried_data, carried_participants, check_live_ref_cap, freeze_participants,
-        move_busy, plan_move_participants, waiting_unsupported, BusyProbe,
+        move_busy, plan_move_participants, prepare_others, waiting_unsupported, BusyProbe,
     },
     move_driver::{backoff, Worker},
     participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
     participant_discovery::Participant,
+    session_move::DATA_REFS_FORMAT,
     sessions::MoveLiveness,
     HandlerError, LivenessState, ProjectsHandler, RouteKey, SessionKey,
 };
@@ -27,7 +28,7 @@ use entorhinal_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -96,8 +97,10 @@ struct Snapshot {
     generation: i64,
     last_cut: Option<String>,
     refs: Vec<MoveRef>,
+    data_refs: Vec<MoveRef>,
     participants: Vec<MoveParticipant>,
     formats: Formats,
+    prepare_others: BTreeSet<String>,
     carried: serde_json::Map<String, Value>,
     label: ArchiveLabel,
 }
@@ -471,7 +474,7 @@ impl ProjectsHandler {
         let hub = self.residence().filter(|_| self.hub_backend_selected());
         let location_hub = hub.clone();
         let id = agent_id.to_owned();
-        let (agent, own, location, refs, waiting) = self
+        let (agent, own, location, refs, data_refs, waiting) = self
             .move_sql(received, move |handler| {
                 if handler
                     .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))?
@@ -494,13 +497,15 @@ impl ProjectsHandler {
                     hub.with_context(|context| store.hub_agent_where(&id, context))
                 })?)?;
                 let own = hub.move_box().to_owned();
-                let refs = handler.with_store(|store| store.agent_bound_refs(&id))?;
+                let (refs, data_refs) = handler.with_store(|store| {
+                    Ok((store.agent_bound_refs(&id)?, store.agent_data_refs(&id)?))
+                })?;
                 let waiting = handler.with_store(|store| store.agent_waiting_rows(&id))?;
-                Ok((agent, own, location, refs, waiting))
+                Ok((agent, own, location, refs, data_refs, waiting))
             })
             .await?;
 
-        check_live_ref_cap(&refs)?;
+        check_live_ref_cap(&refs, &data_refs)?;
         if !waiting.is_empty()
             && !hub
                 .ok_or_else(claim_unavailable)?
@@ -519,7 +524,8 @@ impl ProjectsHandler {
             });
         }
         let available = self.discover_move_participants().await?;
-        let mut plan = plan_move_participants(&available, agent_id, &refs, true).await?;
+        let planned = [&refs[..], &data_refs[..]].concat();
+        let mut plan = plan_move_participants(&available, agent_id, &planned, true).await?;
         plan.retain(|p| {
             !p.refs.is_empty() && !waiting.iter().any(|r| r.module == p.client.module_id)
         });
@@ -540,7 +546,7 @@ impl ProjectsHandler {
                 detail: Some(json!({"module":p.client.module_id})),
             });
         }
-        let formats: Formats = plan
+        let mut formats: Formats = plan
             .iter()
             .filter_map(|p| {
                 let formats = crate::hub_moves::Formats::from(p.description.formats.clone()?);
@@ -555,6 +561,13 @@ impl ProjectsHandler {
                 (!writes.is_empty()).then(|| (p.client.module_id.clone(), writes))
             })
             .collect();
+        if !data_refs.is_empty() {
+            // Entorhinal describes the format it writes without data
+            // references. The file's restore plan must name the one it holds.
+            if let Some(writes) = formats.get_mut("entorhinal") {
+                writes.insert(SESSION_BINDINGS_KIND.into(), DATA_REFS_FORMAT.into());
+            }
+        }
         let mut participants = freeze_participants(&plan);
         if !waiting.is_empty() {
             participants.extend(carried_participants(&waiting));
@@ -579,8 +592,10 @@ impl ProjectsHandler {
                 generation: location.epoch,
                 last_cut: location.cut_id,
                 refs,
+                data_refs,
                 participants,
                 formats,
+                prepare_others: prepare_others(&plan),
                 carried: carried_data(&waiting),
                 label,
             },
@@ -702,6 +717,9 @@ impl ProjectsHandler {
         if !snapshot.carried.is_empty() {
             stored_plan["carried"] = Value::Object(snapshot.carried);
         }
+        if !snapshot.prepare_others.is_empty() {
+            stored_plan["prepare_others"] = json!(snapshot.prepare_others);
+        }
         let step = match classify_busy(&busy, false)? {
             Busy::Running(entry) => {
                 let turn = turn(entry, self.move_sql(received, binding_read(entry)).await?);
@@ -757,8 +775,14 @@ impl ProjectsHandler {
                 handler.with_agent_store(|store| {
                     store.ensure_agent_has_no_live_reports(&row.agent_id)
                 })?;
-                handler
-                    .with_agent_store(|store| store.admit_agent_move_at(&row, &snapshot.refs, now))
+                handler.with_agent_store(|store| {
+                    store.admit_agent_move_with_data_refs(
+                        &row,
+                        &snapshot.refs,
+                        &snapshot.data_refs,
+                        now,
+                    )
+                })
             })
             .await?;
         encode_result(json!({"cut_id":row.cut_id}))

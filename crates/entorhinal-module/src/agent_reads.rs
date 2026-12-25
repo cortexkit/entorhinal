@@ -2048,6 +2048,7 @@ mod tests {
             "agent.register_session",
             "agent.end_session",
             "agent.set_session_network",
+            "agent.set_data_refs",
             "agent.refresh_claims",
             "agent.move",
             "agent.move_abort",
@@ -2126,7 +2127,8 @@ mod tests {
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
-                "workspace-expected-root/v1"
+                "workspace-expected-root/v1",
+                "agent-data-refs/v1"
             ])
         );
         assert_eq!(manifest["capabilities"]["requires"], json!([]));

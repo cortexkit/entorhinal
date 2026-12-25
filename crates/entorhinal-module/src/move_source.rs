@@ -32,10 +32,14 @@ use entorhinal_core::{
         MoveRecordState as State,
     },
     move_store::{AgentMove, MoveKind, MoveStep as Step},
+    session_carry::is_binding_ref_kind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Progress {
@@ -175,6 +179,11 @@ struct Plan {
     /// Absent on rows admitted before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved_waiting: Option<Vec<String>>,
+    /// The modules whose `prepare` takes `others`, as their descriptions said
+    /// at admission. Kept here and not on `participants`, which goes into the
+    /// shared move record that older computers decode strictly.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    prepare_others: BTreeSet<String>,
     /// The hub move record's `waiting` list, decided just before the seal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<String>,
@@ -1033,6 +1042,32 @@ impl Source {
         ))
     }
 
+    /// The `prepare` request for `participant`. A module that asked for it at
+    /// admission also gets the rest of the cut in `others`, always, even when
+    /// nothing else is in it, so it can tell an incomplete cut from an older
+    /// entorhinal. References to whole-agent and entorhinal-owned data are left
+    /// out: they say nothing about which pieces of a chat the cut holds.
+    fn prepare_request(
+        &self,
+        participant: &MoveParticipant,
+        participants: &[MoveParticipant],
+        prepare_others: &BTreeSet<String>,
+    ) -> Result<CutRequest, Failure> {
+        let request = self.request(participant)?;
+        if !prepare_others.contains(&participant.module_id) {
+            return Ok(request);
+        }
+        let others: BTreeSet<_> = participants
+            .iter()
+            .flat_map(|p| &p.refs)
+            .filter(|r| is_binding_ref_kind(&r.ref_kind) && !participant.refs.contains(r))
+            .map(|r| AgentRef::new(r.ref_kind.clone(), r.reference.clone()))
+            .collect();
+        let invalid = || Failure::new("plan.read", "invalid_refs");
+        let others = Refs::new(others.into_iter().collect()).map_err(|_| invalid())?;
+        request.with_others(others).map_err(|_| invalid())
+    }
+
     fn hub(&self) -> Result<std::sync::Arc<Residence>, Failure> {
         self.worker.hub().ok_or_else(|| {
             hub_failure(HandlerError::new(
@@ -1135,6 +1170,7 @@ impl Source {
         participants.retain_mut(crate::move_readiness::keep_live_refs);
         let prepared_participants = plan.source.prepared.then(|| participants.clone());
         let mut items = Vec::new();
+        let cut = participants.clone();
         for participant in &mut participants {
             if participant.carried {
                 // Its data is waiting here: the module neither prepares nor
@@ -1144,7 +1180,7 @@ impl Source {
             let client = self
                 .client(&mut plan.source, &participant.module_id)
                 .await?;
-            let request = self.request(participant)?;
+            let request = self.prepare_request(participant, &cut, &plan.prepare_others)?;
             plan.source.pending = Some(PendingCall {
                 module_id: participant.module_id.clone(),
                 op: "agent_data.prepare".into(),
@@ -1786,6 +1822,8 @@ impl Source {
         self.holds
             .succeeded(row, "agent_data.status", &pending.module_id);
         let result = if pending.op == "agent_data.prepare" {
+            let request =
+                self.prepare_request(&participant, &plan.participants, &plan.prepare_others)?;
             client.prepare(&request).await.map(|_| ())
         } else {
             client.export(&request).await.map(|_| ())

@@ -10,6 +10,9 @@
 //! itself, in its own engram stream beside the catalog package closure, under
 //! ref kind `session-bindings` with the agent id as the ref. The move record's
 //! format does not change: this is one more ref of an existing participant.
+//! The same stream carries the agent's data references (see
+//! `entorhinal_core::agent_data_refs`), which the record alone could not tell
+//! from sessions.
 //!
 //! * Source `prepare` reads the rows and history in one snapshot while the
 //!   open source move refuses new registrations, writes the stream (see
@@ -46,7 +49,7 @@ use entorhinal_catalog::{hex, sha256_hex};
 use entorhinal_core::{
     move_record::MoveRef,
     move_store::{AgentMove, MoveKind, MoveSide},
-    session_carry::{CarriedBinding, SESSION_BINDINGS_KIND},
+    session_carry::{check_carried_data_refs, CarriedAgentState, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,11 @@ const KIND: &str = SESSION_BINDINGS_KIND;
 /// The legacy format keeps its exact bytes when no remote metadata is carried.
 pub(crate) const FORMAT: &str = "session-bindings/v1";
 const FINISHED_FORMAT: &str = "session-bindings/v2";
+/// Written only for an agent with data references. `describe` lists it under
+/// `reads` but keeps v2 under `writes`: an older receiver, which can't read
+/// this one, still takes every agent without data references. Admission checks
+/// the receiver for this format when it is needed.
+pub(crate) const DATA_REFS_FORMAT: &str = "session-bindings/v3";
 fn legacy_format() -> String {
     FORMAT.into()
 }
@@ -120,7 +128,7 @@ struct Checkpoint {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SourceFault {
     pub(crate) magic: Option<&'static [u8]>,
-    pub(crate) extra: Option<fn() -> CarriedBinding>,
+    pub(crate) extra: Option<fn() -> entorhinal_core::session_carry::CarriedBinding>,
 }
 
 pub(crate) struct SessionMove {
@@ -161,7 +169,11 @@ pub(crate) async fn execute_participant(
             DescribeReply::new(vec![KIND.into()], vec![Store::new(FORMAT, "agent")], false)
                 .with_formats(Formats::new(
                     [(KIND.into(), FINISHED_FORMAT.into())].into(),
-                    vec![FORMAT.into(), FINISHED_FORMAT.into()],
+                    vec![
+                        FORMAT.into(),
+                        FINISHED_FORMAT.into(),
+                        DATA_REFS_FORMAT.into(),
+                    ],
                 ))
                 .with_archive(true),
         )
@@ -514,34 +526,31 @@ impl SessionMove {
         let fault = self.fault;
         let (end_offset, digest, count, format) = crate::catalog_sql::run(move || {
             #[allow(unused_mut)]
-            let mut rows = store
-                .export_session_bindings(&cut, &owner)
+            let mut state = store
+                .export_agent_state(&cut, &owner)
                 .map_err(HandlerError::from)?;
-            #[allow(unused_mut)]
             // An archive's sealed plan promises one write format per kind.
             // Ordinary moves retain the legacy bytes when they can.
-            let mut magic = if archive || rows.iter().any(|b| b.held_on.is_some()) {
-                stream::FINISHED_MAGIC
+            #[allow(unused_mut)]
+            let (mut magic, format) = if !state.data_refs.is_empty() {
+                (stream::DATA_REFS_MAGIC, DATA_REFS_FORMAT)
+            } else if archive || state.bindings.iter().any(|b| b.held_on.is_some()) {
+                (stream::FINISHED_MAGIC, FINISHED_FORMAT)
             } else {
-                stream::MAGIC
-            };
-            let format = if magic == stream::FINISHED_MAGIC {
-                FINISHED_FORMAT
-            } else {
-                FORMAT
+                (stream::MAGIC, FORMAT)
             };
             #[cfg(test)]
             {
                 if let Some(extra) = fault.extra {
-                    rows.push(extra());
+                    state.bindings.push(extra());
                 }
                 if let Some(other) = fault.magic {
                     magic = other;
                 }
             }
             private_dir(&dir)?;
-            let (length, digest) = stream::encode(&dir.join("payload"), magic, &owner, &rows)?;
-            Ok::<_, HandlerError>((length, digest, rows.len() as u64, format))
+            let (length, digest) = stream::encode(&dir.join("payload"), magic, &owner, &state)?;
+            Ok::<_, HandlerError>((length, digest, state.bindings.len() as u64, format))
         })
         .await?;
         let state = Checkpoint {
@@ -763,19 +772,23 @@ pub(crate) enum StagedError {
     /// A carried row names a ref the move does not: the source broke the
     /// agent-data contract by sending data outside the move.
     OutsideMove(MoveRef),
+    /// The data references don't fit the move: one is not named by it or is
+    /// also a session, or a ref of the move was carried as neither.
+    DataRefs(String),
     /// The kept bytes are missing, unreadable or no longer verify.
     Unreadable(HandlerError),
 }
 
-/// The bindings this machine imported for receiver move `cut` of `agent`,
-/// rechecked against the import's digest. Each row must name a frozen ref
-/// or finished metadata with a data holder. Runs on a blocking thread.
-pub(crate) fn staged_bindings(
+/// The bindings and data references this machine imported for receiver move `cut` of `agent`,
+/// rechecked against the import's digest. `planned` are the session and data
+/// references the move names: each binding must name one of them or be
+/// finished metadata with a data holder. Runs on a blocking thread.
+pub(crate) fn staged_state(
     store: &RegistryStore,
     cut: &str,
     agent: &str,
-    binding_refs: &BTreeSet<MoveRef>,
-) -> Result<Vec<CarriedBinding>, StagedError> {
+    planned: &BTreeSet<MoveRef>,
+) -> Result<CarriedAgentState, StagedError> {
     let dir = cut_directory(store, cut);
     let state: Checkpoint = fs::read(dir.join("checkpoint.json"))
         .map_err(unavailable)
@@ -789,9 +802,9 @@ pub(crate) fn staged_bindings(
     }
     let payload = dir.join("payload");
     check_digest(&payload, &state.item.digest).map_err(StagedError::Unreadable)?;
-    let rows = stream::decode(&payload, agent).map_err(StagedError::Unreadable)?;
-    if let Some(row) = rows.iter().find(|row| {
-        !binding_refs.contains(&MoveRef {
+    let carried = stream::decode(&payload, agent).map_err(StagedError::Unreadable)?;
+    if let Some(row) = carried.bindings.iter().find(|row| {
+        !planned.contains(&MoveRef {
             ref_kind: row.ref_kind.clone(),
             reference: row.session_ref.clone(),
         }) && !(row.ended_at_ms.is_some() && row.held_on.is_some())
@@ -801,7 +814,9 @@ pub(crate) fn staged_bindings(
             reference: row.session_ref.clone(),
         }));
     }
-    Ok(rows)
+    check_carried_data_refs(planned, &carried.bindings, &carried.data_refs)
+        .map_err(StagedError::DataRefs)?;
+    Ok(carried)
 }
 
 #[cfg(test)]

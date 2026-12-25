@@ -87,7 +87,8 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "catalog-review-picks-packages/v1",
             "catalog-review-picks-grant/v1",
             "agent-github-identity-cas/v1",
-            "workspace-expected-root/v1"
+            "workspace-expected-root/v1",
+            "agent-data-refs/v1"
         ])
     );
     assert_eq!(

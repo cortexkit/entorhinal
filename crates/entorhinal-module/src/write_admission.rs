@@ -12,6 +12,7 @@ pub(super) const SELF_ADMITTED_METHODS: &[&str] = &[
     sessions::REGISTER_SESSION,
     sessions::END_SESSION,
     sessions::SET_SESSION_NETWORK,
+    sessions::SET_DATA_REFS,
     claims::REFRESH,
     member::SET_NAME,
     roles::TAKE,

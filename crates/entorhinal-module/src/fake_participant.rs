@@ -106,6 +106,11 @@ impl FakeParticipant {
         self.state.lock().unwrap().description.optional = true;
     }
 
+    pub(crate) fn set_ref_kinds(&self, ref_kinds: &[&str]) {
+        self.state.lock().unwrap().description.ref_kinds =
+            ref_kinds.iter().map(|kind| (*kind).to_owned()).collect();
+    }
+
     pub(crate) fn set_archive(&self, archive: bool) {
         self.state.lock().unwrap().description.archive = archive;
     }

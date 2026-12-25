@@ -11,7 +11,7 @@ use super::{
     sessions::MoveLiveness,
     HandlerError, ProjectsHandler, RouteKey,
 };
-use cortexkit_role_agent_data::busy::BusyState;
+use cortexkit_role_agent_data::{busy::BusyState, describe::PREPARE_OTHERS};
 use entorhinal_core::{
     agent::AgentRow,
     agent_waiting::WaitingRow,
@@ -21,6 +21,9 @@ use entorhinal_core::{
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
+use std::collections::BTreeSet;
+
+use crate::session_move::DATA_REFS_FORMAT;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
@@ -308,31 +311,55 @@ impl ProjectsHandler {
             return Err(error);
         }
         let agent_id = request.agent_id.clone();
-        let refs = self
+        // Data references are planned and probed with the sessions, but only
+        // `refs` are sessions whose liveness can be asked.
+        let (refs, data_refs) = self
             .move_sql(received, move |handler| {
-                handler.with_store(|s| s.agent_bound_refs(&agent_id))
+                handler.with_store(|s| {
+                    Ok((
+                        s.agent_bound_refs(&agent_id)?,
+                        s.agent_data_refs(&agent_id)?,
+                    ))
+                })
             })
             .await?;
-        check_live_ref_cap(&refs)?;
+        check_live_ref_cap(&refs, &data_refs)?;
         let mut available = self.discover_move_participants().await?;
         // Entorhinal's own participant carries the agent's session bindings,
         // with their network history, in a stream of its own. Every enabled
         // entorhinal serves that participant, and discovery refuses the move
         // when a participant is unready, so outside test fixtures that leave
         // entorhinal out of discovery every agent with bindings carries them.
+        let carrier = available.iter().any(|p| p.module_id == "entorhinal");
+        if !data_refs.is_empty() && !carrier {
+            // Without that stream the receiver would take each data reference
+            // in the move record for a session.
+            return Err(HandlerError {
+                code: "participant_unavailable".into(),
+                message: "entorhinal cannot carry the Fonso's data references".into(),
+                detail: Some(json!({"module_id":"entorhinal"})),
+            });
+        }
         let agent_id = request.agent_id.clone();
-        let carry_bindings = self
-            .move_sql(received, move |handler| {
-                handler.with_store(|s| s.agent_has_bindings(&agent_id))
-            })
-            .await?
-            && available.iter().any(|p| p.module_id == "entorhinal");
-        // Entorhinal participates in a move only to carry session bindings.
+        let carry_bindings = carrier
+            && (!data_refs.is_empty()
+                || self
+                    .move_sql(received, move |handler| {
+                        handler.with_store(|s| s.agent_has_bindings(&agent_id))
+                    })
+                    .await?);
+        // Entorhinal participates in a move only to carry session bindings and
+        // data references.
         if !carry_bindings {
             available.retain(|p| p.module_id != "entorhinal");
         }
-        let mut plan =
-            plan_move_participants(&available, &request.agent_id, &refs, carry_bindings).await?;
+        let mut plan = plan_move_participants(
+            &available,
+            &request.agent_id,
+            &[&refs[..], &data_refs[..]].concat(),
+            carry_bindings,
+        )
+        .await?;
         // Data still waiting here for a module travels as carried streams: its
         // module, even if it runs here now, takes no part in prepare or export.
         let agent_id = request.agent_id.clone();
@@ -363,7 +390,7 @@ impl ProjectsHandler {
             None => (None, None),
         };
         if let Some(node) = &target {
-            check_receiver_formats(&plan, node)?;
+            check_receiver_support(&plan, node, !data_refs.is_empty())?;
         }
         self.move_target_folder(received, &hub, &agent, target.as_ref(), &peer, &peer_name)
             .await?;
@@ -479,6 +506,10 @@ impl ProjectsHandler {
         if let Some(approved) = approved_waiting {
             move_plan["approved_waiting"] = json!(approved);
         }
+        let others = prepare_others(&plan);
+        if !others.is_empty() {
+            move_plan["prepare_others"] = json!(others);
+        }
         let row = AgentMove {
             cut_id: super::log_client::encode_hex(&random),
             agent_id: request.agent_id,
@@ -516,7 +547,9 @@ impl ProjectsHandler {
                     return Err(crate::hub_move::moving());
                 }
                 let now = handler.with_store(|store| handler.hub_move_clock_ms(store))?;
-                handler.with_agent_store(|s| s.admit_agent_move_at(&row, &refs, now))
+                handler.with_agent_store(|s| {
+                    s.admit_agent_move_with_data_refs(&row, &refs, &data_refs, now)
+                })
             })
             .await?;
         reply(&row)
@@ -630,13 +663,17 @@ impl ProjectsHandler {
     }
 }
 
-pub(super) fn check_live_ref_cap(refs: &[MoveRef]) -> Result<(), HandlerError> {
+pub(super) fn check_live_ref_cap(
+    refs: &[MoveRef],
+    data_refs: &[MoveRef],
+) -> Result<(), HandlerError> {
     // Synthetic refs don't occupy a live session slot.
-    if refs.len() > 256 {
+    let planned = refs.len() + data_refs.len();
+    if planned > 256 {
         return Err(HandlerError {
             code: "live_ref_cap".into(),
             message: "too many live session references".into(),
-            detail: Some(json!({"live_refs":refs.len(),"cap":256})),
+            detail: Some(json!({"live_refs":planned,"cap":256})),
         });
     }
     Ok(())
@@ -732,10 +769,56 @@ pub(super) async fn plan_move_participants(
     Ok(plan)
 }
 
-fn check_receiver_formats(plan: &[PlannedParticipant], target: &Node) -> Result<(), HandlerError> {
+/// The planned modules whose `prepare` takes the rest of the cut in `others`.
+/// Kept in the local checkpoint, so a restarted source repeats the same
+/// request. Never add it to the move record's participants: older computers
+/// refuse a record with an unknown member.
+pub(super) fn prepare_others(plan: &[PlannedParticipant]) -> BTreeSet<String> {
+    plan.iter()
+        .filter(|p| {
+            p.description
+                .features
+                .iter()
+                .flatten()
+                .any(|feature| feature == PREPARE_OTHERS)
+        })
+        .map(|p| p.client.module_id.clone())
+        .collect()
+}
+
+/// Refuse a move that the receiver's published record says it can't take,
+/// before anyone confirms the move and before anything is frozen: a required
+/// module there that lacks a planned ref kind, or can't read a format this
+/// computer writes. A module missing from the record is judged elsewhere.
+fn check_receiver_support(
+    plan: &[PlannedParticipant],
+    target: &Node,
+    carries_data_refs: bool,
+) -> Result<(), HandlerError> {
+    let unreadable = |module: &str, kind: &str, format: &str| HandlerError {
+        code: "receiver_format_unsupported".into(),
+        message: "receiver cannot read the participant's declared format".into(),
+        detail: Some(json!({"module":module,"ref_kind":kind,"format":format})),
+    };
     for participant in plan {
         let module = &participant.client.module_id;
         let receiver = target.participants.iter().find(|p| &p.module == module);
+        if let Some(receiver) = receiver
+            .filter(|receiver| !participant.description.optional && !receiver.ref_kinds.is_empty())
+        {
+            if let Some(missing) = participant
+                .refs
+                .iter()
+                .find(|r| !receiver.ref_kinds.contains(&r.ref_kind))
+            {
+                let kind = &missing.ref_kind;
+                return Err(HandlerError {
+                    code: "participant_unavailable".into(),
+                    message: format!("{module} on the receiver does not take {kind} data"),
+                    detail: Some(json!({"module":module,"ref_kind":kind,"receiver":true})),
+                });
+            }
+        }
         // Undeclared formats are unconfirmed, not compatible. But moves
         // between computers (unlike archives) worked before modules declared
         // formats, and some still don't, so only a declared mismatch stops
@@ -752,12 +835,24 @@ fn check_receiver_formats(plan: &[PlannedParticipant], target: &Node) -> Result<
                 continue;
             };
             if !Formats::can_read(Some(receiver), Some(written)) {
-                return Err(HandlerError {
-                    code: "receiver_format_unsupported".into(),
-                    message: "receiver cannot read the participant's declared format".into(),
-                    detail: Some(json!({"module":module,"ref_kind":kind,"format":written})),
-                });
+                return Err(unreadable(module, kind, written));
             }
+        }
+    }
+    if carries_data_refs {
+        // `describe` names v2 as the format entorhinal writes, so the loop
+        // above never checks the one that carries data references.
+        let formats = target
+            .participants
+            .iter()
+            .find(|p| p.module == "entorhinal")
+            .and_then(|p| p.formats.as_ref());
+        if !Formats::can_read(formats, Some(DATA_REFS_FORMAT)) {
+            return Err(unreadable(
+                "entorhinal",
+                SESSION_BINDINGS_KIND,
+                DATA_REFS_FORMAT,
+            ));
         }
     }
     Ok(())

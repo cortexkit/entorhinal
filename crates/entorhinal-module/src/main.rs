@@ -1062,6 +1062,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.register_session",
     sessions::END_SESSION,
     sessions::SET_SESSION_NETWORK,
+    sessions::SET_DATA_REFS,
     "agent.refresh_claims",
     hub_residence::TAKE,
     "member.set_name",
@@ -1585,7 +1586,13 @@ impl ProjectsHandler {
         if method == claims::REFRESH {
             self.admit_claim_refresh(key)?;
         }
-        if method == sessions::END_SESSION || method == sessions::SET_SESSION_NETWORK {
+        if [
+            sessions::END_SESSION,
+            sessions::SET_SESSION_NETWORK,
+            sessions::SET_DATA_REFS,
+        ]
+        .contains(&method)
+        {
             sessions::admit_orchestrator_write(method, providers, admission.principal.as_ref())?;
         }
         let role = if method == sessions::REGISTER_SESSION {
@@ -2661,6 +2668,7 @@ impl ProjectsHandler {
             // provider, which needs the resolution the served path supplies.
             sessions::END_SESSION => self.end_session(request.params),
             sessions::SET_SESSION_NETWORK => self.set_session_network(request.params),
+            sessions::SET_DATA_REFS => self.set_data_refs(request.params),
             sessions::FOR_SESSION => self.for_session(request.params),
             sessions::SESSIONS => self.agent_sessions(request.params),
             sessions::SESSION_FOR_RUNNER => self.session_for_runner(request.params),
@@ -3739,7 +3747,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain(sessions::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
-            })).chain([sessions::REGISTER_SESSION, sessions::END_SESSION, sessions::SET_SESSION_NETWORK].into_iter().map(|method| {
+            })).chain([sessions::REGISTER_SESSION, sessions::END_SESSION, sessions::SET_SESSION_NETWORK, sessions::SET_DATA_REFS].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain([
                 (watches::IDENTITY, "Watch process-local fleet identity changes until cancelled or drained."),
@@ -3832,6 +3840,7 @@ fn manifest() -> ModuleManifest {
             "agent-github-identity-cas/v1".to_owned(),
             // `approve_workspace_root_confirmed` accepts `expected_root`.
             "workspace-expected-root/v1".to_owned(),
+            sessions::DATA_REFS_CAPABILITY.to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -4021,6 +4030,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.import" => "Import the executive's Fonso registry once, at cutover. Accepted only from the executive.",
         "agent.register_session" => "Bind a Fonso's session reference to its host session, optionally recording whether its Fonso can reach the network (yes, no or unknown). Accepted only from the provider of agent-orchestrator/v1 or agent-host/v1.",
         "agent.set_session_network" => "Record whether a host session's Fonso can reach the network (yes, no or unknown), stamped at commit; the current value again writes nothing. Accepted only from the provider of agent-orchestrator/v1.",
+        "agent.set_data_refs" => "Replace the references to a Fonso's data that no session runs, such as sealed parts of older messages; the same set again writes nothing. Moves and archives carry them. Refused unless this computer holds the Fonso. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.end_session" => "Mark a host session's binding ended, idempotently; an unknown session answers found: false. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.sessions" => "List a Fonso's session bindings newest first, with runner, end time, liveness and current network access, paged by an opaque cursor.",
         retired_chats::METHOD => "List this computer's chats of Fonsos retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only.",
@@ -4967,6 +4977,7 @@ mod tests {
                 &sessions::REGISTER_SESSION,
                 &sessions::END_SESSION,
                 &sessions::SET_SESSION_NETWORK,
+                &sessions::SET_DATA_REFS,
             ])
             .chain([
                 &claims::WHERE,
@@ -5088,6 +5099,7 @@ mod tests {
                 "agent.register_session",
                 "agent.end_session",
                 "agent.set_session_network",
+                "agent.set_data_refs",
                 "agent.refresh_claims",
                 "member.set_name",
                 "role.take",
@@ -7354,7 +7366,8 @@ mod tests {
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
-                "workspace-expected-root/v1"
+                "workspace-expected-root/v1",
+                "agent-data-refs/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));

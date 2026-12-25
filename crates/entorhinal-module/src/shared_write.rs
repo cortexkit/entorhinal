@@ -3639,6 +3639,31 @@ impl ProjectsHandler {
                 })?
                 .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
         }
+        // Data references are machine-local too, but only the computer that
+        // holds the Fonso may set them.
+        if request.method == super::sessions::SET_DATA_REFS {
+            let providers = self
+                .route_session_providers(&request.method, &admission)
+                .await;
+            self.admit_with(&request.method, key, Some(&providers))?;
+            let store = self.with_store(|s| Ok(s.clone()))?;
+            let (residence, hub_selected) = (self.residence(), self.hub_backend_selected());
+            let worker = tokio::task::spawn_blocking(move || {
+                sessions::set_data_refs_on_store(
+                    &store,
+                    residence.as_deref(),
+                    hub_selected,
+                    request.params,
+                )
+            });
+            let deadline = received + DEADLINE;
+            return timeout_at(deadline, worker)
+                .await
+                .map_err(|_| {
+                    HandlerError::new("identity_log_contended", "data references deadline expired")
+                })?
+                .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
+        }
         let candidate = agent_write || shared_candidate(&request.method);
         let hub_sql = self.served_hub_sql();
         let mut early_deadline = received + DEADLINE;

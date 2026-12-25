@@ -200,7 +200,10 @@ impl LogTransport for PeerParticipant {
         let bytes = self.1.call(method, params).await?;
         if let ("agent_data.describe", Some(formats)) = (method, &self.2) {
             let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
-            reply["result"]["formats"] = json!(formats);
+            // Formats a test set on the participant win over the module's usual ones.
+            if reply["result"].get("formats").is_none() {
+                reply["result"]["formats"] = json!(formats);
+            }
             return Ok(serde_json::to_vec(&reply).unwrap());
         }
         Ok(bytes)

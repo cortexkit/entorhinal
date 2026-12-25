@@ -12,7 +12,7 @@
 use crate::{
     encode_result,
     hub_moves::{Formats, Node},
-    session_move::restore_plan::RestorePlan,
+    session_move::{restore_plan::RestorePlan, DATA_REFS_FORMAT},
     HandlerError, ProjectsHandler,
 };
 use entorhinal_core::{
@@ -245,6 +245,16 @@ fn live_source(own: &Node, agent_kinds: &BTreeSet<String>) -> Vec<SourceModule> 
         .collect()
 }
 
+/// An archive of an agent with data references holds entorhinal's own stream
+/// in a newer format than the one this computer's record says it writes.
+fn write_data_refs(source: &mut [SourceModule]) {
+    for module in source.iter_mut().filter(|m| m.module == "entorhinal") {
+        if let Some(format) = module.writes.get_mut(SESSION_BINDINGS_KIND) {
+            *format = DATA_REFS_FORMAT.into();
+        }
+    }
+}
+
 /// Each module whose data for the agent is still waiting here, as a move
 /// would carry it. A module that runs here but hasn't imported yet replaces
 /// its own entry: it takes no part in the move.
@@ -398,6 +408,9 @@ impl ProjectsHandler {
             None => match own {
                 Some(own) => {
                     let mut source = live_source(&own, &agent_kinds(&store, &agent_id)?);
+                    if store.agent_has_data_refs(&agent_id)? {
+                        write_data_refs(&mut source);
+                    }
                     add_carried(&mut source, &waiting);
                     Some(source)
                 }
@@ -419,16 +432,19 @@ impl ProjectsHandler {
 }
 
 /// The ref kinds a live agent has data under, as move admission builds its
-/// refs: its bound sessions, its bindings when it has any, and
-/// agent-wide data.
+/// refs: its bound sessions, its data references, entorhinal's own stream
+/// when it has bindings or data references, and agent-wide data.
 fn agent_kinds(store: &RegistryStore, agent_id: &str) -> Result<BTreeSet<String>, HandlerError> {
+    let data_refs = store.agent_data_refs(agent_id)?;
+    let carries_data_refs = !data_refs.is_empty();
     let mut kinds: BTreeSet<String> = store
         .agent_bound_refs(agent_id)?
         .into_iter()
+        .chain(data_refs)
         .map(|r| r.ref_kind)
         .filter(|kind| kind != PACKAGE_CLOSURE_KIND)
         .collect();
-    if store.agent_has_bindings(agent_id)? {
+    if carries_data_refs || store.agent_has_bindings(agent_id)? {
         kinds.insert(SESSION_BINDINGS_KIND.into());
     }
     kinds.insert(AGENT_KIND.into());

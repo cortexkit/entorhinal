@@ -27,7 +27,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use entorhinal_core::{RegistryStore, SessionRegistration};
+use entorhinal_core::{
+    claim_cache::{AgentWhere, AgentWhereSource},
+    move_record::MoveRef,
+    RegistryStore, SessionRegistration,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_client_rs::{CallError, SubcConsumer};
@@ -42,6 +46,12 @@ pub(super) const END_SESSION: &str = "agent.end_session";
 /// orchestrator's provider may, because it is the one that knows from the
 /// session's plan.
 pub(super) const SET_SESSION_NETWORK: &str = "agent.set_session_network";
+/// Replaces the references to a Fonso's data that no session runs. Only the
+/// orchestrator's provider may, on the computer that holds the Fonso.
+pub(super) const SET_DATA_REFS: &str = "agent.set_data_refs";
+/// Declared capability: this build serves [`SET_DATA_REFS`] and carries the
+/// references in moves and archives.
+pub(crate) const DATA_REFS_CAPABILITY: &str = "agent-data-refs/v1";
 pub(super) const FOR_SESSION: &str = "agent.for_session";
 pub(super) const SESSION_FOR_REF: &str = "agent.session_for_ref";
 pub(super) const SESSION_LIVENESS: &str = "agent.session_liveness";
@@ -566,7 +576,8 @@ pub(super) fn admit_session_registration(
     ))
 }
 
-/// Admit `agent.end_session` or `agent.set_session_network` (`method`):
+/// Admit `agent.end_session`, `agent.set_session_network` or
+/// `agent.set_data_refs` (`method`):
 /// only the sole provider of `agent-orchestrator/v1`, matched against the
 /// route's daemon-stamped principal. The host provider registers sessions but
 /// does not end them; observed deletes in the liveness bucket may end bindings
@@ -1198,6 +1209,91 @@ pub(super) fn set_session_network_on_store(
         .set_session_network(&request.harness, &request.session, &request.network, clock)
         .map_err(HandlerError::from)?;
     encode_result(change.entry())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetDataRefsRequest {
+    agent_id: String,
+    refs: Vec<MoveRef>,
+}
+
+impl ProjectsHandler {
+    /// The synchronous seam, like `end_session`'s.
+    pub(super) fn set_data_refs(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let store = self.with_store(|s| Ok(s.clone()))?;
+        set_data_refs_on_store(
+            &store,
+            self.residence().as_deref(),
+            self.hub_backend_selected(),
+            params,
+        )
+    }
+}
+
+/// Replace a Fonso's data references. The Fonso must be held here: on another
+/// computer the set would be stale the moment it was written, and the Fonso's
+/// next move back replaces it anyway.
+pub(super) fn set_data_refs_on_store(
+    store: &RegistryStore,
+    residence: Option<&crate::hub_residence::Residence>,
+    hub_selected: bool,
+    params: Value,
+) -> Result<Vec<u8>, HandlerError> {
+    let request: SetDataRefsRequest =
+        serde_json::from_value(params).map_err(crate::invalid_params)?;
+    let located = |source: AgentWhereSource<'_>| store.agent_where_from(&request.agent_id, source);
+    let (location, shared) = match residence {
+        Some(residence) => (
+            residence.with_context(|context| located(AgentWhereSource::Hub(context))),
+            true,
+        ),
+        None if hub_selected => (located(AgentWhereSource::HubStarting), true),
+        None => (located(AgentWhereSource::Local), false),
+    };
+    check_data_refs_residence(&request.agent_id, &location?, shared)?;
+    encode_result(store.set_agent_data_refs(&request.agent_id, &request.refs)?)
+}
+
+/// `shared` tells a Fonso that nobody has claimed on the hub, which is not held
+/// here, from one on a computer that shares nothing, which always is.
+fn check_data_refs_residence(
+    agent_id: &str,
+    location: &AgentWhere,
+    shared: bool,
+) -> Result<(), HandlerError> {
+    if !location.known || location.stale {
+        return Err(HandlerError::new(
+            "hub_not_ready",
+            "where the Fonso is held isn't known yet; retry",
+        ));
+    }
+    if let Some(moving) = &location.moving {
+        return Err(HandlerError {
+            code: "move_in_progress".into(),
+            message: "Fonso has an open move".into(),
+            detail: Some(json!({
+                "cut_id":moving["cut_id"],"side":moving["side"],"step":moving["step"]
+            })),
+        });
+    }
+    if location.status == "held_here" || (!shared && location.status == "unclaimed") {
+        return Ok(());
+    }
+    let mut detail = json!({
+        "agent_id":agent_id,"status":location.status,"epoch":location.epoch
+    });
+    if let Some(holder) = &location.holder {
+        detail["holder"] = json!(holder);
+    }
+    if let Some(name) = &location.holder_name {
+        detail["holder_name"] = json!(name);
+    }
+    Err(HandlerError {
+        code: "agent_held_elsewhere".into(),
+        message: "the Fonso is not held by this computer".into(),
+        detail: Some(detail),
+    })
 }
 
 impl ProjectsHandler {

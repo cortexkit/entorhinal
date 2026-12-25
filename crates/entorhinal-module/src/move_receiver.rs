@@ -24,7 +24,9 @@ use cortexkit_role_agent_data::{
 use entorhinal_core::{
     move_record::{self as wire, MoveReason, MoveRecord, MoveRecordState as State},
     move_store::{AgentMove, MoveKind, MoveSide, MoveStep as Step},
-    session_carry::{is_binding_ref_kind, CarriedBinding, CarriedInstall, SESSION_BINDINGS_KIND},
+    session_carry::{
+        is_binding_ref_kind, CarriedAgentState, CarriedInstall, SESSION_BINDINGS_KIND,
+    },
     RegistryStore,
 };
 use serde::{Deserialize, Serialize};
@@ -1290,17 +1292,18 @@ impl Receiver {
         self.local_writers(plan, progress).await
     }
 
-    /// The session bindings the source carried for this move, as this machine
-    /// imported them; none when the move carries no bindings stream. A
-    /// live carried ref the move does not name breaks the agent-data
-    /// contract and holds the move; finished metadata need not name a ref.
-    async fn carried_bindings(&self, plan: &MoveRecord) -> Result<Vec<CarriedBinding>, Failure> {
+    /// The session bindings and data references the source carried for this
+    /// move, as this machine imported them; none when the move carries no
+    /// bindings stream. A live carried ref or a data reference that doesn't fit
+    /// the refs the move names breaks the agent-data contract and holds the
+    /// move; finished metadata need not name a ref.
+    async fn carried_state(&self, plan: &MoveRecord) -> Result<CarriedAgentState, Failure> {
         let carries = plan
             .participants
             .iter()
             .any(|p| p.refs.iter().any(|r| r.ref_kind == SESSION_BINDINGS_KIND));
         if !carries {
-            return Ok(Vec::new());
+            return Ok(CarriedAgentState::default());
         }
         let refs: std::collections::BTreeSet<_> = plan
             .participants
@@ -1311,16 +1314,25 @@ impl Receiver {
         let (cut, agent) = (self.cut.clone(), plan.agent_id.clone());
         let staged = self
             .worker
-            .sql(move |s| Ok(crate::session_move::staged_bindings(s, &cut, &agent, &refs)))
+            .sql(move |s| Ok(crate::session_move::staged_state(s, &cut, &agent, &refs)))
             .await?;
         match staged {
-            Ok(rows) => Ok(rows),
+            Ok(carried) => Ok(carried),
             Err(StagedError::OutsideMove(r)) => {
                 let mut failure = Failure::hold(
                     "contract_violation",
                     json!({"module_id":"entorhinal","op":"agent_data.import","code":"contract_violation",
                         "ref_kind":r.ref_kind,"ref":r.reference,
                         "message":"the source carried a session binding the move does not name"}),
+                );
+                failure.violation = true;
+                Err(failure)
+            }
+            Err(StagedError::DataRefs(message)) => {
+                let mut failure = Failure::hold(
+                    "contract_violation",
+                    json!({"module_id":"entorhinal","op":"agent_data.import","code":"contract_violation",
+                        "message":message}),
                 );
                 failure.violation = true;
                 Err(failure)
@@ -1655,8 +1667,9 @@ impl Receiver {
             answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.import", e))?;
             self.holds.succeeded(row, "agent_data.import", &p.module_id);
         }
-        // Every binding the source carried must be one the plan names.
-        self.carried_bindings(plan).await?;
+        // Every binding and data reference the source carried must be one the
+        // plan names, checked while the move can still be stopped.
+        self.carried_state(plan).await?;
         Self::step(row, progress, Step::Imported);
         self.save(row, progress).await
     }
@@ -1812,7 +1825,10 @@ impl Receiver {
             .flat_map(|p| p.refs.clone())
             .filter(|r| is_binding_ref_kind(&r.ref_kind))
             .collect::<Vec<_>>();
-        let carried = self.carried_bindings(plan).await?;
+        let CarriedAgentState {
+            bindings,
+            data_refs,
+        } = self.carried_state(plan).await?;
         let waits = plan
             .participants
             .iter()
@@ -1838,7 +1854,11 @@ impl Receiver {
             .collect();
         let (activated, installed) = self
             .worker
-            .sql(move |s| Ok(s.activate_agent_move_with_waiting(&next, &refs, &carried, &waiting)))
+            .sql(move |s| {
+                Ok(s.activate_agent_move_with_data_refs(
+                    &next, &refs, &bindings, &data_refs, &waiting,
+                ))
+            })
             .await?
             .map_err(HandlerError::from)?;
         *row = activated;
