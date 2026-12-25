@@ -20,16 +20,18 @@ test archives; stand-in consumers supply the package review facts.
   `expect_fleet` in writes. A missing or mismatched fleet refuses with the
   current value; replay binds the expected fleet. The recorder makes the
   signed test log's randomly generated first entry ID stable in the samples.
-- `inventory.json`: terminal and phone reads of eligible offers, each manual
-  reason, and a pending offer that has neither `automatic` nor `manual_reason`
-  because a review has not classified it against the current lock. Treat an
-  unknown reason as “needs a person.” An already-applied update carries
-  `updated_automatically`, including on another computer whose exact outside
-  release still needs local approval. The first-party tool addition installs
-  automatically without `asks: false`. (`asks: false` is a checking module
-  saying that an outside publisher's new version asks for nothing the installed
-  version didn't: no new tool, scope, access, reach or nightly task. It never
-  reaches an app.)
+- `inventory.json`: terminal and phone reads of eligible offers, each
+  manual reason, and a pending offer that has neither `automatic` nor
+  `manual_reason` because a review has not classified it
+  against the currently installed versions and their dependencies.
+  Treat an unknown reason as “needs a person.” An already-applied
+  update carries `updated_automatically`, including on another
+  computer whose exact outside release still needs local approval.
+  The first-party tool addition installs automatically without
+  `asks: false`. (`asks: false` is a checking module saying that an
+  outside publisher's new version asks for nothing the installed
+  version didn't: no new tool, scope, access, reach or nightly task.
+  It never reaches an app.)
 - `memory-profile-package-asks.json`: a real-handler memory-profile update
   check and its text reply, followed by the resulting `catalog.installed`
   offer. `asks: false` makes the offer `automatic: true`; `asks: true` and an

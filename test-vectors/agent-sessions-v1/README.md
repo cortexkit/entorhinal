@@ -221,6 +221,18 @@ a backfill makes the data local.
   with retryable `unavailable`. `moving.hold.message` gives the participant's
   reason. Hold messages are capped at 512 UTF-8 bytes, with control characters
   replaced by spaces; a refusal without a message omits the member.
+- **`where-many-hub-moving.json`**: one `agent.where_many` batch on the source
+  computer mixing two moving Fonsos and two stationary ones, in request order.
+  The first row is a source move at `published` with
+  `moving.status: "waiting_for_target"`, `moving.message`, and
+  `moving.waiting_since_ms` / `moving.waiting_ms`; its top-level `status` is
+  still `held_here`. The second row is another source move at `exported`,
+  under way before publish, so `moving` carries `step` with no `status` or
+  `hold` member. The third row is `held_here` and the fourth is
+  `held_elsewhere` with `holder_box` and `holder_name` for the peer `Workshop`;
+  neither stationary row has a `moving` member. Recorded by
+  `hub_residence_where_many_moving_sample` on the live hub rig without
+  rewriting any reply field.
 - **`register-session-runner.json`**: a Broca worker registration naming
   runner `broca`; the reply bytes have the same shape as a registration
   without one.
@@ -450,6 +462,13 @@ To regenerate the batch sample that omits a retired Fonso:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_where_many_omits_retired_agent_after_watch_resync
+```
+
+To regenerate the mixed moving and stationary batch sample (also requires
+`nats-server` on `PATH`):
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_where_many_moving_sample
 ```
 
 Refresh their hashes from the repository root with:

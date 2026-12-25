@@ -415,6 +415,229 @@ async fn hub_residence_moving_hold_message_sample() {
 }
 
 #[tokio::test]
+async fn hub_residence_where_many_moving_sample() {
+    const IN_FLIGHT: &str = OTHER;
+    const HELD_HERE_STILL: &str = "agent_0000000000000042";
+    const HELD_AWAY: &str = "agent_0000000000000043";
+    const IN_FLIGHT_CUT: &str = "ccdd0123456789abcdef0123456789ef";
+
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    for (agent, name) in [
+        (MIGRATED, "Waiting move agent"),
+        (IN_FLIGHT, "In-flight move agent"),
+        (HELD_HERE_STILL, "Local stationary agent"),
+        (HELD_AWAY, "Remote stationary agent"),
+    ] {
+        for node in [&rig.a, &rig.b] {
+            migrate_identity(node, agent, name);
+        }
+    }
+    record_display_name(&rig.a, &"a5".repeat(16), A, "Studio");
+    record_display_name(&rig.a, &"b5".repeat(16), B, "Workshop");
+
+    let image = Arc::new(Image(HashMap::from([
+        (MIGRATED.into(), (Some(A.into()), 1)),
+        (IN_FLIGHT.into(), (Some(A.into()), 1)),
+        (HELD_HERE_STILL.into(), (Some(A.into()), 1)),
+        (HELD_AWAY.into(), (Some(B.into()), 1)),
+    ])));
+    residence(&rig.a, image.clone());
+    residence(&rig.b, image);
+
+    for (agent, holder) in [
+        (MIGRATED, A),
+        (IN_FLIGHT, A),
+        (HELD_HERE_STILL, A),
+        (HELD_AWAY, B),
+    ] {
+        let body = json!({"v":1,"writer":holder,"holder":holder,"holder_ep":0,
+            "gen":1,"forced":false,"seeded":true});
+        let revision = put(&rig, agent, 0, holder, body).await;
+        assert!(!applied(&rig.a, agent, revision).await.integrity_failed);
+        until(|| ready_for(&rig.a, agent)).await;
+    }
+    until(|| {
+        let location = where_(&rig.a.handler, HELD_AWAY);
+        match location {
+            HandlerOutcome::Response(bytes) => {
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                value["result"]["holder_box"] == B && value["result"]["holder_name"] == "Workshop"
+            }
+            _ => false,
+        }
+    })
+    .await;
+
+    let a = rig.a.handler.residence().unwrap();
+    let b = rig.b.handler.residence().unwrap();
+    until_async(|| async {
+        a.move_origin(MIGRATED).await.is_ok() && b.move_member(B).await.ok().flatten().is_some()
+    })
+    .await;
+
+    let author =
+        |id: &str| std::array::from_fn(|i| u8::from_str_radix(&id[2 * i..2 * i + 2], 16).unwrap());
+    let door = FakeDoor::new(author(A));
+    let insert_source_move = |cut_id: &str, agent_id: &str, now: i64| {
+        store_of(&rig.a.handler)
+            .insert_agent_move(&AgentMove {
+                cut_id: cut_id.into(),
+                agent_id: agent_id.into(),
+                side: MoveSide::Source,
+                peer: B.into(),
+                step: MoveStep::Preparing,
+                plan: json!({"agent_id":agent_id,"from":A,"to":B,"claim_version":1,"hub_gen":1,
+                    "participants":[{"module_id":"data","external":[],
+                        "refs":[{"ref_kind":"agent","ref":agent_id}]}]}),
+                request_body: None,
+                record_version: 0,
+                claim_version: Some(1),
+                claim_take_body: None,
+                claim_take_version: None,
+                claim_landed_version: None,
+                seal_sent: false,
+                abort_requested: None,
+                hold: None,
+                cut_accept: None,
+                reason: None,
+                detail: None,
+                request_key: None,
+                attempts: 0,
+                activated_at_ms: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+                kind: None,
+                archive_id: None,
+                protection_ticket: None,
+            })
+            .unwrap();
+    };
+    let prepare_participant = |agent_id: &str, session_ref: &str, digest: &str| {
+        let participant = Arc::new(FakeParticipant::new(
+            &["agent"],
+            vec![AgentRef::new("agent", agent_id)],
+        ));
+        let item = crate::door_client::CutItem {
+            session_ref: session_ref.into(),
+            stream: "reserved:data".into(),
+            end_offset: 42,
+            digest: digest.into(),
+            floor: None,
+        };
+        door.set_stream(item.clone());
+        participant.set_prepare(
+            serde_json::from_value(json!({"items":[{
+                "ref_kind":"agent", "ref":agent_id, "sessionRef":item.session_ref,
+                "stream":item.stream, "endOffset":42, "digest":item.digest,
+                "format":"v1", "frozen":true
+            }],"external":[]}))
+            .unwrap(),
+        );
+        participant
+    };
+
+    // A source whose cut has been published waits for the target to pick it up.
+    let from = prepare_participant(
+        MIGRATED,
+        "11111111111111111111111111111111",
+        &"a".repeat(64),
+    );
+    let mut source_one = worker(&rig.a, &door, from);
+    source_one.clock = || 650;
+    insert_source_move(CUT, MIGRATED, crate::unix_millis());
+    for step in [MoveStep::Exported, MoveStep::Sealed, MoveStep::Published] {
+        Source::new(source_one.clone(), CUT.into())
+            .tick()
+            .await
+            .unwrap();
+        assert_eq!(source_one.row(CUT).await.unwrap().step, step);
+    }
+    until_async(|| async {
+        for hub in [&a, &b] {
+            if !hub
+                .watched_move(CUT)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.body.state == State::Published)
+            {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
+
+    // A second cut still exporting its source data is in flight before publish,
+    // so its moving object carries `step` without a `status` field.
+    let from_two = prepare_participant(
+        IN_FLIGHT,
+        "22222222222222222222222222222222",
+        &"b".repeat(64),
+    );
+    let source_two = worker(&rig.a, &door, from_two);
+    insert_source_move(IN_FLIGHT_CUT, IN_FLIGHT, crate::unix_millis());
+    Source::new(source_two.clone(), IN_FLIGHT_CUT.into())
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(
+        source_two.row(IN_FLIGHT_CUT).await.unwrap().step,
+        MoveStep::Exported
+    );
+
+    bind(&rig.a.handler, subc_protocol::Principal::Direct);
+    let sample = cutover_sample(
+        &rig.a.handler,
+        "agent.where_many",
+        json!({"agentIds":[MIGRATED, IN_FLIGHT, HELD_HERE_STILL, HELD_AWAY]}),
+    )
+    .await;
+    let parsed: Value = serde_json::from_str(&sample).unwrap();
+    let rows = parsed["reply"]["result"]["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+
+    assert_eq!(rows[0]["agent_id"], MIGRATED);
+    assert_eq!(rows[0]["status"], "held_here");
+    assert_eq!(rows[0]["moving"]["side"], "source");
+    assert_eq!(rows[0]["moving"]["step"], "published");
+    assert_eq!(rows[0]["moving"]["status"], "waiting_for_target");
+    assert_eq!(rows[0]["moving"]["cut_id"], CUT);
+    assert_eq!(rows[0]["moving"]["peer"], B);
+    assert_eq!(rows[0]["moving"]["peer_name"], "Workshop");
+
+    assert_eq!(rows[1]["agent_id"], IN_FLIGHT);
+    assert_eq!(rows[1]["status"], "held_here");
+    assert_eq!(rows[1]["moving"]["side"], "source");
+    assert_eq!(rows[1]["moving"]["step"], "exported");
+    assert_eq!(rows[1]["moving"]["cut_id"], IN_FLIGHT_CUT);
+    assert_eq!(rows[1]["moving"]["peer"], B);
+    assert_eq!(rows[1]["moving"]["peer_name"], "Workshop");
+    assert!(rows[1]["moving"].get("status").is_none());
+    assert!(rows[1]["moving"].get("hold").is_none());
+
+    assert_eq!(rows[2]["agent_id"], HELD_HERE_STILL);
+    assert_eq!(rows[2]["status"], "held_here");
+    assert_eq!(rows[2]["stale"], false);
+    assert!(rows[2].get("moving").is_none());
+
+    assert_eq!(rows[3]["agent_id"], HELD_AWAY);
+    assert_eq!(rows[3]["status"], "held_elsewhere");
+    assert_eq!(rows[3]["holder_box"], B);
+    assert_eq!(rows[3]["holder_name"], "Workshop");
+    assert_eq!(rows[3]["stale"], false);
+    assert!(rows[3].get("moving").is_none());
+
+    published_file(
+        "agent-sessions-v1",
+        "where-many-hub-moving.json",
+        vec![sample],
+    );
+}
+
+#[tokio::test]
 async fn hub_move_restarts_through_the_full_handoff() {
     let Some(f) = Moving::new().await else {
         return;
