@@ -328,9 +328,42 @@ jobs:
           path: target/release-assets/
           if-no-files-found: error
 
+  verify-macos-15:
+    name: Verify notarized darwin-arm64 app starts on macOS 15
+    needs: [verify, build]
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-darwin-arm64
+          path: built-darwin
+
+      - name: Unpack with quarantine mark and verify Gatekeeper + startup
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          cd built-darwin
+          shasum -a 256 -c ck-entorhinal-darwin-arm64.zip.sha256
+          mkdir unpacked
+          ditto -x -k ck-entorhinal-darwin-arm64.zip unpacked
+          xattr -r -w com.apple.quarantine "0081;69400000;Safari;" unpacked/CortexKit.app
+          codesign --verify --deep --strict --verbose=2 unpacked/CortexKit.app
+          spctl --assess --type execute --verbose=4 unpacked/CortexKit.app
+          bin="$PWD/unpacked/CortexKit.app/Contents/MacOS/ck-entorhinal"
+          version="$("$bin" --version)"
+          echo "VERSION=$version"
+          [[ "$version" == "ck-entorhinal $RELEASE_VERSION" ]]
+          "$bin" --manifest | python3 -c "import json,os,sys; m=json.load(sys.stdin); assert m['module_id']=='entorhinal' and m['module_version']==os.environ['RELEASE_VERSION'] and m['provenance']['build_git_sha']==os.environ['RELEASE_REVISION'], m"
+          "$bin" doctor manifest | grep -q '"entorhinal"'
+          ln -s "$bin" unpacked/ck-projects
+          ./unpacked/ck-projects --help >/dev/null
+
   assemble:
     name: Verify all assets and generate the release manifest
-    needs: [verify, build]
+    needs: [verify, build, verify-macos-15]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

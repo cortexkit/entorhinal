@@ -241,18 +241,37 @@ Version needs section '.gnu.version_r' contains 1 entry:
 
     def make_inventory(self):
         for target in TARGETS:
-            name = BINARY + (".exe" if target.startswith("windows-") else "")
             if target == "linux-x64":
                 self.build_fixture()
+                expected_names = [BINARY, NOTICES]
+            elif target == "darwin-arm64":
+                archive = self.built / f"{BINARY}-{target}.zip"
+                self.built.mkdir(parents=True, exist_ok=True)
+                app_entries = [
+                    (f"CortexKit.app/Contents/MacOS/{BINARY}", f"fixture for {target}\n".encode("utf-8"), 0o755),
+                    ("CortexKit.app/Contents/Info.plist", b"<plist/>", 0o644),
+                    ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", 0o644),
+                    (f"CortexKit.app/Contents/Resources/{NOTICES}", NOTICES_BYTES, 0o644),
+                    ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"<plist/>", 0o644),
+                ]
+                with ZipFile(archive, "w") as zipped:
+                    for entry_name, payload, mode in app_entries:
+                        info = ZipInfo(entry_name)
+                        info.external_attr = (stat.S_IFREG | mode) << 16
+                        zipped.writestr(info, payload)
+                expected_names = [entry_name for entry_name, _, _ in app_entries]
             else:
+                name = BINARY + (".exe" if target.startswith("windows-") else "")
                 path = self.source / name
                 path.write_text(f"fixture for {target}\n", encoding="utf-8")
                 path.chmod(0o755)
                 self.pack(target)
+                expected_names = [name, NOTICES]
             archive = self.built / f"{BINARY}-{target}.zip"
             with ZipFile(archive) as zipped:
-                self.assertEqual(zipped.namelist(), [name, NOTICES])
-                self.assertEqual(zipped.read(NOTICES), NOTICES_BYTES)
+                self.assertEqual(zipped.namelist(), expected_names)
+                notices_member = f"CortexKit.app/Contents/Resources/{NOTICES}" if target == "darwin-arm64" else NOTICES
+                self.assertEqual(zipped.read(notices_member), NOTICES_BYTES)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
 
