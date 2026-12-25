@@ -31,6 +31,11 @@ removed or changed versions. `new-root-reviews.json` records target reviews for
 skill, flow and persona roots. Project memory profile admission is recorded
 with the project reset samples in `catalog-remove-v1/`.
 
+`lifted-dependency.json` records both hire and add reviews for a new persona
+that upgrades a held flow from `1.0.0` to `1.0.1`. The update lists the lifted
+flow and the Fonso already using it. The sample normalizes generated handles
+and the review digests that bind randomly allocated install identities.
+
 `catalog-install-tool.json` records preparation, the pending card, approval and
 the `already` replies from the fleet proposal tool. `catalog-install-no-question.json`
 records installing a package certified by the CortexKit root without opening a card.

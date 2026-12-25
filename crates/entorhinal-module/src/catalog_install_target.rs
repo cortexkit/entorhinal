@@ -1669,8 +1669,14 @@ impl Work {
             }
         }
         self.refuse_leaving_uses(&old, &selection, deadline).await?;
-        let (update_review, comparison) = self
-            .review_update(&old, &selection, change.update_subject(), deadline)
+        let (update_review, _, uses_by_package) = self
+            .review_update(
+                &old,
+                &selection,
+                change.update_subject(),
+                change.add.first().map(|add| add.name.as_str()),
+                deadline,
+            )
             .await?;
         let digest = selection
             .digest()
@@ -1901,8 +1907,7 @@ impl Work {
                 flow_consumer,
                 discovery_unavailable,
                 left_out,
-                uses_by_package: comparison
-                    .map_or_else(BTreeMap::new, |comparison| comparison.users_by_package),
+                uses_by_package,
             },
         ))
     }
@@ -2842,7 +2847,7 @@ impl ProjectsHandler {
         };
         let approval = if let Some(detail) = &proposal.review_detail {
             if offered.is_some()
-                || proposal.update_review.is_some()
+                || change.update_subject().is_some()
                 || proposal
                     .added
                     .iter()

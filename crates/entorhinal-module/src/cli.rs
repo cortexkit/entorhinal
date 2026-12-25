@@ -1288,7 +1288,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
         params["request_key"] = json!(key);
         if !matches!(
             method,
-            "agent.move" | "agent.move_abort" | "agent.set_lid_close_moves"
+            "agent.move" | "agent.take" | "agent.move_abort" | "agent.set_lid_close_moves"
         ) {
             params["actor"] = json!("ck-agents");
         }
@@ -4434,6 +4434,7 @@ mod agent_tests {
                 "agent.move",
                 json!({"agent_id":ID,"to":"Studio"}),
             ),
+            (vec!["take", ID], "agent.take", json!({"agent_id":ID})),
             (
                 vec!["move-abort", "cut-1"],
                 "agent.move_abort",

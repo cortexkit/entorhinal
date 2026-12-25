@@ -19,6 +19,7 @@ pub(crate) const PREVIEW: &str = "catalog.update_preview";
 pub(super) const MAX_REPLY: usize = 1_048_576;
 const MAX_USERS: usize = 256;
 const MAX_TEXT: usize = 65_536;
+type ReviewedUpdate = (Option<Value>, Option<Comparison>, BTreeMap<String, usize>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,11 +104,12 @@ impl ProjectsHandler {
             let plan = work
                 .resolve_edit(&old, &change, (self.clock)(), deadline)
                 .await?;
-            let (_, comparison) = work
+            let (_, comparison, _) = work
                 .review_update(
                     &old,
                     &plan.selection,
                     change.update.as_ref().map(|u| u.name.as_str()),
+                    None,
                     deadline,
                 )
                 .await?;
@@ -257,12 +259,29 @@ impl Work {
         old: &InstallSelection,
         next: &InstallSelection,
         update: Option<&str>,
+        add: Option<&str>,
         deadline: Instant,
-    ) -> Result<(Option<Value>, Option<Comparison>), HandlerError> {
-        let Some(update) = update else {
-            return Ok((None, None));
+    ) -> Result<ReviewedUpdate, HandlerError> {
+        let Some(subject) = update.or(add) else {
+            return Ok((None, None, BTreeMap::new()));
         };
-        let changed: BTreeSet<_> = old.changing(next).into_iter().map(str::to_owned).collect();
+        let changed: BTreeSet<_> = if update.is_some() {
+            old.changing(next).into_iter().map(str::to_owned).collect()
+        } else {
+            old.closure
+                .iter()
+                .filter(|held| {
+                    next.closure.iter().any(|pin| {
+                        held.name == pin.name
+                            && (held.version != pin.version || !held.same_content(pin))
+                    })
+                })
+                .map(|pin| pin.name.clone())
+                .collect()
+        };
+        if update.is_none() && changed.is_empty() {
+            return Ok((None, None, BTreeMap::new()));
+        }
         let membership = self.membership(deadline).await;
         let users = self
             .db_until(deadline, "summarize update uses", move |store| {
@@ -276,6 +295,16 @@ impl Work {
                 })
             })
             .await?;
+        let Some(update) = update else {
+            return Ok((
+                Some(json!({
+                    "package":subject,
+                    "used_by":users.users, "used_by_total":users.total, "used_by_digest":users.digest,
+                })),
+                None,
+                users.by_package,
+            ));
+        };
         if update.starts_with(super::GITHUB) {
             let before = super::github::lookup(old, update)?;
             let after = super::github::lookup(next, update)?;
@@ -294,6 +323,7 @@ impl Work {
                     "used_by":users.users,
                 })),
                 None,
+                users.by_package,
             ));
         }
         let before = installed(old, update)?;
@@ -306,7 +336,8 @@ impl Work {
             })
             .await?;
         let review = comparison.review(update, &before.version, &after.version);
-        Ok((Some(review), Some(comparison)))
+        let uses_by_package = comparison.users_by_package.clone();
+        Ok((Some(review), Some(comparison), uses_by_package))
     }
 }
 
