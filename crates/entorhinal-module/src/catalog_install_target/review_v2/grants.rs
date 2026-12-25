@@ -421,7 +421,7 @@ impl ProjectsHandler {
         let Ok(now_ms) = u64::try_from((self.clock)()) else {
             return false;
         };
-        let devices = match self.fleet_keybook.devices(now_ms).await {
+        let devices = match self.fleet_keybook.devices().await {
             Ok(devices) => devices,
             Err(error) => {
                 tracing::warn!(code = %error.code, "cannot read which devices may sign; asking instead");

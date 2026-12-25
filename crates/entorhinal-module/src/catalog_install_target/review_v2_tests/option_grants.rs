@@ -77,10 +77,10 @@ struct Keybook {
 
 #[async_trait]
 impl FleetKeybook for Keybook {
-    async fn devices(&self, now_ms: u64) -> Result<FleetDevices, HandlerError> {
+    async fn devices(&self) -> Result<FleetDevices, HandlerError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         match &*self.reply.lock().unwrap() {
-            Some(reply) => FleetDevices::decode(reply, now_ms),
+            Some(reply) => FleetDevices::decode(reply),
             None => Err(HandlerError::new("hub_unavailable", "fed_not_authorized")),
         }
     }
@@ -399,13 +399,49 @@ async fn option_grant_live_signatures_replace_the_prompt() {
         Some(json!({"devices":[row],"computers":[],"tap_devices":[device_row(PHONE)]}))
     };
     let live = device(|_| ());
-    let removed = device(|row| row["removed_at_ms"] = json!(100));
-    let unregistered = device(|row| row["registered_at_ms"] = json!(0));
+    let removed = device(|row| row["removed_after"] = json!(100));
+    let removed_equal = device(|row| row["removed_after"] = json!(1));
+    // Re-registered after removal (`removed_after < registered_at_ms`): a
+    // signature issued at/after `removed_after` counts, while one issued before
+    // `removed_after` stays void under `cortexkit_fleet_records::verify`.
+    let reregistered_fresh = device(|row| {
+        row["registered_at_ms"] = json!(10);
+        row["removed_after"] = json!(1);
+    });
+    let reregistered_old_sig = device(|row| {
+        row["registered_at_ms"] = json!(100);
+        row["removed_after"] = json!(50);
+    });
+    let unregistered = device(|row| {
+        row["registered_at_ms"] = json!(0);
+        row["removed_after"] = json!(300);
+    });
     let only_taps = Some(json!({"devices":[],"tap_devices":[device_row(PHONE)]}));
     let other_device = Some(json!({"devices":[device_row(TABLET)]}));
     for (case, name, keybook, signer, prompts) in [
         ("live", PLUGIN, live.clone(), PHONE, 0),
+        (
+            "reregistered fresh sig",
+            PLUGIN,
+            reregistered_fresh,
+            PHONE,
+            0,
+        ),
+        (
+            "reregistered pre-removal sig",
+            PLUGIN,
+            reregistered_old_sig,
+            PHONE,
+            1,
+        ),
         ("removed", PLUGIN, removed, PHONE, 1),
+        (
+            "removed equal to registration",
+            PLUGIN,
+            removed_equal,
+            PHONE,
+            1,
+        ),
         ("unregistered", PLUGIN, unregistered, PHONE, 1),
         ("only answers taps", PLUGIN, only_taps, PHONE, 1),
         ("signed by another device", PLUGIN, other_device, PHONE, 1),
