@@ -373,6 +373,15 @@ fn store_descriptor(rig: &Rig, name: &str) -> StorageDescriptor {
     }
 }
 
+struct NoCallosumIdentity;
+
+#[async_trait::async_trait]
+impl crate::hub_membership::peers::IdentityRead for NoCallosumIdentity {
+    async fn identity_read(&self) -> Result<Value, crate::hub_membership::peers::TransportError> {
+        Err(crate::hub_membership::peers::TransportError::Unavailable)
+    }
+}
+
 fn handler(store: RegistryStore, id: &str) -> ProjectsHandler {
     store.apply_entry("agent.cutover", "{}", "test", None, |tx| {
         tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=?1,last_applied_position=?1,last_seen_head=?1", [BASE])?;
@@ -380,6 +389,9 @@ fn handler(store: RegistryStore, id: &str) -> ProjectsHandler {
     }).unwrap();
     let mut handler = ProjectsHandler::with_runtime(id.into(), || 700);
     handler.feed_clock = Arc::new(FrozenFeedClock);
+    // Live hub tests run without a subc daemon, so member.set_name must not
+    // try default daemon connection-file discovery when reading Callosum's name.
+    handler.callosum_identity = Arc::new(NoCallosumIdentity);
     *handler.store.lock().unwrap() = Some(store);
     handler
 }
