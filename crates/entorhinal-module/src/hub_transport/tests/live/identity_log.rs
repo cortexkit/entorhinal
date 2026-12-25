@@ -377,8 +377,8 @@ struct NoCallosumIdentity;
 
 #[async_trait::async_trait]
 impl crate::hub_membership::peers::IdentityRead for NoCallosumIdentity {
-    async fn identity_read(&self) -> Result<Value, crate::hub_membership::peers::TransportError> {
-        Err(crate::hub_membership::peers::TransportError::Unavailable)
+    async fn identity_read(&self) -> Result<Value, crate::log_client::TransportError> {
+        Err(crate::log_client::TransportError::Unavailable)
     }
 }
 
