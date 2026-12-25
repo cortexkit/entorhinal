@@ -11,7 +11,7 @@ use tokio::time::{timeout_at, Instant};
 use crate::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     encode_result, invalid_params, principal_label,
-    shared_write::{BatchEntry, EntryFailure, OPERATOR_BOUND},
+    shared_write::{BatchEntry, EntryFailure, FOLDER_ACCESS_BOUND, OPERATOR_BOUND},
     HandlerError, ProjectsHandler, RouteKey,
 };
 
@@ -57,6 +57,12 @@ impl ProjectsHandler {
         }
         self.check_batch_writable(received + RECEIPT_BOUND).await?;
         let summary = batch.summary(&self.paired_prompt_suffix(admission.paired_app_device()))?;
+        self.probe_folder_access(
+            batch.projects().flat_map(|project| project.roots),
+            &admission.disconnected,
+            Instant::now() + FOLDER_ACCESS_BOUND,
+        )
+        .await?;
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         // The same batch may have finished on another route since the first read.
         if let Some(reply) = self.register_many_receipt(&batch).await? {
