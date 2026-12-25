@@ -156,6 +156,7 @@ async fn register_on_hub_refreshes_precheck_sql_deadline_after_slow_folder_acces
     let (mut a, b, prompts) = shared_pair(&world).await;
     let root = a.machine.dir.join("slow-hub-folder");
     std::fs::create_dir(&root).unwrap();
+    let root = crate::tests::canonical_test_path(root);
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let started = std::sync::Mutex::new(Some(started_tx));

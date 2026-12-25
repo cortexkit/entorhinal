@@ -524,6 +524,7 @@ mod tests {
             let (started, release) = blocked_folder_access(&mut f);
             let root = f.dir.join("root");
             std::fs::create_dir(&root).unwrap();
+            let root = crate::tests::canonical_test_path(root);
             let mut request = std::pin::pin!(write(
                 &f,
                 "register",
@@ -550,6 +551,7 @@ mod tests {
                 let (started, _release) = blocked_folder_access(&mut f);
                 let root = f.dir.join("root");
                 std::fs::create_dir(&root).unwrap();
+                let root = crate::tests::canonical_test_path(root);
                 let mut request = std::pin::pin!(write(
                     &f,
                     "register",
@@ -600,6 +602,7 @@ mod tests {
             let (started, release) = blocked_folder_access(&mut f);
             let root = f.dir.join("root");
             std::fs::create_dir(&root).unwrap();
+            let root = crate::tests::canonical_test_path(root);
             let mut request = std::pin::pin!(write(
                 &f,
                 "set_workspace_root",
@@ -631,6 +634,7 @@ mod tests {
             let (started, release) = blocked_folder_access(&mut f);
             let root = f.dir.join("root");
             std::fs::create_dir(&root).unwrap();
+            let root = crate::tests::canonical_test_path(root);
             let mut request = std::pin::pin!(f.call_on(
                 DIRECT,
                 crate::register_many::METHOD,
