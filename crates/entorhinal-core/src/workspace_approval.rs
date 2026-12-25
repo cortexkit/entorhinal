@@ -258,6 +258,20 @@ impl WorkspaceRootWrite {
         })
     }
 
+    /// Read the stored path without probing it; precheck still validates the request.
+    pub fn folder_access_path(
+        &self,
+        store: &RegistryStore,
+    ) -> Result<Option<String>, RegistryError> {
+        if let Self::Set(req) = self {
+            return Ok(req.root.clone());
+        }
+        let Ok(id) = self.workspace_id() else {
+            return Ok(None);
+        };
+        store.read(|conn| Ok(workspace(conn, &id)?.and_then(|workspace| workspace.root)))
+    }
+
     pub fn request_key(&self) -> Option<&str> {
         match self {
             Self::Set(req) => req.request_key.as_deref(),

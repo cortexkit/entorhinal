@@ -1375,8 +1375,25 @@ pub(super) enum CallFailure {
 
 impl CallFailure {
     fn display(self) -> (u8, String) {
+        self.display_refusal(true)
+    }
+
+    fn display_refusal(self, plain: bool) -> (u8, String) {
         match self {
             Self::Refused { code, message } => {
+                if plain {
+                    match code.as_str() {
+                        "hub_sql_timeout" => {
+                            return (
+                                EXIT_REFUSED,
+                                "Agents and Projects is temporarily busy; try again in a moment."
+                                    .into(),
+                            )
+                        }
+                        "folder_access_pending" => return (EXIT_REFUSED, message),
+                        _ => {}
+                    }
+                }
                 let explanation = match code.as_str() {
                     "operator_declined" => crate::agent_ops::OPERATOR_DECLINED_MESSAGE,
                     "operator_presence_unavailable" => {
@@ -1432,7 +1449,7 @@ impl CallFailure {
                 EXIT_REFUSED,
                 format!("{code}: {message}\n  detail: {detail}"),
             ),
-            other => other.display(),
+            other => other.display_refusal(false),
         }
     }
 }
@@ -5650,6 +5667,26 @@ mod agent_tests {
                     (EXIT_REFUSED, expected)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cli_folder_access_refusals_use_friendly_text_and_keep_json_codes() {
+        for (code, message, plain) in [
+            (
+                "folder_access_pending",
+                "Waiting for permission to access this folder. Allow access in the macOS prompt, then try again.",
+                "Waiting for permission to access this folder. Allow access in the macOS prompt, then try again.",
+            ),
+            (
+                "hub_sql_timeout",
+                "precheck_operator_confirmation deadline expired; retry to observe committed state",
+                "Agents and Projects is temporarily busy; try again in a moment.",
+            ),
+        ] {
+            let refusal = || CallFailure::Refused { code: code.into(), message: message.into() };
+            assert_eq!(refusal().display(), (EXIT_REFUSED, plain.into()));
+            assert_eq!(refusal().display_json(), (EXIT_REFUSED, format!("{code}: {message}")));
         }
     }
 

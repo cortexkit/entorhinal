@@ -874,6 +874,7 @@ struct ProjectsHandler {
     provider_resolver: Arc<dyn sessions::ProviderResolver>,
     pack_preview_transport: Arc<dyn project_pack::PreviewTransport>,
     operator_confirmer: Arc<dyn agent_ops::OperatorConfirmer>,
+    folder_access_probe: shared_write::FolderAccessProbe,
     confirmation_slot: Arc<Mutex<Option<agent_ops::ConfirmationSlot>>>,
     #[cfg(test)]
     confirmation_admission_barrier: Option<Arc<tokio::sync::Barrier>>,
@@ -895,6 +896,7 @@ struct RouteAdmission {
     #[cfg(test)]
     bind_harness: Option<String>,
     providers: Arc<sessions::RouteProviders>,
+    disconnected: tokio_util::sync::CancellationToken,
     /// The daemon's authority stamp, never a caller-supplied tool argument.
     scope: Option<ScopeStamp>,
     call_mode: Option<subc_protocol::call_mode::CallMode>,
@@ -911,6 +913,7 @@ impl RouteAdmission {
             #[cfg(test)]
             bind_harness: None,
             providers: Arc::default(),
+            disconnected: tokio_util::sync::CancellationToken::new(),
             scope: scope.cloned(),
             call_mode: None,
             flow_id: scope.and_then(|stamp| stamp.attributes.flow_id.clone()),
@@ -1428,6 +1431,7 @@ impl ProjectsHandler {
             )),
             pack_preview_transport: client,
             operator_confirmer,
+            folder_access_probe: Arc::new(shared_write::probe_directory),
             confirmation_slot: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             confirmation_admission_barrier: None,
@@ -1721,6 +1725,7 @@ impl ModuleHandler for ProjectsHandler {
             },
         );
         if let Some(previous) = previous {
+            previous.disconnected.cancel();
             previous.providers.invalidate();
         }
         BindDecision::accept()
@@ -1729,6 +1734,7 @@ impl ModuleHandler for ProjectsHandler {
     async fn on_route_gone(&self, handle: &RouteHandle) {
         let key = route_key(handle);
         if let Some(admission) = self.route_admissions().remove(&key) {
+            admission.disconnected.cancel();
             admission.providers.invalidate();
         }
         if let Some(slot) = self

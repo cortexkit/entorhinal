@@ -16,13 +16,33 @@ use entorhinal_core::{
 };
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
+use tokio_util::sync::CancellationToken;
 
 const DEADLINE: Duration = Duration::from_secs(25);
 pub(super) const OPERATOR_BOUND: Duration = Duration::from_secs(270);
+pub(super) const FOLDER_ACCESS_BOUND: Duration = Duration::from_secs(120);
 type PackConfirmation = ControlFlow<Vec<u8>, Box<PackPlan>>;
+pub(super) type FolderAccessProbe = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
+
+pub(super) fn probe_directory(path: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(path).ok();
+    let _ = std::fs::read_dir(path);
+    canonical
+}
+
+fn folder_access_pending() -> HandlerError {
+    let message = if cfg!(target_os = "macos") {
+        "Waiting for permission to access this folder. Allow access in the macOS prompt, then try again."
+    } else {
+        "Timed out waiting to access this folder. Check folder permissions or availability, then try again."
+    };
+    HandlerError::new("folder_access_pending", message)
+}
 
 pub(super) fn health_state(state: u64) -> &'static str {
     match state {
@@ -460,6 +480,175 @@ mod tests {
                 Instant::now(),
             )
         }
+
+        fn blocked_folder_access(
+            f: &mut Fixture,
+        ) -> (
+            tokio::sync::oneshot::Receiver<PathBuf>,
+            std::sync::mpsc::Sender<()>,
+        ) {
+            let (started, observed) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let started = Mutex::new(Some(started));
+            let wait = Mutex::new(wait);
+            f.handler.folder_access_probe = Arc::new(move |path| {
+                started
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(path.into())
+                    .unwrap();
+                let _ = wait.lock().unwrap().recv();
+                probe_directory(path)
+            });
+            (observed, release)
+        }
+
+        async fn folder_probe_started(
+            mut request: Pin<&mut impl Future<Output = Result<Vec<u8>, HandlerError>>>,
+            started: tokio::sync::oneshot::Receiver<PathBuf>,
+            path: &Path,
+        ) {
+            tokio::select! {
+                result = &mut request => panic!("write finished before the folder access probe: {:?}", result.map(drop)),
+                observed = started => assert_eq!(observed.unwrap(), path),
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn register_confirms_and_commits_after_slow_folder_access_probe() {
+            let mut f = Fixture::new("register-folder-access");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            let (started, release) = blocked_folder_access(&mut f);
+            let root = f.dir.join("root");
+            std::fs::create_dir(&root).unwrap();
+            let mut request = std::pin::pin!(write(
+                &f,
+                "register",
+                json!({"projectId":"pj-folder", "name":"Folder", "roots":[root]}),
+            ));
+            folder_probe_started(request.as_mut(), started, &root).await;
+            tokio::time::advance(Duration::from_secs(40)).await;
+            pending(request.as_mut());
+            assert_eq!(prompt.count(), 0);
+            release.send(()).unwrap();
+            let body = finish(request.as_mut()).await.unwrap();
+            let reply: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["result"]["projectId"], "pj-folder");
+            assert_eq!(prompt.count(), 1);
+            assert_eq!(f.store().enumerate(None).unwrap().projects.len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn register_folder_access_wait_releases_store_and_stops_on_timeout_or_disconnect() {
+            for disconnect in [false, true] {
+                let mut f = Fixture::new("register-folder-access-stop");
+                let prompt = Prompt::new(Some(Ok(())));
+                direct(&mut f, prompt.clone());
+                let (started, _release) = blocked_folder_access(&mut f);
+                let root = f.dir.join("root");
+                std::fs::create_dir(&root).unwrap();
+                let mut request = std::pin::pin!(write(
+                    &f,
+                    "register",
+                    json!({"name":"Folder", "roots":[root]}),
+                ));
+                folder_probe_started(request.as_mut(), started, &root).await;
+                assert!(f.handler.writer.try_lock().is_ok());
+                assert!(f.handler.store.try_lock().is_ok());
+                let body = f
+                    .call("resolve_project_id", json!({"projectId":"pj-absent"}))
+                    .await
+                    .unwrap();
+                let reply: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(reply["result"]["gone"], true);
+                if disconnect {
+                    f.handler
+                        .on_route_gone(&RouteHandle::detached(DIRECT.0, DIRECT.1))
+                        .await;
+                    assert_eq!(
+                        ready(request.as_mut()).unwrap_err().code,
+                        "operator_declined"
+                    );
+                } else {
+                    tokio::time::advance(Duration::from_secs(119)).await;
+                    pending(request.as_mut());
+                    tokio::time::advance(Duration::from_secs(1) + TIMER_TICK).await;
+                    let error = ready(request.as_mut()).unwrap_err();
+                    assert_eq!(error.code, "folder_access_pending");
+                    assert_eq!(
+                        error.message,
+                        if cfg!(target_os = "macos") {
+                            "Waiting for permission to access this folder. Allow access in the macOS prompt, then try again."
+                        } else {
+                            "Timed out waiting to access this folder. Check folder permissions or availability, then try again."
+                        }
+                    );
+                }
+                assert_eq!(prompt.count(), 0);
+                assert!(f.store().enumerate(None).unwrap().projects.is_empty());
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn set_workspace_root_waits_for_folder_access_before_sql_precheck() {
+            let mut f = Fixture::new("workspace-folder-access");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            let (started, release) = blocked_folder_access(&mut f);
+            let root = f.dir.join("root");
+            std::fs::create_dir(&root).unwrap();
+            let mut request = std::pin::pin!(write(
+                &f,
+                "set_workspace_root",
+                json!({"workspaceId":"wk-folder", "root":root}),
+            ));
+            folder_probe_started(request.as_mut(), started, &root).await;
+            assert_eq!(prompt.count(), 0);
+            // Precheck would refuse the write if it looked for the workspace now.
+            f.store()
+                .with_principal("test")
+                .create_workspace_at(
+                    CreateWorkspaceRequest {
+                        workspace_id: "wk-folder".into(),
+                        name: "Folder".into(),
+                    },
+                    700,
+                )
+                .unwrap();
+            release.send(()).unwrap();
+            finish(request.as_mut()).await.unwrap();
+            assert_eq!(prompt.count(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn register_many_probes_duplicate_roots_once_before_confirmation_and_writes() {
+            let mut f = Fixture::new("register-many-folder-access");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            let (started, release) = blocked_folder_access(&mut f);
+            let root = f.dir.join("root");
+            std::fs::create_dir(&root).unwrap();
+            let mut request = std::pin::pin!(f.call_on(
+                DIRECT,
+                crate::register_many::METHOD,
+                json!({"requestKey":"folder-access", "projects":[
+                    {"name":"First", "roots":[root]}, {"name":"Second", "roots":[root]}
+                ]}),
+            ));
+            folder_probe_started(request.as_mut(), started, &root).await;
+            assert_eq!(prompt.count(), 0);
+            assert!(f.store().enumerate(None).unwrap().projects.is_empty());
+            release.send(()).unwrap();
+            let body = finish(request.as_mut()).await.unwrap();
+            let reply: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["result"]["projects"][0]["status"], "registered");
+            assert_eq!(reply["result"]["projects"].as_array().unwrap().len(), 2);
+            assert_eq!(prompt.count(), 1);
+        }
+
         fn image(f: &Fixture) -> Value {
             json!({"journal":f.image(), "snapshot":f.store().agent_snapshot().unwrap(), "pending":f.pending(), "generation":f.store().generation().unwrap()})
         }
@@ -2245,6 +2434,22 @@ fn interrupts_batch(error: &HandlerError) -> bool {
 }
 
 impl Write {
+    fn folder_access_paths(&self) -> Option<&[String]> {
+        Some(match self {
+            Self::Folder(FolderWrite::Register(req), _) => &req.roots,
+            Self::Folder(FolderWrite::Add(req), _) => std::slice::from_ref(&req.root),
+            Self::Folder(FolderWrite::Attach(req), _) => std::slice::from_ref(&req.path),
+            Self::Folder(
+                FolderWrite::Approve { path, .. } | FolderWrite::ApproveChecked { path, .. },
+                _,
+            ) => std::slice::from_ref(path),
+            Self::Folder(FolderWrite::ApproveProjects(req), _) => req.canonical_roots(),
+            Self::WorkspaceRoot(WorkspaceRootWrite::Set(req), _) => req.root.as_slice(),
+            Self::WorkspaceRoot(..) => &[],
+            _ => return None,
+        })
+    }
+
     fn decode(method: &str, params: Value) -> Result<Self, HandlerError> {
         Ok(match method {
             "placement.backfill" => {
@@ -2828,6 +3033,96 @@ async fn hub_or_local_sql<R: Send + 'static>(
 }
 
 impl ProjectsHandler {
+    pub(super) async fn probe_folder_access(
+        &self,
+        paths: impl IntoIterator<Item = String>,
+        disconnected: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<BTreeMap<String, String>, HandlerError> {
+        let paths: BTreeSet<_> = paths.into_iter().filter(|path| !path.is_empty()).collect();
+        let mut canonical_paths = BTreeMap::new();
+        for path in paths {
+            if disconnected.is_cancelled() {
+                return Err(agent_ops::OperatorConfirmError::Declined.into());
+            }
+            if Instant::now() >= deadline {
+                return Err(folder_access_pending());
+            }
+            let probe = self.folder_access_probe.clone();
+            let input = PathBuf::from(&path);
+            // The OS may pause this thread for permission. Only the wait is
+            // cancellable once the syscall starts, so give the worker no store.
+            let mut worker = tokio::task::spawn_blocking(move || probe(&input));
+            let result = tokio::select! {
+                biased;
+                _ = disconnected.cancelled() => Err(agent_ops::OperatorConfirmError::Declined.into()),
+                result = timeout_at(deadline, &mut worker) => match result {
+                    Ok(result) => result.map_err(|error| HandlerError::new("storage_error", error.to_string())),
+                    Err(_) => Err(folder_access_pending()),
+                },
+            };
+            if result.is_err() {
+                worker.abort();
+            }
+            let canonical = result?
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .unwrap_or_else(|| path.clone());
+            canonical_paths.insert(path, canonical);
+        }
+        Ok(canonical_paths)
+    }
+
+    async fn probe_write_folder_access(
+        &self,
+        write: &Write,
+        paths: &[String],
+        disconnected: &CancellationToken,
+    ) -> Result<(), HandlerError> {
+        let deadline = Instant::now() + FOLDER_ACCESS_BOUND;
+        let probed = self
+            .probe_folder_access(paths.iter().cloned(), disconnected, deadline)
+            .await?;
+        let stored = match write {
+            Write::Folder(
+                FolderWrite::Approve { project: true, .. } | FolderWrite::ApproveProjects(_),
+                _,
+            ) => {
+                let paths = probed.values().cloned().collect::<Vec<_>>();
+                self.served_hub_sql()
+                    .run(
+                        Instant::now() + DEADLINE,
+                        "project_folder_access_paths",
+                        move |store| Ok(store.project_roots_for_folder_access(&paths)?),
+                    )
+                    .await?
+            }
+            Write::WorkspaceRoot(
+                write
+                @ (WorkspaceRootWrite::Approve(_) | WorkspaceRootWrite::ApproveChecked { .. }),
+                _,
+            ) => {
+                let write = write.clone();
+                self.served_hub_sql()
+                    .run(
+                        Instant::now() + DEADLINE,
+                        "workspace_folder_access_path",
+                        move |store| Ok(write.folder_access_path(store)?.into_iter().collect()),
+                    )
+                    .await?
+            }
+            _ => return Ok(()),
+        };
+        self.probe_folder_access(
+            stored.into_iter().filter(|path| {
+                !probed.contains_key(path) && !probed.values().any(|canonical| canonical == path)
+            }),
+            disconnected,
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn register_project_folder(
         &self,
         registration: entorhinal_core::project_folder::Registration,
@@ -3342,7 +3637,7 @@ impl ProjectsHandler {
         }
         let candidate = agent_write || shared_candidate(&request.method);
         let hub_sql = self.served_hub_sql();
-        let early_deadline = received + DEADLINE;
+        let mut early_deadline = received + DEADLINE;
         let read_backend = |store: &RegistryStore| Ok(store.hub_log_base()?.is_some());
         let hub = if !candidate {
             false
@@ -3546,6 +3841,21 @@ impl ProjectsHandler {
                 None
             };
         if direct {
+            if let Some((write, paths)) = prepared
+                .as_ref()
+                .and_then(|write| write.folder_access_paths().map(|paths| (write, paths)))
+            {
+                // Permission can take longer than SQLite's budget, but must
+                // not keep a store open or shorten the following precheck.
+                drop(store.take());
+                self.probe_write_folder_access(write, paths, &admission.disconnected)
+                    .await?;
+                budget_start = Instant::now();
+                early_deadline = budget_start + DEADLINE;
+                if !hub {
+                    store = Some(self.with_store(|store| Ok(store.clone()))?);
+                }
+            }
             if hub
                 && matches!(&prepared, Some(Write::ConfirmedRemove(removal)) if removal.0.owners.is_some())
             {

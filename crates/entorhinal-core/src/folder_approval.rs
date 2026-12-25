@@ -983,6 +983,10 @@ impl FolderWrite {
 }
 
 impl ApproveProjectsRequest {
+    pub fn canonical_roots(&self) -> &[String] {
+        &self.canonical_roots
+    }
+
     fn resolve(
         &self,
         store: &RegistryStore,
@@ -1101,6 +1105,40 @@ impl ApproveProjectsRequest {
             summary,
             checked: CheckedFolders::Batch(projects),
         })))
+    }
+}
+
+impl RegistryStore {
+    /// Find candidate folders for a permission probe without inspecting the filesystem.
+    /// Approval still resolves the checkout and validates the target independently.
+    pub fn project_roots_for_folder_access(
+        &self,
+        paths: &[String],
+    ) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            let mut owner = conn.prepare(
+                "SELECT project_id FROM project_root WHERE canonical_root = ?1",
+            )?;
+            let mut roots = conn.prepare(
+                "SELECT canonical_root FROM project_root WHERE project_id = ?1 ORDER BY canonical_root",
+            )?;
+            let mut seen = BTreeSet::new();
+            let mut paths_to_probe = Vec::new();
+            for path in paths {
+                let path = crate::lexical_path(Path::new(path));
+                for dir in path.ancestors().filter_map(Path::to_str) {
+                    if let Some(id) = owner.query_row([dir], |row| row.get::<_, String>(0)).optional()? {
+                        if seen.insert(id.clone()) {
+                            for root in roots.query_map([id], |row| row.get(0))? {
+                                paths_to_probe.push(root?);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            Ok(paths_to_probe)
+        })
     }
 }
 
