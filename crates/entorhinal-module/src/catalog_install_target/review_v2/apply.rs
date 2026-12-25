@@ -697,7 +697,8 @@ impl ProjectsHandler {
                 .await
                 .map_err(write_failure)?;
         let reply = applied_reply(&bytes)?;
-        // Only now, so that a failed install allows nobody anything.
+        // Published only after the install has committed, so that a failed
+        // install publishes no permission.
         self.publish_grants(&review, &edit).await;
         Ok(reply)
     }

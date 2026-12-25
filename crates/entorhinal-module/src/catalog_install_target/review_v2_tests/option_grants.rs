@@ -143,7 +143,6 @@ struct Signing {
     phone: RouteKey,
     /// The label of the permitted action in every later check.
     action: Arc<Mutex<&'static str>>,
-    mint: Arc<AtomicU8>,
     /// Offer the same ids and times in every check.
     repeats: Arc<AtomicBool>,
 }
@@ -159,9 +158,9 @@ impl Signing {
             list_section_versions(&v2.f.registry, name, &[release]);
         }
         let action = Arc::new(Mutex::new("Read mail"));
-        let mint = Arc::new(AtomicU8::new(1));
+        let next = AtomicU8::new(1);
         let repeats = Arc::new(AtomicBool::new(false));
-        let (label, next, same) = (action.clone(), mint.clone(), repeats.clone());
+        let (label, same) = (action.clone(), repeats.clone());
         v2.modules.answer("plexus", move |params| {
             let accepts = params["accepts"].as_array();
             let grants = accepts.is_some_and(|accepts| accepts.contains(&json!(PICKS_GRANT)));
@@ -190,7 +189,6 @@ impl Signing {
             keybook,
             phone,
             action,
-            mint,
             repeats,
         };
         signing.approvals(&[APPROVALS_OPTION_GRANT, APPROVALS_PUBLISH_NAMES]);

@@ -85,7 +85,8 @@ pub(super) enum PublishState {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(super) struct PublishedRecord {
     pub id: String,
-    // Read by the wire tests only: an accepted permission counts either way.
+    // Read by the wire tests only: an accepted permission counts
+    // whatever its digest and publish state are.
     #[cfg_attr(not(test), allow(dead_code))]
     pub record_digest: String,
     #[cfg_attr(not(test), allow(dead_code))]
