@@ -3218,7 +3218,10 @@ async fn projects_enumerate_control_op_matches_routed_enumerate() {
 
     assert_eq!(
         fixture.handler.control_ops(),
-        vec!["projects.enumerate".to_string()]
+        vec![
+            "projects.enumerate".to_string(),
+            "projects.generation".to_string()
+        ]
     );
     let control = fixture
         .handler

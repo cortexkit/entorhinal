@@ -983,7 +983,12 @@ const WRITER_MODULE: &str = "prefrontal";
 /// The daemon's channel-0 registry read for its settings gate; the reply is
 /// `enumerate {}`'s result. See `ProjectsHandler::control_enumerate`.
 const PROJECTS_ENUMERATE_CONTROL_OP: &str = "projects.enumerate";
-/// Well inside the daemon's 10 s timeout for `projects.enumerate`.
+/// Lightweight settings-gate poll for the daemon: only the journal head and
+/// process incarnation, with no enumeration or root disk stats.
+/// See `ProjectsHandler::control_generation`.
+const PROJECTS_GENERATION_CONTROL_OP: &str = "projects.generation";
+/// Well inside the daemon's 10 s timeout for `projects.enumerate` and
+/// `projects.generation`.
 const CONTROL_ENUMERATE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MUTATING_METHODS: &[&str] = &[
@@ -1662,7 +1667,10 @@ impl ModuleHandler for ProjectsHandler {
     }
 
     fn control_ops(&self) -> Vec<String> {
-        vec![PROJECTS_ENUMERATE_CONTROL_OP.to_string()]
+        vec![
+            PROJECTS_ENUMERATE_CONTROL_OP.to_string(),
+            PROJECTS_GENERATION_CONTROL_OP.to_string(),
+        ]
     }
 
     async fn on_control_request(
@@ -1671,13 +1679,14 @@ impl ModuleHandler for ProjectsHandler {
         _body: Value,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value, subc_protocol::ErrorBody> {
-        if op != PROJECTS_ENUMERATE_CONTROL_OP {
-            return Err(subc_protocol::ErrorBody::new(
+        match op {
+            PROJECTS_ENUMERATE_CONTROL_OP => self.control_enumerate().await,
+            PROJECTS_GENERATION_CONTROL_OP => self.control_generation().await,
+            _ => Err(subc_protocol::ErrorBody::new(
                 "unsupported_op",
                 format!("entorhinal serves no control op {op}"),
-            ));
+            )),
         }
-        self.control_enumerate().await
     }
 
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
@@ -2865,6 +2874,39 @@ impl ProjectsHandler {
         let mut body: Value = serde_json::from_slice(&body)
             .map_err(|error| unavailable(&format!("registry reply did not encode: {error}")))?;
         Ok(json!({"op": PROJECTS_ENUMERATE_CONTROL_OP, "result": body["result"].take()}))
+    }
+
+    /// `projects.generation` for the daemon's settings gate: only the journal
+    /// head and process incarnation, wrapped as `{op, result}` like
+    /// `projects.enumerate`. Reads the store's journal head on the blocking pool
+    /// rather than the cached health gauge (which lags behind writes applied
+    /// outside `record_mutation` and only grows via `fetch_max`), and never
+    /// enumerates projects or stats roots on disk.
+    async fn control_generation(&self) -> Result<Value, subc_protocol::ErrorBody> {
+        let unavailable =
+            |message: &str| subc_protocol::ErrorBody::new("unavailable", message.to_string());
+        let store = self
+            .health
+            .store_refusal
+            .lookup(&self.store, || {
+                HandlerError::new("unavailable", "store not open yet")
+            })
+            .map_err(|error| subc_protocol::ErrorBody::new(error.code, error.message))?;
+        let read = tokio::task::spawn_blocking(move || store.generation());
+        let generation = match tokio::time::timeout(CONTROL_ENUMERATE_DEADLINE, read).await {
+            Ok(Ok(Ok(generation))) => generation,
+            Ok(Ok(Err(error))) => {
+                return Err(unavailable(&format!("registry read failed: {error}")))
+            }
+            Ok(Err(_)) => return Err(unavailable("registry read failed")),
+            Err(_) => return Err(unavailable("registry read took longer than 5 s")),
+        };
+        let body = self
+            .encode_read_result(json!({"generation": generation}))
+            .map_err(|error| unavailable(&error.message))?;
+        let mut body: Value = serde_json::from_slice(&body)
+            .map_err(|error| unavailable(&format!("registry reply did not encode: {error}")))?;
+        Ok(json!({"op": PROJECTS_GENERATION_CONTROL_OP, "result": body["result"].take()}))
     }
 
     /// Annotate each project with its newest activity from the trusted bucket.
@@ -5929,6 +5971,212 @@ mod tests {
             generation(&second)
         );
         drop(handler);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn control_ops_advertises_enumerate_and_generation() {
+        let handler = ProjectsHandler::with_runtime("gen-ops-incarnation".into(), unix_millis);
+        assert_eq!(
+            handler.control_ops(),
+            vec![
+                "projects.enumerate".to_string(),
+                "projects.generation".to_string()
+            ]
+        );
+
+        let unknown = handler
+            .on_control_request(
+                "projects.other",
+                json!({"op":"projects.other"}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, "unsupported_op");
+    }
+
+    #[tokio::test]
+    async fn control_generation_refuses_before_store_open() {
+        let handler = ProjectsHandler::with_runtime("gen-closed-incarnation".into(), unix_millis);
+        let closed = handler
+            .on_control_request(
+                "projects.generation",
+                json!({"op":"projects.generation"}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (closed.code.as_str(), closed.message.as_str()),
+            ("unavailable", "store not open yet")
+        );
+    }
+
+    #[tokio::test]
+    async fn projects_generation_matches_enumerate_and_tracks_local_writes() {
+        let (dir, descriptor) = scratch_descriptor("projects-generation-control");
+        let handler = ProjectsHandler::with_runtime("gen-control-incarnation".into(), unix_millis)
+            .with_operator_confirmer(Arc::new(agent_ops::tests::Yes));
+        let store = RegistryStore::open(&descriptor).unwrap();
+        *handler.store.lock().unwrap() = Some(store.clone());
+        let key = (72, 1);
+        handler.route_admissions().insert(
+            key,
+            RouteAdmission::from_bind(Some(Principal::Direct), None),
+        );
+
+        let read_generation = |reply: &Value| -> i64 {
+            assert_eq!(reply["op"], "projects.generation");
+            assert_eq!(reply["result"]["incarnation"], "gen-control-incarnation");
+            assert_eq!(reply["result"].as_object().unwrap().len(), 2);
+            reply["result"]["generation"].as_i64().unwrap()
+        };
+        let generation_control = |body: Value| {
+            let handler = &handler;
+            async move {
+                handler
+                    .on_control_request(
+                        "projects.generation",
+                        body,
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let initial = generation_control(json!({"op":"projects.generation"})).await;
+        let initial_generation = read_generation(&initial);
+        assert_eq!(
+            initial_generation,
+            handler.with_store(|s| s.generation()).unwrap()
+        );
+
+        // Register and approve a root without calling `enumerate` first: the
+        // health gauge and `projects.generation` must track each journal write.
+        let root = journal_repo(&dir, "checkout");
+        std::fs::write(
+            Path::new(&root).join(".git/config"),
+            "[core]\n\tbare = false\n",
+        )
+        .unwrap();
+        served_on(
+            &handler,
+            key,
+            "register",
+            json!({"projectId":"pj-gen", "name":"Gen", "roots":[root], "requestKey":"gen-register-key"}),
+        )
+        .await;
+        let after_register = generation_control(json!({})).await;
+        let after_register_gen = read_generation(&after_register);
+        assert!(after_register_gen > initial_generation);
+        assert_eq!(
+            after_register_gen,
+            handler.with_store(|s| s.generation()).unwrap()
+        );
+
+        // Registration already approves the root, so withdraw its approval
+        // before approving again to guarantee `approve_root` appends a row.
+        served_on(&handler, key, "unapprove_root", json!({"root":root})).await;
+        served_on(&handler, key, "approve_root", json!({"root":root})).await;
+        let after_approve = generation_control(json!({})).await;
+        let after_approve_gen = read_generation(&after_approve);
+        assert!(after_approve_gen > after_register_gen);
+        assert_eq!(
+            after_approve_gen,
+            handler.with_store(|s| s.generation()).unwrap()
+        );
+
+        // A local journal write that does not go through `record_mutation` or
+        // `record_query` leaves `health.generation` behind. `projects.generation`
+        // must still report the new journal head immediately.
+        let cached_health_gen = handler.health.generation.load(Ordering::Relaxed);
+        store
+            .apply_entry("fixture.generation_probe", "{}", "fixture", None, |_tx| {
+                Ok(())
+            })
+            .unwrap();
+        let after_local_write = generation_control(json!({})).await;
+        let after_local_write_gen = read_generation(&after_local_write);
+        assert_eq!(
+            handler.health.generation.load(Ordering::Relaxed),
+            cached_health_gen
+        );
+        assert!(after_local_write_gen > cached_health_gen);
+
+        // Each `projects.generation` call runs one journal-head read snapshot and
+        // never runs `enumerate`.
+        let read_snapshots = Arc::new(AtomicU64::new(0));
+        let hook_snapshots = Arc::clone(&read_snapshots);
+        store.set_read_hook(Some(Arc::new(move || {
+            hook_snapshots.fetch_add(1, Ordering::Relaxed);
+        })));
+        let enumerate_count_before = handler.health.enumerate_count.load(Ordering::Relaxed);
+        let snapshots_before = read_snapshots.load(Ordering::Relaxed);
+        let repeated_first = generation_control(json!({})).await;
+        let repeated_second = generation_control(json!({})).await;
+        let snapshots_used = read_snapshots.load(Ordering::Relaxed) - snapshots_before;
+        store.set_read_hook(None);
+        assert_eq!(snapshots_used, 2);
+        assert_eq!(repeated_first, repeated_second);
+        assert_eq!(read_generation(&repeated_first), after_local_write_gen);
+        assert_eq!(
+            handler.health.enumerate_count.load(Ordering::Relaxed),
+            enumerate_count_before
+        );
+
+        let enumerate_control = handler
+            .on_control_request(
+                "projects.enumerate",
+                json!({}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated_first["result"]["generation"],
+            enumerate_control["result"]["generation"]
+        );
+        assert_eq!(
+            repeated_first["result"]["incarnation"],
+            enumerate_control["result"]["incarnation"]
+        );
+
+        // Removing the checkout on disk does not change what `projects.generation`
+        // reports and never makes it fail.
+        std::fs::remove_dir_all(&root).unwrap();
+        let after_folder_removed = generation_control(json!({})).await;
+        assert_eq!(after_folder_removed, repeated_first);
+        let enumerate_after_removal = handler
+            .on_control_request(
+                "projects.enumerate",
+                json!({}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            after_folder_removed["result"]["generation"],
+            enumerate_after_removal["result"]["generation"]
+        );
+        assert_eq!(
+            after_folder_removed["result"]["incarnation"],
+            enumerate_after_removal["result"]["incarnation"]
+        );
+
+        let unknown = handler
+            .on_control_request(
+                "projects.unknown",
+                json!({}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, "unsupported_op");
+
+        drop(handler);
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 
