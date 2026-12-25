@@ -1,0 +1,90 @@
+[
+  {
+    "case": "phone-move-declined",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"Not changed. You declined Verify it's you.\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"declined\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "phone-move-accepted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"first-move\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "phone-move-replay",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"first-move\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "phone-abort-accepted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"first-move\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"exported\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\",\"request_key\":\"abort-first-move\"}}"
+  },
+  {
+    "case": "phone-abort-stuck-refused",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"code\":\"caller_forbidden\",\"message\":\"only Direct can retry a stuck abort with operator confirmation\"}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\",\"request_key\":\"retry-first-abort\"}}"
+  },
+  {
+    "case": "phone-second-move",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000002\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"second-move\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "phone-move-status",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"second-move\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\"}}"
+  },
+  {
+    "case": "phone-moves",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"second-move\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":700},{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"first-move\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":3900700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

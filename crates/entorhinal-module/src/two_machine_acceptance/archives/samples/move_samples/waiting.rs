@@ -47,7 +47,7 @@ async fn hub_record(
     let body = json!(seen.body);
     records.push(
         case,
-        machine,
+        (machine, DIRECT),
         Vec::new(),
         "hub_record",
         "record",
@@ -265,7 +265,7 @@ pub(super) async fn late_import() -> MoveRecords {
     assert_eq!(activated[0], imported[1]);
     records.push(
         "late-import-requests",
-        &b,
+        (&b, DIRECT),
         Vec::new(),
         "participant_calls",
         "calls",
@@ -415,7 +415,7 @@ pub(super) async fn retire() -> MoveRecords {
     );
     records.push(
         "retire-discard-requests",
-        &b,
+        (&b, DIRECT),
         Vec::new(),
         "door_calls",
         "calls",

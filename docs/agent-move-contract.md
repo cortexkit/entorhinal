@@ -134,12 +134,13 @@ Test: `hub_move_restarts_through_the_full_handoff`.
 
 ## 4. Starting a move
 
-`agent.move {agent_id, to, request_key}` is admitted on three paths. A flow
-scoped route is refused first (`flow_scope_not_admitted`).
+`agent.move {agent_id, to, request_key}` is admitted as follows. A route opened
+under an automation flow's scope is refused first (`flow_scope_not_admitted`).
 
 | Caller | Rule |
 |---|---|
 | `Direct` (`ck agents move`) | The operator approves the exact move at Verify it's you. After approval the claim, the open-move slot, the project folder and idleness are checked again. |
+| Paired desktop (`app`) or phone (`phone`) | The route must bind as `reserved:callosum` with a daemon-stamped federated scope for the device. Verify it's you runs on the asking route with the suffix `; on ‹computer›, asked from ‹device›`, followed by the same checks as for Direct. |
 | The sole provider of `agent-orchestrator/v1` | Accepted without a local Verify it's you. That module relays moves the operator confirmed on the phone; entorhinal checks only that the caller is the resolved provider. |
 | `reserved:engram` | Accepted only while this machine's lid-close setting is on (`caller_forbidden` otherwise). |
 
@@ -148,8 +149,8 @@ on refusal:
 
 1. `invalid_request` for unknown fields or an empty `request_key`. A request
    key already used with the same `agent_id` and `to` returns the existing
-   move; the submitted target string, not today's name for it, identifies a
-   resend.
+   move without another prompt; the submitted target string, not today's name
+   for it, identifies a resend.
 2. `authority_not_cut_over`; `identity_log_disabled` (moves need the shared
    identity log).
 3. `unknown_agent`; `gone`.
@@ -306,8 +307,12 @@ Tests: `hub_move_restarts_through_the_full_handoff`,
 `agent.move_abort {cut_id, request_key}` asks this machine's side of the move to
 stop and undo its work. Either machine can ask, within the limits below.
 
-1. **Who.** `Direct` after Verify it's you, or the orchestrator without it.
-   Others get `caller_forbidden`. `unknown_move` when this machine has no such cut.
+1. **Who.** `Direct`, a paired desktop or a paired phone after Verify it's you,
+   or the orchestrator without it. A new paired-device abort confirms on the
+   asking route, naming the computer and the asking device as for `agent.move`.
+   A route opened under an automation flow's scope is refused. Other callers
+   get `caller_forbidden`.
+   `unknown_move` means this machine has no move with that `cut_id`.
 2. **Until when.** Only before the side's boundary: source steps up to
    `published`, receiver steps up to `claimed`. Later steps refuse
    `invalid_state` and write nothing. An abort request and the receiver's
@@ -390,9 +395,11 @@ Not guaranteed:
 
 ## 9. Status and the lid-close setting
 
-`agent.move_status {cut_id}` and `agent.moves` read local checkpoints only and
-never contact the hub, the session door or a participant. `agent.moves` lists open moves, oldest
-first, then the 32 most recently finished. Each entry shows `cut_id`,
+`agent.move_status {cut_id}` and `agent.moves` are available to paired desktops
+and phones. They read local checkpoints only and never contact the hub, the
+session door or a participant. `agent.moves` lists open moves, oldest first,
+then the 32 most recently finished. Each source entry includes `request_key`.
+Each entry shows `cut_id`,
 `agent_id`, `side`, `peer` and `peer_name`, `step`, `reason`, `detail`,
 `hold`, `attempts` and timestamps, plus `warnings`, `diagnostics` and a
 `status` with `message` when a hold applies. Saved plans and claim bodies are
@@ -750,8 +757,9 @@ keeps polling and reports a `writing` state with `hold: {op, code}`. The cut
 can still be cancelled until the residence write intent is saved.
 An optional `protection: {ticket}` is for the engram file operation, not a
 location credential; it is not returned in progress or refusal diagnostics.
-`agent.archive_targets` is advice from cached member records, not authorization
-or a substitute for restore's live checks.
+`agent.archive_targets` is available to paired desktops and phones. It advises
+from cached member records on targets for a live or archived Fonso; it does not
+authorize a move or replace a restore's live checks.
 
 Read the [hub contract](hub-log-contract.md#what-is-shared) before writing an
 archive or restore claim on a mixed-version fleet.

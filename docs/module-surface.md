@@ -1375,12 +1375,12 @@ Tests: `refresh_admission_empty_disabled_and_sync_seam_are_closed`,
 Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 [moves.md](moves.md).
 
-A paired desktop sends the operation to the computer holding the Fonso. Its
-route binds as `reserved:callosum` with a daemon-stamped federated `app` scope.
-The bind harness does not grant access. This adds access to the move and archive
-operations listed here and the paired writes listed under [Projects](#projects),
-not to other writes.
-Each new write needs confirmation on the asking desktop; the trusted local
+A paired desktop or phone sends move requests to the computer holding the Fonso.
+Its route binds as `reserved:callosum` with a daemon-stamped federated `app` or
+`phone` scope. The caller's bind identity label alone grants no access. Of the
+archive operations, only `agent.archive_targets` is advertised to paired phones.
+Each new paired-device write needs confirmation on the asking device. The
+prompt names the answering computer and the asking device. The trusted local
 desktop exception does not apply. Flow-scoped writes stay refused.
 `operator_declined` means no approval was given; `operator_presence_unavailable`
 may carry a `detail.reason` when the daemon SDK exposes one. On a paired-desktop
@@ -1391,11 +1391,11 @@ withdrawn, or `timeout` when it went unanswered.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop after Verify it's you; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle Fonso to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
-| `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block and the Fonso's current local `waiting_modules` when nonempty, in the same shape as `agent.where`. |
+| `agent.move {agent_id, to, request_key}` | mutate | Direct, paired desktop or paired phone after Verify it's you; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle Fonso to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
+| `agent.move_status {cut_id}` | query | any, including paired phones | One move's local checkpoint, including any optional participant explanation for a diverged block and the Fonso's current local `waiting_modules` when nonempty, in the same shape as `agent.where`. |
 | `agent.move_refs {cutId}` | query | any | Read `{cutId, agentId, refs: [{ref_kind, ref}]}` from the local move's frozen plan, on source or receiver. Refs are sorted, with synthetic `agent`, `package-closure` and `session-bindings` refs excluded. `cutId` is 32 lowercase hex characters; an unknown cut refuses `unknown_move`, and unknown request members refuse `invalid_request`. |
-| `agent.moves` | query | any | Open moves, then the 32 most recently finished, with the same fields as `agent.move_status`, including `waiting_modules` when nonempty. |
-| `agent.move_abort {cut_id, request_key}` | mutate | Direct or paired desktop after Verify it's you; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
+| `agent.moves` | query | any, including paired phones | Open moves, then the 32 most recently finished, with the same fields as `agent.move_status`, including `request_key` on source entries and `waiting_modules` when nonempty. |
+| `agent.move_abort {cut_id, request_key}` | mutate | Direct, paired desktop or paired phone after Verify it's you; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
 | `agent.set_lid_close_moves {enabled, request_key}` | mutate | Direct after Verify it's you | Allow or deny engram's lid-close moves on this machine. |
 
 ## Archive and restore
@@ -1406,7 +1406,7 @@ Rules are in [agent-move-contract.md](agent-move-contract.md#12-archive-and-rest
 |---|---|---|---|
 | `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop after Verify it's you; orchestrator outside a flow | Start writing the local Fonso to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
 | `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct after Verify it's you; orchestrator outside a flow | Start restoring the Fonso's current archive on this computer. Returns `{cut_id}`. If the file carries waiting data and a fleet member doesn't list `agent.move.waiting`, the restore fails with `agent_data_waiting`, leaving the archive intact. Otherwise, a carried module that isn't running here or doesn't advertise `carried_import` remains waiting. |
-| `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the Fonso's archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. While every member's node record lists `agent.move.waiting`, a member without a carried module (or a module a live Fonso's chats can do without) reports `waits_for_module {module}` without clearing `can_take`. While some member's record doesn't list it, `waits_for_module` for each carried module clears `can_take` on all targets, and a live Fonso with waiting rows also gets `archive_refused: {code: "agent_data_waiting", modules}` (sorted). This does not replace restore preflight. |
+| `agent.archive_targets {agent_id}` | query | any, including paired phones | Advise which current members can read the Fonso's live or archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. While every member's node record lists `agent.move.waiting`, a member without a carried module (or a module a live Fonso's chats can do without) reports `waits_for_module {module}` without clearing `can_take`. While some member's record doesn't list it, `waits_for_module` for each carried module clears `can_take` on all targets, and a live Fonso with waiting rows also gets `archive_refused: {code: "agent_data_waiting", modules}` (sorted). This does not replace restore preflight. |
 | `agent.archive_status {cut_id}`, `agent.restore_status {cut_id}` | query | any | Read `{cut_id, agent_id, state}` for a local cut of the named kind. A missing cut, move cut, or cut of the other kind refuses `unknown_cut`. |
 | `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |
 | `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow, without confirmation; paired desktop for archive cancel only, with confirmation | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |

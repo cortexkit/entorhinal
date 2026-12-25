@@ -169,7 +169,7 @@ impl ProjectsHandler {
         }
         let device = self
             .admission_for(key)
-            .paired_app_device()
+            .paired_move_device()
             .map(str::to_owned);
         let summary = format!("{summary}{}", self.paired_prompt_suffix(device.as_deref()));
         tokio::select! {
@@ -194,8 +194,8 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         super::refuse_flow_write(ABORT, admission.flow_id.as_deref())?;
         let direct = admission.principal == Some(Principal::Direct);
-        let paired_app = admission.paired_app_device().is_some();
-        if !direct && !paired_app && !self.move_orchestrator(&admission).await {
+        let paired_device = admission.paired_move_device().is_some();
+        if !direct && !paired_device && !self.move_orchestrator(&admission).await {
             return Err(HandlerError::new(
                 "caller_forbidden",
                 "caller cannot abort moves",
@@ -236,7 +236,7 @@ impl ProjectsHandler {
                 })
                 .await;
         }
-        let guard = if direct || paired_app {
+        let guard = if direct || paired_device {
             use entorhinal_core::prompt_text::quote_verbatim as quote;
             let verb = if row.abort_stuck() {
                 "retry stuck abort of"

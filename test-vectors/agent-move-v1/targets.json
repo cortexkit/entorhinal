@@ -1,0 +1,24 @@
+[
+  {
+    "case": "live-targets",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"agent_id\":\"agent_0000000000000042\",\"protection\":\"account_keys\",\"targets\":[{\"box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"can_take\":true,\"name\":\"Computer A\",\"reasons\":[],\"record_written_at\":700},{\"box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"can_take\":true,\"name\":\"Computer B\",\"reasons\":[],\"record_written_at\":700},{\"box\":\"cccccccccccccccccccccccccccccccc\",\"can_take\":false,\"name\":null,\"reasons\":[{\"kind\":\"version_pair_untested\",\"module\":\"runner\",\"reads\":[\"test/v2\"],\"ref_kind\":\"agent\",\"writes\":\"test/v1\"}],\"record_written_at\":700},{\"box\":\"dddddddddddddddddddddddddddddddd\",\"can_take\":false,\"name\":null,\"reasons\":[{\"kind\":\"unknown\"}]}]}}",
+    "request_bytes": "{\"method\":\"agent.archive_targets\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "live-target-missing-modules",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"result\":{\"agent_id\":\"agent_0000000000000042\",\"protection\":\"account_keys\",\"targets\":[{\"box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"can_take\":true,\"name\":\"Computer A\",\"reasons\":[],\"record_written_at\":700},{\"box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"can_take\":true,\"name\":\"Computer B\",\"reasons\":[],\"record_written_at\":700},{\"box\":\"cccccccccccccccccccccccccccccccc\",\"can_take\":false,\"name\":null,\"reasons\":[{\"kind\":\"version_pair_untested\",\"module\":\"runner\",\"reads\":[\"test/v2\"],\"ref_kind\":\"agent\",\"writes\":\"test/v1\"}],\"record_written_at\":700},{\"box\":\"dddddddddddddddddddddddddddddddd\",\"can_take\":true,\"name\":null,\"reasons\":[{\"kind\":\"waits_for_module\",\"module\":\"optional\"},{\"kind\":\"waits_for_module\",\"module\":\"runner\"}],\"record_written_at\":700}]}}",
+    "request_bytes": "{\"method\":\"agent.archive_targets\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  }
+]

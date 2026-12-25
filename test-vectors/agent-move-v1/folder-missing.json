@@ -1,0 +1,24 @@
+[
+  {
+    "case": "project-folder-missing",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"code\":\"project_not_checked_out\",\"detail\":{\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"project_id\":\"pj-field\",\"project_name\":\"Field notes\"},\"message\":\"Archive me's project Field notes has no folder on Computer B yet. Add one on Computer B with: ck projects add-root pj-field <folder>\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"project-folder\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "workspace-folder-missing",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply_bytes": "{\"code\":\"workspace_not_checked_out\",\"detail\":{\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"workspace_id\":\"wk-field\",\"workspace_name\":\"Field work\"},\"message\":\"Archive me's workspace Field work has no folder on Computer B yet. Set one on Computer B with: ck workspaces root wk-field <folder>\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"workspace-folder\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  }
+]

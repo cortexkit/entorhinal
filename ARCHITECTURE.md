@@ -92,11 +92,13 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | Fonso identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and Fonso shells still prompt, as does retirement from any `Direct` route. |
 | `agent.set_github_identity` | `reserved:prefrontal`, or `reserved:claustrum` to bind a GitHub App on a live Fonso or update the binding for the same app ID. |
 | Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
-| `agent.move` | `Direct` or paired Alfonso Desktop after confirmation, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
-| `agent.move_abort`, `agent.archive`, `agent.archive_cancel` | `Direct`, orchestrator, or paired Alfonso Desktop; paired desktops always confirm, on the asking computer. Only `Direct` can retry a stuck move abort. |
+| `agent.move` | `Direct` or paired Alfonso Desktop or phone after confirmation on the asking device; the `agent-orchestrator/v1` provider without another prompt; or `reserved:engram` for an enabled lid-close move. Paired routes require `reserved:callosum` and a daemon-stamped federated device scope. |
+| `agent.move_abort` | `Direct`, orchestrator, or paired Alfonso Desktop or phone. New paired-device aborts confirm on the asking device. Only `Direct` can retry a stuck abort. |
+| `agent.archive`, `agent.archive_cancel` | `Direct`, orchestrator, or paired Alfonso Desktop; a new paired-desktop request confirms on the asking computer. |
 | `add_root` | Confirmed `Direct`; paired Alfonso Desktop with confirmation on the asking computer |
 | `remove_root` | `Direct` or `reserved:prefrontal` without a prompt; paired Alfonso Desktop with confirmation on the asking computer |
-| `enumerate`, `agent.move_status`, `agent.moves`, `agent.archive_targets`, `agent.archive_status`, `agent.archive_watch` | Open to reads, including paired Alfonso Desktop. Paired app write authority requires `reserved:callosum` and a daemon-stamped federated `app` scope. |
+| `agent.move_status`, `agent.moves`, `agent.archive_targets` | Open to reads, with paired Alfonso Desktop and phone audiences. |
+| `enumerate`, `agent.archive_status`, `agent.archive_watch` | Open to reads, including paired Alfonso Desktop. |
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
 | `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
 | `user.get` | `reserved:prefrontal`, `reserved:callosum` or `Direct` |

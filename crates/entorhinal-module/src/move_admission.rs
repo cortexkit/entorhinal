@@ -168,7 +168,7 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         super::refuse_flow_write(MOVE, admission.flow_id.as_deref())?;
         let direct = admission.principal == Some(Principal::Direct);
-        let paired_app = admission.paired_app_device().is_some();
+        let paired_device = admission.paired_move_device().is_some();
         let engram = matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id == "engram");
         if engram {
             if !self
@@ -183,7 +183,7 @@ impl ProjectsHandler {
                     "lid-close moves are off",
                 ));
             }
-        } else if !direct && !paired_app && !self.move_orchestrator(&admission).await {
+        } else if !direct && !paired_device && !self.move_orchestrator(&admission).await {
             return Err(HandlerError::new(
                 "caller_forbidden",
                 "caller cannot move Fonsos",
@@ -391,7 +391,7 @@ impl ProjectsHandler {
         .await?;
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
-        if direct || paired_app {
+        if direct || paired_device {
             use entorhinal_core::prompt_text::escape_untrusted as escape;
             let mut summary = move_summary(&agent.name, &agent.agent_id, &peer_name);
             if let Some(target) = &target {
