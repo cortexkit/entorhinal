@@ -61,6 +61,9 @@ rustix = { version = "1.1", features = ["time", "fs"] }
 tokio = { workspace = true, features = ["fs"] }
 windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
+[build-dependencies]
+cortexkit-windows-program-info = "0.1"
+
 [dev-dependencies]
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
@@ -85,4 +88,5 @@ subc-transport = { workspace = true }
 subc-client-rs = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+cortexkit-windows-program-info = "0.1"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemServices", "Win32_System_Threading"] }

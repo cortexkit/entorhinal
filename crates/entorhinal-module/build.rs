@@ -8,7 +8,14 @@
 use std::path::Path;
 use std::process::Command;
 
+use cortexkit_windows_program_info::{embed, module_name, Program};
+
 fn main() {
+    embed(&Program {
+        file: "ck-entorhinal",
+        description: module_name("entorhinal"),
+        version: env!("CARGO_PKG_VERSION"),
+    });
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("PROFILE").ok().as_deref() != Some("release") {
         return;
