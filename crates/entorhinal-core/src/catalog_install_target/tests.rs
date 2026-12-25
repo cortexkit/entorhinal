@@ -107,6 +107,7 @@ fn catalog_review_v2_checks_expiry_at_the_local_write() {
         id: review.id,
         digest: review.digest,
         attempt_key: None,
+        grant_ids: vec![],
     };
     let edit = request(store, selection(vec![pin("@x/plugin")]), "local-write");
     let seq = store.generation().unwrap();
@@ -135,6 +136,7 @@ fn catalog_review_v2_hub_authorization_is_fenced_at_first_send() {
         id: review.id.clone(),
         digest: review.digest.clone(),
         attempt_key: None,
+        grant_ids: vec![],
     });
     let write = HubAttemptWrite {
         request_key: "hub-writing-review".into(),
@@ -710,10 +712,13 @@ fn catalog_review_approval_keeps_its_signed_grant_containers() {
         .catalog_record_local_install_approval(&write, &digest, &json!({"noop":true}), 101)
         .unwrap();
     assert_eq!(saved().unwrap(), signed);
+    let unpublished = || f.store.catalog_approval_unpublished_grants(&id).unwrap();
+    assert_eq!(unpublished(), signed);
 
     let winning = [container("a", "desktop"), container("b", "phone")];
     update(&winning).unwrap();
     assert_eq!(saved().unwrap(), winning);
+    assert!(unpublished().is_empty());
     for other in [
         vec![],
         vec![container("a", "x")],

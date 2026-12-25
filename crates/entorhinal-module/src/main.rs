@@ -802,6 +802,7 @@ struct ProjectsHandler {
     module_started_at: Instant,
     consent_coordinator: consent::ConsentCoordinator,
     consent_connector: Arc<dyn consent_client::ConsentConnector>,
+    fleet_keybook: Arc<dyn hub_membership::peers::FleetKeybook>,
     agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
     folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1337,6 +1338,9 @@ impl ProjectsHandler {
                 health.clone(),
             ))
         });
+        let permission_connector = Arc::new(log_client::SubcConnector::from_args(
+            std::env::args_os().skip(1),
+        ));
         Self {
             store,
             hello_refusal: Arc::new(HelloRefusal::default()),
@@ -1350,10 +1354,9 @@ impl ProjectsHandler {
             consent_coordinator: consent::ConsentCoordinator::default(),
             agent_requests: agent_requests::Setting::default(),
             consent_connector: Arc::new(consent_client::SubcCingulate {
-                connector: Arc::new(log_client::SubcConnector::from_args(
-                    std::env::args_os().skip(1),
-                )),
+                connector: permission_connector.clone(),
             }),
+            fleet_keybook: Arc::new(hub_membership::peers::CallosumKeybook(permission_connector)),
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
             folder_presence_task: Mutex::new(None),
@@ -2547,6 +2550,7 @@ impl ProjectsHandler {
             | catalog_install_target::review_v2::GET
             | catalog_install_target::review_v2::SOURCE
             | catalog_install_target::review_v2::COMPARE
+            | catalog_install_target::review_v2::PICKED_GRANTS
             | catalog_install_target::review_v2::APPLY
             | catalog_install_target::review_v2::APPLY_CHECKED
             | catalog_auto_updates::SET
@@ -3289,6 +3293,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (catalog_install_target::review_v2::APPLY_CHECKED, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed install or update", description: "Apply a reviewed package install or update, but not a removal, after Verify it's you." }),
     (catalog_install_target::review_v2::COMPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Compare files in a package review", description: "Compare a package's verified files between two versions in a package review." }),
     (catalog_install_target::review_v2::GET, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a package review", description: "Read the details of a saved package install or update review by its id." }),
+    (catalog_install_target::review_v2::PICKED_GRANTS, PhoneOperationDetails { audience: &["app", "phone"], title: "Read the permissions to sign", description: "Read the permissions behind the choices ticked in a package review, ready for signing." }),
     (catalog_install_target::review_v2::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Prepare a package review", description: "Prepare a review of what a package install, update, or removal would change." }),
     (catalog_install_target::review_v2::SOURCE, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a script in a package review", description: "Read a script named in a package review to inspect it before applying it." }),
     (catalog_install_target::review_v2::STATUS, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a package review result", description: "Read the outcome of applying a package review by request key or review id." }),
@@ -3416,8 +3421,9 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::review_v2::GET, ManagementOperationKind::Query, "Read a stored install review v2 by id."),
                      management_operation(catalog_install_target::review_v2::SOURCE, ManagementOperationKind::Query, "Read a script a review names, in chunks, re-verified against the review."),
                      management_operation(catalog_install_target::review_v2::COMPARE, ManagementOperationKind::Query, "Compare the verified files of a package between a review's exact from and to archives."),
+                     management_operation(catalog_install_target::review_v2::PICKED_GRANTS, ManagementOperationKind::Query, "Build the permissions behind the ticked options of an install review, for the asking device to sign."),
                      management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Apply an install review v2 on a computer after Verify it's you on the asking device. Phones must use catalog.review_apply_checked."),
-                     management_operation(catalog_install_target::review_v2::APPLY_CHECKED, ManagementOperationKind::Mutate, "Apply an install, update, or approve_here review. Always asks for Verify it's you on the asking device for a new approval. Does not apply removal reviews."),
+                     management_operation(catalog_install_target::review_v2::APPLY_CHECKED, ManagementOperationKind::Mutate, "Apply an install, update, or approve_here review. Asks for Verify it's you on the asking device for a new approval, unless that device already signed its permissions. Does not apply removal reviews."),
                      management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of an install review apply attempt by request key or review id."),
                      management_operation(catalog_auto_updates::SET, ManagementOperationKind::Mutate, "Change the fleet's automatic package updates setting after Verify it's you on the asking device."),
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
@@ -3764,6 +3770,9 @@ fn manifest() -> ModuleManifest {
             sessions::SESSION_ROLE_CAPABILITY.to_owned(),
             // `catalog.review_prepare` and `catalog.review_get` accept `accepts: ["picks.packages"]`.
             "catalog-review-picks-packages/v1".to_owned(),
+            // They also accept `picks.grant`, `catalog.review_picked_grants` is
+            // served, and the apply operations take `grant_containers`.
+            "catalog-review-picks-grant/v1".to_owned(),
             // `agent.set_github_identity` accepts `replace_app_id` and `expected_app_id`.
             "agent-github-identity-cas/v1".to_owned(),
             // `approve_workspace_root_confirmed` accepts `expected_root`.
@@ -6666,6 +6675,7 @@ mod tests {
             "catalog.review_apply_checked",
             "catalog.auto_updates_set",
             "catalog.review_prepare",
+            "catalog.review_picked_grants",
             "catalog.preview_release",
             "catalog.publish_release",
             "catalog.publishable_scopes",
@@ -6723,6 +6733,7 @@ mod tests {
                 "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
+                "catalog.review_picked_grants",
                 "catalog.review_prepare",
                 "catalog.review_source",
                 "catalog.review_status",
@@ -6790,6 +6801,7 @@ mod tests {
                 "catalog.review_apply_checked",
                 "catalog.review_compare",
                 "catalog.review_get",
+                "catalog.review_picked_grants",
                 "catalog.review_prepare",
                 "catalog.review_source",
                 "catalog.review_status",
@@ -7073,6 +7085,7 @@ mod tests {
                 "call-modes/v1",
                 "agent-session-role/v1",
                 "catalog-review-picks-packages/v1",
+                "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1"
             ])

@@ -1,7 +1,8 @@
 //! Applying v2 install reviews, including approvals on this computer.
+use super::grants::{self, GrantContainerInput, SignedGrant};
 use super::{
-    accepts_picks_packages, change_digest, check_review_route, Binding, Built, CheckOptions,
-    ReviewChange, UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
+    asked_picks, change_digest, check_review_route, Binding, Built, CheckOptions, ReviewChange,
+    UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
 };
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
@@ -27,6 +28,28 @@ struct Apply {
     review_digest: String,
     #[serde(default)]
     selections: Option<Value>,
+    /// The permissions behind the ticked options, signed by the asking device.
+    #[serde(default)]
+    grant_containers: Option<Vec<GrantContainerInput>>,
+}
+
+impl Apply {
+    /// What the request key stands for. The containers are part of it only when
+    /// sent, so requests without them keep the digest they always had.
+    fn binding_digest(&self) -> Result<String, HandlerError> {
+        let mut binding = json!({"review_id":self.review_id,"review_digest":self.review_digest,
+            "selections":self.selections});
+        if let Some(containers) = &self.grant_containers {
+            binding["grant_containers"] = json!(containers);
+        }
+        jcs::to_string(&binding)
+            .map(sha256_hex)
+            .map_err(|_| HandlerError::new("invalid_params", "selections are not canonical JSON"))
+    }
+
+    fn containers(&self) -> &[GrantContainerInput] {
+        self.grant_containers.as_deref().unwrap_or_default()
+    }
 }
 
 struct ApplyRoute {
@@ -246,15 +269,8 @@ impl ProjectsHandler {
                 "request_key must be 1 to 256 bytes",
             ));
         }
-        let binding_digest = sha256_hex(
-            jcs::to_string(
-                &json!({"review_id":input.review_id,"review_digest":input.review_digest,
-                "selections":input.selections}),
-            )
-            .map_err(|_| {
-                HandlerError::new("invalid_params", "selections are not canonical JSON")
-            })?,
-        );
+        grants::check_containers_size(input.containers())?;
+        let binding_digest = input.binding_digest()?;
         let now = (self.clock)();
         let work = self.install_work();
         let deadline = received + super::super::BUDGET;
@@ -278,7 +294,10 @@ impl ProjectsHandler {
             })
             .await?;
         match attempt.state.as_str() {
-            "applied" => return encode_result(attempt.reply.unwrap_or(Value::Null)),
+            "applied" => {
+                self.publish_applied(&attempt, deadline).await;
+                return encode_result(attempt.reply.unwrap_or(Value::Null));
+            }
             "refused" => return Err(stored_refusal(&attempt)),
             _ => {}
         }
@@ -303,6 +322,7 @@ impl ProjectsHandler {
             })
             .await?;
         if latest.state == "applied" {
+            self.publish_applied(&latest, deadline).await;
             return encode_result(latest.reply.unwrap_or(Value::Null));
         }
         if latest.state == "refused" {
@@ -373,6 +393,27 @@ impl ProjectsHandler {
         result
     }
 
+    /// Publishes the signed permissions of an apply that committed earlier, in
+    /// case this module stopped or Approvals was away at that time.
+    async fn publish_applied(&self, attempt: &ReviewAttempt, deadline: Instant) {
+        let fleet_key = fleet_key(attempt);
+        let id = attempt.review_id.clone();
+        let saved = self
+            .install_work()
+            .db_until(deadline, "find applied review", move |store| {
+                Ok(store.catalog_review_v2(&id)?)
+            })
+            .await;
+        // The apply itself is done, so its reply doesn't depend on this.
+        let Ok(Some(review)) = saved else { return };
+        let Ok(change) = stored_change(&review) else {
+            return;
+        };
+        if let Ok(edit) = change.change(&fleet_key) {
+            self.publish_grants(&review, &edit).await;
+        }
+    }
+
     /// Re-prepares the review and stores the result as its replacement if
     /// anything the person approves differs.
     pub(crate) async fn recheck(
@@ -388,7 +429,7 @@ impl ProjectsHandler {
         let options = CheckOptions {
             connect_ref,
             require_known_kinds: false,
-            picks_packages: accepts_picks_packages(&review.internal),
+            picks: asked_picks(&review.internal),
         };
         let now = (self.clock)();
         let current = timeout_at(
@@ -546,6 +587,8 @@ impl ProjectsHandler {
             return Err(review_changed(&review).into());
         }
         check_selections(&review, input.selections.as_ref())?;
+        let signed =
+            grants::match_containers(&review, input.selections.as_ref(), input.containers())?;
         let change = stored_change(&review)?;
         let binding = Binding::default();
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
@@ -580,33 +623,56 @@ impl ProjectsHandler {
             }
             _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard = Box::pin(self.confirm_catalog_action(
-            key,
-            &before.built.proposal.summary,
-            peer,
-            direct_operation,
-        ))
-        .await?;
-        // The person may have waited: check everything again after the prompt.
-        let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
-        let after = tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(HandlerError::from(OperatorConfirmError::Declined).into()),
-            checked = self.recheck(&review, &change, &binding, deadline, Some(&input.request_key)) => checked?,
+        let approved = self
+            .signatures_approve(&review.id, &signed, &before.built.proposal)
+            .await;
+        let (after, guard, source, deadline) = if approved {
+            // The person passed Verify it's you when their device signed, so
+            // this computer needs no second one.
+            let source = match peer {
+                Some(FederatedPeerClass::Phone) => InstallApprovalSource::FedPhone,
+                _ => InstallApprovalSource::DesktopSkipped,
+            };
+            let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
+            (before, None, source, deadline)
+        } else {
+            let mut guard = Box::pin(self.confirm_catalog_action(
+                key,
+                &before.built.proposal.summary,
+                peer,
+                direct_operation,
+            ))
+            .await?;
+            // The person may have waited: check everything again after the prompt.
+            let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
+            let after = tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(HandlerError::from(OperatorConfirmError::Declined).into()),
+                checked = self.recheck(&review, &change, &binding, deadline, Some(&input.request_key)) => checked?,
+            };
+            review.check_current((self.clock)())?;
+            // The review digest leaves out whether a package asks for more. If that
+            // answer changed, the daemon may have skipped a prompt it now needs.
+            if direct_operation.is_some() && !allows_desktop_press(&after) {
+                return Err(review_changed(&review).into());
+            }
+            (after, Some(guard), source, deadline)
         };
-        review.check_current((self.clock)())?;
-        // The review digest leaves out whether a package asks for more. If that
-        // answer changed, the daemon may have skipped a prompt it now needs.
-        if direct_operation.is_some() && !allows_desktop_press(&after) {
-            return Err(review_changed(&review).into());
-        }
         let mut proposal = after.built.proposal;
+        let grant_containers: Vec<_> = signed
+            .into_iter()
+            .map(|signed: SignedGrant| signed.container)
+            .collect();
         proposal.review_fence = Some(ReviewFence {
-            id: review.id,
-            digest: review.digest,
+            id: review.id.clone(),
+            digest: review.digest.clone(),
             attempt_key: Some(input.request_key.clone()),
+            grant_ids: grant_containers
+                .iter()
+                .map(|container| container.grant_id.clone())
+                .collect(),
         });
-        let approval = self
+        let mut approval = self
             .install_work()
             .legacy_proof(
                 &edit,
@@ -617,13 +683,24 @@ impl ProjectsHandler {
                 deadline,
             )
             .await?;
-        if *guard.cancelled.borrow() {
+        if let Some((_, proof)) = &mut approval.review {
+            proof.grant_containers = grant_containers;
+        }
+        if guard
+            .as_ref()
+            .is_some_and(|guard| *guard.cancelled.borrow())
+        {
             return Err(HandlerError::from(OperatorConfirmError::Declined).into());
         }
-        let bytes = Box::pin(self.commit_fleet_proposal(edit, proposal, approval, deadline))
-            .await
-            .map_err(write_failure)?;
-        applied_reply(&bytes)
+        let bytes =
+            Box::pin(self.commit_fleet_proposal(edit.clone(), proposal, approval, deadline))
+                .await
+                .map_err(write_failure)?;
+        let reply = applied_reply(&bytes)?;
+        // Published only after the install has committed, so that a failed
+        // install publishes no permission.
+        self.publish_grants(&review, &edit).await;
+        Ok(reply)
     }
 
     async fn apply_local_approval(
@@ -703,6 +780,7 @@ impl ProjectsHandler {
             id: review.id.clone(),
             digest: review.digest.clone(),
             attempt_key: Some(input.request_key.clone()),
+            grant_ids: vec![],
         };
         let clock = self.clock;
         let cancelled = guard.cancelled.clone();
@@ -734,6 +812,7 @@ impl ProjectsHandler {
         let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
             .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
         let change = change.change(key)?;
+        let edit = change.clone();
         let digest = change.digest()?;
         let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
             write_failure(HandlerError::new(
@@ -755,7 +834,9 @@ impl ProjectsHandler {
         ))
         .await
         .map_err(write_failure)?;
-        applied_reply(&bytes)
+        let reply = applied_reply(&bytes)?;
+        self.publish_grants(review, &edit).await;
+        Ok(reply)
     }
 }
 
@@ -780,6 +861,7 @@ fn write_failure(error: HandlerError) -> Failure {
             | "review_unknown"
             | "review_changed"
             | "operator_approval_stale"
+            | "grant_id_used"
             | "install_review_pending"
             | "pack_in_use"
     );

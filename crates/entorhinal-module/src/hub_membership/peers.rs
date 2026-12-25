@@ -7,6 +7,8 @@ use crate::{
     HandlerError,
 };
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use cortexkit_fleet_records::{DeviceKey, KeyBook};
 use futures_util::{
     future::BoxFuture,
     stream::{self, BoxStream},
@@ -15,7 +17,7 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use subc_client_rs::{CallOptions, RouteHandle, SubscribeOptions, Subscription};
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::time::{self, Instant};
@@ -24,6 +26,10 @@ const METHOD: &str = "callosum.peer_keys_read";
 const WATCH: &str = "callosum.peer_keys_watch";
 const IDENTITY: &str = "callosum.identity_read";
 const COMPUTERS: &str = "callosum.computers_read";
+const KEYBOOK: &str = "callosum.fleet_keybook_read";
+/// An app is waiting while the keybook is read, and a prompt can always take
+/// the place of the answer.
+const KEYBOOK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Without a peer-key watch, how long an answer from `COMPUTERS` serves an
 /// unchanged roster, so the roster poll does not repeat that read every time.
 const PERSON_PAIRED_MAX_AGE: Duration = Duration::from_secs(60);
@@ -167,6 +173,76 @@ mod identity_tests {
     #[test]
     fn hub_callosum_identity_internal_is_not_retried() {
         assert_eq!(identity_error(refusal("fed_internal")).code, "fed_internal");
+    }
+}
+
+/// Reads which devices of the person may sign permissions right now.
+#[async_trait]
+pub(crate) trait FleetKeybook: Send + Sync {
+    async fn devices(&self, now_ms: u64) -> Result<FleetDevices, HandlerError>;
+}
+
+/// The devices that may sign at the time of the read, by key fingerprint.
+/// Removed devices are left out, so `verify` knows no key for them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FleetDevices(BTreeMap<String, DeviceKey>);
+
+impl KeyBook for FleetDevices {
+    fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+        self.0.get(fingerprint).cloned()
+    }
+
+    /// A computer can't allow anything, so none is ever offered as a signer.
+    fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+        vec![]
+    }
+}
+
+impl FleetDevices {
+    /// Reads only `devices` of the reply. Its other lists, such as devices
+    /// that only answer a tap, prove no presence check.
+    pub(crate) fn decode(reply: &Value, now_ms: u64) -> Result<Self, HandlerError> {
+        #[derive(Deserialize)]
+        struct Device {
+            fingerprint: String,
+            public_key_b64url: String,
+            registered_at_ms: u64,
+            #[serde(default)]
+            removed_at_ms: Option<u64>,
+        }
+        let rows = reply["devices"].as_array().ok_or_else(|| {
+            HandlerError::new("invalid_reply", "invalid Callosum device keybook reply")
+        })?;
+        // A row this build can't read is a device it doesn't trust.
+        let devices = rows
+            .iter()
+            .filter_map(|row| Device::deserialize(row).ok())
+            .filter(|device| {
+                device.registered_at_ms > 0
+                    && device.removed_at_ms.is_none_or(|removed| removed > now_ms)
+            })
+            .filter_map(|device| {
+                let key = DeviceKey {
+                    public_key: URL_SAFE_NO_PAD.decode(device.public_key_b64url).ok()?,
+                    registered_at_ms: device.registered_at_ms,
+                    removed_after: device.removed_at_ms,
+                };
+                Some((device.fingerprint, key))
+            })
+            .collect();
+        Ok(Self(devices))
+    }
+}
+
+pub(crate) struct CallosumKeybook(pub Arc<SubcConnector>);
+
+#[async_trait]
+impl FleetKeybook for CallosumKeybook {
+    async fn devices(&self, now_ms: u64) -> Result<FleetDevices, HandlerError> {
+        let reply = time::timeout(KEYBOOK_TIMEOUT, call(&self.0, KEYBOOK))
+            .await
+            .map_err(|_| unavailable())??;
+        FleetDevices::decode(&reply, now_ms)
     }
 }
 
@@ -483,6 +559,39 @@ fn decode(reply: &Value) -> Result<Vec<PeerAnchor>, HandlerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_grant_keybook_offers_only_devices_that_are_registered_now() {
+        let device = |fingerprint: &str, registered: u64, removed: Value| {
+            json!({"fingerprint":fingerprint,"public_key_b64url":"BAEC",
+                "registered_at_ms":registered,"removed_at_ms":removed,"future":true})
+        };
+        let mut unreadable = device("unreadable", 1, Value::Null);
+        unreadable["public_key_b64url"] = json!("not base64!");
+        let mut never_removed = device("never-removed", 1, Value::Null);
+        never_removed
+            .as_object_mut()
+            .unwrap()
+            .remove("removed_at_ms");
+        let reply = json!({
+            "devices":[device("live",1,Value::Null), device("removed",1,json!(100)),
+                device("unregistered",0,Value::Null), unreadable, never_removed],
+            "tap_devices":[device("tap",1,Value::Null)],
+            "computers":[{"box_id":"box","keys":["AAAA"]}],
+        });
+        let book = FleetDevices::decode(&reply, 100).unwrap();
+        let live = |id: &str| book.device(id).is_some();
+        assert!(live("live") && live("never-removed"));
+        for id in ["removed", "unregistered", "unreadable", "tap"] {
+            assert!(!live(id), "{id}");
+        }
+        assert_eq!(book.device("live").unwrap().public_key, [4, 1, 2]);
+        assert!(book.computer("box").is_empty());
+        assert_eq!(
+            FleetDevices::decode(&json!({}), 100).unwrap_err().code,
+            "invalid_reply"
+        );
+    }
 
     #[test]
     fn hub_membership_peer_keys_read_decodes_the_callosum_management_shape() {

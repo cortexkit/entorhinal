@@ -1897,6 +1897,7 @@ mod tests {
             "catalog.review_get",
             "catalog.review_source",
             "catalog.review_compare",
+            "catalog.review_picked_grants",
             "catalog.review_status",
             "catalog.remove_from_all_preview",
             "catalog.used_by",
@@ -2123,6 +2124,7 @@ mod tests {
                 "call-modes/v1",
                 "agent-session-role/v1",
                 "catalog-review-picks-packages/v1",
+                "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1"
             ])

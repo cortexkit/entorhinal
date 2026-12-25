@@ -65,7 +65,6 @@ pub(super) trait ConsentConnector: Send + Sync {
 
     /// Opens a route as this module itself, for calls that Approvals takes
     /// from modules and that belong to no caller's card.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn open_unscoped(
         &self,
         _deadline: Instant,
@@ -77,7 +76,6 @@ pub(super) trait ConsentConnector: Send + Sync {
 /// Whether Approvals still has to send the permission to the other computers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum PublishState {
     Queued,
     Published,
@@ -85,10 +83,13 @@ pub(super) enum PublishState {
 
 /// What Approvals did with one signed permission.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct PublishedRecord {
     pub id: String,
+    // Read by the wire tests only: an accepted permission counts
+    // whatever its digest and publish state are.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub record_digest: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub state: PublishState,
     /// The container that counts when Approvals already had the same
     /// permission signed by another device. It replaces the one sent.
@@ -96,13 +97,11 @@ pub(super) struct PublishedRecord {
 }
 
 /// Calls to Approvals that this module makes for itself.
-#[cfg_attr(not(test), allow(dead_code))] // Install reviews can't be signed yet.
 pub(super) struct ConsentClient<'a> {
     pub connector: &'a dyn ConsentConnector,
     pub deadline: Instant,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl ConsentClient<'_> {
     /// Hands signed permissions to Approvals, which sends them to the
     /// computers they name. The replies come in the order of the containers.

@@ -1070,6 +1070,7 @@ dependencies = [
  "entorhinal-core",
  "futures-util",
  "getrandom 0.2.17",
+ "p256",
  "reqwest",
  "rusqlite",
  "rustix",

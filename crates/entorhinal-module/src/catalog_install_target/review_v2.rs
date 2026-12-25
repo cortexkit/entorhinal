@@ -1,6 +1,7 @@
 //! Install review v2: a read-only review an app prepares, reads and applies
 //! by id (`catalog.review_prepare`, `catalog.review_get`,
-//! `catalog.review_source`, `catalog.review_compare`, `catalog.review_apply`,
+//! `catalog.review_source`, `catalog.review_compare`,
+//! `catalog.review_picked_grants`, `catalog.review_apply`,
 //! `catalog.review_apply_checked` and `catalog.review_status`). Preparing resolves,
 //! verifies and checks the change, but never prompts or writes the selection;
 //! the review is stored in a machine-local table.
@@ -10,6 +11,7 @@ use super::{
 use crate::catalog_consumer::{
     self,
     review_v2::{self as consumer_v2, Content, ReviewPackage},
+    PICKS_GRANT,
 };
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{jcs, names, sha256_hex, Kind};
@@ -27,6 +29,7 @@ mod apply;
 mod approve_here;
 mod desktop_update;
 mod flow_access;
+mod grants;
 mod incomplete;
 use apply::check_complete;
 pub(crate) use apply::{check_selections, review_changed};
@@ -37,12 +40,23 @@ pub(crate) const PREPARE: &str = "catalog.review_prepare";
 pub(crate) const GET: &str = "catalog.review_get";
 pub(crate) const SOURCE: &str = "catalog.review_source";
 pub(crate) const COMPARE: &str = "catalog.review_compare";
+pub(crate) const PICKED_GRANTS: &str = "catalog.review_picked_grants";
 pub(crate) const APPLY: &str = "catalog.review_apply";
 pub(crate) const APPLY_CHECKED: &str = "catalog.review_apply_checked";
 pub(crate) const STATUS: &str = "catalog.review_status";
-pub(crate) const METHODS: [&str; 7] = [PREPARE, GET, SOURCE, COMPARE, APPLY, APPLY_CHECKED, STATUS];
+pub(crate) const METHODS: [&str; 8] = [
+    PREPARE,
+    GET,
+    SOURCE,
+    COMPARE,
+    PICKED_GRANTS,
+    APPLY,
+    APPLY_CHECKED,
+    STATUS,
+];
 pub(super) const FLEET_KEY_PREFIX: &str = "review-v2-";
-/// A whole review reply (prepare, get, and a `review_changed` detail).
+/// A whole review reply (prepare, get, and a `review_changed` detail), without
+/// the permissions of its picks, which have a limit of their own.
 pub(crate) const MAX_REVIEW: usize = 2 * 1_048_576;
 const MAX_CHUNK: usize = 1_048_576;
 const MAX_USERS: usize = 256;
@@ -224,27 +238,38 @@ impl TryFrom<Vec<String>> for Accepts {
 }
 
 impl Accepts {
-    fn picks_packages(&self) -> bool {
-        self.0
-            .iter()
-            .any(|feature| feature == consumer_v2::PICKS_PACKAGES)
+    fn lists(&self, feature: &str) -> bool {
+        self.0.iter().any(|listed| listed == feature)
+    }
+
+    fn picks(&self) -> consumer_v2::AcceptedPicks {
+        consumer_v2::AcceptedPicks {
+            packages: self.lists(consumer_v2::PICKS_PACKAGES),
+            grant: self.lists(PICKS_GRANT),
+        }
     }
 }
 
 /// An app that can't show a pick section about several plugins must not offer
-/// the review: the person would approve plugins the app didn't name.
+/// the review: the person would approve plugins the app didn't name. The same
+/// holds for a section with permissions, which the app would have to sign.
 fn check_shown_by(review: &StoredReview, accepts: &Accepts) -> Result<(), HandlerError> {
-    let shared = review.body["picks"]["sections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|section| section.get("packages").is_some());
-    if shared && !accepts.picks_packages() {
-        return Err(HandlerError {
-            code: "review_requires_newer_app".into(),
-            message: "This review requires a newer version of Alfonso.".into(),
-            detail: Some(json!({"feature":consumer_v2::PICKS_PACKAGES})),
-        });
+    for (member, feature) in [
+        ("packages", consumer_v2::PICKS_PACKAGES),
+        ("grant", PICKS_GRANT),
+    ] {
+        let used = review.body["picks"]["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|section| section.get(member).is_some());
+        if used && !accepts.lists(feature) {
+            return Err(HandlerError {
+                code: "review_requires_newer_app".into(),
+                message: "This review requires a newer version of Alfonso.".into(),
+                detail: Some(json!({"feature":feature})),
+            });
+        }
     }
     Ok(())
 }
@@ -255,20 +280,23 @@ pub(super) struct CheckOptions<'a> {
     pub(super) connect_ref: &'a str,
     /// Refuse when a stopped module's declared kinds are unknown.
     pub(super) require_known_kinds: bool,
-    /// The app that prepared the review can show a pick section about several
-    /// plugins.
-    pub(super) picks_packages: bool,
+    /// What the app that prepared the review can show in its pick sections.
+    pub(super) picks: consumer_v2::AcceptedPicks,
 }
 
-/// Whether the review was prepared by an app that lists `picks.packages`. Later
-/// checks of the same review must ask the same way, or an unchanged review
-/// would look changed.
-fn accepts_picks_packages(internal: &Value) -> bool {
-    internal["accepts"].as_array().is_some_and(|features| {
-        features
-            .iter()
-            .any(|feature| feature == consumer_v2::PICKS_PACKAGES)
-    })
+/// The pick features that the consumers were asked for when the review was
+/// prepared. Later checks of the same review must ask the same way, or an
+/// unchanged review would look changed.
+fn asked_picks(internal: &Value) -> consumer_v2::AcceptedPicks {
+    let asked = |feature: &str| {
+        internal["accepts"]
+            .as_array()
+            .is_some_and(|features| features.iter().any(|asked| asked == feature))
+    };
+    consumer_v2::AcceptedPicks {
+        packages: asked(consumer_v2::PICKS_PACKAGES),
+        grant: asked(PICKS_GRANT),
+    }
 }
 
 /// What a stored review is bound to besides its visible content.
@@ -316,11 +344,13 @@ fn too_large(packages: &Value) -> HandlerError {
 }
 
 pub(crate) fn check_review_size(reply: &Value) -> Result<(), HandlerError> {
-    let size = jcs::to_string(reply)
+    let mut reply = reply.clone();
+    grants::check_size(&grants::take(&mut reply))?;
+    let size = jcs::to_string(&reply)
         .map_err(|_| HandlerError::new("invalid_reply", "review is not canonical JSON"))?
         .len();
     if size > MAX_REVIEW {
-        return Err(too_large(&package_refs(reply)));
+        return Err(too_large(&package_refs(&reply)));
     }
     Ok(())
 }
@@ -447,6 +477,7 @@ fn digest(body: &Value, binding: &Binding, authority: &Value) -> Result<String, 
     {
         row.as_object_mut().expect("need row").remove("connect_ref");
     }
+    grants::strip_minted(&mut bound);
     jcs::to_string(&json!({"review":bound,"binding":binding,"authority":authority}))
         .map(sha256_hex)
         .map_err(|_| HandlerError::new("invalid_reply", "review is not canonical JSON"))
@@ -468,6 +499,60 @@ fn agent_plugins_bundled_skills_are_bound_to_the_review_digest() {
         .unwrap()
         .remove("bundled_skills");
     assert_ne!(before, digest(&body, &binding, &authority).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn option_grant_review_digest_ignores_only_what_every_check_mints() {
+    let grant = json!({"issuer":"plexus","fleet_id":"f","computers":["c"],"issued_at_ms":1,
+        "deliver_until_ms":2,"expires_at_ms":null,"access":[{"subject":{"kind":"package","id":"p"}}],
+        "records":[{"grant_id":"a","holders":{"ada":{}}},{"grant_id":"b","holders":{"bob":{}}}],
+        "subject_names":{"p":"Mail"}});
+    let bound = |grant: &Value| {
+        let body = json!({"picks":{"sections":[{"key":"mail","grant":grant}]}});
+        digest(&body, &Binding::default(), &json!({})).unwrap()
+    };
+    let shown = bound(&grant);
+    for path in ["/issued_at_ms", "/deliver_until_ms", "/records/0/grant_id"] {
+        let mut minted = grant.clone();
+        *minted.pointer_mut(path).unwrap() = json!("new");
+        assert_eq!(bound(&minted), shown, "{path}");
+    }
+    for path in [
+        "/issuer",
+        "/fleet_id",
+        "/computers",
+        "/expires_at_ms",
+        "/access/0/subject/id",
+        "/records/0/holders",
+        "/subject_names/p",
+    ] {
+        let mut changed = grant.clone();
+        *changed.pointer_mut(path).unwrap() = json!("new");
+        assert_ne!(bound(&changed), shown, "{path}");
+    }
+    let mut merged = grant.clone();
+    merged["records"] = json!([{"grant_id":"a","holders":{"ada":{},"bob":{}}}]);
+    assert_ne!(bound(&merged), shown, "one record for both");
+}
+
+#[cfg(test)]
+#[test]
+fn option_grant_review_size_counts_grants_apart_from_the_review() {
+    let review = |text: usize, grant: usize| {
+        json!({"text":"x".repeat(text),"picks":{"sections":[
+            {"key":"a","grant":"x".repeat(grant)},{"key":"b","grant":"x".repeat(grant)}]}})
+    };
+    let field = |reply: &Value| {
+        let error = check_review_size(reply).unwrap_err();
+        assert_eq!(error.code, "review_too_large");
+        error.detail.unwrap()["field"].clone()
+    };
+    // Each grant is a JSON string here, so its two quotes count as well.
+    let half = 128 * 1024 - 2;
+    check_review_size(&review(MAX_REVIEW - 100, half)).unwrap();
+    assert_eq!(field(&review(0, half + 1)), "grant");
+    assert_eq!(field(&review(MAX_REVIEW, 0)), Value::Null);
 }
 
 #[cfg(test)]
@@ -685,14 +770,14 @@ impl Work {
         let options = CheckOptions {
             connect_ref,
             require_known_kinds,
-            picks_packages: false,
+            picks: Default::default(),
         };
         self.build_review_with(change, binding, options, now, deadline)
             .await
     }
 
-    /// Builds a review the way `options` says. The other builders never accept
-    /// a pick section about several plugins: no app asked for one there.
+    /// Builds a review the way `options` says. The other builders accept no
+    /// optional pick feature: no app asked for one there.
     pub(super) async fn build_review_with(
         &self,
         change: &ReviewChange,
@@ -704,8 +789,15 @@ impl Work {
         let CheckOptions {
             connect_ref,
             require_known_kinds,
-            picks_packages,
+            picks: mut asked,
         } = options;
+        // Permissions are of use only while Approvals can take them.
+        asked.grant = asked.grant
+            && catalog_consumer::approvals_declares(
+                self.daemon.as_ref(),
+                catalog_consumer::APPROVALS_OPTION_GRANT,
+            )
+            .await;
         let edit = change.change("review-v2")?;
         let removing = matches!(change, ReviewChange::Remove(_));
         let review_use = if binding.hire.is_some() {
@@ -852,12 +944,7 @@ impl Work {
                 Some(connect_ref),
                 deadline,
                 require_known_kinds,
-                consumer_v2::AcceptedPicks {
-                    packages: picks_packages,
-                    // The apps can't show or sign the permissions of a review
-                    // yet, so consumers are not asked to offer any.
-                    grant: false,
-                },
+                asked,
             )
             .await?;
         if let Err(reason) = &sections {
@@ -882,8 +969,13 @@ impl Work {
             .iter()
             .flatten()
             .any(|section| section.manual_needs);
-        let (sections, sources, picks, needs, checks) =
+        let (sections, sources, picks, needs, mut checks) =
             assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
+        // The body carries the grants and the review digest covers them. The
+        // proof leaves them out, because their ids and times differ each check.
+        for picks in checks.iter_mut().filter_map(|check| check.picks.as_mut()) {
+            picks.section_grants.clear();
+        }
         let mut proof = json!(checks);
         for check in proof.as_array_mut().expect("proof checks") {
             check.as_object_mut().expect("proof check").remove("needs");
@@ -948,11 +1040,26 @@ impl Work {
         if let Some(hire) = &binding.hire {
             internal["hire"] = hire.clone();
         }
-        if picks_packages {
-            internal["accepts"] = json!([consumer_v2::PICKS_PACKAGES]);
+        let mut accepts = Vec::new();
+        if asked.grant {
+            accepts.push(PICKS_GRANT);
         }
-        if let Some(picks) = picks {
-            internal["card_picks"] = picks;
+        if asked.packages {
+            accepts.push(consumer_v2::PICKS_PACKAGES);
+        }
+        if !accepts.is_empty() {
+            internal["accepts"] = json!(accepts);
+        }
+        if picks.is_some() {
+            // Selections are checked against the picks alone. The grants are
+            // kept beside them: later checks mint new ids and times, but the
+            // person signs what this review shows.
+            let mut shown = json!({"picks":picks});
+            let grants = grants::take(&mut shown);
+            internal["card_picks"] = shown["picks"].take();
+            if !grants.is_empty() {
+                internal["grants"] = json!(grants);
+            }
         }
         if let Some(digest) = proposal.used_by_digest() {
             internal["used_by_digest"] = json!(digest);
@@ -1179,6 +1286,10 @@ impl ProjectsHandler {
             }
             SOURCE => self.review_source(params, peer.is_some(), received).await,
             COMPARE => self.review_compare(params, peer.is_some(), received).await,
+            PICKED_GRANTS => {
+                self.review_picked_grants(params, peer.is_some(), received)
+                    .await
+            }
             APPLY | APPLY_CHECKED => {
                 Box::pin(self.review_apply(params, key, peer, received, method == APPLY_CHECKED))
                     .await
@@ -1259,7 +1370,7 @@ impl ProjectsHandler {
                         CheckOptions {
                             connect_ref: &connect_ref,
                             require_known_kinds: false,
-                            picks_packages: accepts.picks_packages(),
+                            picks: accepts.picks(),
                         },
                         now,
                         deadline,
@@ -1585,6 +1696,7 @@ impl ProjectsHandler {
             id: review.id,
             digest: review.digest,
             attempt_key: None,
+            grant_ids: vec![],
         });
         Ok(proposal)
     }
