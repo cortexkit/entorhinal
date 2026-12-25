@@ -571,7 +571,8 @@ async fn prepare_samples() -> MoveRecords {
         }
         for &module in modules {
             let requests = calls(&a, module, "agent_data.prepare");
-            assert_eq!(requests.len(), 1);
+            // The source checks its first `prepare` by repeating it.
+            assert!(requests.iter().all(|request| *request == requests[0]));
             if case == "nothing-else" {
                 assert_eq!(requests[0]["others"], json!([]));
             }

@@ -1,6 +1,6 @@
 use super::{broker::*, *};
 use crate::{
-    door_client::CutItem,
+    door_client::{CutItem, SealState},
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_participant::FakeParticipant,
     hub_identity_log::{IdentityLog, Link},
@@ -111,6 +111,34 @@ pub(super) enum ReadFault {
     MissingPlan,
 }
 
+impl RecordingDoor {
+    /// Read a stream of a cut that a hub move sealed. The door stand-in serves
+    /// a cut's bytes only once it is published. A hub move's cut stays sealed there,
+    /// while the real door serves the receiver from the hub's copy.
+    fn sealed_read(&self, params: &Value) -> Option<Result<Vec<u8>, TransportError>> {
+        let cut = self.0.cut(params["cutId"].as_str()?)?;
+        let item = cut
+            .items
+            .iter()
+            .find(|item| params["sessionRef"] == item.session_ref.as_str())?;
+        if cut.state != SealState::Sealed || cut.aborted {
+            return None;
+        }
+        let mut params = params.clone();
+        params.as_object_mut().unwrap().remove("cutId");
+        let source = self.0.for_author(author(&cut.author));
+        Some(
+            source
+                .handle("reserved:entorhinal", "session.read", params)
+                .map(|bytes| {
+                    let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+                    reply["result"]["digest"] = json!(item.digest);
+                    serde_json::to_vec(&reply).unwrap()
+                }),
+        )
+    }
+}
+
 #[async_trait]
 impl LogConnector for RecordingDoor {
     async fn connect(&self) -> Result<Arc<dyn LogTransport>, TransportError> {
@@ -131,6 +159,11 @@ impl LogTransport for RecordingDoor {
             self.2.emitted_label.lock().unwrap().replace(label.clone());
             if let Some(display) = self.2.display_label.lock().unwrap().as_ref() {
                 label.clone_from(display);
+            }
+        }
+        if method == "session.read" {
+            if let Some(reply) = self.sealed_read(&params) {
+                return reply;
             }
         }
         let bytes = self.0.call(method, params).await?;

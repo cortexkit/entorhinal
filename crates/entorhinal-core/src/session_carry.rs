@@ -168,7 +168,8 @@ fn carried_rows(conn: &Connection, agent_id: &str) -> rusqlite::Result<Vec<Carri
     Ok(rows)
 }
 
-/// What a move or archive carries of a Fonso in entorhinal's own stream.
+/// What a move or archive carries for a Fonso beside its modules' data: its
+/// session bindings and data references.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CarriedAgentState {
     pub bindings: Vec<CarriedBinding>,

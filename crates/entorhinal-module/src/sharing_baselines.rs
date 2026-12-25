@@ -1307,6 +1307,18 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("member_name_sync"),
             json!("CREATE TABLE member_name_sync (\n    id INTEGER PRIMARY KEY CHECK(id=1),\n    last_seen_callosum_name TEXT NOT NULL\n)"),
         ],
+        vec![
+            json!("table"),
+            json!("agent_data_ref"),
+            json!("agent_data_ref"),
+            json!("CREATE TABLE agent_data_ref (\n    agent_id TEXT NOT NULL,\n    ref_kind TEXT NOT NULL,\n    ref      TEXT NOT NULL,\n    PRIMARY KEY (agent_id, ref_kind, ref)\n)"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_agent_data_ref_1"),
+            json!("agent_data_ref"),
+            Value::Null,
+        ],
     ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
@@ -1362,6 +1374,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "register_many_receipt",
         "catalog_review_grant_id",
         "member_name_sync",
+        "agent_data_ref",
         "catalog_auto_updates",
         "catalog_auto_update_audit",
         "catalog_auto_update_provenance",

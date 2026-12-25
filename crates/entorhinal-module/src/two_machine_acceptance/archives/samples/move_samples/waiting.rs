@@ -478,7 +478,9 @@ async fn a_fonso_retired_during_a_late_import_is_discarded_not_activated() {
 
 /// Only a module the destination doesn't run leaves its data waiting there.
 /// A destination that runs it but lacks a planned ref kind could never import
-/// it, so the move stops as before the waiting rows existed.
+/// it, so the move stops as before the waiting rows existed: at admission when
+/// its record already says so, or before the seal when the record changed
+/// after the move was admitted.
 #[tokio::test(start_paused = true)]
 async fn a_destination_running_the_module_without_its_ref_kind_stops_the_move() {
     drive(Box::pin(async {
@@ -490,26 +492,39 @@ async fn a_destination_running_the_module_without_its_ref_kind_stops_the_move() 
         let a = world.machine(A, MODULES);
         let b = world.machine(B, MODULES);
         ready(&a, &b).await;
-        advertise_edited(&world, &b, &a, |node| {
-            for participant in node["participants"].as_array_mut().unwrap() {
-                if participant["module"] == BROWSER {
-                    participant["ref_kinds"] = json!(["no_such_kind"]);
+        let advertise_kind = async |kind: &str| {
+            advertise_edited(&world, &b, &a, |node| {
+                for participant in node["participants"].as_array_mut().unwrap() {
+                    if participant["module"] == BROWSER {
+                        participant["ref_kinds"] = json!([kind]);
+                    }
                 }
-            }
-        })
-        .await;
-        until(|| async {
-            a.watched_node(B).await.is_some_and(|node| {
-                node.advertises(MOVE_WAITING_OP)
-                    && node
-                        .participants
-                        .iter()
-                        .any(|p| p.module == BROWSER && p.ref_kinds == ["no_such_kind"])
             })
-        })
-        .await;
+            .await;
+            until(|| async {
+                a.watched_node(B).await.is_some_and(|node| {
+                    node.advertises(MOVE_WAITING_OP)
+                        && node
+                            .participants
+                            .iter()
+                            .any(|p| p.module == BROWSER && p.ref_kinds == [kind])
+                })
+            })
+            .await;
+        };
         let mut records = MoveRecords::default();
+        advertise_kind("no_such_kind").await;
+        let request = move_request(B, "refused-without-ref-kind");
+        let refused = records.call("refused", &a, MOVE, request).await;
+        assert_eq!(refused["code"], "participant_unavailable", "{refused}");
+        assert_eq!(
+            refused["detail"],
+            json!({"module":BROWSER,"ref_kind":"agent","receiver":true})
+        );
+
+        advertise_kind("agent").await;
         let cut = start(&mut records, &a, "move-without-ref-kind").await;
+        advertise_kind("no_such_kind").await;
         a.drive_to(&cut, MoveStep::Aborted).await;
         let aborted = status(&mut records, "status", &a, &cut, MoveStep::Aborted).await;
         assert_eq!(aborted["reason"], "participant_unavailable_on_target");
