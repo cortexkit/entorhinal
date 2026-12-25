@@ -164,6 +164,8 @@ mod participant_client_broca_archive_samples_tests;
 #[cfg(test)]
 mod participant_client_broca_busy_run_id_samples_tests;
 #[cfg(test)]
+mod participant_client_broca_move_with_parts_samples_tests;
+#[cfg(test)]
 mod participant_client_cerebellum_archive_samples_tests;
 #[cfg(test)]
 mod participant_client_mc_archive_v1_1_samples_tests;
