@@ -474,3 +474,56 @@ async fn catalog_flow_asks_growth_text_validates_even_without_app_opt_in() {
         }
     }
 }
+
+const BASAL_WITH_TEXT: &[u8] =
+    include_bytes!("../../../tests/fixtures/basal-flow-growth-text-v1/with-text.json");
+const BASAL_WITHOUT_TEXT: &[u8] =
+    include_bytes!("../../../tests/fixtures/basal-flow-growth-text-v1/without-text.json");
+
+#[tokio::test]
+async fn catalog_flow_asks_replays_basal_growth_text_pretag() {
+    assert_eq!(
+        sha256_hex(BASAL_WITH_TEXT),
+        "85fcefc9ca7f5eead120f99b7c966ab0602077b7560d2a773704d0164b6d9243"
+    );
+    assert_eq!(
+        sha256_hex(BASAL_WITHOUT_TEXT),
+        "48efcfbd41e2bf908238f19004d1d9d0eeb80403c4bf435b738dd3656fca4849"
+    );
+
+    let with: Value = serde_json::from_slice(BASAL_WITH_TEXT).unwrap();
+    let without: Value = serde_json::from_slice(BASAL_WITHOUT_TEXT).unwrap();
+    let basal_growth_with =
+        with["card_facts"]["@example/repository-watch"]["update"]["growth"].clone();
+    let basal_growth_without =
+        without["card_facts"]["@example/repository-watch"]["update"]["growth"].clone();
+
+    // Verify the exact 200-scalar UTF-8 ellipsis entry (202 UTF-8 bytes) and mixed absent text.
+    let long_text = basal_growth_with[1]["text"].as_str().unwrap();
+    assert_eq!(long_text.chars().count(), 200);
+    assert!(long_text.len() > 200);
+    assert!(basal_growth_with[2].get("text").is_none());
+
+    // Replay BASAL's exact 3-entry growth array (short text, 200-scalar UTF-8 ellipsis
+    // of 202 bytes, and omitted text) end-to-end through ProjectsHandler.
+    let V2 { f, modules, .. } = installed_watch().await;
+    answer_growth(&modules, basal_growth_with.clone());
+
+    let mut opted_in = section_change("update", NAME, VERSION);
+    opted_in["accepts"] = json!(["flow.growth_text"]);
+    let review_with = result(app(&f, PREPARE, opted_in).await);
+    assert_eq!(growth(&review_with), &basal_growth_with);
+
+    let get_plain = result(app(&f, GET, json!({"review_id":review_with["review_id"]})).await);
+    assert_eq!(growth(&get_plain), &basal_growth_without);
+
+    let review_plain = result(app(&f, PREPARE, section_change("update", NAME, VERSION)).await);
+    assert_eq!(growth(&review_plain), &basal_growth_without);
+
+    // Also verify BASAL's without-text recording passes unchanged.
+    answer_growth(&modules, basal_growth_without.clone());
+    let mut opted_in_plain = section_change("update", NAME, VERSION);
+    opted_in_plain["accepts"] = json!(["flow.growth_text"]);
+    let review_without = result(app(&f, PREPARE, opted_in_plain).await);
+    assert_eq!(growth(&review_without), &basal_growth_without);
+}
