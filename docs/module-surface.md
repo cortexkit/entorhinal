@@ -1437,8 +1437,8 @@ Callosum. It reads `account_name` from `callosum.identity_read` shortly after
 startup and then every 60 seconds, trims it, and ignores it unless it has 1 to
 64 characters. The latest change wins:
 
-- A name Callosum has not reported before is published as this computer's
-  member name, just as `member.set_name` would publish it.
+- A name that differs from the last one seen from Callosum is published as this
+  computer's member name, just as `member.set_name` would publish it.
 - A name set with `member.set_name` stays until Callosum reports a different
   name from the one it reported at that moment. If Callosum doesn't answer within
   two seconds, the rename still goes ahead, but the name Callosum was last known

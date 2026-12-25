@@ -1060,6 +1060,8 @@ mod tests {
                     "session_registration_clock",
                     "role_gen_high_water",
                     "self_identity",
+                    // The computer name this machine's own Callosum last reported.
+                    "member_name_sync",
                     "store_origin",
                     // These machine-local consent and agent tables are never sent to other machines:
                     // consent_grant, consent_request, consent_write_plan, consent_feed_cursor,
