@@ -6,6 +6,19 @@ on:
   # A manual run rehearses the same build, signing and verification without
   # writing to GitHub Releases, even when the core floor is not set yet.
   workflow_dispatch:
+    # Set both to rehearse publishing an earlier manual run's files instead of
+    # building. A release tag sets them as `key=value` lines in its annotation.
+    inputs:
+      candidate_run_id:
+        description: Run id of a successful manual Release run of this commit
+        type: string
+        required: false
+        default: ''
+      candidate_checksums_sha256:
+        description: The candidate_checksums_sha256 value which that run logged
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -29,6 +42,8 @@ jobs:
     outputs:
       revision: ${{ steps.source.outputs.revision }}
       version: ${{ steps.source.outputs.version }}
+      candidate_run_id: ${{ steps.candidate.outputs.candidate_run_id }}
+      candidate_checksums_sha256: ${{ steps.candidate.outputs.candidate_checksums_sha256 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -50,6 +65,68 @@ jobs:
             exit 1
           fi
           printf 'revision=%s\nversion=%s\n' "$revision" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Read the optional candidate run and digest
+        id: candidate
+        shell: bash
+        env:
+          REVISION: ${{ steps.source.outputs.revision }}
+          INPUT_RUN_ID: ${{ inputs.candidate_run_id }}
+          INPUT_CHECKSUMS_SHA256: ${{ inputs.candidate_checksums_sha256 }}
+        run: |
+          spec=
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="refs/tags/$GITHUB_REF_NAME"
+            # On a tag push, actions/checkout v5 points the local tag straight at
+            # the commit, which loses the annotation. Fetch the real tag object.
+            git fetch --no-tags origin "+$tag:$tag"
+            if [[ "$(git rev-parse --verify "$tag^{commit}")" != "$REVISION" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME no longer refers to $REVISION"
+              exit 1
+            fi
+            if [[ "$(git for-each-ref --format='%(objecttype)' "$tag")" == tag ]]; then
+              spec=$(git for-each-ref --format='%(contents)' "$tag" \
+                | python3 scripts/release/assets.py parse-candidate-tag)
+            fi
+          elif [[ -n "$INPUT_RUN_ID$INPUT_CHECKSUMS_SHA256" ]]; then
+            spec=$(printf 'candidate_run_id=%s\ncandidate_checksums_sha256=%s\n' "$INPUT_RUN_ID" "$INPUT_CHECKSUMS_SHA256" \
+              | python3 scripts/release/assets.py parse-candidate-tag)
+          fi
+          if [[ -n "$spec" ]]; then
+            printf '%s\n' "$spec" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require a complete successful candidate run of this commit
+        if: steps.candidate.outputs.candidate_run_id != ''
+        shell: bash
+        env:
+          CANDIDATE_RUN_ID: ${{ steps.candidate.outputs.candidate_run_id }}
+          REVISION: ${{ steps.source.outputs.revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A run that itself reused a candidate skipped its build jobs, so
+          # requiring every job also refuses to chain one reuse onto another.
+          complete=$(gh run view "$CANDIDATE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --json workflowName,event,headSha,status,conclusion,jobs \
+            | jq --arg revision "$REVISION" '
+              . as $run
+              | .workflowName == "Release" and .event == "workflow_dispatch"
+              and .headSha == $revision
+              and .status == "completed" and .conclusion == "success"
+              and all((
+                  "Verify release version and source",
+                  "Build darwin-arm64", "Build linux-x64", "Build linux-arm64",
+                  "Build windows-x64", "Build windows-arm64",
+                  "Verify notarized darwin-arm64 app starts on macOS 15",
+                  "Verify all assets and generate the release manifest"
+                ); . as $name
+                | [$run.jobs[] | select(.name == $name) | .conclusion] == ["success"]
+              )')
+          if [[ "$complete" != true ]]; then
+            echo "::error::run $CANDIDATE_RUN_ID is not a successful manual Release run of $REVISION with all eight candidate jobs"
+            exit 1
+          fi
+          echo "Verified candidate run $CANDIDATE_RUN_ID for $REVISION"
 
       - name: Require a core floor and green push CI for a publishable tag
         if: github.event_name == 'push'
@@ -96,6 +173,7 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: verify
+    if: needs.verify.outputs.candidate_run_id == ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.target == 'windows-arm64' && 90 || (matrix.target == 'linux-arm64' && 60 || 45) }}
     strategy:
@@ -331,6 +409,7 @@ jobs:
   verify-macos-15:
     name: Verify notarized darwin-arm64 app starts on macOS 15
     needs: [verify, build]
+    if: needs.verify.outputs.candidate_run_id == ''
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -364,8 +443,14 @@ jobs:
   assemble:
     name: Verify all assets and generate the release manifest
     needs: [verify, build, verify-macos-15]
+    # Reusing a candidate skips both build jobs, and a job is skipped along with
+    # its needs unless its condition calls a status function.
+    if: ${{ !failure() && !cancelled() && needs.verify.result == 'success' && (needs.verify.outputs.candidate_run_id != '' || (needs.build.result == 'success' && needs.verify-macos-15.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -373,12 +458,14 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@v4
+        if: needs.verify.outputs.candidate_run_id == ''
         with:
           pattern: build-*
           path: built-assets
           merge-multiple: true
 
       - name: Verify inventory, checksums and manifest inputs
+        if: needs.verify.outputs.candidate_run_id == ''
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
@@ -388,6 +475,23 @@ jobs:
             flags+=(--dry-run)
           fi
           python3 scripts/release/assets.py assemble built-assets release-assets "$RELEASE_VERSION" --page docs/module/entorhinal.md "${flags[@]}"
+
+      - name: Download and verify the candidate's exact release files
+        if: needs.verify.outputs.candidate_run_id != ''
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          CANDIDATE_RUN_ID: ${{ needs.verify.outputs.candidate_run_id }}
+          CANDIDATE_CHECKSUMS_SHA256: ${{ needs.verify.outputs.candidate_checksums_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            flags+=(--dry-run)
+          fi
+          gh run download "$CANDIDATE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-assets --dir candidate-assets
+          python3 scripts/release/assets.py verify-candidate candidate-assets release-assets "$RELEASE_VERSION" \
+            --page docs/module/entorhinal.md --expected-digest "$CANDIDATE_CHECKSUMS_SHA256" "${flags[@]}"
 
       # release-text requires requires_core in the manifest and a changes file
       # for every version other than first-version. A manual rehearsal can run
@@ -453,7 +557,9 @@ jobs:
 
   publish:
     name: Verify uploaded draft and publish release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Without a status function here, the build jobs that a reused candidate
+    # skips would also skip this job, even though assemble succeeded.
+    if: ${{ !failure() && !cancelled() && needs.verify.result == 'success' && needs.assemble.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [verify, assemble]
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,5 +1,7 @@
 """Package and verify Entorhinal's installer assets on the release runners."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -29,6 +31,18 @@ MACOS_APP_FILES = frozenset({
 MACOS_APP_REQUIRED = MACOS_APP_FILES - {f"{MACOS_APP}/Contents/CodeResources"}
 MODULE_PAGE_NAME = "module-entorhinal.md"
 MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
+MANIFEST_NAME = "release-manifest.json"
+# Every file `assemble` writes, and so every file a release publishes.
+RELEASE_FILES = frozenset(
+    [f"{BINARY}-{target}.zip{suffix}" for target in TARGETS for suffix in ("", ".sha256")]
+    + [MODULE_PAGE_NAME, f"{MODULE_PAGE_NAME}.sha256", MANIFEST_NAME]
+)
+# The two settings that name a finished candidate run to publish. A release tag's
+# message carries them as `key=value` lines; a manual run takes them as inputs.
+CANDIDATE_FORMATS = {
+    "candidate_run_id": (r"[1-9][0-9]*", "a workflow run id without leading zeros"),
+    "candidate_checksums_sha256": (r"[0-9a-f]{64}", "64 lowercase hex digits"),
+}
 TRIPLET = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 GLIBC_FLOOR = (2, 28)
 # The registry database, relative to Entorhinal's data folder. It is the only
@@ -268,28 +282,126 @@ def page_source(args):
     return Path(page)
 
 
-def assemble(args):
-    floor = core_floor(args.dry_run)
+def read_page(args):
     source = page_source(args)
     if not source.is_file():
         raise ValueError(f"{source}: docs/module/entorhinal.md is missing; the release must publish {MODULE_PAGE_NAME}")
-    page_bytes = source.read_bytes()
+    return source.read_bytes()
+
+
+def require_inventory(directory, files):
+    actual = {path.name for path in directory.iterdir()}
+    if actual != files:
+        raise ValueError(f"wrong asset inventory: missing {sorted(files - actual)}; unexpected {sorted(actual - files)}")
+
+
+def verify_archive(path, target):
+    sidecar = path.with_suffix(".zip.sha256")
+    if sidecar.read_bytes() != checksum(path):
+        raise ValueError(f"{sidecar}: checksum does not match the ZIP")
+    with ZipFile(path) as archive:
+        archive_member(archive, target)
+        if archive.testzip() is not None:
+            raise ValueError(f"{path}: ZIP integrity check failed")
+
+
+def release_manifest(version, stores, floor):
+    # ck setup looks for reports in --version, not in --manifest.
+    manifest: dict[str, object] = {"binaries": {BINARY: {"reports": version}}, "stores": stores}
+    if floor is not None:
+        manifest["requires_core"] = floor
+    return manifest
+
+
+def candidate_digest(directory: Path) -> str:
+    """Return one SHA-256 that covers the name and bytes of every release file.
+
+    It equals `sha256sum` over the folder's files in name order, hashed again.
+    """
+    require_inventory(directory, RELEASE_FILES)
+    digest = hashlib.sha256()
+    for name in sorted(RELEASE_FILES):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{path}: expected a regular file")
+        digest.update(checksum(path))
+    return digest.hexdigest()
+
+
+def parse_candidate_spec(text: str) -> tuple[str | None, str | None]:
+    """Read the candidate run id and digest from a tag message or manual inputs.
+
+    Any line that starts with neither key is prose. A line that does start with
+    one must be exact, so a typo stops the release instead of starting a rebuild.
+    """
+    found: dict[str, str] = {}
+    for line in re.split(r"\r?\n", text):
+        key, separator, value = line.partition("=")
+        if not separator or key not in CANDIDATE_FORMATS:
+            continue
+        pattern, description = CANDIDATE_FORMATS[key]
+        if key in found:
+            raise ValueError(f"{key} is set more than once")
+        if not re.fullmatch(pattern, value):
+            raise ValueError(f"{key} must be {description}; found {value!r}")
+        found[key] = value
+    missing = [key for key in CANDIDATE_FORMATS if key not in found]
+    if found and missing:
+        raise ValueError(f"{', '.join(found)} is set without {', '.join(missing)}; set both or neither")
+    return found.get("candidate_run_id"), found.get("candidate_checksums_sha256")
+
+
+def parse_candidate_tag():
+    # Only the two ASCII lines matter, so prose in another encoding is harmless.
+    text = sys.stdin.buffer.read().decode("utf-8", "replace")
+    run_id, digest = parse_candidate_spec(text)
+    print(f"candidate_run_id={run_id or ''}\ncandidate_checksums_sha256={digest or ''}")
+
+
+def verify_candidate(args):
+    """Copy a finished candidate's release files, after checking them against this commit."""
+    pattern, description = CANDIDATE_FORMATS["candidate_checksums_sha256"]
+    if not re.fullmatch(pattern, args.expected_digest):
+        raise ValueError(f"--expected-digest must be {description}; found {args.expected_digest!r}")
+    digest = candidate_digest(args.directory)
+    if digest != args.expected_digest:
+        raise ValueError(f"{args.directory}: candidate digest is {digest}, expected {args.expected_digest}")
+    for target in TARGETS:
+        verify_archive(archive_path(args.directory, target), target)
+
+    page = args.directory / MODULE_PAGE_NAME
+    if page.read_bytes() != read_page(args):
+        raise ValueError(f"{page}: does not match {page_source(args)} in this checkout")
+    sidecar = args.directory / f"{MODULE_PAGE_NAME}.sha256"
+    if sidecar.read_bytes() != checksum(page):
+        raise ValueError(f"{sidecar}: checksum does not match the module page")
+
+    manifest = args.directory / MANIFEST_NAME
+    expected = release_manifest(args.version, store_versions(), core_floor(args.dry_run))
+    actual = json.loads(manifest.read_text(encoding="utf-8"))
+    if actual != expected:
+        raise ValueError(f"{manifest}: declares {json.dumps(actual)}, expected {json.dumps(expected)}")
+
+    args.output.mkdir(parents=True)
+    for name in sorted(RELEASE_FILES):
+        shutil.copyfile(args.directory / name, args.output / name)
+    if candidate_digest(args.output) != args.expected_digest:
+        raise ValueError(f"{args.output}: the copied files do not match the candidate")
+    print(f"Verified candidate {digest}; copied {len(RELEASE_FILES)} files to {args.output}")
+
+
+def assemble(args):
+    floor = core_floor(args.dry_run)
+    page_bytes = read_page(args)
     stores = store_versions()
     archives = [archive_path(args.directory, target) for target in TARGETS]
     files = {path.name for path in archives} | {f"{path.name}.sha256" for path in archives}
-    actual = {path.name for path in args.directory.iterdir()}
-    if actual != files:
-        raise ValueError(f"wrong asset inventory: missing {sorted(files - actual)}; unexpected {sorted(actual - files)}")
+    require_inventory(args.directory, files)
     args.output.mkdir(parents=True)
     for target in TARGETS:
         path = archive_path(args.directory, target)
         sidecar = path.with_suffix(".zip.sha256")
-        if sidecar.read_bytes() != checksum(path):
-            raise ValueError(f"{sidecar}: checksum does not match the ZIP")
-        with ZipFile(path) as archive:
-            archive_member(archive, target)
-            if archive.testzip() is not None:
-                raise ValueError(f"{path}: ZIP integrity check failed")
+        verify_archive(path, target)
         shutil.copyfile(path, args.output / path.name)
         shutil.copyfile(sidecar, args.output / sidecar.name)
 
@@ -299,12 +411,11 @@ def assemble(args):
     page_output.write_bytes(page_bytes)
     (page_output.parent / f"{page_output.name}.sha256").write_bytes(checksum(page_output))
 
-    # ck setup looks for reports in --version, not in --manifest.
-    manifest: dict[str, object] = {"binaries": {BINARY: {"reports": args.version}}, "stores": stores}
-    if floor is not None:
-        manifest["requires_core"] = floor
-    (args.output / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest = release_manifest(args.version, stores, floor)
+    (args.output / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Verified {len(archives)} ZIPs and sidecars; prepared {len(list(args.output.iterdir()))} files in {args.output}")
+    # A later release names this digest to publish these files without rebuilding.
+    print(f"candidate_checksums_sha256: {candidate_digest(args.output)}")
 
 
 def main():
@@ -334,6 +445,18 @@ def main():
     assembly.add_argument("--page", type=Path, default=MODULE_PAGE_SOURCE,
                             help="module page source staged as module-entorhinal.md")
     assembly.add_argument("--dry-run", action="store_true")
+    candidate = commands.add_parser("verify-candidate",
+                                    help="check a finished candidate's release files and copy them unchanged")
+    candidate.add_argument("directory", type=Path)
+    candidate.add_argument("output", type=Path)
+    candidate.add_argument("version")
+    candidate.add_argument("--expected-digest", required=True, help="digest printed by the candidate's assemble step")
+    candidate.add_argument("--page", type=Path, default=MODULE_PAGE_SOURCE,
+                           help="module page the candidate must have published")
+    candidate.add_argument("--dry-run", action="store_true")
+    digest = commands.add_parser("candidate-digest", help="print the digest of a downloaded release-assets folder")
+    digest.add_argument("directory", type=Path)
+    commands.add_parser("parse-candidate-tag", help="read a tag message on stdin and print its candidate settings")
     commands.add_parser("check-floor")
     commands.add_parser("stores", help="print the stores object of release-manifest.json")
     args = parser.parse_args()
@@ -348,6 +471,12 @@ def main():
             verify_target(args)
         elif args.command == "assemble":
             assemble(args)
+        elif args.command == "verify-candidate":
+            verify_candidate(args)
+        elif args.command == "candidate-digest":
+            print(candidate_digest(args.directory))
+        elif args.command == "parse-candidate-tag":
+            parse_candidate_tag()
         elif args.command == "check-floor":
             print(f"requires_core: {core_floor(dry_run=False)}")
         elif args.command == "stores":
