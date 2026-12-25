@@ -1876,10 +1876,10 @@ impl ModuleHandler for ProjectsHandler {
             degraded("A Fonso move between computers hit an error.")
         } else if bus_unreachable {
             degraded("This computer can't reach the local message bus.")
-        } else if self.health.hub.bucket_was_reset() {
-            degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
         } else if self.health.hub.movement.seeding() {
             degraded("Copying shared records to a new hub.")
+        } else if self.health.hub.bucket_was_reset() {
+            degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
         } else if registry_root_unavailable {
             degraded("The built-in package registry has no pinned operator root in this build.")
         } else if let Some(summary) =

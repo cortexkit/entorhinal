@@ -47,6 +47,79 @@ async fn health_summarizes_a_hub_bucket_reset() {
 }
 
 #[tokio::test]
+async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
+    let handler = crate::ProjectsHandler::with_runtime("hub-join-reset".into(), || 7);
+    handler.health.store_ready.store(true, Ordering::Relaxed);
+    let old_hub = "aa".repeat(32);
+    let new_hub = crate::hub_move::HubRef {
+        id: "bb".repeat(32),
+        generation: 2,
+    };
+    let target = crate::hub_join::Target {
+        hub: new_hub.clone(),
+        fleet: "fleet-b".into(),
+        old_fleet: "fleet-a".into(),
+    };
+    handler.health.hub.movement.set_installed(Some(old_hub));
+    handler.health.hub.mark_bucket_reset();
+    handler
+        .health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(new_hub),
+            moving: false,
+        });
+    handler
+        .health
+        .hub
+        .movement
+        .set_join_target(Some(target.clone()));
+
+    // Health summary matches detail (`hub_seeding`) rather than showing the
+    // stale bucket-reset message while a join/switch is in flight.
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert_eq!(report.detail.as_deref(), Some("hub_seeding"));
+    assert_eq!(
+        report.summary.as_deref(),
+        Some("Copying shared records to a new hub.")
+    );
+
+    // Writing `wrapreq.<own_box>` onto the new target hub must not deadlock on
+    // the old bucket's `bucket_reset` latch; unrelated keys and breaches still refuse.
+    assert!(handler
+        .health
+        .hub
+        .require_join_request(&target, "box-b", "wrapreq.box-b")
+        .is_ok());
+    assert_eq!(
+        handler
+            .health
+            .hub
+            .require_join_request(&target, "box-b", "residence.agent")
+            .unwrap_err()
+            .code,
+        "hub_not_ready"
+    );
+    handler
+        .health
+        .hub
+        .movement
+        .breach
+        .store(true, Ordering::Release);
+    assert_eq!(
+        handler
+            .health
+            .hub
+            .require_join_request(&target, "box-b", "wrapreq.box-b")
+            .unwrap_err()
+            .code,
+        "hub_not_ready"
+    );
+}
+
+#[tokio::test]
 async fn hub_health_is_absent_for_unswitched_store_and_reads_stay_local() {
     let (dir, handler, _) = log_surface_handler("hub-transport-read");
     let report = handler.health().await.metrics.unwrap();

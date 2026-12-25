@@ -275,9 +275,13 @@ impl Gauges {
         own_box: &str,
         key: &str,
     ) -> Result<(), HandlerError> {
-        if self.bucket_was_reset() {
-            return Err(bucket_reset_error());
-        }
+        // Do not reject on `bucket_was_reset()`: during a live hub switch the
+        // old residence watch often sees the new hub's KV_residence bucket
+        // first and latches `bucket_reset`, which is cleared only after the
+        // join finishes (`finish_move`). Checking it here deadlocks
+        // `join_fetch` from ever publishing `wrapreq.<own_box>` to fetch the
+        // target fleet's keys. This write is already scoped to the target hub
+        // by `fetches_keys_for(target)` and `Connection::session`.
         if key.strip_prefix("wrapreq.") != Some(own_box)
             || self.movement.breach.load(Ordering::Acquire)
             || !self.movement.fetches_keys_for(target)
