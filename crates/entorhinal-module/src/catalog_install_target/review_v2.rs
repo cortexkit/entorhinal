@@ -282,21 +282,27 @@ pub(super) struct CheckOptions<'a> {
     pub(super) require_known_kinds: bool,
     /// What the app that prepared the review can show in its pick sections.
     pub(super) picks: consumer_v2::AcceptedPicks,
+    /// Whether that app can show optional access growth text.
+    pub(super) growth_text: bool,
 }
 
-/// The pick features that the consumers were asked for when the review was
-/// prepared. Later checks of the same review must ask the same way, or an
-/// unchanged review would look changed.
+/// Later checks must use the same features as preparation, or an unchanged
+/// review could look changed.
+fn asked_feature(internal: &Value, feature: &str) -> bool {
+    internal["accepts"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|asked| asked == feature))
+}
+
 fn asked_picks(internal: &Value) -> consumer_v2::AcceptedPicks {
-    let asked = |feature: &str| {
-        internal["accepts"]
-            .as_array()
-            .is_some_and(|features| features.iter().any(|asked| asked == feature))
-    };
     consumer_v2::AcceptedPicks {
-        packages: asked(consumer_v2::PICKS_PACKAGES),
-        grant: asked(PICKS_GRANT),
+        packages: asked_feature(internal, consumer_v2::PICKS_PACKAGES),
+        grant: asked_feature(internal, PICKS_GRANT),
     }
+}
+
+fn asked_growth_text(internal: &Value) -> bool {
+    asked_feature(internal, consumer_v2::FLOW_GROWTH_TEXT)
 }
 
 /// What a stored review is bound to besides its visible content.
@@ -771,13 +777,14 @@ impl Work {
             connect_ref,
             require_known_kinds,
             picks: Default::default(),
+            growth_text: false,
         };
         self.build_review_with(change, binding, options, now, deadline)
             .await
     }
 
     /// Builds a review the way `options` says. The other builders accept no
-    /// optional pick feature: no app asked for one there.
+    /// optional app features: no app asked for them there.
     pub(super) async fn build_review_with(
         &self,
         change: &ReviewChange,
@@ -790,6 +797,7 @@ impl Work {
             connect_ref,
             require_known_kinds,
             picks: mut asked,
+            growth_text,
         } = options;
         // Permissions are of use only while Approvals can take them.
         asked.grant = asked.grant
@@ -969,8 +977,12 @@ impl Work {
             .iter()
             .flatten()
             .any(|section| section.manual_needs);
-        let (sections, sources, picks, needs, mut checks) =
-            assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
+        let (sections, sources, picks, needs, mut checks) = assemble_with_growth_text(
+            sections.unwrap_or_default(),
+            &facts.candidates,
+            connect_ref,
+            growth_text,
+        )?;
         // The body carries the grants and the review digest covers them. The
         // proof leaves them out, because their ids and times differ each check.
         for picks in checks.iter_mut().filter_map(|check| check.picks.as_mut()) {
@@ -1041,6 +1053,9 @@ impl Work {
             internal["hire"] = hire.clone();
         }
         let mut accepts = Vec::new();
+        if growth_text {
+            accepts.push(consumer_v2::FLOW_GROWTH_TEXT);
+        }
         if asked.grant {
             accepts.push(PICKS_GRANT);
         }
@@ -1133,6 +1148,15 @@ pub(crate) fn assemble(
     candidates: &Candidates,
     connect_ref: &str,
 ) -> Result<Assembled, HandlerError> {
+    assemble_with_growth_text(sections, candidates, connect_ref, false)
+}
+
+fn assemble_with_growth_text(
+    sections: Vec<consumer_v2::Section>,
+    candidates: &Candidates,
+    connect_ref: &str,
+    include_growth_text: bool,
+) -> Result<Assembled, HandlerError> {
     let mut rows = Vec::new();
     let mut sources = BTreeMap::new();
     let mut picks = None;
@@ -1176,6 +1200,7 @@ pub(crate) fn assemble(
                         name,
                         verified.record.flow_version,
                         &mut flow,
+                        include_growth_text,
                     )?;
                     let member = source["member"].as_str().expect("validated member");
                     let reference = source_ref(name, version, member);
@@ -1238,6 +1263,26 @@ struct Get {
     accepts: Accepts,
 }
 
+fn strip_review_growth_text(reply: &mut Value) {
+    for section in reply
+        .get_mut("sections")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for fact in section
+            .get_mut("facts")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(access) = fact.pointer_mut("/flow/update/access") {
+                flow_access::strip_growth_text(access);
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRead {
@@ -1282,7 +1327,11 @@ impl ProjectsHandler {
                 let review = self.stored_review(&review_id, received).await?;
                 check_review_route(&review, peer.is_some())?;
                 check_shown_by(&review, &accepts)?;
-                encode_result(review.reply())
+                let mut reply = review.reply();
+                if !accepts.lists(consumer_v2::FLOW_GROWTH_TEXT) {
+                    strip_review_growth_text(&mut reply);
+                }
+                encode_result(reply)
             }
             SOURCE => self.review_source(params, peer.is_some(), received).await,
             COMPARE => self.review_compare(params, peer.is_some(), received).await,
@@ -1371,6 +1420,7 @@ impl ProjectsHandler {
                             connect_ref: &connect_ref,
                             require_known_kinds: false,
                             picks: accepts.picks(),
+                            growth_text: accepts.lists(consumer_v2::FLOW_GROWTH_TEXT),
                         },
                         now,
                         deadline,

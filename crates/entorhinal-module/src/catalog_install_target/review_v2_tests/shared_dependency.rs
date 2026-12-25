@@ -690,7 +690,7 @@ const FLOW_WIDENS: &str = "@cortexkit/flow-remind-at";
 fn flow_widening_growth() -> Value {
     json!([
         {"kind":"web_host_added","item":"new.example"},
-        {"kind":"web_method_added","item":"POST"},
+        {"kind":"web_method_added","item":"new.example POST"},
     ])
 }
 

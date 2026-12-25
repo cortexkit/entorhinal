@@ -14,7 +14,7 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
-`cto-pair.json`, `compare.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
+`cto-pair.json`, `compare.json`, `flow-growth-text.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
 `multi-update-flows.json`, `phone.json`, `removal.json`,
 `plugin-picks-packages.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
@@ -34,6 +34,10 @@ view per requested flow (no script text, `source: {language, member, sha256,
 bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 `card_section` text becomes its section `{module_id, label, text, packages}`.
 
+- `flow-growth-text.json`: a local Desktop prepares a wider update of
+  `@example/flow-watch` with `accepts: ["flow.growth_text"]`. The review includes
+  `text` on the `op_added` growth entry. A `catalog.review_get` for the same
+  review without `accepts` keeps the growth entry and digest, but omits `text`.
 - `approve-here.json`: two selected and already approved persona roots,
   `@example/persona-cto` and `@example/persona-second-root`, both require
   `@example/flow-board-tidy`. A review naming either root lists board-tidy
@@ -111,7 +115,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   operator route (`Direct`). Automations answers `compact/v2` flow views plus
   `card_facts` access comparisons: board-tidy keeps access (`wider: false`,
   `clears_values: false`, `growth: []`) while remind-at widens access
-  (`wider: true`, sorted `growth` adding `web_host_added` and `web_method_added`).
+  (`wider: true`, sorted `growth` adding `web_host_added` `"new.example"` and `web_method_added` `"new.example POST"`).
   Both flow facts appear in `sections[].facts[]` with `flow.update.access`, and
   `catalog.review_get` returns the same review. The recording test also applies
   the review on the local `Direct` route and checks that the widening flow makes
@@ -271,8 +275,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   request this build sends, naming the installed 1.0.0 package in `replaces`;
   `reply_bytes` is the synthetic keeps-access reply with the pick section
   `note`, not a Service Connections recording. Every compact/v2 check
-  request carries at least `accepts: ["picks.note", "picks.preselected"]`, the
-  sorted list of optional reply members this build accepts. It also has
+  request carries at least `accepts: ["flow.growth_text", "picks.note", "picks.preselected"]`,
+  the sorted list of optional reply members this build accepts. It also has
   `picks.packages` when the app that prepared the review listed that. A consumer adds a pick
   section `note` or `preselected` only when the request lists the matching
   feature, because older builds refuse them.
@@ -415,7 +419,7 @@ paired phone. The signed test registry serves the package bytes from the
 [Service Connections recordings](../../crates/entorhinal-module/tests/fixtures/plugin-check-google-slack-v1/).
 The stand-in replays the original Service Connections reply only if the entire
 `catalog_consumer.check` body matches the recorded capture byte for byte after
-checking that the live request's `accepts` is `["picks.note", "picks.preselected"]`
+checking that the live request's `accepts` is `["flow.growth_text", "picks.note", "picks.preselected"]`
 and normalizing `accepts` to the capture's `["picks.note"]`. Every other byte
 matches, including `plan_id`, `connect_ref`, and the old package pin in `replaces`
 on updates. The capture format is indented JSON with a final newline. The samples

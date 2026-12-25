@@ -1,0 +1,71 @@
+{
+  "card_facts": {
+    "@example/repository-watch": {
+      "basal_id": "example--repository-watch",
+      "code_hash": "4a21defc3bde33998e4da221c72e3f99fd46e948f480e84197c5b2955fc8b246",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "example-forge.issues.read",
+            "kind": "op_added",
+            "text": "Example Forge: Read issues and comments on Example Forge."
+          },
+          {
+            "item": "example-forge.long_read",
+            "kind": "op_added",
+            "text": "Example Forge: Read issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, iss…"
+          },
+          {
+            "item": "example-forge.plain_read",
+            "kind": "op_added"
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    }
+  },
+  "card_section": "Flow update\nUpdate “Repository watch” to version 2?\nPackage: example--repository-watch\nVersion: 2\nRuns as: nothing runs until you turn it on for a Fonso\nWhat it does: Watch one repository.\nUpdates version 1, installed on your computers\nCan read: + Example Forge: Read issues and comments on Example Forge.\nExample Forge: Read issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, is…\nExample Forge: plain read",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [
+          "Example Forge: Read issues and comments on Example Forge.",
+          "Example Forge: Read issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, is…",
+          "Example Forge: Read one event.",
+          "Example Forge: plain read"
+        ],
+        "explanation": "Watch one repository.",
+        "extra": [],
+        "purpose": "Watch one repository.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Repository watch",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": [
+            {
+              "after": "Example Forge: Read issues and comments on Example Forge.\nExample Forge: Read issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, issues, is…\nExample Forge: plain read",
+              "before": null,
+              "change": "added",
+              "label": "Can read"
+            }
+          ]
+        },
+        "warnings": []
+      },
+      "name": "@example/repository-watch",
+      "status": "added",
+      "version": "2.0.0"
+    }
+  ],
+  "ok": true
+}

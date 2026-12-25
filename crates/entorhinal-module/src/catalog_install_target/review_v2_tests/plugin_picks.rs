@@ -886,7 +886,7 @@ async fn catalog_review_v2_plugin_update_picks_note_vectors() {
         // Service Connections adds `note` only when the request accepts it.
         assert_eq!(
             params["accepts"],
-            json!(["picks.note", "picks.preselected"])
+            json!(["flow.growth_text", "picks.note", "picks.preselected"])
         );
         assert_eq!(params["packages"][0]["name"], LINEAR);
         assert_eq!(params["packages"][0]["version"], KEEPS);
@@ -1022,7 +1022,7 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
         modules.answer("plexus", move |params| {
             assert_eq!(
                 params["accepts"],
-                json!(["picks.note", "picks.preselected"])
+                json!(["flow.growth_text", "picks.note", "picks.preselected"])
             );
             answer.clone()
         });
@@ -1056,7 +1056,7 @@ async fn catalog_review_v2_plugin_update_picks_preselected_vectors() {
         assert_eq!(recorded["accepts"], accepts, "{case}");
         assert_eq!(
             sent["accepts"],
-            json!(["picks.note", "picks.preselected"]),
+            json!(["flow.growth_text", "picks.note", "picks.preselected"]),
             "{case}"
         );
         sent["accepts"] = accepts;

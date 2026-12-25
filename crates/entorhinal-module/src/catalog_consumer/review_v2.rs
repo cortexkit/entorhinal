@@ -20,13 +20,15 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const REVIEW: &str = "compact/v2";
+/// Optional display text on a flow's access growth entries.
+pub(crate) const FLOW_GROWTH_TEXT: &str = "flow.growth_text";
+
 /// Optional reply features this build accepts, sent sorted as the check
 /// request's `accepts`. A consumer adds such a member to its reply only when
-/// the request lists it, because older builds refuse it: `picks.note` is the
-/// optional `note` on `card_picks.sections[]`, and `picks.preselected` is the
-/// optional `preselected` list of option ids an app ticks when it opens the
-/// review.
-pub(crate) const ACCEPTS: &[&str] = &["picks.note", "picks.preselected"];
+/// the request lists it, because older builds refuse it. `picks.note` is the
+/// optional note on a pick section, and `picks.preselected` lists option ids
+/// an app ticks when it opens the review.
+pub(crate) const ACCEPTS: &[&str] = &[FLOW_GROWTH_TEXT, "picks.note", "picks.preselected"];
 /// One `card_picks` section that asks about several plugins and names them in
 /// `packages`. Unlike `ACCEPTS`, this is sent only when the app that prepared
 /// the review listed it, because an app that doesn't know the member would show
@@ -1002,7 +1004,7 @@ mod tests {
             assert_eq!(params["review"], "compact/v2");
             assert_eq!(
                 params["accepts"],
-                json!(["picks.note", "picks.preselected"])
+                json!(["flow.growth_text", "picks.note", "picks.preselected"])
             );
             let reply: Value = serde_json::from_str(self.0).unwrap();
             if let Some(error) = reply.get("error") {

@@ -1,8 +1,8 @@
 //! Applying v2 install reviews, including approvals on this computer.
 use super::grants::{self, GrantContainerInput, SignedGrant};
 use super::{
-    asked_picks, change_digest, check_review_route, Binding, Built, CheckOptions, ReviewChange,
-    UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
+    asked_growth_text, asked_picks, change_digest, check_review_route, Binding, Built,
+    CheckOptions, ReviewChange, UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
 };
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
@@ -430,6 +430,7 @@ impl ProjectsHandler {
             connect_ref,
             require_known_kinds: false,
             picks: asked_picks(&review.internal),
+            growth_text: asked_growth_text(&review.internal),
         };
         let now = (self.clock)();
         let current = timeout_at(
