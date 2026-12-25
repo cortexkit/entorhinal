@@ -663,14 +663,18 @@ Tests: `attach_surface_writes_are_attributed_only_to_direct_and_core`,
 ### Daemon control op
 
 The daemon has no route of its own, so its settings gate reads the registry
-through one channel-0 control op that entorhinal lists in its HELLO
-`control_ops`. Only the daemon can send it, so there is no principal check.
+through channel-0 control ops that entorhinal lists in its HELLO
+`control_ops`. Only the daemon can send them, so there is no principal check.
 
 | Op | Reply |
 |---|---|
 | `projects.enumerate` | `{op: "projects.enumerate", result}`, where `result` equals a routed `enumerate {}` result (`fileId` and `incarnation` included). It reads on the blocking pool with a 5 s deadline, inside the daemon's 10 s timeout. Before the store opens, or on a failed or slow read, it answers with an ERROR frame. |
+| `projects.generation` | `{op: "projects.generation", result: {generation, incarnation}}`, where `generation` and `incarnation` equal those in `projects.enumerate`'s `result`. It reads only the store's journal head on the blocking pool with the same 5 s deadline, with no project enumeration and no folder or root disk stats, so the daemon can poll cheaply for registry changes. Before the store opens, or on a failed or slow read, it answers with an ERROR frame. |
 
-Test: `projects_enumerate_control_op_matches_routed_enumerate`.
+Tests: `projects_enumerate_control_op_matches_routed_enumerate`,
+`control_ops_advertises_enumerate_and_generation`,
+`control_generation_refuses_before_store_open`,
+`projects_generation_matches_enumerate_and_tracks_local_writes`.
 
 ## User profile
 
