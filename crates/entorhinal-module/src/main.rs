@@ -806,6 +806,8 @@ struct ProjectsHandler {
     agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
     folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    callosum_identity: Arc<dyn hub_membership::peers::IdentityRead>,
+    member_name_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     project_folders: Arc<project_folder::Folders>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1356,6 +1358,10 @@ impl ProjectsHandler {
             consent_connector: Arc::new(consent_client::SubcCingulate {
                 connector: permission_connector.clone(),
             }),
+            callosum_identity: Arc::new(hub_membership::peers::CallosumIdentity(
+                permission_connector.clone(),
+            )),
+            member_name_sync_task: Mutex::new(None),
             fleet_keybook: Arc::new(hub_membership::peers::CallosumKeybook(permission_connector)),
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
@@ -1641,7 +1647,7 @@ impl ModuleHandler for ProjectsHandler {
             .duration_since(std::time::SystemTime::now())
             .unwrap_or_default();
         let _ = tokio::time::timeout(remaining, async {
-            self.stop_folder_presence().await;
+            tokio::join!(self.stop_folder_presence(), self.stop_member_name_sync());
             tokio::join!(
                 self.served_reads.wait(),
                 self.stop_hub_tasks(),
@@ -1830,6 +1836,7 @@ impl ModuleHandler for ProjectsHandler {
         #[cfg(not(test))]
         {
             self.start_folder_presence();
+            self.start_member_name_sync();
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();
@@ -4585,6 +4592,7 @@ mod tests {
         handler.stop_liveness_bus().await;
         handler.stop_grant_revokes().await;
         handler.stop_device_removed().await;
+        handler.stop_member_name_sync().await;
         stop_catch_up(handler).await;
         handler.stop_hub_residence().await;
         handler.stop_move_driver().await;

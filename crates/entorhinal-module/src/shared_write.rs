@@ -2180,7 +2180,9 @@ enum Write {
     RefreshKey(entorhinal_core::RefreshRootKeyRequest),
     MoveRoot(entorhinal_core::MoveRootToNewProjectRequest),
     Agent(String, Value),
-    Member(entorhinal_core::shared_entry::MemberName),
+    /// The new member name, and the computer name Callosum reported when the
+    /// operator chose it.
+    Member(entorhinal_core::shared_entry::MemberName, Option<String>),
     InstallTarget(Box<InstallTargetWrite>),
     User(entorhinal_core::user_profile::UserSetRequest),
     AutoUpdates(entorhinal_core::catalog_auto_updates::SetRequest, String),
@@ -2361,9 +2363,10 @@ impl Write {
             "move_root_to_new_project" => {
                 Self::MoveRoot(serde_json::from_value(params).map_err(invalid_params)?)
             }
-            super::member::SET_NAME => {
-                Self::Member(serde_json::from_value(params).map_err(invalid_params)?)
-            }
+            super::member::SET_NAME => Self::Member(
+                serde_json::from_value(params).map_err(invalid_params)?,
+                None,
+            ),
             op => Self::Agent(op.into(), params),
         })
     }
@@ -2413,7 +2416,7 @@ impl Write {
             Self::Seed(r) => r.request_key.as_deref(),
             Self::RefreshKey(_) => None,
             Self::MoveRoot(_) => None,
-            Self::Member(_) => None,
+            Self::Member(..) => None,
             Self::InstallTarget(write) => Some(write.change.request_key.as_str()),
             Self::Agent(op, params) => {
                 return store
@@ -2519,8 +2522,10 @@ impl Write {
             Self::RefreshKey(r) => writer.refresh_root_key_at(r, now),
             Self::MoveRoot(r) => writer.move_root_to_new_project_at(r, now),
             Self::CreateWorkspace(r, key) => writer.create_workspace_keyed_at(r, Some(&key), now),
-            Self::Member(name) => {
-                return store.set_member_name(name, principal).map_err(Into::into)
+            Self::Member(name, callosum_name) => {
+                return store
+                    .set_member_name_seen(name, callosum_name.as_deref(), principal)
+                    .map_err(Into::into)
             }
             Self::Agent(op, params) => {
                 return writer
@@ -2727,6 +2732,83 @@ pub(super) async fn write_folder_presence(
     {
         Ok(()) => Ok(true),
         Err(error) if error.code == "folder_presence_unchanged" => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// Publish the computer name Callosum reports as this computer's member name.
+/// The store decides again inside each preview whether the name is still news,
+/// so an operator's rename that reaches the log first is not overwritten.
+pub(super) async fn write_synced_member_name(
+    log: &dyn crate::hub_identity_log::SharedLog,
+    sql: &crate::hub_write::HubSql,
+    name: String,
+    now: i64,
+    deadline: Instant,
+) -> Result<super::member::SyncPass, HandlerError> {
+    use super::member::{SyncPass, SET_NAME};
+    use crate::hub_write::Replanned;
+    const SEEN: &str = "member_name_already_seen";
+    let digest =
+        crate::hub_write::params_digest("member.sync_name", &json!({"callosum_name":name}))?;
+    log.catch_up(deadline).await?;
+    let expected = log.applied(deadline).await?;
+    let preview = Arc::new(move |store: &RegistryStore, entry_id: &str| {
+        let preview = preview_local(store, entry_id, None, None, now, || {
+            Ok(store.sync_member_name(&name, "entorhinal")?)
+        })?;
+        Ok::<_, HandlerError>(match preview {
+            HubPreview::Shared(body, local) => {
+                HubPreview::Shared(body, Box::new(local.with_callosum_name(Some(name.clone()))))
+            }
+            local => local,
+        })
+    });
+    let plan = preview.clone();
+    let own_digest = digest.clone();
+    let (pending, planned) = sql
+        .run(deadline, "plan synced member name", move |store| {
+            // An append whose outcome was unknown is settled under its own
+            // request key instead of being sent a second time.
+            let pending = store
+                .open_hub_attempts(&format!("local:{SET_NAME}"))?
+                .into_iter()
+                .find(|attempt| attempt.write.params_digest == own_digest);
+            let planned = plan(store, &crate::hub_write::new_op_id()?)?;
+            Ok((pending, planned))
+        })
+        .await?;
+    let HubPreview::Shared(body, local) = planned else {
+        return Ok(SyncPass::Recorded);
+    };
+    let (key, expected, local) = match pending {
+        Some(attempt) => (attempt.write.request_key, attempt.write.expected, None),
+        None => (crate::hub_write::new_op_id()?, expected, Some(local)),
+    };
+    let replan = move |store: &RegistryStore, _: &Value, entry_id: &str| {
+        Ok(match preview(store, entry_id) {
+            Ok(HubPreview::Shared(body, local)) => Replanned::WithLocal(body, local),
+            Ok(HubPreview::Local(_)) => Replanned::Refused(HandlerError::new(
+                SEEN,
+                "this computer's name was already taken into account",
+            )),
+            Err(error) => Replanned::Refused(error),
+        })
+    };
+    let appended = log
+        .append_local(
+            &key,
+            &digest,
+            expected,
+            body,
+            local.as_deref(),
+            Arc::new(replan),
+            deadline,
+        )
+        .await;
+    match appended.and_then(hub_reply) {
+        Ok(_) => Ok(SyncPass::Published),
+        Err(error) if error.code == SEEN => Ok(SyncPass::Unchanged),
         Err(error) => Err(error),
     }
 }
@@ -3319,6 +3401,13 @@ impl ProjectsHandler {
                 "identity_log_enabling",
                 "identity log bootstrap is in progress",
             ));
+        }
+        if let (true, Some(Write::Member(_, callosum_name))) = (hub, &mut prepared) {
+            // Saved with the rename, so the background sync keeps the
+            // operator's name until Callosum reports a different one. Only a
+            // hub write holds no store handle across this read.
+            *callosum_name =
+                super::hub_membership::peers::account_name(self.callosum_identity.as_ref()).await;
         }
         if matches!(state.as_str(), "enabling" | "joining") {
             let req = WireRequest {
@@ -4197,10 +4286,17 @@ impl ProjectsHandler {
                 } else {
                     None
                 };
-                preview_local(store, entry_id, consent, label, now, || {
+                let preview = preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
+                })?;
+                Ok(match (preview, &write) {
+                    (HubPreview::Shared(body, local), Write::Member(_, callosum_name)) => {
+                        let local = local.with_callosum_name(callosum_name.clone());
+                        HubPreview::Shared(body, Box::new(local))
+                    }
+                    (preview, _) => preview,
                 })
             },
         );

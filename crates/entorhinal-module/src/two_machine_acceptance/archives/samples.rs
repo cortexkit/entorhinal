@@ -23,6 +23,7 @@ mod failures;
 mod hub_members;
 mod install_readiness;
 mod legacy_archive;
+mod member_name_sync;
 mod move_record_gone;
 mod move_samples;
 mod move_watch_lag;

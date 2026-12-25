@@ -96,6 +96,7 @@ impl ProjectsHandler {
         #[cfg(not(test))]
         {
             self.start_folder_presence();
+            self.start_member_name_sync();
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();

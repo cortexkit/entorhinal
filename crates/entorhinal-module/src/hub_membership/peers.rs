@@ -30,6 +30,9 @@ const KEYBOOK: &str = "callosum.fleet_keybook_read";
 /// An app is waiting while the keybook is read, and a prompt can always take
 /// the place of the answer.
 const KEYBOOK_TIMEOUT: Duration = Duration::from_secs(5);
+/// An operator's rename waits for this read, so a silent Callosum must not
+/// hold it for long.
+const ACCOUNT_NAME_TIMEOUT: Duration = Duration::from_secs(2);
 /// Without a peer-key watch, how long an answer from `COMPUTERS` serves an
 /// unchanged roster, so the roster poll does not repeat that read every time.
 const PERSON_PAIRED_MAX_AGE: Duration = Duration::from_secs(60);
@@ -174,6 +177,63 @@ mod identity_tests {
     fn hub_callosum_identity_internal_is_not_retried() {
         assert_eq!(identity_error(refusal("fed_internal")).code, "fed_internal");
     }
+}
+
+/// Reads Callosum's record of this computer, without caching it.
+#[async_trait]
+pub(crate) trait IdentityRead: Send + Sync {
+    async fn identity_read(&self) -> Result<Value, TransportError>;
+}
+
+pub(crate) struct CallosumIdentity(pub Arc<SubcConnector>);
+
+#[async_trait]
+impl IdentityRead for CallosumIdentity {
+    async fn identity_read(&self) -> Result<Value, TransportError> {
+        let bytes = self
+            .0
+            .consumer()
+            .await?
+            .call(
+                target(),
+                bind_identity(),
+                request(IDENTITY),
+                CallOptions::default(),
+            )
+            .await
+            .map_err(service_call_error)?;
+        decode_reply(&bytes).map_err(|_| TransportError::Unavailable)
+    }
+}
+
+/// The name Callosum has for this computer, trimmed, or None while it has no
+/// usable one. Callosum refuses `fed_not_ready` just after it starts and omits
+/// the name until it knows one, so failures here are ordinary and only logged
+/// at debug.
+pub(crate) async fn account_name(source: &dyn IdentityRead) -> Option<String> {
+    let reply = match time::timeout(ACCOUNT_NAME_TIMEOUT, source.identity_read()).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(error)) => {
+            tracing::debug!(
+                method = IDENTITY,
+                ?error,
+                "Callosum has no computer name yet"
+            );
+            return None;
+        }
+        Err(_) => {
+            tracing::debug!(method = IDENTITY, "timed out reading the computer name");
+            return None;
+        }
+    };
+    let name = crate::member::valid_name(reply["account_name"].as_str()?);
+    if name.is_none() {
+        tracing::debug!(
+            method = IDENTITY,
+            "Callosum's computer name is empty or longer than a member name allows"
+        );
+    }
+    name
 }
 
 /// Reads which devices of the person may sign permissions right now.
@@ -559,6 +619,60 @@ fn decode(reply: &Value) -> Result<Vec<PeerAnchor>, HandlerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Answer(fn() -> Option<Result<Value, TransportError>>);
+
+    #[async_trait]
+    impl IdentityRead for Answer {
+        async fn identity_read(&self) -> Result<Value, TransportError> {
+            match (self.0)() {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn member_name_sync_account_name_accepts_only_a_usable_name() {
+        let longest = "é".repeat(64);
+        for (answer, expected) in [
+            (
+                Answer(|| Some(Ok(json!({"account_name":" MacBook\n","future":true})))),
+                Some("MacBook"),
+            ),
+            (
+                Answer(|| Some(Ok(json!({"account_name":"é".repeat(64)})))),
+                Some(longest.as_str()),
+            ),
+            (
+                Answer(|| Some(Ok(json!({"account_name":"é".repeat(65)})))),
+                None,
+            ),
+            (Answer(|| Some(Ok(json!({"account_name":" \t "})))), None),
+            (Answer(|| Some(Ok(json!({"account_name":null})))), None),
+            (Answer(|| Some(Ok(json!({"account_name":7})))), None),
+            (Answer(|| Some(Ok(json!({})))), None),
+            (
+                Answer(|| {
+                    Some(Err(TransportError::Refusal {
+                        code: "fed_not_ready".into(),
+                        detail: None,
+                        message: None,
+                    }))
+                }),
+                None,
+            ),
+            (Answer(|| Some(Err(TransportError::Unavailable))), None),
+        ] {
+            assert_eq!(account_name(&answer).await.as_deref(), expected);
+        }
+        let asked = Instant::now();
+        assert_eq!(account_name(&Answer(|| None)).await, None);
+        assert!(
+            asked.elapsed() <= ACCOUNT_NAME_TIMEOUT + Duration::from_millis(1),
+            "a silent Callosum held the read too long"
+        );
+    }
 
     #[test]
     fn option_grant_keybook_offers_only_devices_that_are_registered_now() {
