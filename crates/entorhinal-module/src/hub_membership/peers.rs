@@ -239,11 +239,15 @@ pub(crate) async fn account_name(source: &dyn IdentityRead) -> Option<String> {
 /// Reads which devices of the person may sign permissions right now.
 #[async_trait]
 pub(crate) trait FleetKeybook: Send + Sync {
-    async fn devices(&self, now_ms: u64) -> Result<FleetDevices, HandlerError>;
+    async fn devices(&self) -> Result<FleetDevices, HandlerError>;
 }
 
 /// The devices that may sign at the time of the read, by key fingerprint.
-/// Removed devices are left out, so `verify` knows no key for them.
+/// Currently-removed devices (`removed_after >= registered_at_ms`) and
+/// unregistered rows (`registered_at_ms == 0`) are left out, so `verify` knows
+/// no key for them; a re-registered device (`removed_after < registered_at_ms`)
+/// keeps its `removed_after` watermark so `cortexkit_fleet_records::verify`
+/// still rejects signatures made before the removal.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FleetDevices(BTreeMap<String, DeviceKey>);
 
@@ -261,14 +265,14 @@ impl KeyBook for FleetDevices {
 impl FleetDevices {
     /// Reads only `devices` of the reply. Its other lists, such as devices
     /// that only answer a tap, prove no presence check.
-    pub(crate) fn decode(reply: &Value, now_ms: u64) -> Result<Self, HandlerError> {
+    pub(crate) fn decode(reply: &Value) -> Result<Self, HandlerError> {
         #[derive(Deserialize)]
         struct Device {
             fingerprint: String,
             public_key_b64url: String,
             registered_at_ms: u64,
             #[serde(default)]
-            removed_at_ms: Option<u64>,
+            removed_after: Option<u64>,
         }
         let rows = reply["devices"].as_array().ok_or_else(|| {
             HandlerError::new("invalid_reply", "invalid Callosum device keybook reply")
@@ -279,13 +283,15 @@ impl FleetDevices {
             .filter_map(|row| Device::deserialize(row).ok())
             .filter(|device| {
                 device.registered_at_ms > 0
-                    && device.removed_at_ms.is_none_or(|removed| removed > now_ms)
+                    && device
+                        .removed_after
+                        .is_none_or(|removed| removed < device.registered_at_ms)
             })
             .filter_map(|device| {
                 let key = DeviceKey {
                     public_key: URL_SAFE_NO_PAD.decode(device.public_key_b64url).ok()?,
                     registered_at_ms: device.registered_at_ms,
-                    removed_after: device.removed_at_ms,
+                    removed_after: device.removed_after,
                 };
                 Some((device.fingerprint, key))
             })
@@ -298,11 +304,11 @@ pub(crate) struct CallosumKeybook(pub Arc<SubcConnector>);
 
 #[async_trait]
 impl FleetKeybook for CallosumKeybook {
-    async fn devices(&self, now_ms: u64) -> Result<FleetDevices, HandlerError> {
+    async fn devices(&self) -> Result<FleetDevices, HandlerError> {
         let reply = time::timeout(KEYBOOK_TIMEOUT, call(&self.0, KEYBOOK))
             .await
             .map_err(|_| unavailable())??;
-        FleetDevices::decode(&reply, now_ms)
+        FleetDevices::decode(&reply)
     }
 }
 
@@ -678,7 +684,7 @@ mod tests {
     fn option_grant_keybook_offers_only_devices_that_are_registered_now() {
         let device = |fingerprint: &str, registered: u64, removed: Value| {
             json!({"fingerprint":fingerprint,"public_key_b64url":"BAEC",
-                "registered_at_ms":registered,"removed_at_ms":removed,"future":true})
+                "registered_at_ms":registered,"removed_after":removed,"future":true})
         };
         let mut unreadable = device("unreadable", 1, Value::Null);
         unreadable["public_key_b64url"] = json!("not base64!");
@@ -686,23 +692,45 @@ mod tests {
         never_removed
             .as_object_mut()
             .unwrap()
-            .remove("removed_at_ms");
+            .remove("removed_after");
         let reply = json!({
-            "devices":[device("live",1,Value::Null), device("removed",1,json!(100)),
-                device("unregistered",0,Value::Null), unreadable, never_removed],
-            "tap_devices":[device("tap",1,Value::Null)],
-            "computers":[{"box_id":"box","keys":["AAAA"]}],
+            "box_id": "0000000000000000000000000000000a",
+            "fleet_id": "fixture-fleet",
+            "devices":[
+                device("live", 1, Value::Null),
+                device("removed-after", 100, json!(200)),
+                device("removed-equal", 100, json!(100)),
+                device("reregistered", 500, json!(200)),
+                device("ended-zero", 0, json!(300)),
+                device("unregistered", 0, Value::Null),
+                unreadable,
+                never_removed,
+            ],
+            "tap_devices":[device("tap", 1, Value::Null)],
+            "computers":[{"box_id":"box","paired":true,"public_keys_b64url":["AAAA"]}],
         });
-        let book = FleetDevices::decode(&reply, 100).unwrap();
+        let book = FleetDevices::decode(&reply).unwrap();
         let live = |id: &str| book.device(id).is_some();
-        assert!(live("live") && live("never-removed"));
-        for id in ["removed", "unregistered", "unreadable", "tap"] {
+        assert!(live("live") && live("never-removed") && live("reregistered"));
+        for id in [
+            "removed-after",
+            "removed-equal",
+            "ended-zero",
+            "unregistered",
+            "unreadable",
+            "tap",
+        ] {
             assert!(!live(id), "{id}");
         }
         assert_eq!(book.device("live").unwrap().public_key, [4, 1, 2]);
+        assert_eq!(book.device("reregistered").unwrap().registered_at_ms, 500);
+        assert_eq!(
+            book.device("reregistered").unwrap().removed_after,
+            Some(200)
+        );
         assert!(book.computer("box").is_empty());
         assert_eq!(
-            FleetDevices::decode(&json!({}), 100).unwrap_err().code,
+            FleetDevices::decode(&json!({})).unwrap_err().code,
             "invalid_reply"
         );
     }
