@@ -247,7 +247,17 @@ async fn catalog_review_v2_several_plugins_replay_recorded_checks() {
         let phone = bind(&f, 77, crate::tests::phone_stamp(None)).await;
         let prepared = on_route(&f, phone, PREPARE, &change).await;
         let sent = modules.checks("plexus").pop().unwrap();
-        assert_eq!(read_by_plexus(&sent), read_by_plexus(recorded), "{case}");
+        // The captures predate the optional Automations display text.
+        let mut recorded_check = recorded.clone();
+        recorded_check["accepts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("flow.growth_text"));
+        assert_eq!(
+            read_by_plexus(&sent),
+            read_by_plexus(&recorded_check),
+            "{case}"
+        );
 
         if check["ok"] == false {
             let error = refusal(prepared);
@@ -349,7 +359,12 @@ async fn catalog_review_v2_several_plugins_changed_review_keeps_accepting_packag
     for check in modules.checks("plexus") {
         assert_eq!(
             check["accepts"],
-            json!(["picks.note", "picks.packages", "picks.preselected"])
+            json!([
+                "flow.growth_text",
+                "picks.note",
+                "picks.packages",
+                "picks.preselected"
+            ])
         );
     }
 }
@@ -358,7 +373,7 @@ async fn catalog_review_v2_several_plugins_changed_review_keeps_accepting_packag
 /// card, never accept a shared pick section.
 #[tokio::test]
 async fn catalog_review_v2_several_plugins_only_an_app_accepts_packages() {
-    let baseline = json!(["picks.note", "picks.preselected"]);
+    let baseline = json!(["flow.growth_text", "picks.note", "picks.preselected"]);
 
     let updates = exchange("two_updates_end_access_same_fonsos_split");
     let (V2 { f, modules, .. }, change) = served(&updates["request"]["params"]["packages"]).await;
@@ -512,7 +527,7 @@ async fn catalog_review_v2_several_plugins_refuse_invalid_package_names() {
         );
         assert_eq!(
             modules.checks("plexus").pop().unwrap()["accepts"],
-            json!(["picks.note", "picks.preselected"])
+            json!(["flow.growth_text", "picks.note", "picks.preselected"])
         );
     }
 
@@ -571,7 +586,7 @@ async fn catalog_review_v2_several_plugins_accepts_is_validated() {
     }
     assert_eq!(
         modules.checks("plexus").pop().unwrap()["accepts"],
-        json!(["picks.note", "picks.preselected"])
+        json!(["flow.growth_text", "picks.note", "picks.preselected"])
     );
 }
 

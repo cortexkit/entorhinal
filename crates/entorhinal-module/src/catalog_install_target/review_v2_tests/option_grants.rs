@@ -284,7 +284,12 @@ async fn option_grant_review_carries_grants_only_to_an_app_that_signs() {
     let accepts = |index: usize| s.v2.modules.checks("plexus")[index]["accepts"].clone();
     assert_eq!(
         accepts(0),
-        json!(["picks.grant", "picks.note", "picks.preselected"])
+        json!([
+            "flow.growth_text",
+            "picks.grant",
+            "picks.note",
+            "picks.preselected"
+        ])
     );
     let id = json!({"review_id":review["review_id"]});
     let refused = refusal(s.phone(GET, &id).await);
@@ -299,7 +304,10 @@ async fn option_grant_review_carries_grants_only_to_an_app_that_signs() {
     s.approvals(&[]);
     let unsupported = s.prepare(PLUGIN).await;
     for (index, review) in [(1, &plain), (2, &unsupported)] {
-        assert_eq!(accepts(index), json!(["picks.note", "picks.preselected"]));
+        assert_eq!(
+            accepts(index),
+            json!(["flow.growth_text", "picks.note", "picks.preselected"])
+        );
         assert!(review["picks"]["sections"][0].get("grant").is_none());
         let id = json!({"review_id":review["review_id"]});
         assert_eq!(result(s.phone(GET, &id).await), *review);
