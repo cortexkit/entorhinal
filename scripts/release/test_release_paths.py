@@ -1,16 +1,20 @@
-"""Unit tests for release path remapping and the binary path-leak check.
+"""Unit tests for release path remapping, binary path leaks and candidate reuse.
 
 Run from the repository root with:
     python3 -m unittest discover -s scripts/release -v
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
@@ -377,6 +381,394 @@ class MacosModuleAppArchive(unittest.TestCase):
             with ZipFile(missing_plist) as archive:
                 with self.assertRaisesRegex(ValueError, "missing required app files"):
                     assets.archive_member(archive, "darwin-arm64")
+
+
+class CandidateReuse(unittest.TestCase):
+    """Publishing a finished candidate's files instead of rebuilding them."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.page = self.root / "entorhinal.md"
+        self.page.write_bytes(b"# Entorhinal\n\nFixture page.\n")
+        self.candidate = self.root / "candidate"
+        self.output = self.root / "release"
+        self.set_floor("1.2.3")
+        self.make_candidate()
+
+    def set_floor(self, floor):
+        patcher = patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": floor})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make_candidate(self, *, dry_run=False):
+        built = self.root / "built"
+        built.mkdir()
+        for target in assets.TARGETS:
+            path = assets.archive_path(built, target)
+            with ZipFile(path, "w") as archive:
+                if target == "darwin-arm64":
+                    names = sorted(assets.MACOS_APP_FILES)
+                else:
+                    names = [assets.member_name(target), assets.NOTICES_NAME]
+                for name in names:
+                    info = ZipInfo(name)
+                    info.external_attr = (stat.S_IFREG | 0o755) << 16
+                    archive.writestr(info, f"{target} fixture for {name}")
+            path.with_suffix(".zip.sha256").write_bytes(assets.checksum(path))
+        self.assembled = self.run_cli(
+            "assemble", built, self.candidate, VERSION, "--page", self.page, *(["--dry-run"] if dry_run else []))
+        self.assertEqual(self.assembled.returncode, 0, self.assembled.stderr)
+
+    def run_cli(self, *args, stdin=""):
+        return subprocess.run([sys.executable, assets.__file__, *map(str, args)],
+                              input=stdin, capture_output=True, text=True)
+
+    def verify(self, *, digest=None, version=VERSION, dry_run=False):
+        """Run verify-candidate, by default with the digest of the files as they are now."""
+        flags = ["--dry-run"] if dry_run else []
+        return self.run_cli("verify-candidate", self.candidate, self.output, version, "--page", self.page,
+                            "--expected-digest", digest or assets.candidate_digest(self.candidate), *flags)
+
+    def assert_refused(self, message, **options):
+        result = self.verify(**options)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stderr, message)
+        self.assertFalse(self.output.exists())
+
+    def rewrite_sidecar(self, name):
+        (self.candidate / f"{name}.sha256").write_bytes(assets.checksum(self.candidate / name))
+
+    def test_digest_covers_the_sorted_checksum_list_of_all_13_files(self):
+        names = sorted(path.name for path in self.candidate.iterdir())
+        self.assertEqual(len(names), 13)
+        listing = "".join(
+            f"{hashlib.sha256((self.candidate / name).read_bytes()).hexdigest()}  {name}\n" for name in names)
+        expected = hashlib.sha256(listing.encode("ascii")).hexdigest()
+        self.assertEqual(assets.candidate_digest(self.candidate), expected)
+        self.assertIn(f"candidate_checksums_sha256: {expected}\n", self.assembled.stdout)
+        self.assertEqual(self.run_cli("candidate-digest", self.candidate).stdout, f"{expected}\n")
+
+        # Copying in the opposite order must not matter; changing any file must.
+        copy = self.root / "copy"
+        copy.mkdir()
+        for name in reversed(names):
+            (copy / name).write_bytes((self.candidate / name).read_bytes())
+        self.assertEqual(assets.candidate_digest(copy), expected)
+        for name in names:
+            with self.subTest(name=name):
+                original = (copy / name).read_bytes()
+                (copy / name).write_bytes(original + b"x")
+                self.assertNotEqual(assets.candidate_digest(copy), expected)
+                (copy / name).write_bytes(original)
+
+    def test_digest_refuses_missing_extra_and_non_regular_files(self):
+        extra = self.candidate / "notes.txt"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, r"missing \[\]; unexpected \['notes.txt'\]"):
+            assets.candidate_digest(self.candidate)
+        extra.unlink()
+        for name in sorted(path.name for path in self.candidate.iterdir()):
+            with self.subTest(name=name):
+                content = (self.candidate / name).read_bytes()
+                (self.candidate / name).unlink()
+                with self.assertRaisesRegex(ValueError, "wrong asset inventory: missing .*" + name):
+                    assets.candidate_digest(self.candidate)
+                (self.candidate / name).mkdir()
+                with self.assertRaisesRegex(ValueError, "expected a regular file"):
+                    assets.candidate_digest(self.candidate)
+                (self.candidate / name).rmdir()
+                (self.candidate / name).write_bytes(content)
+
+    def test_candidate_spec_reads_both_keys_among_prose_or_neither(self):
+        digest = "0123456789abcdef" * 4
+        both = f"Entorhinal 0.1.0\n\nReuses the tested candidate.\ncandidate_run_id=51827144086\n" \
+               f"candidate_checksums_sha256={digest}\n\nThanks!\n"
+        self.assertEqual(assets.parse_candidate_spec(both), ("51827144086", digest))
+        self.assertEqual(assets.parse_candidate_spec(both.replace("\n", "\r\n")), ("51827144086", digest))
+        for text in ("", "\n\n", "Release 0.1.0\n\nThe candidate_run_id= key is not used here.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(assets.parse_candidate_spec(text), (None, None))
+
+        printed = self.run_cli("parse-candidate-tag", stdin=both)
+        self.assertEqual((printed.returncode, printed.stdout),
+                         (0, f"candidate_run_id=51827144086\ncandidate_checksums_sha256={digest}\n"))
+        printed = self.run_cli("parse-candidate-tag", stdin="Release 0.1.0\n")
+        self.assertEqual((printed.returncode, printed.stdout),
+                         (0, "candidate_run_id=\ncandidate_checksums_sha256=\n"))
+
+    def test_candidate_spec_refuses_partial_duplicate_and_malformed_keys(self):
+        run_id = "candidate_run_id=123"
+        digest = "candidate_checksums_sha256=" + "a" * 64
+        cases = [
+            ([run_id], "without candidate_checksums_sha256"),
+            ([digest], "without candidate_run_id"),
+            ([run_id, digest, run_id], "candidate_run_id is set more than once"),
+            ([run_id, digest, digest], "candidate_checksums_sha256 is set more than once"),
+        ]
+        for value in ("", "0", "0123", "12a", "-1", " 123", "123 ", "\u0661\u0662"):
+            cases.append(([f"candidate_run_id={value}", digest], "candidate_run_id must be"))
+        for value in ("", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + " "):
+            cases.append(([run_id, f"candidate_checksums_sha256={value}"], "candidate_checksums_sha256 must be"))
+        for lines, message in cases:
+            with self.subTest(lines=lines):
+                with self.assertRaisesRegex(ValueError, message):
+                    assets.parse_candidate_spec("\n".join(lines))
+        refused = self.run_cli("parse-candidate-tag", stdin=run_id)
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertIn("without candidate_checksums_sha256", refused.stderr)
+
+    def test_verify_candidate_copies_every_file_unchanged(self):
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        copied = {path.name: path.read_bytes() for path in self.output.iterdir()}
+        self.assertEqual(copied, {path.name: path.read_bytes() for path in self.candidate.iterdir()})
+        self.assertEqual(len(copied), 13)
+
+        again = self.verify()
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("File exists", again.stderr)
+
+    def test_verify_candidate_refuses_a_wrong_or_malformed_digest(self):
+        self.assert_refused("candidate digest is [0-9a-f]{64}, expected b{64}", digest="b" * 64)
+        self.assert_refused("--expected-digest must be 64 lowercase hex", digest="B" * 64)
+        self.assert_refused("--expected-digest must be 64 lowercase hex", digest="b" * 63)
+
+    def test_verify_candidate_refuses_a_changed_zip(self):
+        name = f"{BINARY}-linux-x64.zip"
+        path = self.candidate / name
+        digest = assets.candidate_digest(self.candidate)
+        content = bytearray(path.read_bytes())
+        # Members are stored uncompressed, so this changes one byte of the program.
+        content[content.index(b"linux-x64 fixture")] ^= 1
+        path.write_bytes(content)
+        self.assert_refused("candidate digest is", digest=digest)
+        # Each deeper check must hold even if the digest was taken of bad files.
+        self.assert_refused("checksum does not match the ZIP")
+        self.rewrite_sidecar(name)
+        self.assert_refused("Bad CRC-32|ZIP integrity check failed")
+
+        with ZipFile(path, "w") as archive:
+            archive.writestr(BINARY, "no license texts")
+        self.rewrite_sidecar(name)
+        self.assert_refused("expected only a nonempty")
+
+    def test_verify_candidate_refuses_another_module_page(self):
+        name = assets.MODULE_PAGE_NAME
+        original = (self.candidate / name).read_bytes()
+        (self.candidate / name).write_bytes(original + b"edited\n")
+        self.rewrite_sidecar(name)
+        self.assert_refused("does not match .*entorhinal.md in this checkout")
+        (self.candidate / name).write_bytes(original)
+        self.assert_refused("checksum does not match the module page")
+
+    def test_verify_candidate_refuses_another_manifest(self):
+        self.assert_refused("release-manifest.json: declares", version="9.8.7")
+        path = self.candidate / "release-manifest.json"
+        original = json.loads(path.read_text(encoding="utf-8"))
+        for change in ({"stores": {"store.db": 1}}, {"requires_core": "1.2.4"}, {"extra": True}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**original, **change}), encoding="utf-8")
+                self.assert_refused("release-manifest.json: declares")
+        path.write_text("not json", encoding="utf-8")
+        self.assert_refused("Expecting value")
+
+    def test_only_a_rehearsal_accepts_a_candidate_without_a_core_floor(self):
+        path = self.candidate / "release-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        del manifest["requires_core"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assert_refused("release-manifest.json: declares")
+        self.set_floor("")
+        self.assert_refused("ENTORHINAL_REQUIRES_CORE must be set")
+        result = self.verify(dry_run=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_verify_candidate_refuses_an_unexpected_file(self):
+        digest = assets.candidate_digest(self.candidate)
+        (self.candidate / "ck-projects-linux-x64.zip").touch()
+        self.assert_refused("wrong asset inventory.*ck-projects-linux-x64.zip", digest=digest)
+
+
+class ReleaseWorkflow(unittest.TestCase):
+    """The release workflow's choice between building and reusing a candidate.
+
+    The steps' own shell scripts run here, because a manual rehearsal never
+    reaches the tag-only path.
+    """
+
+    ROOT = Path(assets.__file__).resolve().parents[2]
+    TEXT = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    CANDIDATE_JOBS = (
+        "Verify release version and source",
+        "Build darwin-arm64", "Build linux-x64", "Build linux-arm64", "Build windows-x64", "Build windows-arm64",
+        "Verify notarized darwin-arm64 app starts on macOS 15",
+        "Verify all assets and generate the release manifest",
+    )
+
+    def job(self, name):
+        found = re.findall(rf"^  {name}:\n((?:(?:    .*)?\n)+)", self.TEXT, re.M)
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def job_condition(self, name):
+        found = re.findall(r"^    if: (.*)$", self.job(name), re.M)
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def step(self, job, name):
+        found = [step for step in re.split(r"^      - ", self.job(job), flags=re.M)
+                 if step.startswith(f"name: {name}\n")]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def script(self, job, name):
+        return textwrap.dedent(self.step(job, name).split("        run: |\n", 1)[1])
+
+    def run_script(self, script, cwd, env):
+        # GitHub runs `shell: bash` steps with these options.
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                              cwd=cwd, env={**os.environ, **env}, capture_output=True, text=True)
+
+    def test_workflow_parses_and_offers_the_candidate_inputs(self):
+        try:
+            import yaml
+        except ImportError:
+            self.assertNotIn("\t", self.TEXT)
+        else:
+            workflow = yaml.safe_load(self.TEXT)
+            self.assertEqual(set(workflow["jobs"]), {"verify", "build", "verify-macos-15", "assemble", "publish"})
+            # YAML 1.1 reads the bare key `on` as true.
+            inputs = workflow[True]["workflow_dispatch"]["inputs"]
+            self.assertEqual(set(inputs), {"candidate_run_id", "candidate_checksums_sha256"})
+            for settings in inputs.values():
+                self.assertEqual((settings["type"], settings["required"]), ("string", False))
+            self.assertEqual(workflow["jobs"]["assemble"]["permissions"], {"contents": "read", "actions": "read"})
+        for key in ("candidate_run_id", "candidate_checksums_sha256"):
+            self.assertIn(f"      {key}: ${{{{ steps.candidate.outputs.{key} }}}}\n", self.job("verify"))
+
+    def test_a_candidate_replaces_the_builds_but_still_publishes(self):
+        for job in ("build", "verify-macos-15"):
+            self.assertEqual(self.job_condition(job), "needs.verify.outputs.candidate_run_id == ''")
+        self.assertEqual(
+            self.job_condition("assemble"),
+            "${{ !failure() && !cancelled() && needs.verify.result == 'success' && "
+            "(needs.verify.outputs.candidate_run_id != '' || "
+            "(needs.build.result == 'success' && needs.verify-macos-15.result == 'success')) }}")
+        # Without a status function, GitHub skips a job when any job earlier in
+        # its needs chain was skipped, as the builds are for a reused candidate.
+        self.assertEqual(
+            self.job_condition("publish"),
+            "${{ !failure() && !cancelled() && needs.verify.result == 'success' && "
+            "needs.assemble.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}")
+
+        built = self.step("assemble", "Verify inventory, checksums and manifest inputs")
+        self.assertIn("if: needs.verify.outputs.candidate_run_id == ''\n", built)
+        self.assertIn("assets.py assemble built-assets release-assets", built)
+        reused = self.step("assemble", "Download and verify the candidate's exact release files")
+        self.assertIn("if: needs.verify.outputs.candidate_run_id != ''\n", reused)
+        self.assertIn("assets.py verify-candidate candidate-assets release-assets", reused)
+        self.assertIn('--expected-digest "$CANDIDATE_CHECKSUMS_SHA256"', reused)
+
+    def read_candidate(self, root, env):
+        output = root / "output"
+        output.write_text("", encoding="utf-8")
+        script = self.script("verify", "Read the optional candidate run and digest")
+        script = script.replace("scripts/release/assets.py", f"'{assets.__file__}'")
+        result = self.run_script(script, root, {
+            "GITHUB_OUTPUT": str(output), "INPUT_RUN_ID": "", "INPUT_CHECKSUMS_SHA256": "", **env})
+        return result, output.read_text(encoding="utf-8")
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "needs bash and git")
+    def test_tag_annotation_survives_a_checkout_that_dropped_it(self):
+        digest = "c" * 64
+        spec = f"candidate_run_id=42\ncandidate_checksums_sha256={digest}\n"
+        cases = (
+            (["-a", "-m", f"Release\n\n{spec}"], 0, spec),
+            (["-a", "-m", "Release"], 0, "candidate_run_id=\ncandidate_checksums_sha256=\n"),
+            ([], 0, ""),
+            (["-a", "-m", "candidate_run_id=42"], 1, ""),
+        )
+        for options, status, expected in cases:
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                origin, clone = Path(tmp) / "origin", Path(tmp) / "clone"
+
+                def git(*args, cwd=origin):
+                    return subprocess.run(
+                        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                         "-c", "tag.gpgsign=false", *map(str, args)],
+                        cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+                origin.mkdir()
+                git("init", "-q")
+                git("commit", "-q", "--allow-empty", "-m", "first")
+                revision = git("rev-parse", "HEAD")
+                git("tag", "v1", *options)
+                git("clone", "-q", origin, clone, cwd=tmp)
+                # actions/checkout v5 leaves the local tag like this.
+                git("update-ref", "refs/tags/v1", revision, cwd=clone)
+                env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_NAME": "v1", "REVISION": revision}
+                result, output = self.read_candidate(clone, env)
+                self.assertEqual((result.returncode, output), (status, expected), result.stderr)
+
+                git("commit", "-q", "--allow-empty", "-m", "second")
+                git("tag", "-f", "v1", *options)
+                result, output = self.read_candidate(clone, env)
+                self.assertEqual((result.returncode, output), (1, ""))
+                self.assertIn("no longer refers to", result.stdout)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_manual_inputs_are_optional_but_must_be_complete(self):
+        digest = "d" * 64
+        for run_id, checksums, status, expected in (
+            ("", "", 0, ""),
+            ("42", digest, 0, f"candidate_run_id=42\ncandidate_checksums_sha256={digest}\n"),
+            ("42", "", 1, ""),
+            ("", digest, 1, ""),
+            ("x", digest, 1, ""),
+        ):
+            with self.subTest(run_id=run_id, checksums=checksums), tempfile.TemporaryDirectory() as tmp:
+                result, output = self.read_candidate(Path(tmp), {
+                    "GITHUB_EVENT_NAME": "workflow_dispatch", "INPUT_RUN_ID": run_id,
+                    "INPUT_CHECKSUMS_SHA256": checksums, "REVISION": REVISION})
+                self.assertEqual((result.returncode, output), (status, expected), result.stderr)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_candidate_run_must_be_a_complete_manual_build_of_the_revision(self):
+        script = self.script("verify", "Require a complete successful candidate run of this commit")
+
+        def run_with(changed_jobs=None, **changes):
+            jobs = {name: "success" for name in self.CANDIDATE_JOBS}
+            # A manual run never publishes, so this job is always skipped.
+            jobs["Verify uploaded draft and publish release"] = "skipped"
+            jobs.update(changed_jobs or {})
+            run = {
+                "workflowName": "Release", "event": "workflow_dispatch", "headSha": REVISION,
+                "status": "completed", "conclusion": "success",
+                "jobs": [{"name": name, "conclusion": value} for name, value in jobs.items() if value],
+                **changes,
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                gh = Path(tmp) / "gh"
+                gh.write_text("#!/bin/sh\nprintf '%s' \"$FAKE_RUN\"\n", encoding="utf-8")
+                gh.chmod(0o755)
+                return self.run_script(script, tmp, {
+                    "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "FAKE_RUN": json.dumps(run),
+                    "CANDIDATE_RUN_ID": "42", "GITHUB_REPOSITORY": "o/r", "REVISION": REVISION})
+
+        accepted = run_with()
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        refused = [
+            {"workflowName": "CI"}, {"event": "push"}, {"headSha": "b" * 40},
+            {"status": "in_progress"}, {"conclusion": "failure"}, {"jobs": []},
+        ]
+        refused += [{"changed_jobs": {name: value}} for name in self.CANDIDATE_JOBS for value in ("skipped", None)]
+        for changes in refused:
+            with self.subTest(changes=changes):
+                result = run_with(**changes)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::run 42 is not a successful manual Release run", result.stdout)
 
 
 if __name__ == "__main__":
