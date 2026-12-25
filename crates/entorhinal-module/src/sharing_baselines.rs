@@ -1301,6 +1301,12 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("catalog_review_grant_id"),
             json!("CREATE INDEX catalog_review_grant_id_review ON catalog_review_grant_id(review_id)"),
         ],
+        vec![
+            json!("table"),
+            json!("member_name_sync"),
+            json!("member_name_sync"),
+            json!("CREATE TABLE member_name_sync (\n    id INTEGER PRIMARY KEY CHECK(id=1),\n    last_seen_callosum_name TEXT NOT NULL\n)"),
+        ],
     ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
@@ -1355,6 +1361,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "project_removal_receipt",
         "register_many_receipt",
         "catalog_review_grant_id",
+        "member_name_sync",
         "catalog_auto_updates",
         "catalog_auto_update_audit",
         "catalog_auto_update_provenance",

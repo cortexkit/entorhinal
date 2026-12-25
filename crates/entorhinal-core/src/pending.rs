@@ -76,11 +76,20 @@ pub struct HubContinuation {
     pub catalog_install_pins: Vec<crate::catalog_agent::CatalogPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) catalog_use_agents: Vec<String>,
+    /// The name Callosum reported for this computer when a `member.set_name`
+    /// was prepared. Saved locally when that entry applies, never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    callosum_name: Option<String>,
 }
 
 impl HubContinuation {
     pub fn install_approval(&self) -> Option<&crate::catalog_install_target::InstallApprovalWrite> {
         self.install_approval.as_deref()
+    }
+
+    pub fn with_callosum_name(mut self, name: Option<String>) -> Self {
+        self.callosum_name = name;
+        self
     }
 
     pub fn with_catalog_use_agents(mut self, agents: Vec<String>) -> Self {
@@ -170,6 +179,7 @@ impl HubContinuation {
             review_fence: None,
             catalog_install_pins: Vec::new(),
             catalog_use_agents: Vec::new(),
+            callosum_name: None,
         })
     }
 }
@@ -377,6 +387,9 @@ pub(crate) fn apply_hub_local(
             // This continuation was authorized before the authoritative send.
             // Neither expiry nor a late acknowledgement revokes that decision.
             review.finish(tx, &reply["result"], crate::now_unix_millis())?;
+        }
+        if let Some(name) = &continuation.callosum_name {
+            crate::remote_apply::record_callosum_name(tx, name)?;
         }
         if let Some(consent) = continuation.consent.clone() {
             let consent = crate::agent::consent::ConsentCommit {

@@ -102,6 +102,7 @@ pub(crate) fn clear_local_projections(
 /// are also excluded because their rows must survive.
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "self_identity",
+    "member_name_sync",
     "agent_move",
     "agent_waiting",
     "agent_waiting_discard",

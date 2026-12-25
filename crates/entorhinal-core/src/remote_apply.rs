@@ -275,49 +275,169 @@ pub fn validate_agent_extension(
     Ok(())
 }
 
+/// Migration 72. The computer name Callosum last reported when this machine
+/// took it as its member name, or when the operator chose a name instead.
+/// Callosum's name is only published when it differs from this row, so an
+/// operator's choice holds until the name in Callosum changes.
+///
+/// Machine-local: it describes this computer's Callosum, so it is not
+/// journaled or shared, and adopting a store from another machine clears it.
+pub(crate) const V72_MEMBER_NAME_SYNC: &str = "\
+CREATE TABLE member_name_sync (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    last_seen_callosum_name TEXT NOT NULL
+);
+";
+
+/// What the member-name sync compares with the name Callosum reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemberNameSync {
+    /// This machine's own author, or None before it is learned.
+    pub author: Option<String>,
+    pub display_name: Option<String>,
+    pub last_seen_callosum_name: Option<String>,
+}
+
+impl MemberNameSync {
+    fn read(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
+        conn.query_row(
+            "SELECT (SELECT self_author FROM self_identity WHERE id=1),
+                (SELECT display_name FROM member_name
+                  WHERE author=(SELECT self_author FROM self_identity WHERE id=1)),
+                (SELECT last_seen_callosum_name FROM member_name_sync WHERE id=1)",
+            [],
+            |row| {
+                Ok(Self {
+                    author: row.get(0)?,
+                    display_name: row.get(1)?,
+                    last_seen_callosum_name: row.get(2)?,
+                })
+            },
+        )
+    }
+}
+
+pub(crate) fn record_callosum_name(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO member_name_sync(id,last_seen_callosum_name) VALUES(1,?1)
+         ON CONFLICT(id) DO UPDATE SET last_seen_callosum_name=excluded.last_seen_callosum_name",
+        [name],
+    )?;
+    Ok(())
+}
+
+fn write_member_name(
+    tx: &Transaction<'_>,
+    name: &crate::shared_entry::MemberName,
+    principal: &str,
+) -> Result<(), RegistryError> {
+    let body = canonical_bytes(&crate::shared_entry::MemberNameEntry {
+        op: "member.set_name".into(),
+        name: name.clone(),
+    });
+    let seq = append(
+        tx,
+        "member.set_name",
+        &serde_json::from_slice::<Value>(&body).map_err(decode_error)?,
+        "entorhinal",
+        None,
+        crate::now_unix_millis(),
+        principal,
+    )?;
+    name.restore(tx)?;
+    tx.execute(
+        "UPDATE registry_journal SET stream='shared',entry=?1 WHERE seq=?2",
+        params![body, seq],
+    )?;
+    crate::pending::finish(tx, Some(seq))
+}
+
+/// Every registry reply is wrapped in `result`, which the CLI requires; echo
+/// the stored (trimmed) name so the operator sees what was saved.
+fn member_name_reply(display_name: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({"result": {"display_name": display_name}}))
+        .expect("a JSON object with one string field always encodes")
+}
+
 impl RegistryStore {
+    /// Name this machine. `callosum_name` is the name Callosum reported for it
+    /// just before the write, saved in the same transaction. When the write is
+    /// only previewed for the hub, nothing is saved here: the caller puts the
+    /// name in the `HubContinuation`, which saves it when the entry applies.
+    pub fn set_member_name_seen(
+        &self,
+        name: crate::shared_entry::MemberName,
+        callosum_name: Option<&str>,
+        principal: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.member_name_tx(|tx| {
+            write_member_name(tx, &name, principal)?;
+            if let Some(seen) = callosum_name {
+                record_callosum_name(tx, seen)?;
+            }
+            Ok(())
+        })?;
+        Ok(member_name_reply(&name.display_name))
+    }
+
     pub fn set_member_name(
         &self,
         name: crate::shared_entry::MemberName,
         principal: &str,
     ) -> Result<Vec<u8>, RegistryError> {
-        let body = canonical_bytes(&crate::shared_entry::MemberNameEntry {
-            op: "member.set_name".into(),
-            name: name.clone(),
-        });
+        self.set_member_name_seen(name, None, principal)
+    }
+
+    pub fn member_name_sync(&self) -> Result<MemberNameSync, RegistryError> {
+        self.read(MemberNameSync::read)
+    }
+
+    /// Take the name Callosum reports as this machine's member name, unless
+    /// that name was already seen. A machine that already has the name only
+    /// saves it as seen, without a journal row or shared entry. Everything is
+    /// decided inside the transaction, so an operator's rename that commits
+    /// first is never overwritten by a name it had already taken into account.
+    pub fn sync_member_name(
+        &self,
+        callosum_name: &str,
+        principal: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.member_name_tx(|tx| {
+            let state = MemberNameSync::read(tx)?;
+            if state.last_seen_callosum_name.as_deref() == Some(callosum_name) {
+                return Ok(());
+            }
+            if state.display_name.as_deref() != Some(callosum_name) {
+                let author = state.author.ok_or_else(|| {
+                    domain(
+                        "self_author_unknown",
+                        "this member has not learned its own author",
+                    )
+                })?;
+                let name = crate::shared_entry::MemberName {
+                    author,
+                    display_name: callosum_name.into(),
+                };
+                write_member_name(tx, &name, principal)?;
+            }
+            Ok(record_callosum_name(tx, callosum_name)?)
+        })?;
+        Ok(member_name_reply(callosum_name))
+    }
+
+    fn member_name_tx(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<(), RegistryError>,
+    ) -> Result<(), RegistryError> {
         let error = std::cell::RefCell::new(None);
         self.with_where_changes(|tx| {
-            let write = || -> Result<(), RegistryError> {
-                let seq = append(
-                    tx,
-                    "member.set_name",
-                    &serde_json::from_slice::<Value>(&body).map_err(decode_error)?,
-                    "entorhinal",
-                    None,
-                    crate::now_unix_millis(),
-                    principal,
-                )?;
-                name.restore(tx)?;
-                tx.execute(
-                    "UPDATE registry_journal SET stream='shared',entry=?1 WHERE seq=?2",
-                    params![body, seq],
-                )?;
-                crate::pending::finish(tx, Some(seq))?;
-                Ok(())
-            };
-            write().map_err(|cause| {
+            write(tx).map_err(|cause| {
                 let sql_error = invalid_entry(&cause.to_string());
                 *error.borrow_mut() = Some(cause);
                 sql_error
             })
         })
-        .map_err(|cause| error.into_inner().unwrap_or(RegistryError::Store(cause)))?;
-        // Every registry reply is wrapped in `result`, which the CLI requires;
-        // echo the stored (trimmed) name so the operator sees what was saved.
-        Ok(serde_json::to_vec(&serde_json::json!({
-            "result": {"display_name": name.display_name}
-        }))
-        .expect("a JSON object with one string field always encodes"))
+        .map_err(|cause| error.into_inner().unwrap_or(RegistryError::Store(cause)))
     }
 
     /// Install all snapshot parts atomically, preserving each part's authorship
@@ -1241,6 +1361,152 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    const SELF: &str = "01010101010101010101010101010101";
+
+    /// A sharing store that knows its own author and whose hub log starts at 1.
+    fn naming_store(label: &str) -> Fixture {
+        let f = Fixture::new(label);
+        f.store
+            .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='enabled',hub_log_base=0",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        f.store.learn_verified_self_author(SELF, 1).unwrap();
+        f
+    }
+
+    fn sync_state(f: &Fixture) -> (Option<String>, Option<String>) {
+        let state = f.store.member_name_sync().unwrap();
+        (state.display_name, state.last_seen_callosum_name)
+    }
+
+    fn names(display: Option<&str>, seen: Option<&str>) -> (Option<String>, Option<String>) {
+        (display.map(str::to_owned), seen.map(str::to_owned))
+    }
+
+    fn sql(f: &Fixture, sql: &str) {
+        f.store
+            .db
+            .with_conn_fenced(|tx| tx.execute_batch(sql))
+            .unwrap();
+    }
+
+    const REFUSE_SEEN: &str = "CREATE TRIGGER refuse_seen BEFORE INSERT ON member_name_sync
+        BEGIN SELECT RAISE(ABORT,'seen refused'); END;";
+
+    #[test]
+    fn member_name_sync_hub_apply_saves_name_and_seen_name_together() {
+        use crate::hub_store::{HubAttemptSend, HubAttemptWrite};
+        let f = naming_store("member-name-hub-apply");
+        let body = json!({"op":"member.set_name","author":SELF,"display_name":"Studio"});
+        let entry = envelope(1, &body, false);
+        let local = HubContinuation::prepare(
+            &f.store,
+            &entry.entry_id,
+            1,
+            json!({"result":{}}),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_callosum_name(Some("MacBook".into()));
+        let write = HubAttemptWrite {
+            request_key: "rename".into(),
+            params_digest: "digest".into(),
+            key: "ck.fleet.idlog".into(),
+            expected: 0,
+            value: vec![],
+            step: "local:member.set_name".into(),
+        };
+        let send = HubAttemptSend {
+            op_id: entry.entry_id.clone(),
+            sent_at_ms: 1,
+            process: "test".into(),
+        };
+        assert!(f
+            .store
+            .persist_hub_attempt_with_local(&write, &send, None, Some(&local))
+            .unwrap());
+
+        sql(&f, REFUSE_SEEN);
+        assert!(f
+            .store
+            .apply_hub_remote_entry(&entry, 0, b"fixture")
+            .is_err());
+        assert_eq!(sync_state(&f), names(None, None));
+        assert_eq!(
+            f.store.identity_log_status().unwrap().last_applied_position,
+            0
+        );
+
+        sql(&f, "DROP TRIGGER refuse_seen;");
+        f.store
+            .apply_hub_remote_entry(&entry, 0, b"fixture")
+            .unwrap();
+        assert_eq!(sync_state(&f), names(Some("Studio"), Some("MacBook")));
+        let journaled: i64 = f
+            .store
+            .read(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM registry_journal WHERE payload_json LIKE '%MacBook%'
+                       OR CAST(entry AS TEXT) LIKE '%MacBook%'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            journaled, 0,
+            "Callosum's name must stay out of the shared history"
+        );
+        assert!(f.store.verify().unwrap().ok);
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        assert_eq!(sync_state(&f), names(Some("Studio"), Some("MacBook")));
+    }
+
+    #[test]
+    fn member_name_sync_local_commit_is_atomic_and_follows_the_latest_change() {
+        let f = naming_store("member-name-local-commit");
+        let named = |name: &str| crate::shared_entry::MemberName {
+            author: SELF.into(),
+            display_name: name.into(),
+        };
+        sql(&f, REFUSE_SEEN);
+        assert!(f.store.sync_member_name("MacBook", "test").is_err());
+        assert!(f
+            .store
+            .set_member_name_seen(named("Studio"), Some("MacBook"), "test")
+            .is_err());
+        assert_eq!(sync_state(&f), names(None, None));
+        sql(&f, "DROP TRIGGER refuse_seen;");
+
+        f.store.sync_member_name("MacBook", "test").unwrap();
+        assert_eq!(sync_state(&f), names(Some("MacBook"), Some("MacBook")));
+
+        // The operator's name holds while Callosum still reports the old one.
+        f.store
+            .set_member_name_seen(named("Studio"), Some("MacBook"), "test")
+            .unwrap();
+        let generation = f.store.generation().unwrap();
+        f.store.sync_member_name("MacBook", "test").unwrap();
+        assert_eq!(sync_state(&f), names(Some("Studio"), Some("MacBook")));
+
+        // A name the machine already has is only recorded as seen.
+        f.store.sync_member_name("Studio", "test").unwrap();
+        assert_eq!(sync_state(&f), names(Some("Studio"), Some("Studio")));
+        assert_eq!(f.store.generation().unwrap(), generation);
+
+        // Without an answer from Callosum the last seen name is left alone.
+        f.store.set_member_name(named("Desk"), "test").unwrap();
+        assert_eq!(sync_state(&f), names(Some("Desk"), Some("Studio")));
+        assert!(f.store.verify().unwrap().ok);
     }
 
     #[test]

@@ -138,6 +138,7 @@ journal instead.
 | `session_binding` | Session reference to host session bindings. |
 | `user_request` | Original user.set bodies and replies, including no-ops; request-key reuse is checked locally and receipts survive rebuild. |
 | `self_identity` | This machine's own author pseudonym, once learned. |
+| `member_name_sync` | The computer name Callosum reported when this machine last took or was given its display name. Cleared when a store from another machine is adopted. |
 | `agent_move`, `move_setting` | Move checkpoints and the lid-close setting. |
 | `project_folder_job` | Project folder job checkpoints and request-key receipts, including any registration still settling on the hub. No credentials. |
 | `consent_grant`, `consent_request`, `consent_write_plan`, `consent_feed_cursor` | Consent state. |

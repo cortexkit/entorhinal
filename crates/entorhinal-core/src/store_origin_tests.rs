@@ -81,6 +81,7 @@ fn snapshot(store: &RegistryStore, table: &str) -> Vec<Vec<rusqlite::types::Valu
 fn seed_local(store: &RegistryStore) {
     store.db.with_conn_fenced(|tx| tx.execute_batch(r#"
         INSERT INTO self_identity VALUES(1,'old-author',1);
+        INSERT INTO member_name_sync VALUES(1,'MacBook');
         INSERT INTO retired_binding SELECT 'retired',canonical_root,project_id,incarnation,'replaced',1 FROM root_binding LIMIT 1;
         INSERT INTO workspace_root SELECT workspace_id,'/old/workspace',1 FROM workspace;
         INSERT INTO root_owned_remotes SELECT canonical_root,'["origin"]' FROM project_root;
@@ -149,6 +150,7 @@ fn adopt_store_clears_local_state_keeps_shared() {
     // This independent list makes omitting any cleared table observable.
     for table in [
         "self_identity",
+        "member_name_sync",
         "agent_move",
         "agent_waiting",
         "register_many_receipt",
