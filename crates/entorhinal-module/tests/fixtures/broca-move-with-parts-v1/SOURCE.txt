@@ -1,6 +1,6 @@
-Byte-for-byte copy of Broca's move-with-parts and archive recording
-(pretag-2, Model Runner 0.4.288) from the shared scratch export at
-CortexKit-scratch/shared-broca-readers/broca-move-with-parts-v1-pretag-2.
+Byte-for-byte copy of Broca's tagged move-with-parts and archive recording
+(`broca-move-with-parts-v1`, Model Runner 0.4.288) from the shared scratch export at
+CortexKit-scratch/shared-broca-readers/broca-move-with-parts-v1.
 See README.md for the recorder and the exchanges it captured.
 SHA256SUMS has SHA-256
 54b3f768a1408aa17b4616e8bae3cf207464555641e8d5f303ce2f00f557ba96.
