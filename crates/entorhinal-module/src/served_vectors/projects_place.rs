@@ -526,6 +526,25 @@ async fn list_matches_published_file() {
     f.publish("field-notes.json");
 }
 
+#[tokio::test]
+async fn get_pack_unknown_project_matches_published_file() {
+    let mut f = Place::new("served-projects-place-get-pack-unknown").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    let reply = f
+        .record(
+            "get-pack-unknown-project",
+            DIRECT,
+            "project.get_pack",
+            json!({"project_id":MISSING}),
+            Some("project_unknown"),
+        )
+        .await;
+    assert_eq!(reply["code"], "project_unknown");
+    assert_eq!(reply["message"], MISSING);
+    assert!(reply["detail"].is_null());
+    f.publish("get-pack-unknown-project.json");
+}
+
 fn register(id: &str, name: &str, root: &str, workspace: Option<&str>) -> Value {
     json!({"projectId":id,"name":name,"roots":[root],"workspaceId":workspace,"requestKey":id})
 }

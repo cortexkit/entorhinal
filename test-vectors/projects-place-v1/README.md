@@ -55,6 +55,12 @@ both without a held statement and with a verified statement from the
 beyond the defaults; `project.get_pack` reports `.local` for the project's
 actual pack, not for a defaults entry.
 
+[`get-pack-unknown-project.json`](get-pack-unknown-project.json) calls
+`project.get_pack` on a Direct route for an unknown project ID while another
+project is registered. The handler refuses with `code: "project_unknown"`,
+`message` set to the requested project ID, and `detail: null`, rather than
+returning a `state: "unset"` pack result.
+
 ## Writes and admission
 
 A plain local `Direct` bind is sufficient for the admitted operations below.
