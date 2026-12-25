@@ -1,0 +1,98 @@
+[
+  {
+    "capabilities": {
+      "provides": [
+        "agent-data-refs/v1"
+      ]
+    },
+    "case": "capability"
+  },
+  {
+    "case": "set",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"result\":{\"agent_id\":\"agent_0000000000000042\",\"changed\":true,\"count\":3}}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  },
+  {
+    "case": "set-again",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"result\":{\"agent_id\":\"agent_0000000000000042\",\"changed\":false,\"count\":3}}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  },
+  {
+    "case": "unknown-agent",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"code\":\"unknown_agent\",\"message\":\"unknown_agent\"}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_00000000000000ff\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  },
+  {
+    "case": "held-elsewhere",
+    "computer": "B",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"code\":\"agent_held_elsewhere\",\"detail\":{\"agent_id\":\"agent_0000000000000042\",\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"status\":\"held_elsewhere\"},\"message\":\"the Fonso is not held by this computer\"}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  },
+  {
+    "case": "move-in-progress",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"code\":\"move_in_progress\",\"detail\":{\"cut_id\":\"00000000000000000000000000000001\",\"side\":\"source\",\"step\":\"preparing\"},\"message\":\"Fonso has an open move\"}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[]}}"
+  },
+  {
+    "case": "clear",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"result\":{\"agent_id\":\"agent_0000000000000042\",\"changed\":true,\"count\":0}}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[]}}"
+  },
+  {
+    "case": "archived",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"code\":\"agent_held_elsewhere\",\"detail\":{\"agent_id\":\"agent_0000000000000042\",\"epoch\":2,\"status\":\"archived\"},\"message\":\"the Fonso is not held by this computer\"}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  },
+  {
+    "case": "hub-not-ready",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply_bytes": "{\"code\":\"hub_not_ready\",\"message\":\"where the Fonso is held isn't known yet; retry\"}",
+    "request_bytes": "{\"method\":\"agent.set_data_refs\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"refs\":[{\"ref\":\"h-1\",\"ref_kind\":\"harness-part\"},{\"ref\":\"p-1\",\"ref_kind\":\"runner-part\"},{\"ref\":\"p-2\",\"ref_kind\":\"runner-part\"}]}}"
+  }
+]

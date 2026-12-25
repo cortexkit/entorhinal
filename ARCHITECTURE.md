@@ -100,7 +100,7 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `agent.move_status`, `agent.moves`, `agent.archive_targets` | Open to reads, with paired Alfonso Desktop and phone audiences. |
 | `enumerate`, `agent.archive_status`, `agent.archive_watch` | Open to reads, including paired Alfonso Desktop. |
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
-| `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
+| `agent.end_session`, `agent.set_session_network`, `agent.set_data_refs` | the provider of `agent-orchestrator/v1` |
 | `user.get` | `reserved:prefrontal`, `reserved:callosum` or `Direct` |
 | `user.set` | `reserved:prefrontal`, `reserved:callosum`, or `Direct`; trusted Alfonso Desktop skips the prompt, while `ck` and Fonso shells still prompt |
 | `permissions.list`, `permissions.revoke` | `Direct` or `reserved:cingulate` |

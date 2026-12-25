@@ -164,13 +164,18 @@ on refusal:
 7. `move_in_progress` when the Fonso already has an open move; `move_cap` at
    four open moves.
 8. Participant discovery: every required participant must be available, and
-   every carried session reference kind must be covered by a participant
+   every carried session or data reference kind must be covered by a participant
    (`participant_unavailable`).
-9. Format check: for each planned participant and ref kind, compare its live
-   `describe.formats.writes` with that module's `formats.reads` on the receiver's
-   published node record. If the receiver declares formats for that module but
+9. Receiver check, from the receiver's published node record. A required
+   participant that is listed there with ref kinds, but without one the Fonso
+   has, refuses `participant_unavailable` with
+   `detail: {module, ref_kind, receiver: true}`. Then, for each planned
+   participant and ref kind, compare its live `describe.formats.writes` with
+   that module's `formats.reads` on the receiver's published node record. If the receiver declares formats for that module but
    cannot read the declared write format, refuse before `prepare` with
    `receiver_format_unsupported` and `detail: {module, ref_kind, format}`.
+   A Fonso with data references needs a receiver whose entorhinal lists
+   `session-bindings/v3` under `reads`, and refuses the same way without it.
    A missing or stale node record or an undeclared format leaves compatibility
    unconfirmed, not verified. The move can still start, and the receiver's
    `import` checks whether it can read the data.
@@ -205,10 +210,13 @@ on refusal:
    or `busy_unknown`). If a participant includes a `detail` object in its
    busy reply for a reference, entorhinal copies it unchanged into that
    reference's entry under `detail`. The key is omitted when the participant
-   does not send it.
+   does not send it. Data references have no session liveness: only the
+   participant that holds one is asked whether it is busy.
 12. The checkpoint is inserted at `preparing` in one transaction that re-checks
    the slot and cap and fences new session registrations for the Fonso
    (`agent_moving` in [session-liveness-contract.md](session-liveness-contract.md)).
+   A session or data reference set that changed since the checks refuses
+   `agent_busy`.
 
 The reply is `{cut_id, step}`.
 
@@ -216,6 +224,7 @@ Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
 `hub_move_admission_idle_session_requires_its_freezing_runner`,
 `plain_move_format_mismatch_refuses_before_freeze`,
 `plain_move_format_matching_or_undeclared_proceeds`,
+`data_refs_unsupported_receiver_refuses_before_anyone_is_asked`,
 `move_without_a_project_folder_on_the_target_refuses_before_confirmation`,
 `move_proceeds_unless_the_target_is_known_to_lack_the_project_folder`,
 `move_refuses_when_the_target_folder_is_removed_during_confirmation`.
@@ -710,8 +719,54 @@ Tests: `export_reads_every_binding_with_its_history_under_the_open_source_move`,
 `move_back_ends_heads_left_open_here_and_keeps_only_the_carried_live_head_open`,
 `round_trip_ends_the_head_on_each_source_and_reopens_it_where_it_returns`,
 `archive_ends_the_heads_and_restoring_it_reopens_them`,
+`data_refs_move_between_computers_without_becoming_sessions`,
 `sessions_watch_open_drops_heads_that_moved_away_and_shows_only_the_returning_head`,
 `session_bindings_stream_golden_round_trip`.
+
+### 11.1 Data references
+
+A data reference `(ref_kind, ref)` names a piece of a Fonso's data that no
+session runs, such as a sealed part of a chat's older messages. The orchestrator
+sets the whole set with `agent.set_data_refs`
+([module surface](module-surface.md#sessions-claims-and-roles)). The rows live in
+`agent_data_ref`, never in `session_binding`, so they appear in no session list
+and no liveness check.
+
+Moves and archives plan them beside the live session refs, and both count
+toward the 256 cap. Every participant that declares the kind gets them in each
+call. `agent.move_refs` returns them too.
+
+When the set is not empty, entorhinal's stream uses `session-bindings/v3`: first
+line `ck-session-bindings/v3`, header `{"agent_id","count","data_refs_count"}`,
+the binding lines as in v2, then one `{"ref_kind","ref"}` line per data
+reference in strictly ascending order. Without data references the bytes stay
+v1 or v2. `describe` lists v3 only under `reads`, so an older receiver still
+takes every Fonso without data references.
+
+After import and before the claim, the receiver checks that each data
+reference is one the move names and is not also a session, and that every other
+ref of the move has its binding. Anything else holds the move as a
+`contract_violation`. Activation replaces the Fonso's data references on the
+receiver in the same transaction as the bindings, and never binds one as a
+session or a placeholder. The source clears its own when it records `released`,
+`taken_over` or, for an archive, `done`. An aborted move keeps them.
+
+**The rest of the cut.** A participant whose `describe.features` lists
+`prepare_others` gets `others` on `prepare`, for moves and archives: every
+session and data reference of the cut that is not in its own `refs`, carried
+ones included, sorted. It is sent even when empty. The `agent`,
+`package-closure` and `session-bindings` refs are left out. No other
+participant and no other operation gets it. The saved plan's local
+`prepare_others` lists these modules, so a restarted source repeats the same
+request; the shared move record doesn't have it.
+
+Samples: [agent-data-refs-v1](../test-vectors/agent-data-refs-v1/README.md).
+
+Tests: `data_refs_export_with_the_bindings_and_leave_when_the_source_releases`,
+`data_refs_activation_replaces_the_set_and_never_binds_a_session`,
+`data_refs_archive_and_restore_on_another_computer`,
+`data_refs_unknown_prepare_repeats_the_same_others_before_the_abort`,
+`session_bindings_stream_v3_carries_data_refs_after_the_bindings`.
 
 ## 12. Archive and restore
 
@@ -721,7 +776,8 @@ for the Fonso to be idle, freezes and exports its participants, and seals the
 cut with a restore plan. The plan records the frozen refs and the write formats
 from live participant descriptions. A prepared item that does not match its
 declared format fails the archive with `archive_format_unconfirmed`. Entorhinal
-writes `session-bindings/v2` for archives and reads both v1 and v2; ordinary
+writes `session-bindings/v2` for archives, or v3 when the Fonso has data
+references, and the plan names the one written. It reads v1, v2 and v3; ordinary
 moves still write v1 when no binding names a data holder. The package closure
 uses `package-closure/v1` for both. After engram
 confirms the file is written, the source compares and swaps the residence to
