@@ -1886,7 +1886,9 @@ impl RegistryStore {
 
     pub fn rebuild(&self) -> Result<RebuildReply, RegistryError> {
         self.with_where_changes(|tx| {
+            let local_install = LocalInstallState::capture(tx)?;
             let replay = replay_and_compare(tx)?;
+            local_install.restore(tx)?;
             Ok(RebuildReply {
                 generation: self.generation_from_connection(tx)?,
                 replay,
@@ -2207,6 +2209,98 @@ fn differing_rows(
         }
     }
     (count, keys)
+}
+
+type PendingProofRow = (i64, String, String, String);
+type SourceFailureRow = (i64, String, String, String);
+
+// Replay applies catalog remove, cutover and kind-default entries through
+// `InstallPinSet::apply`, which prunes `catalog_install_pending_proof` and
+// advances `catalog_install_marker` (also clearing stale
+// `catalog_install_source_failure`); shared install-lock restores also advance
+// the marker, and triggers on `catalog_generation` bump it too. These tables are
+// machine-local, not journal-derived. `verify` rolls its replay transaction
+// back, whereas `rebuild` commits, so `rebuild` saves these rows first and
+// restores them before its transaction commits.
+struct LocalInstallState {
+    marker: Option<(i64, Option<String>)>,
+    pending_proof: Vec<PendingProofRow>,
+    source_failure: Vec<SourceFailureRow>,
+}
+
+fn read_install_marker(conn: &Connection) -> rusqlite::Result<Option<(i64, Option<String>)>> {
+    conn.query_row(
+        "SELECT revision,error_code FROM catalog_install_marker WHERE id=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+fn read_pending_proof(conn: &Connection) -> rusqlite::Result<Vec<PendingProofRow>> {
+    conn.prepare(
+        "SELECT slot,name,version,card_id FROM catalog_install_pending_proof ORDER BY slot",
+    )?
+    .query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?
+    .collect()
+}
+
+fn read_source_failure(conn: &Connection) -> rusqlite::Result<Vec<SourceFailureRow>> {
+    conn.prepare(
+        "SELECT slot,pin_digest,incarnation_digest,detail FROM catalog_install_source_failure ORDER BY slot",
+    )?
+    .query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?
+    .collect()
+}
+
+impl LocalInstallState {
+    fn capture(conn: &Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            marker: read_install_marker(conn)?,
+            pending_proof: read_pending_proof(conn)?,
+            source_failure: read_source_failure(conn)?,
+        })
+    }
+
+    fn restore(self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        match self.marker {
+            Some((revision, error_code)) => {
+                tx.execute(
+                    "INSERT INTO catalog_install_marker(id,revision,error_code) VALUES(1,?1,?2)
+                     ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,error_code=excluded.error_code
+                     WHERE catalog_install_marker.revision IS NOT excluded.revision
+                        OR catalog_install_marker.error_code IS NOT excluded.error_code",
+                    params![revision, error_code],
+                )?;
+            }
+            None => {
+                tx.execute("DELETE FROM catalog_install_marker", [])?;
+            }
+        }
+        if read_pending_proof(tx)? != self.pending_proof {
+            tx.execute("DELETE FROM catalog_install_pending_proof", [])?;
+            for (slot, name, version, card_id) in &self.pending_proof {
+                tx.execute(
+                    "INSERT INTO catalog_install_pending_proof VALUES(?1,?2,?3,?4)",
+                    params![slot, name, version, card_id],
+                )?;
+            }
+        }
+        if read_source_failure(tx)? != self.source_failure {
+            tx.execute("DELETE FROM catalog_install_source_failure", [])?;
+            for (slot, pin_digest, incarnation_digest, detail) in &self.source_failure {
+                tx.execute(
+                    "INSERT INTO catalog_install_source_failure VALUES(?1,?2,?3,?4)",
+                    params![slot, pin_digest, incarnation_digest, detail],
+                )?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn replay_and_compare(tx: &Transaction<'_>) -> rusqlite::Result<ReplayReport> {
@@ -3849,6 +3943,243 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn rebuild_preserves_machine_local_catalog_marker_and_pending_proof() {
+        use crate::catalog_install_target::{InstallPin, InstallSelection, InstalledBy};
+        use crate::catalog_pin_source::{CatalogDigests, PinSource};
+        use crate::catalog_remove::{Checked, Plan, Request};
+        use crate::catalog_use::Membership;
+        use crate::project_pack::PackIdentity;
+        use entorhinal_catalog::{record::MemoryRole, Kind};
+
+        const PROJECT: &str = "pj-cutover-pack";
+        const PACK: &str = "@cortexkit/memory-cut";
+        const BASE: &str = "@cortexkit/memory-base";
+        const PLUGIN: &str = "@example/plugin";
+
+        let f = Fixture::new("rebuild-install-local-state");
+        seed_project_without_local_checkout(&f.store, PROJECT, "cutover-project", None);
+        seed_project_without_local_checkout(&f.store, "pj-named-pack", "named-project", None);
+
+        let pack = PackIdentity {
+            name: PACK.into(),
+            version: "1.2.0".into(),
+            manifest_sha256: "1".repeat(64),
+            archive_sha256: "2".repeat(64),
+            publisher_fingerprint: "3".repeat(64),
+        };
+        let root = InstallPin {
+            name: pack.name.clone(),
+            version: pack.version.clone(),
+            kind: Kind::MemoryProfile,
+            role: Some(MemoryRole::Project),
+            source: PinSource::Catalog(CatalogDigests {
+                manifest_sha256: pack.manifest_sha256.clone(),
+                archive_sha256: pack.archive_sha256.clone(),
+                publisher_fingerprint: pack.publisher_fingerprint.clone(),
+            }),
+            installed_by: InstalledBy::Person,
+            card_id: None,
+            set_at_ms: 100,
+        };
+        let mut base = root.exact_pin();
+        base.name = BASE.into();
+        base.role = Some(MemoryRole::Base);
+        base.root = false;
+        base.range = None;
+        let plugin = crate::catalog_install_target::tests::pin(PLUGIN);
+        let initial = InstallSelection {
+            closure: vec![base, root.exact_pin(), plugin.exact_pin()],
+            pins: vec![root.clone(), plugin],
+            ..Default::default()
+        };
+
+        // Journal: install pins, a historical catalog.pin row, project-pack
+        // writes, a cutover, and a removal of the plugin from every use.
+        crate::catalog_install_target::tests::replace(&f.store, initial.clone(), "pins-1");
+        let historical = json!({"op":"catalog.pin","agent_id":"agent_0000000000000001","pins":[],"pin_digest":"historical"});
+        f.store
+            .apply_entry(
+                "catalog.pin",
+                &json!({"entry":historical}).to_string(),
+                "test",
+                None,
+                |_| Ok(()),
+            )
+            .unwrap();
+        f.store
+            .with_principal("test")
+            .set_project_pack_for_test(json!({
+                "op":"project_pack.set","project_id":PROJECT,"pack":pack,"set_at_ms":110,"set_by":"direct"
+            }))
+            .unwrap();
+        f.store
+            .with_principal("test")
+            .set_project_pack_for_test(json!({
+                "op":"project_pack.set","project_id":"pj-named-pack","package":{"name":PACK},"set_at_ms":115,"set_by":"direct"
+            }))
+            .unwrap();
+
+        let cutover_plan = f.store.catalog_cutover_inputs().unwrap();
+        f.store
+            .with_principal("entorhinal")
+            .write_catalog_cutover(
+                &cutover_plan,
+                initial,
+                &BTreeSet::from([PACK.to_owned()]),
+                200,
+            )
+            .unwrap();
+        assert_eq!(f.store.catalog_legacy_pack_count().unwrap(), 0);
+
+        let after_remove = InstallSelection {
+            closure: f
+                .store
+                .catalog_install_selection()
+                .unwrap()
+                .closure
+                .into_iter()
+                .filter(|pin| pin.name != PLUGIN)
+                .collect(),
+            pins: vec![root],
+            ..Default::default()
+        };
+        let remove_inputs = f
+            .store
+            .catalog_remove_inputs(&after_remove, Membership::Local(None))
+            .unwrap();
+        let remove_plan = Plan::new(PLUGIN, &remove_inputs, &after_remove, vec![]);
+        f.store
+            .with_principal("test")
+            .catalog_remove_from_all(
+                Checked {
+                    request: Request {
+                        package: PLUGIN.into(),
+                        plan_digest: remove_plan.plan_digest.clone(),
+                    },
+                    key: "remove-plugin",
+                    request_digest: "fixture",
+                    inputs: remove_inputs,
+                    plan: remove_plan,
+                    selection: after_remove,
+                    membership: Membership::Local(None),
+                },
+                400,
+            )
+            .unwrap();
+        assert_eq!(f.store.catalog_install_selection().unwrap().pins.len(), 1);
+        assert!(
+            f.store.verify().unwrap().ok,
+            "journal verifies before rebuild"
+        );
+
+        // Machine-local install state after the journal entries: a non-zero
+        // marker revision with an error code, a pending proof that replay's
+        // prune_missing_proof would drop (not in the install lock or pins), and
+        // a source failure replay's advance_marker would delete.
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE catalog_install_marker SET revision=73,error_code='publisher_trust_required' WHERE id=1",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO catalog_install_pending_proof VALUES(1,'@example/removed-plugin','1.0.0','card-pending-1')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO catalog_install_source_failure VALUES(1,'stale-pin-digest','stale-incarnation-digest','{\"code\":\"source_hash_mismatch\"}')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let marker = || {
+            f.store
+                .db
+                .with_conn(|c| {
+                    c.query_row(
+                        "SELECT id,revision,error_code FROM catalog_install_marker",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                })
+                .unwrap()
+        };
+        let proof = || {
+            f.store
+                .db
+                .with_conn(|c| {
+                    c.prepare(
+                        "SELECT slot,name,version,card_id FROM catalog_install_pending_proof",
+                    )?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+        };
+        let failures = || {
+            f.store
+                .db
+                .with_conn(|c| {
+                    c.prepare(
+                        "SELECT slot,pin_digest,incarnation_digest,detail FROM catalog_install_source_failure",
+                    )?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+        };
+
+        let marker_before = marker();
+        let proof_before = proof();
+        let failures_before = failures();
+        assert_eq!(
+            marker_before,
+            (1, 73, Some("publisher_trust_required".into()))
+        );
+        assert_eq!(proof_before.len(), 1);
+        assert_eq!(failures_before.len(), 1);
+
+        let rebuilt = f.store.rebuild().unwrap();
+        assert!(
+            rebuilt.replay.ok,
+            "rebuild reproduces derived tables: {rebuilt:?}"
+        );
+
+        assert_eq!(marker(), marker_before, "catalog_install_marker changed");
+        assert_eq!(
+            proof(),
+            proof_before,
+            "catalog_install_pending_proof changed"
+        );
+        assert_eq!(failures(), failures_before, "source failure changed");
+        let verified = f.store.verify().unwrap();
+        assert!(verified.ok, "{verified:?}");
     }
 
     #[test]
