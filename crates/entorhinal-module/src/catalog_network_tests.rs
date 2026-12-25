@@ -99,7 +99,7 @@ fn production_tls_offers_hybrid_key_exchange_first() {
 
     // Check the exact rustls config RegistryClient hands to reqwest, not just
     // the process-default builder: passing a provider explicitly to
-    // cortexkit-tls must keep aws-lc-rs post-quantum groups and HTTP/1.1 ALPN.
+    // cortexkit-tls must keep aws-lc-rs post-quantum groups and HTTP/2, HTTP/1.1 ALPN.
     let config = registry_tls_config().unwrap();
     let groups = &config.crypto_provider().kx_groups;
     assert_eq!(
@@ -109,7 +109,10 @@ fn production_tls_offers_hybrid_key_exchange_first() {
     assert!(groups
         .iter()
         .any(|group| group.name() == rustls::NamedGroup::X25519));
-    assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+    assert_eq!(
+        config.alpn_protocols,
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    );
     assert!(config.enable_sni);
 
     // Local, private, and .local targets always stay direct through
@@ -147,6 +150,230 @@ fn production_tls_offers_hybrid_key_exchange_first() {
             "{invalid}"
         );
     }
+}
+
+struct KeepAliveServer {
+    addr: std::net::SocketAddr,
+    accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl KeepAliveServer {
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+async fn serve_keep_alive_http() -> KeepAliveServer {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let task_accepted = Arc::clone(&accepted);
+    let task_requests = Arc::clone(&requests);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            task_accepted.fetch_add(1, Ordering::SeqCst);
+            let requests = Arc::clone(&task_requests);
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(1024);
+                loop {
+                    let mut chunk = [0u8; 1024];
+                    let n = match socket.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                    while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        drop(buf.drain(..end + 4));
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        if socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok",
+                            )
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if socket.flush().await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    KeepAliveServer {
+        addr,
+        accepted,
+        requests,
+    }
+}
+
+async fn http_get_ok(client: &Client, url: &str) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let response = client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.bytes().await.unwrap().to_vec()
+    })
+    .await
+    .expect("HTTP GET timed out")
+}
+
+#[test]
+fn registry_clients_share_pooled_client_per_connect_timeout() {
+    let a = RegistryClient::new(
+        "https://pool-a.test",
+        &["https://pool-a.test".into()],
+        Limits::MODULE,
+    )
+    .unwrap();
+    let b = RegistryClient::new(
+        "https://pool-b.test",
+        &["https://pool-b.test".into()],
+        Limits::MODULE,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&a.client, &b.client));
+    assert_eq!(a.registry.as_str(), "https://pool-a.test/");
+    assert_eq!(b.registry.as_str(), "https://pool-b.test/");
+    assert_ne!(a.registry, b.registry);
+
+    let other_timeout = Limits {
+        connect: Duration::from_millis(4_321),
+        ..Limits::MODULE
+    };
+    let c = RegistryClient::new(
+        "https://pool-a.test",
+        &["https://pool-a.test".into()],
+        other_timeout,
+    )
+    .unwrap();
+    assert!(!Arc::ptr_eq(&a.client, &c.client));
+    assert_eq!(c.limits.connect, other_timeout.connect);
+
+    let loopback = RegistryClient::loopback(
+        "http://127.0.0.1:9",
+        &["http://127.0.0.1:9".into()],
+        Limits::MODULE,
+    );
+    assert!(!Arc::ptr_eq(&a.client, &loopback.client));
+}
+
+#[tokio::test]
+async fn cached_client_reuses_one_tcp_connection_across_dropped_handles() {
+    crate::install_test_tls_provider();
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+
+    let server = serve_keep_alive_http().await;
+    let cache: Mutex<HashMap<Duration, Arc<Client>>> = Mutex::new(HashMap::new());
+    let connect_timeout = Duration::from_secs(6);
+    let build_plain = |connect: Duration| {
+        Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .connect_timeout(connect)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .map_err(transport)
+    };
+
+    let first_handle = {
+        let client = cached_client(&cache, connect_timeout, build_plain).unwrap();
+        http_get_ok(&client, &server.url()).await;
+        Arc::clone(&client)
+    };
+    for _ in 0..2 {
+        let client = cached_client(&cache, connect_timeout, build_plain).unwrap();
+        assert!(Arc::ptr_eq(&first_handle, &client));
+        assert_eq!(http_get_ok(&client, &server.url()).await, b"ok");
+    }
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+
+    let other_timeout = Duration::from_secs(7);
+    let other_client = cached_client(&cache, other_timeout, build_plain).unwrap();
+    assert!(!Arc::ptr_eq(&first_handle, &other_client));
+    http_get_ok(&other_client, &server.url()).await;
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+
+    let failed_key = Duration::from_secs(78);
+    let failure = cached_client(&cache, failed_key, |_| {
+        Err(CatalogError::new(
+            "builder_failed",
+            "injected build failure",
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(failure.code, "builder_failed");
+    let retried = cached_client(&cache, failed_key, build_plain).unwrap();
+    assert!(Arc::ptr_eq(
+        &retried,
+        &cached_client(&cache, failed_key, build_plain).unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn proxy_custom_reuses_pooled_destination_and_resolves_new_pool_keys() {
+    crate::install_test_tls_provider();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let proxy_a = serve_keep_alive_http().await;
+    let proxy_b = serve_keep_alive_http().await;
+    let proxy_a_url = proxy_a.url();
+    let proxy_b_url = proxy_b.url();
+    let selected: Arc<Mutex<String>> = Arc::new(Mutex::new(proxy_a_url.clone()));
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    // Proxy::custom evaluates per new connection, while hyper pools by request
+    // origin (scheme, authority). Check that a cached client still resolves a
+    // changed proxy for a new pool key, and reuses an already-pooled connection.
+    let lookup = Arc::clone(&selected);
+    let calls_in_closure = Arc::clone(&calls);
+    let client = Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .proxy(reqwest::Proxy::custom(move |_url: &Url| {
+            calls_in_closure.fetch_add(1, Ordering::SeqCst);
+            Some(lookup.lock().unwrap().clone())
+        }))
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        http_get_ok(&client, "http://proxy-pool-a.invalid/first").await,
+        b"ok"
+    );
+    assert_eq!(proxy_a.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_a.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_b.accepted.load(Ordering::SeqCst), 0);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+
+    *selected.lock().unwrap() = proxy_b_url.clone();
+    assert_eq!(
+        http_get_ok(&client, "http://proxy-pool-a.invalid/second").await,
+        b"ok"
+    );
+    assert_eq!(proxy_a.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_a.requests.load(Ordering::SeqCst), 2);
+    assert_eq!(proxy_b.accepted.load(Ordering::SeqCst), 0);
+
+    assert_eq!(
+        http_get_ok(&client, "http://proxy-pool-b.invalid/third").await,
+        b"ok"
+    );
+    assert_eq!(proxy_b.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_b.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_a.requests.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test(start_paused = true)]

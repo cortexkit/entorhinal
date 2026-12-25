@@ -31,7 +31,7 @@ async-nats = "=0.50.0"
 futures-util = "=0.3.34"
 sha2 = "0.10.9"
 entorhinal-catalog = { path = "../entorhinal-catalog" }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls-webpki-roots-no-provider", "socks"] }
 cortexkit-tls = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
