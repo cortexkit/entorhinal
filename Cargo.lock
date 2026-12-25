@@ -608,9 +608,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-fleet-records"
-version = "0.2.3"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d6ca9e45ae8d9a56b2378f61fe914a3de1c6e8017714a0b1353527f5382424a"
+checksum = "6693534acd0c25d0218a38735cbfabc65f51000d62de77959b4ddcbdf0f0f18d"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -674,9 +674,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-agent-data"
-version = "0.5.1"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a856462102fc3267c9289c2e1acdff3889c008bfd4d4cc1faa55435300b702d"
+checksum = "924b721beaef2be36cc2df07f5e6f900968089bf0aa51f8edaa2654ccfde5645"
 dependencies = [
  "serde",
  "serde_json",
