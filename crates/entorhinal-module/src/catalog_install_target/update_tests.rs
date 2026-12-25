@@ -195,7 +195,6 @@ async fn catalog_install_target_holds_versions_and_approves_unchanged() {
         PLUGIN,
         &[("1.0.0", Some("^1.0.0"), 0), ("2.0.0", Some("^1.0.0"), 0)],
     );
-    serve_versions(&f.registry, NEW_PLUGIN, &[("1.0.0", Some("=1.1.0"), 0)]);
     result(
         f.op(Principal::Direct, SET, add("base", PLUGIN, "1.0.0"))
             .await,
@@ -211,21 +210,46 @@ async fn catalog_install_target_holds_versions_and_approves_unchanged() {
             .version,
         "1.0.0"
     );
-    let held = script_free_version(&f.registry, "1.0.0");
-    let newer = script_free_version(&f.registry, "1.1.0");
-    f.registry.serve(
-        "/v1/packages/example/hello-skill",
-        Reply::bytes(json!({"name":NAME,"versions":[held,newer]}).to_string()),
+    // Keep the installed archive identity for the no-op case. A separate install
+    // with an exact dependency range makes the two plugins genuinely incompatible.
+    let mut strict = Fixture::new().await;
+    strict.tools.handler.operator_confirmer = Arc::new(Confirm::default());
+    plugin_consumers(&strict);
+    serve_versions(&strict.registry, PLUGIN, &[("1.0.0", Some("=1.0.0"), 0)]);
+    serve_versions(
+        &strict.registry,
+        NEW_PLUGIN,
+        &[("1.0.0", Some("=1.1.0"), 0)],
     );
+    result(
+        strict
+            .op(Principal::Direct, SET, add("base", PLUGIN, "1.0.0"))
+            .await,
+    );
+    for registry in [&f.registry, &strict.registry] {
+        let held = script_free_version(registry, "1.0.0");
+        let newer = script_free_version(registry, "1.1.0");
+        registry.serve(
+            "/v1/packages/example/hello-skill",
+            Reply::bytes(json!({"name":NAME,"versions":[held,newer]}).to_string()),
+        );
+    }
     let generation = store.generation().unwrap();
     let mut records = Vec::new();
-    for (case, name, version, package, range) in [
-        ("root-conflict", PLUGIN, "2.0.0", PLUGIN, "=2.0.0"),
-        ("dependency-conflict", NEW_PLUGIN, "1.0.0", NAME, "=1.1.0"),
+    for (fixture, case, name, version, package, range) in [
+        (&f, "root-conflict", PLUGIN, "2.0.0", PLUGIN, "=2.0.0"),
+        (
+            &strict,
+            "dependency-conflict",
+            NEW_PLUGIN,
+            "1.0.0",
+            NAME,
+            "=1.1.0",
+        ),
     ] {
         let error = refusal(
             call(
-                &f,
+                fixture,
                 &mut records,
                 case,
                 Principal::Direct,

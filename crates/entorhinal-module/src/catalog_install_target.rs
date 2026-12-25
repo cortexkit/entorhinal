@@ -2049,12 +2049,12 @@ impl Work {
                 Some((name, version))
             })
             .collect();
-        // An update keeps the other selected roots exact, and dependencies stay
-        // at their held versions while they still fit. When the new release
-        // needs a different version of a dependency that is not a selected
-        // root, that one dependency is released: it resolves to the highest
-        // version that every package depending on it accepts. Each pass releases
-        // a different held package, so the loop ends within the closure size.
+        // An add or update keeps the other selected roots exact, and dependencies
+        // stay at their held versions while they still fit. When the new release
+        // needs a different version of a dependency that is not a selected root,
+        // that dependency is released to resolve to the highest compatible version.
+        // Each pass releases a different held package, so the loop ends within
+        // the closure size.
         let mut released: BTreeMap<String, HandlerError> = BTreeMap::new();
         let (candidates, mut closure) = loop {
             let mut fixed: BTreeMap<_, _> = held
@@ -2118,7 +2118,7 @@ impl Work {
                 .map(str::to_owned);
             match package {
                 Some(package)
-                    if !requested.is_empty()
+                    if (!requested.is_empty() || !change.add.is_empty())
                         && error.code == "pin_conflict"
                         && fixed.contains_key(&package)
                         && !dependency_updates.contains_key(package.as_str())
@@ -2136,6 +2136,20 @@ impl Work {
                 _ => return Err(error),
             }
         };
+        // Adding a package must not downgrade an installed dependency.
+        if requested.is_empty() {
+            for pin in &closure {
+                if let Some(conflict) = released.remove(&pin.name) {
+                    let resolved: semver::Version =
+                        pin.version.parse().expect("resolved catalog version");
+                    let held: semver::Version =
+                        held[&pin.name].parse().expect("held catalog version");
+                    if resolved < held {
+                        return Err(conflict);
+                    }
+                }
+            }
+        }
         if requested.iter().any(|(name, version)| {
             dependency_updates.contains_key(name)
                 && !closure

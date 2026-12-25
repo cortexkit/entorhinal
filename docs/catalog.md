@@ -685,19 +685,22 @@ otherwise `pin_conflict` names the excluding range and dependent (`requested_by`
 For example, a persona with a `^1.0.0` requirement can keep its own version
 while its flow moves from `1.0.0` to `1.0.1`, but will not accept `2.0.0`.
 
-The other selected roots keep their exact versions, and dependencies keep
-their held versions while those still fit. When the new release needs a
+On a single update, the other selected roots keep their exact versions, and
+dependencies keep their held versions while those still fit. When the new release needs a
 different version of a dependency that is not a selected root, that dependency
 moves to the highest available version that every package depending on it in
 the new closure accepts, under the same trust and status rules as any install.
 Other dependencies do not move. If no version fits every dependent, the update
 refuses `pin_conflict` with the dependency, its held version, and the range and
-dependent that the held version does not satisfy. A single update never changes
-another selected root. If interlocked roots cannot move one at a time, their
-single updates refuse with `pin_conflict` or `no_matching_version` and identify
-the incompatible ranges. Every dependency that moves appears in the review's
-`packages` as `updated` with its `from_version`, in `update.rows`, and in the
-consumer checks, with `replaces` for consumers that ask for it. See the
+dependent that the held version does not satisfy. Adding a package (including
+hiring or importing a persona) follows the same rule, except that an add refuses
+with the original `pin_conflict` rather than downgrading a held dependency.
+Neither an add nor a single update changes another selected root. If interlocked
+roots cannot move one at a time, their single updates refuse with
+`pin_conflict` or `no_matching_version` and identify the incompatible ranges.
+Every dependency that moves appears in the review's `packages` as `updated`
+with its `from_version` and in consumer checks, with `replaces` for consumers
+that ask for it. Explicit update reviews also include the move in `update.rows`. See the
 [flow patch review](../test-vectors/catalog-review-v2/dependency-flow-update.json).
 
 A batch resolves every named package at its requested exact version in one

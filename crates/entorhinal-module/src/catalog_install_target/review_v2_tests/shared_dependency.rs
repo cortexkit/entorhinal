@@ -1,9 +1,11 @@
-//! Updates whose new release raises the floor of a dependency that other
-//! installed roots share. Other selected roots stay exact; a dependency moves
-//! only when it must, and only within every dependent's range.
+//! Adds and updates that require a higher version of a dependency shared by
+//! installed roots. Other selected roots stay exact; a dependency moves only
+//! when it must, and only within every dependent's range.
 use super::*;
 use std::sync::atomic::Ordering;
 
+#[path = "hire_review.rs"]
+mod hire_review;
 #[path = "shared_dependency/registry_requests.rs"]
 mod registry_requests;
 
@@ -92,7 +94,11 @@ pub(super) async fn activate(f: &Fixture, generation: &'static str) {
 }
 
 pub(super) async fn install(f: &Fixture, name: &str, generation: &'static str) {
-    let review = result(app(f, PREPARE, add(name)).await);
+    install_version(f, name, "1.0.0", generation).await;
+}
+
+async fn install_version(f: &Fixture, name: &str, version: &str, generation: &'static str) {
+    let review = result(app(f, PREPARE, section_change("add", name, version)).await);
     assert_eq!(review["complete"], true, "{review}");
     let key = format!("install-{name}");
     assert_eq!(
@@ -258,6 +264,95 @@ async fn catalog_update_refuses_a_dependency_move_another_dependent_rejects() {
             "range":"^1.0.1","requested_by":format!("{CHAT}@1.0.1")})
     );
     assert_eq!(installed(&f), before);
+}
+
+#[tokio::test]
+async fn catalog_add_lifts_a_held_shared_dependency_and_reviews_the_move() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    modules.plugin_check_replaces.store(true, Ordering::Relaxed);
+    modules.answer("plexus", plexus);
+    list(&f.registry, BASE, &[("1.1.0", &[])]);
+    for (name, generation) in [(CHAT, "initial-chat"), (CODE, "initial-code")] {
+        list(&f.registry, name, &[("1.0.0", &[(BASE, "^1.1.0")])]);
+        install(&f, name, generation).await;
+    }
+    let before = f.store().catalog_install_selection().unwrap();
+    let held = before.closure.iter().find(|pin| pin.name == BASE).unwrap();
+    assert!(!held.root);
+    assert_eq!(held.version, "1.1.0");
+
+    list(&f.registry, BASE, &[("1.1.0", &[]), ("1.2.0", &[])]);
+    list(&f.registry, WEB, &[("1.0.0", &[(BASE, "^1.2.0")])]);
+    let review = result(app(&f, PREPARE, add(WEB)).await);
+    assert_eq!(review["complete"], true, "{review}");
+    let base = review["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == BASE)
+        .expect("the changed dependency is in the review");
+    assert_eq!(base["status"], "updated");
+    assert_eq!(base["from_version"], "1.1.0");
+    assert_eq!(base["version"], "1.2.0");
+    assert!(review.get("update").is_none(), "{review}");
+
+    let check = modules.checks("plexus").pop().unwrap();
+    let base = check["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == BASE)
+        .expect("the changed dependency is sent to its consumer");
+    assert_eq!(base["version"], "1.2.0");
+    let replaces: entorhinal_core::catalog_agent::PreparedPackage =
+        serde_json::from_value(base["replaces"].clone()).unwrap();
+    assert_eq!(&replaces.pin, held);
+
+    assert_eq!(f.store().catalog_install_selection().unwrap(), before);
+    let applied = result(app(&f, APPLY, apply(&review, "add-web")).await);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    let after = f.store().catalog_install_selection().unwrap();
+    let base = after.closure.iter().find(|pin| pin.name == BASE).unwrap();
+    assert_eq!(base.version, "1.2.0");
+    assert!(!base.root);
+    assert!(!after.pins.iter().any(|pin| pin.name == BASE));
+    assert_eq!(version_of(&f, CHAT), "1.0.0");
+    assert_eq!(version_of(&f, CODE), "1.0.0");
+    assert_eq!(version_of(&f, WEB), "1.0.0");
+}
+
+#[tokio::test]
+async fn catalog_add_refuses_a_held_shared_dependency_move_that_cannot_lift() {
+    for (root, held, existing_range, added_range) in [
+        (BASE, "1.1.0", None, "^1.2.0"),
+        (CHAT, "1.1.0", Some("=1.1.0"), "^1.2.0"),
+        (CHAT, "1.2.0", Some("^1.1.0"), "=1.1.0"),
+    ] {
+        let V2 { f, modules, .. } = v2_fixture().await;
+        modules.plugin_check_replaces.store(true, Ordering::Relaxed);
+        modules.answer("plexus", plexus);
+        list(&f.registry, BASE, &[(held, &[])]);
+        if let Some(range) = existing_range {
+            list(&f.registry, CHAT, &[("1.0.0", &[(BASE, range)])]);
+        }
+        let version = if root == BASE { held } else { "1.0.0" };
+        install_version(&f, root, version, "initial").await;
+        let before = f.store().catalog_install_selection().unwrap();
+        let base = before.closure.iter().find(|pin| pin.name == BASE).unwrap();
+        assert_eq!(base.version, held);
+        assert_eq!(base.root, root == BASE);
+
+        list(&f.registry, BASE, &[("1.1.0", &[]), ("1.2.0", &[])]);
+        list(&f.registry, WEB, &[("1.0.0", &[(BASE, added_range)])]);
+        let error = refusal(app(&f, PREPARE, add(WEB)).await);
+        assert_eq!(error["code"], "pin_conflict", "{error}");
+        assert_eq!(
+            error["detail"],
+            json!({"code":"pin_conflict","package":BASE,"pinned_version":held,
+                "range":added_range,"requested_by":format!("{WEB}@1.0.0")})
+        );
+        assert_eq!(f.store().catalog_install_selection().unwrap(), before);
+    }
 }
 
 const INTERLOCKED: [&str; 4] = [BASE, CHAT, CODE, WEB];
