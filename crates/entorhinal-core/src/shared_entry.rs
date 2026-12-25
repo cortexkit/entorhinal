@@ -1057,6 +1057,7 @@ mod tests {
                     // Machine-local agent session and role state.
                     "session_binding",
                     "session_network",
+                    "agent_data_ref",
                     "session_registration_clock",
                     "role_gen_high_water",
                     "self_identity",

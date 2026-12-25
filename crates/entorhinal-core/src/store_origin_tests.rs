@@ -90,6 +90,7 @@ fn seed_local(store: &RegistryStore) {
         UPDATE move_setting SET lid_close_moves=1;
         INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,runner,ended_at_ms) VALUES('session','ref','agent','harness','session','/repo','host',1,'broca',NULL);
         INSERT INTO session_network VALUES('session','ref','no',1);
+        INSERT INTO agent_data_ref VALUES('agent','sealed-part','part');
         INSERT INTO register_many_receipt VALUES('batch','digest','{}',1);
         INSERT INTO pending_entry(entry_id,expected_head) VALUES('pending',1);
         INSERT INTO consent_grant VALUES('grant','agent','register_project','W',1,'card',NULL);
@@ -156,6 +157,7 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "register_many_receipt",
         "session_network",
         "session_binding",
+        "agent_data_ref",
         "pending_entry",
         "consent_write_plan",
         "consent_request",

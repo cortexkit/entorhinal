@@ -168,18 +168,81 @@ fn carried_rows(conn: &Connection, agent_id: &str) -> rusqlite::Result<Vec<Carri
     Ok(rows)
 }
 
+/// What a move or archive carries of a Fonso in entorhinal's own stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CarriedAgentState {
+    pub bindings: Vec<CarriedBinding>,
+    /// The Fonso's data references in ascending `(ref_kind, ref)` order.
+    pub data_refs: Vec<MoveRef>,
+}
+
+/// Check the data references a source sent beside its `bindings` against
+/// `planned`, every session and data reference its move names. Each data
+/// reference must be planned and must not name a binding too, and every other
+/// planned reference must have its binding. Otherwise the receiver would bind
+/// an unexplained reference as a session. A source that sends no data
+/// references may leave bindings out, as older versions do.
+pub fn check_carried_data_refs<'a>(
+    planned: impl IntoIterator<Item = &'a MoveRef>,
+    bindings: &[CarriedBinding],
+    data_refs: &[MoveRef],
+) -> Result<(), String> {
+    if data_refs.is_empty() {
+        return Ok(());
+    }
+    crate::agent_data_refs::check_data_refs(data_refs)?;
+    let planned: BTreeSet<&MoveRef> = planned.into_iter().collect();
+    let bound: BTreeSet<(&str, &str)> = bindings.iter().map(CarriedBinding::key).collect();
+    let is_bound = |r: &MoveRef| bound.contains(&(r.ref_kind.as_str(), r.reference.as_str()));
+    for r in data_refs {
+        if is_bound(r) {
+            return Err(format!(
+                "{}:{} is carried both as a session and as a data reference",
+                r.ref_kind, r.reference
+            ));
+        }
+        if !planned.contains(r) {
+            return Err(format!(
+                "the move does not name the data reference {}:{}",
+                r.ref_kind, r.reference
+            ));
+        }
+    }
+    match planned
+        .into_iter()
+        .find(|r| !is_bound(r) && !data_refs.contains(r))
+    {
+        Some(r) => Err(format!(
+            "the move names {}:{}, but it was carried neither as a session nor as a data reference",
+            r.ref_kind, r.reference
+        )),
+        None => Ok(()),
+    }
+}
+
 impl RegistryStore {
-    /// Every head binding of the agent moving out under `cut_id`, with its network
-    /// history, read in one snapshot. The snapshot also shows the open source
-    /// move, which since admission has refused every new registration for
-    /// the agent, and its plan, whose binding refs must still be present:
-    /// a mismatch is refused `invalid_state` rather than carrying a set the
-    /// receiver was never told about.
+    /// The bindings of [`Self::export_agent_state`], without the data references.
     pub fn export_session_bindings(
         &self,
         cut_id: &str,
         agent_id: &str,
     ) -> Result<Vec<CarriedBinding>, AgentMutationError> {
+        self.export_agent_state(cut_id, agent_id)
+            .map(|state| state.bindings)
+    }
+
+    /// Every head binding of the agent moving out under `cut_id`, with its network
+    /// history, and its data references, read in one snapshot. The snapshot also shows the open source
+    /// move, which since admission has refused every new registration for
+    /// the agent, and its plan, whose refs must be exactly the live bindings,
+    /// the data references and possibly some ended bindings: a mismatch is
+    /// refused `invalid_state` rather than carrying a set the receiver was
+    /// never told about.
+    pub fn export_agent_state(
+        &self,
+        cut_id: &str,
+        agent_id: &str,
+    ) -> Result<CarriedAgentState, AgentMutationError> {
         self.read(|conn| {
             let row = crate::move_store::load_move(conn, cut_id).optional()?;
             // Prepare runs while the source has not yet published the cut;
@@ -200,14 +263,25 @@ impl RegistryStore {
                 )));
             };
             let mut rows = carried_rows(conn, agent_id)?;
+            let data_refs = crate::agent_data_refs::data_refs(conn, agent_id)?;
             let planned = plan_binding_refs(&row.plan);
-            let read: BTreeSet<MoveRef> = rows
+            let mut read: BTreeSet<MoveRef> = rows
                 .iter()
                 .map(|b| MoveRef {
                     ref_kind: b.ref_kind.clone(),
                     reference: b.session_ref.clone(),
                 })
                 .collect();
+            if data_refs
+                .iter()
+                .any(|r| !planned.contains(r) || !read.insert(r.clone()))
+            {
+                return Ok(Err(session_refusal(
+                    "invalid_state",
+                    "the Fonso's data references differ from the admitted move",
+                    None,
+                )));
+            }
             if !planned.is_subset(&read)
                 || rows.iter().any(|b| {
                     b.ended_at_ms.is_none()
@@ -242,7 +316,10 @@ impl RegistryStore {
                     binding.held_on = Some(origin.clone());
                 }
             }
-            Ok(Ok(rows))
+            Ok(Ok(CarriedAgentState {
+                bindings: rows,
+                data_refs,
+            }))
         })
         .map_err(|e: RegistryError| session_refusal("storage_error", e.to_string(), None))?
     }

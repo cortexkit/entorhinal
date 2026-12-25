@@ -814,6 +814,19 @@ impl RegistryStore {
         checked_refs: &[MoveRef],
         hold_clock_ms: i64,
     ) -> Result<AgentMove, AgentMutationError> {
+        self.admit_agent_move_with_data_refs(row, checked_refs, &[], hold_clock_ms)
+    }
+
+    /// [`Self::admit_agent_move_at`] for a Fonso that also has data references.
+    /// `data_refs` are the ones admission planned; the commit refuses if the
+    /// stored set is a different one by now.
+    pub fn admit_agent_move_with_data_refs(
+        &self,
+        row: &AgentMove,
+        checked_refs: &[MoveRef],
+        data_refs: &[MoveRef],
+        hold_clock_ms: i64,
+    ) -> Result<AgentMove, AgentMutationError> {
         let outcome = self.with_where_move_changes(|tx| {
             let check = || -> Result<AgentMove, AgentMutationError> {
                 if row.side != MoveSide::Source
@@ -857,11 +870,27 @@ impl RegistryStore {
                         None,
                     ));
                 }
-                if checked_refs.len() > 256 {
+                if crate::agent_data_refs::data_refs(tx, &row.agent_id)? != data_refs {
+                    return Err(crate::session_refusal(
+                        "agent_busy",
+                        "the Fonso's data references changed during the check",
+                        None,
+                    ));
+                }
+                if let Some(both) = data_refs.iter().find(|r| checked_refs.contains(r)) {
+                    // The receiver could not tell whether to bind it as a session.
+                    return Err(crate::session_refusal(
+                        "invalid_state",
+                        "a data reference also names a live session",
+                        Some(serde_json::json!({"ref_kind":both.ref_kind,"ref":both.reference})),
+                    ));
+                }
+                let planned_refs = checked_refs.len() + data_refs.len();
+                if planned_refs > 256 {
                     return Err(crate::session_refusal(
                         "live_ref_cap",
                         "too many live session references",
-                        Some(serde_json::json!({"live_refs":checked_refs.len(),"cap":256})),
+                        Some(serde_json::json!({"live_refs":planned_refs,"cap":256})),
                     ));
                 }
                 if let Some(module) = crate::agent_waiting::importing_module(tx, &row.agent_id)? {
@@ -1118,6 +1147,10 @@ impl RegistryStore {
                     next.updated_at_ms,
                     &mut keys,
                 )?;
+                // The Fonso's data references left with it. Kept here, they
+                // would join a later move of the Fonso away from this computer
+                // after it comes back with another set.
+                crate::agent_data_refs::replace_data_refs(tx, &next.agent_id, &[])?;
             }
             Ok(Ok(next))
         });
@@ -1230,6 +1263,28 @@ impl RegistryStore {
         carried: &[crate::session_carry::CarriedBinding],
         waiting: &[crate::agent_waiting::WaitingModule],
     ) -> Result<(AgentMove, crate::session_carry::CarriedInstall), AgentMutationError> {
+        self.activate_agent_move_with_data_refs(row, refs, carried, &[], waiting)
+    }
+
+    /// [`Self::activate_agent_move_with_waiting`], also replacing the Fonso's
+    /// data references here with `data_refs`. `refs` is everything the move
+    /// planned, data references included: those are never bound as sessions,
+    /// not even as placeholders.
+    pub fn activate_agent_move_with_data_refs(
+        &self,
+        row: &AgentMove,
+        refs: &[MoveRef],
+        carried: &[crate::session_carry::CarriedBinding],
+        data_refs: &[MoveRef],
+        waiting: &[crate::agent_waiting::WaitingModule],
+    ) -> Result<(AgentMove, crate::session_carry::CarriedInstall), AgentMutationError> {
+        crate::session_carry::check_carried_data_refs(refs, carried, data_refs)
+            .map_err(|error| crate::session_refusal("invalid_state", error, None))?;
+        let session_refs: Vec<MoveRef> = refs
+            .iter()
+            .filter(|r| !data_refs.contains(r))
+            .cloned()
+            .collect();
         let mut keys = Vec::new();
         let result = self
             .with_where_move_changes(|tx| {
@@ -1247,7 +1302,7 @@ impl RegistryStore {
                 };
                 // Check all owners before inserting anything: a refusal must not
                 // leave a partial set of moved-in bindings.
-                for r in refs {
+                for r in &session_refs {
                     let owner: Option<String> = tx
                         .query_row(
                             "SELECT agent_id FROM session_binding WHERE ref_kind=?1 AND ref=?2",
@@ -1267,10 +1322,11 @@ impl RegistryStore {
                     tx,
                     &row.agent_id,
                     row.activated_at_ms,
-                    refs,
+                    &session_refs,
                     carried,
                     &mut keys,
                 )?;
+                crate::agent_data_refs::replace_data_refs(tx, &row.agent_id, data_refs)?;
                 let mut next = row.clone();
                 next.abort_requested = current.abort_requested;
                 next.cut_accept =
@@ -1553,7 +1609,7 @@ pub(crate) fn load_move(conn: &rusqlite::Connection, cut_id: &str) -> rusqlite::
 
 // Move admission and session registration check the open slots in the same
 // write transaction as their insert, so neither can race the other.
-fn open_moves(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<AgentMove>> {
+pub(crate) fn open_moves(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<AgentMove>> {
     let mut stmt = conn.prepare(&format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE step NOT IN ('released','aborted','done','taken_over') ORDER BY cut_id"))?;
     let rows = stmt.query_map([], AgentMove::from_row)?.collect();
     rows

@@ -21,6 +21,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 pub mod agent;
+pub mod agent_data_refs;
 pub mod agent_waiting;
 mod binding;
 pub mod catalog;
@@ -315,7 +316,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 72] = [
+const MIGRATIONS: [Migration; 73] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -603,6 +604,10 @@ const MIGRATIONS: [Migration; 72] = [
     Migration {
         version: 72,
         statements: remote_apply::V72_MEMBER_NAME_SYNC,
+    },
+    Migration {
+        version: 73,
+        statements: agent_data_refs::V73_AGENT_DATA_REFS,
     },
 ];
 

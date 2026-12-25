@@ -111,6 +111,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "move_setting",
     "session_network",
     "session_binding",
+    "agent_data_ref",
     "pack_seed_progress",
     "pack_seed_attempt",
     "pending_entry",
