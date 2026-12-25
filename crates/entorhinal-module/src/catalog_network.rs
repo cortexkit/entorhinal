@@ -3,7 +3,8 @@ use super::catalog_blob::CatalogError;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULT_RETRY_AFTER_SECONDS: u64 = 60;
 pub const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
@@ -152,7 +153,7 @@ pub fn registry_url(text: &str) -> Result<Url, CatalogError> {
 // Signature and status verification are separate from this byte transport.
 #[allow(dead_code)]
 pub struct RegistryClient {
-    client: Client,
+    client: Arc<Client>,
     registry: Url,
     allowlist: Vec<Url>,
     limits: Limits,
@@ -172,6 +173,43 @@ enum ReplyKind {
     ScopeKeys,
 }
 
+// One cached client per connect timeout keeps one connection pool alive across
+// short-lived RegistryClient instances so sequential fetches reuse tunnels.
+fn pooled_client(connect_timeout: Duration) -> Result<Arc<Client>, CatalogError> {
+    static CLIENTS: OnceLock<Mutex<HashMap<Duration, Arc<Client>>>> = OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    cached_client(clients, connect_timeout, build_registry_client)
+}
+
+fn cached_client(
+    clients: &Mutex<HashMap<Duration, Arc<Client>>>,
+    connect_timeout: Duration,
+    build: impl FnOnce(Duration) -> Result<Client, CatalogError>,
+) -> Result<Arc<Client>, CatalogError> {
+    // Holding the lock across build prevents racing duplicate pools. Only
+    // successful builds are cached so a later call can retry a failed build.
+    let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = guard.get(&connect_timeout) {
+        return Ok(Arc::clone(client));
+    }
+    let client = Arc::new(build(connect_timeout)?);
+    guard.insert(connect_timeout, Arc::clone(&client));
+    Ok(client)
+}
+
+fn build_registry_client(connect_timeout: Duration) -> Result<Client, CatalogError> {
+    Client::builder()
+        .use_preconfigured_tls(registry_tls_config()?)
+        .https_only(true)
+        .redirect(Policy::none())
+        .connect_timeout(connect_timeout)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .no_proxy()
+        .proxy(registry_proxy())
+        .build()
+        .map_err(transport)
+}
+
 #[allow(dead_code)]
 impl RegistryClient {
     pub fn new(registry: &str, allowlist: &[String], limits: Limits) -> Result<Self, CatalogError> {
@@ -182,15 +220,7 @@ impl RegistryClient {
             .collect::<Result<Vec<_>, _>>()?;
         #[cfg(test)]
         crate::install_test_tls_provider();
-        let client = Client::builder()
-            .use_preconfigured_tls(registry_tls_config()?)
-            .https_only(true)
-            .redirect(Policy::none())
-            .connect_timeout(limits.connect)
-            .no_proxy()
-            .proxy(registry_proxy())
-            .build()
-            .map_err(transport)?;
+        let client = pooled_client(limits.connect)?;
         let instance = Self {
             client,
             registry,
@@ -551,12 +581,14 @@ impl RegistryClient {
             .all(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")));
         crate::install_test_tls_provider();
         Self {
-            client: Client::builder()
-                .redirect(Policy::none())
-                .no_proxy()
-                .connect_timeout(limits.connect)
-                .build()
-                .unwrap(),
+            client: Arc::new(
+                Client::builder()
+                    .redirect(Policy::none())
+                    .no_proxy()
+                    .connect_timeout(limits.connect)
+                    .build()
+                    .unwrap(),
+            ),
             registry: Url::parse(registry).unwrap(),
             allowlist,
             limits,
@@ -587,9 +619,10 @@ fn registry_tls_config() -> Result<rustls::ClientConfig, CatalogError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = cortexkit_tls::client_config(provider)
         .map_err(|e| CatalogError::new("registry_transport", e.to_string()))?;
-    // cortexkit-tls leaves ALPN empty so callers choose it. This reqwest build
-    // has no http2 feature, so offer HTTP/1.1 only.
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // cortexkit-tls leaves application-layer protocol negotiation (ALPN) empty
+    // so callers choose it. Offer HTTP/2 first to multiplex concurrent fetches
+    // over one connection, with HTTP/1.1 fallback for non-HTTP/2 peers.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
 
