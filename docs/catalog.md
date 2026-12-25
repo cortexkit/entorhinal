@@ -1064,12 +1064,24 @@ update?}`:
 
 `accepts` lists the optional review features the app can show: up to 16 distinct
 names of 1–64 lowercase ASCII letters, digits, `_`, `-` and `.`. Unknown names are
-ignored; anything else refuses `invalid_params`. Consumers are told of a feature
-only for a review whose app listed it, and again for every check that applying the
-review runs. Automatic updates and hires accept none. The features are:
+ignored; anything else refuses `invalid_params`. Apply rechecks use the options
+from preparation. Automatic updates and hires accept no app features. The
+features are:
 
+- `flow.growth_text`: display text on `flow.update.access.growth[]` entries.
+  The compact/v2 consumer check always advertises it to Automations, but the
+  app sees this text only if it opted in. Text is allowed on `op_added`,
+  `op_mutate`, `op_model_spend`, and `delegate_added` entries. It must not be
+  blank or exceed 200 Unicode scalar values, and must not contain controls,
+  line separators, or bidirectional formatting characters. Entries are sorted
+  and unique by `(kind, item)`. Invalid text refuses `consumer_contract_violation`
+  with `detail.field: "card_facts.update"`, even if the app didn't opt in.
+  Changes to the text change the review digest; if apply returns a replacement
+  review, its text is shown only when the original review opted in.
 - `picks.packages`: one pick section about several plugins. A caller without it
   gets one section for each plugin. Fonsos' install cards never accept it.
+  Unlike `flow.growth_text`, this feature is sent to consumers only for reviews
+  that opt in.
 - `picks.grant`: permissions that the app shows and signs; see
   [Signed permissions](#signed-permissions-in-a-review). Consumers are asked for
   them only while Approvals (`cingulate`) declares `option-grant/v1`.
@@ -1098,7 +1110,10 @@ apply refuses replacement with `review_applying`; try again after it settles.
 `catalog.review_get {review_id, accepts?}` returns the stored review. Apps use it
 for a proposal's review too. If the review has a pick section with `packages` or
 `grant` and `accepts` doesn't list `picks.packages` or `picks.grant`, it refuses
-`review_requires_newer_app` with the missing name in `detail.feature`. `catalog.review_source {review_id, source_ref,
+`review_requires_newer_app` with the missing name in `detail.feature`. With no
+`flow.growth_text` in `accepts`, it instead omits that optional text from the
+reply without changing the stored review or its digest.
+`catalog.review_source {review_id, source_ref,
 offset?, length?}` returns `{bytes, offset, total, sha256, language,
 expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
 is hashed again on every read; a member that no longer hashes to the
@@ -1672,9 +1687,10 @@ The review passes it unchanged in `picks.sections[]`; the review digest and
 `picks_digest` both cover it. A list that breaks these rules, or any `preselected`
 in a check for a consent card, is refused `consumer_contract_violation` with
 `detail.field: "preselected"`. The card for an agent's install leaves it out as
-it does the note. Check requests list `picks.preselected` in `accepts` alongside
-`picks.note` (`["picks.note", "picks.preselected"]`), so consumers that support it
-can send `preselected` in a `compact/v2` reply.
+it does the note. Compact/v2 check requests always carry the sorted list
+`["flow.growth_text", "picks.note", "picks.preselected"]` in `accepts`, with any
+app-specific features added. Consumers that support `picks.preselected` can
+therefore send `preselected` in a `compact/v2` reply.
 
 A section in a `review: "compact/v2"` check reply names the package it is about in
 `package` and `version`. When the request's `accepts` lists `picks.packages`, a

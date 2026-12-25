@@ -135,12 +135,12 @@ async fn replay(
     modules.answer_bytes("plexus", move |params| {
         assert_eq!(
             params["accepts"],
-            json!(["picks.note", "picks.preselected"]),
+            json!(["flow.growth_text", "picks.note", "picks.preselected"]),
             "{}: accepts",
             recording.case
         );
-        // These captures predate `picks.preselected` in `accepts`; compare every
-        // other member of the request against the recording unchanged.
+        // These captures list only `picks.note`; compare every other member
+        // of the request against the recording unchanged.
         let mut compared = params.clone();
         compared["accepts"] = json!(["picks.note"]);
         // The capture format is the full request body, pretty-printed with its final newline.
