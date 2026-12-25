@@ -524,6 +524,12 @@ impl ProjectsHandler {
                     HandlerError::new("invalid_reply", "Approvals sent an invalid reply")
                 }
             })?;
+        if published.len() != containers.len() {
+            return Err(HandlerError::new(
+                "invalid_reply",
+                "Approvals answered for a different number of permissions",
+            ));
+        }
         for (container, record) in containers.iter_mut().zip(published) {
             if record.id != container.grant_id {
                 return Err(HandlerError::new(
