@@ -155,6 +155,10 @@ pub struct ReviewFence {
     pub id: String,
     pub digest: String,
     pub attempt_key: Option<String>,
+    /// The review's permission ids that the person signed. The write uses them
+    /// up, and refuses if another approval did so first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grant_ids: Vec<String>,
 }
 
 /// A review and the wall clock sampled by the local write transaction.
@@ -170,10 +174,30 @@ impl ReviewFence {
                 "the saved review no longer matches",
             ));
         }
+        for grant_id in &self.grant_ids {
+            if grant_id_unused(tx, &self.id, grant_id)? != Some(true) {
+                return Err(grant_id_used());
+            }
+        }
         Ok(())
     }
 
-    pub(crate) fn finish(&self, tx: &Connection, reply: &Value, now: i64) -> rusqlite::Result<()> {
+    /// Records the applied review in the transaction that commits the install.
+    /// None of the review's permission ids can serve another approval after
+    /// this, including those of options that the person left out.
+    pub(crate) fn finish(
+        &self,
+        tx: &Transaction<'_>,
+        reply: &Value,
+        now: i64,
+    ) -> Result<(), RegistryError> {
+        let signed: Vec<_> = self.grant_ids.iter().map(String::as_str).collect();
+        RegistryStore::catalog_review_consume_grant_ids(tx, &self.id, &signed, now)?;
+        tx.execute(
+            "UPDATE catalog_review_grant_id SET consumed_at_ms=?2
+             WHERE review_id=?1 AND consumed_at_ms IS NULL",
+            params![self.id, now],
+        )?;
         if let Some(key) = &self.attempt_key {
             let reply = json!({"state":"applied","generation":reply["generation"],
                 "pin_digest":reply["pin_digest"]});
@@ -239,6 +263,24 @@ fn read_review(conn: &Connection, id: &str) -> rusqlite::Result<Option<StoredRev
         review_row,
     )
     .optional()
+}
+
+fn grant_id_used() -> RegistryError {
+    domain(
+        "grant_id_used",
+        "a permission of this review was already used or is unknown",
+    )
+}
+
+/// The permission ids that a review offers, in order. `internal.grants` lists
+/// each offer as `{section, grant}`.
+fn offered_grant_ids(internal: &Value) -> Vec<&str> {
+    let offers = internal["grants"].as_array().into_iter().flatten();
+    offers
+        .filter_map(|offer| offer["grant"]["records"].as_array())
+        .flatten()
+        .filter_map(|record| record["grant_id"].as_str())
+        .collect()
 }
 
 /// Whether the review's permission id is still unused, or `None` when the
@@ -335,7 +377,8 @@ impl RegistryStore {
 
     /// Stores a new review. With `replaces`, the named review must still be
     /// current (not replaced, not expired) and prepared for the same change
-    /// and requester; it is marked replaced in the same transaction.
+    /// and requester; it is marked replaced in the same transaction. A review
+    /// that offers permissions under ids of an earlier review is refused.
     pub fn catalog_review_v2_save(
         &self,
         review: &StoredReview,
@@ -386,7 +429,12 @@ impl RegistryStore {
                     review.expires_at_ms,
                 ],
             )?;
-            Ok(())
+            Self::catalog_review_record_grant_ids(
+                tx,
+                &review.id,
+                &offered_grant_ids(&review.internal),
+                now,
+            )
         })
     }
 
@@ -572,10 +620,7 @@ impl RegistryStore {
                 params![grant_id, review_id, now],
             )?;
             if changed != 1 {
-                return Err(domain(
-                    "grant_id_used",
-                    "a permission of this review was already used or is unknown",
-                ));
+                return Err(grant_id_used());
             }
         }
         Ok(())
@@ -648,5 +693,57 @@ mod tests {
 
         // An id stays taken after it was used.
         assert_eq!(code(record("third", &["a"])), "consumer_contract_violation");
+    }
+
+    #[test]
+    fn catalog_review_v2_applying_uses_up_every_offered_grant_id_once() {
+        let f = Fixture::new("catalog-review-grant-fence");
+        let store = &f.store;
+        let review = |id: &str, grant_ids: &[&str]| {
+            let records: Vec<_> = grant_ids.iter().map(|id| json!({"grant_id":id})).collect();
+            StoredReview {
+                id: id.into(),
+                digest: "digest".into(),
+                change_digest: "change".into(),
+                requested_by: None,
+                hire_key: None,
+                args_digest: None,
+                body: json!({}),
+                internal: json!({"grants":[{"section":"notes","grant":{"records":records}}]}),
+                created_at_ms: 1,
+                expires_at_ms: 1_000,
+                replaced_by: None,
+            }
+        };
+        let save = |review: &StoredReview| store.catalog_review_v2_save(review, None, None, || 1);
+        save(&review("first", &["a", "b"])).unwrap();
+        assert_eq!(
+            code(save(&review("second", &["c", "b"]))),
+            "consumer_contract_violation"
+        );
+        assert!(store.catalog_review_v2("second").unwrap().is_none());
+
+        let fence = |grant_ids: &[&str]| ReviewFence {
+            id: "first".into(),
+            digest: "digest".into(),
+            attempt_key: None,
+            grant_ids: grant_ids.iter().map(|id| id.to_string()).collect(),
+        };
+        let write = |fence: &ReviewFence| {
+            store.review_transaction(|tx| {
+                fence.check(tx, 2)?;
+                fence.finish(tx, &json!({}), 2)
+            })
+        };
+        write(&fence(&["a"])).unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(code(write(&fence(&[id]))), "grant_id_used", "{id}");
+        }
+        // The write itself refuses too, if a second approval passed the check first.
+        assert_eq!(
+            code(store.review_transaction(|tx| fence(&["a"]).finish(tx, &json!({}), 2))),
+            "grant_id_used"
+        );
+        write(&fence(&[])).unwrap();
     }
 }

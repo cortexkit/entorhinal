@@ -130,6 +130,12 @@ impl ProjectsHandler {
                 ));
             }
             reply["grant_containers"] = json!(grant_containers);
+            let unpublished =
+                self.with_store(|store| store.catalog_approval_unpublished_grants(&card_id))?;
+            if !unpublished.is_empty() {
+                // The computers named in the permissions may not have them yet.
+                reply["grant_publish_pending"] = json!(true);
+            }
         }
         encode_result(reply)
     }

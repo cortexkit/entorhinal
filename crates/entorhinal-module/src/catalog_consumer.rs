@@ -40,8 +40,10 @@ pub(crate) const PICKS_GRANT: &str = "picks.grant";
 pub(crate) const APPROVALS_OPTION_GRANT: &str = "option-grant/v1";
 /// Approvals declares this when `fleet.record_publish` takes `subject_names`.
 /// Older versions refuse the request if it has that member.
-#[allow(dead_code)] // Nothing publishes permissions with names yet.
 pub(crate) const APPROVALS_PUBLISH_NAMES: &str = "fleet-record-publish-names/v1";
+/// A module declares this when it accepts one signature over a list of
+/// permissions, instead of one signature for each.
+pub(crate) const SIGNATURE_LIST: &str = "signature-list/v1";
 pub(crate) mod review_v2;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
@@ -352,15 +354,27 @@ fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
     declared_capabilities(entry).filter_map(parse_kind)
 }
 
+/// Whether every one of the running `modules` declares `capability`. A daemon
+/// that can't be read counts as no.
+pub(super) async fn modules_declare(
+    daemon: &dyn ConsumerDiscovery,
+    modules: &BTreeSet<&str>,
+    capability: &str,
+) -> bool {
+    daemon.catalog_list().await.is_ok_and(|catalog| {
+        modules.iter().all(|module| {
+            catalog.modules.iter().any(|entry| {
+                entry.module_id == *module
+                    && declared_capabilities(entry).any(|declared| declared == capability)
+            })
+        })
+    })
+}
+
 /// Whether the running Approvals module declares `capability`. A daemon that
 /// can't be read counts as no.
 pub(super) async fn approvals_declares(daemon: &dyn ConsumerDiscovery, capability: &str) -> bool {
-    daemon.catalog_list().await.is_ok_and(|catalog| {
-        catalog.modules.iter().any(|entry| {
-            entry.module_id == "cingulate"
-                && declared_capabilities(entry).any(|declared| declared == capability)
-        })
-    })
+    modules_declare(daemon, &["cingulate"].into(), capability).await
 }
 
 pub async fn discover(

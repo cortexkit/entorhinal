@@ -85,6 +85,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "call-modes/v1",
             "agent-session-role/v1",
             "catalog-review-picks-packages/v1",
+            "catalog-review-picks-grant/v1",
             "agent-github-identity-cas/v1",
             "workspace-expected-root/v1"
         ])

@@ -862,6 +862,7 @@ async fn catalog_review_v2_batch_update_replan_reuses_review_and_peer_replays_se
         id: id.into(),
         digest: stored.digest,
         attempt_key: None,
+        grant_ids: vec![],
     });
     let expected = serde_json::to_value(&approved.selection).unwrap();
     let checks = modules.checks("plexus").len();

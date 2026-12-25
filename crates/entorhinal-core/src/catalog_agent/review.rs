@@ -439,10 +439,34 @@ impl RegistryStore {
         Ok(review)
     }
 
-    /// Replaces the signed containers of an approved review. Approvals keeps
-    /// the first container it saw for a permission, so another device's
-    /// signature can take the place of the one saved here. The new list must
-    /// name the same permissions in the same order.
+    /// The signed containers of an approved review that Approvals didn't accept
+    /// yet. Empty once they were published, and for a review without any.
+    pub fn catalog_approval_unpublished_grants(
+        &self,
+        review_id: &str,
+    ) -> Result<Vec<GrantContainer>, RegistryError> {
+        let settlement: Option<String> = self.read(|conn| {
+            conn.query_row(
+                "SELECT settlement_json FROM consent_request
+                 WHERE tool=?1 AND request_key=?2 AND state='applied'
+                   AND json_extract(outcome_json,'$.grant_publish_pending')",
+                params![REVIEW_TOOL, review_id],
+                |row| row.get(0),
+            )
+            .optional()
+        })?;
+        Ok(settlement
+            .map(decode::<RecordedSettlement>)
+            .transpose()?
+            .map(|settlement| settlement.grant_containers)
+            .unwrap_or_default())
+    }
+
+    /// Records that Approvals accepted the permissions of an approved review,
+    /// with the containers that count. Approvals keeps the first container it
+    /// saw for a permission, so another device's signature can take the place
+    /// of the one saved here. The new list must name the same permissions in
+    /// the same order.
     pub fn update_catalog_approval_grant_containers(
         &self,
         review_id: &str,
@@ -470,7 +494,8 @@ impl RegistryStore {
             settlement.grant_containers = grant_containers.to_vec();
             let identity = review_identity(&saved.agent, review_id);
             tx.execute(
-                "UPDATE consent_request SET settlement_json=?4
+                "UPDATE consent_request SET settlement_json=?4,
+                     outcome_json=json_remove(outcome_json,'$.grant_publish_pending')
                  WHERE agent_id=?1 AND tool=?2 AND request_key=?3",
                 params![
                     identity.agent_id,
@@ -613,11 +638,17 @@ impl ReviewApprovalWrite {
         if !consent.record_settlement(&self.identity, &self.digest, "", 0, &self.settlement)? {
             return Err(domain("consent_lost", "review can no longer be approved"));
         }
+        let mut outcome = json!({"state":"approved"});
+        if !self.settlement.grant_containers.is_empty() {
+            // Signed permissions are published only after the install has
+            // committed, so they start out as not published.
+            outcome["grant_publish_pending"] = json!(true);
+        }
         consent.finish_request(
             &self.identity,
             &self.digest,
             RequestState::Applied,
-            &json!({"state":"approved"}),
+            &outcome,
         )?;
         Ok(())
     }

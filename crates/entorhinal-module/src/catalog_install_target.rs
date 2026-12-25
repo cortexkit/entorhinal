@@ -1289,6 +1289,12 @@ impl Proposal {
                 .is_none_or(|detail| detail.checks.iter().all(|check| check.picks.is_none()))
     }
 
+    /// Whether this change brings in a package that the CortexKit root doesn't
+    /// certify. Each such release needs an approval of its own on a computer.
+    pub(super) fn adds_third_party(&self) -> bool {
+        self.added.iter().any(|package| !package.root_certified)
+    }
+
     pub(super) fn used_by_digest(&self) -> Option<&str> {
         self.update_review.as_ref()?.get("used_by_digest")?.as_str()
     }

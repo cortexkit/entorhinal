@@ -345,6 +345,7 @@ impl ProjectsHandler {
             id: review.id,
             digest: review.digest,
             attempt_key: None,
+            grant_ids: vec![],
         };
         let root = proposal
             .selection
