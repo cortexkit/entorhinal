@@ -35,7 +35,9 @@ CREATE TABLE agent_data_ref (
 /// The most data references one Fonso may have. A move plans them together
 /// with its live sessions, and one agent-data request carries at most this many.
 pub const DATA_REFS_MAX: usize = 256;
-const REF_KIND_MAX: usize = 128;
+// Matches `sessions::REF_KIND_MAX` so `agent.session_for_ref` always answers
+// `not_found` for any stored data reference returned by `agent.move_refs`.
+const REF_KIND_MAX: usize = 64;
 const REF_MAX: usize = 512;
 
 /// What replacing a Fonso's data references did.
@@ -357,7 +359,7 @@ mod tests {
             too_many.clone(),
             vec![named("", "a")],
             vec![named(PART, "")],
-            vec![named(&"k".repeat(129), "a")],
+            vec![named(&"k".repeat(65), "a")],
             vec![named(PART, &"r".repeat(513))],
             vec![named("agent", ID)],
             vec![named("package-closure", ID)],
@@ -369,7 +371,7 @@ mod tests {
             assert_eq!(error.code, "invalid_params", "{refs:?}");
         }
         assert_eq!(f.store.agent_data_refs(ID).unwrap(), vec![part("kept")]);
-        let limits = [named(&"k".repeat(128), &"r".repeat(512))];
+        let limits = [named(&"k".repeat(64), &"r".repeat(512))];
         assert!(f.store.set_agent_data_refs(ID, &limits).unwrap().changed);
         assert_eq!(
             f.store
