@@ -294,7 +294,16 @@ async fn catalog_add_lifts_a_held_shared_dependency_and_reviews_the_move() {
     assert_eq!(base["status"], "updated");
     assert_eq!(base["from_version"], "1.1.0");
     assert_eq!(base["version"], "1.2.0");
-    assert!(review.get("update").is_none(), "{review}");
+    let update = &review["update"];
+    assert_eq!(update["package"], WEB);
+    let rows = update["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{update}");
+    assert_eq!(rows[0]["package"], BASE);
+    assert_eq!(rows[0]["from"]["version"], "1.1.0");
+    assert_eq!(rows[0]["to"]["version"], "1.2.0");
+    assert_eq!(update["used_by"], json!([]));
+    assert_eq!(update["used_by_total"], 0);
+    assert_eq!(update["truncated"], false);
 
     let check = modules.checks("plexus").pop().unwrap();
     let base = check["packages"]
