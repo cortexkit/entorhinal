@@ -6660,7 +6660,28 @@ impl crate::watches::WatchTransport for RoleNotice {
 
 #[tokio::test]
 async fn role_claims_v1_local_lease_read_and_fence_match_published_file() {
-    let f = RoleFixture::new();
+    let mut f = RoleFixture::new();
+    // Lease admission for `connector_home` requires an explicit `role-lease/v1`
+    // declaration now that `plexus` has no built-in role.
+    let daemon = crate::fake_daemon::FakeDaemon::new(crate::fake_daemon::DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![json!({
+            "module_id": "plexus", "state": "running", "roles": [], "control_ops": [],
+            "first_party": true,
+            "role_declarations": {"role-lease/v1": {"roles": ["connector_home"]}},
+        })],
+    ));
+    f.handler.participant_discovery = Arc::new(daemon.clone());
+    f.handler.provider_resolver = Arc::new(daemon);
+    f.handler.start_role_declarations();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !f.handler.role_leases.declarations_loaded() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let handler = &f.handler;
     handler.catalog_sql.wait().await;
     let role = "connector_home";

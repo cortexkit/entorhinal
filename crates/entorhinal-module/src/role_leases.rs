@@ -1566,7 +1566,6 @@ impl ProjectsHandler {
         let role = role.to_owned();
         let prior = *grant;
         let watch_open = Arc::clone(watch_open);
-        let commits = self.commits.clone();
         #[cfg(test)]
         let before_local_refresh = self.role_leases.before_local_refresh.clone();
         let decision = self
@@ -1596,9 +1595,6 @@ impl ProjectsHandler {
                                 watch_open.load(Ordering::Acquire)
                             })?,
                         };
-                        if role == "connector_home" && next.is_some() && next != prior {
-                            commits.notify_waiters();
-                        }
                         return Ok((next.map_or_else(View::default, local), next));
                     }
                     Ok((View::default(), None))

@@ -364,6 +364,27 @@ async fn pump() {
     }
 }
 
+/// Gives the generic lease state-machine tests an explicit `role-lease/v1`
+/// declaration for their sample role, since `connector_home` has no built-in
+/// module owner and acks, releases and yields still check admission.
+fn declare_connector_role(handler: &ProjectsHandler) {
+    let catalog: subc_client_rs::CatalogList = serde_json::from_value(serde_json::json!({
+        "generation": 1,
+        "modules": [{
+            "module_id": "plexus", "state": "running", "roles": [], "control_ops": [],
+            "first_party": true,
+            "role_declarations": {"role-lease/v1": {"roles": [ROLE]}},
+        }],
+    }))
+    .unwrap();
+    handler
+        .role_leases
+        .declarations
+        .lock()
+        .unwrap()
+        .apply(&catalog);
+}
+
 async fn tick(ms: u64) {
     tokio::time::advance(Duration::from_millis(ms)).await;
     pump().await;
@@ -408,6 +429,7 @@ impl ClientWatch {
         let clock = hub.clone();
         leases.sample_clock(move || clock.now());
         leases.attach(Some(peer.clone()));
+        declare_connector_role(&handler);
         let handler = Arc::new(handler);
         let server = handler.clone();
         let (tx, notices) = mpsc::unbounded_channel();
@@ -580,6 +602,7 @@ async fn role_lease_caller_close_and_drain_log_distinct_reasons() {
         );
         let leases = Arc::get_mut(&mut handler.role_leases).unwrap();
         leases.attach(Some(Arc::new(Peer::new(A, &hub, true))));
+        declare_connector_role(&handler);
         let (notices, mut received) = mpsc::unbounded_channel();
         let sink = CancelSink {
             notices,

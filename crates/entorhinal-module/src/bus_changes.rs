@@ -59,11 +59,6 @@ struct Profile<'a> {
 }
 
 #[derive(Serialize)]
-struct Role {
-    epoch: i64,
-}
-
-#[derive(Serialize)]
 struct Catalog {
     generation: u64,
 }
@@ -226,7 +221,6 @@ impl Sink for BusSink {
 struct Worker {
     store: Weak<Mutex<Option<RegistryStore>>>,
     health: Arc<HealthGauges>,
-    roles: Arc<super::roles::RoleReader>,
     incarnation: String,
     commits: Arc<Notify>,
     watches: Arc<super::watches::Watches>,
@@ -243,7 +237,6 @@ impl ProjectsHandler {
         Worker {
             store: Arc::downgrade(&self.store),
             health: self.health.clone(),
-            roles: Arc::new(self.role_reader()),
             incarnation: self.incarnation.clone(),
             commits: self.commits.clone(),
             watches: self.watches.clone(),
@@ -348,7 +341,6 @@ impl Worker {
     async fn snapshot(&self) -> Result<Option<Values>, String> {
         let slot = self.store.clone();
         let incarnation = self.incarnation.clone();
-        let roles = self.roles.clone();
         let commits = self.commits.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
@@ -414,15 +406,6 @@ impl Worker {
                         .catalog_install_revision()
                         .map_err(|e| e.to_string())?,
                     incarnation: &incarnation,
-                })?,
-            );
-            values.insert(
-                "role.connector_home",
-                encode(&Role {
-                    epoch: roles
-                        .read("connector_home", || Ok(store))
-                        .map_err(|e| e.message)?
-                        .epoch,
                 })?,
             );
             Ok::<_, String>(Some(values))
@@ -608,7 +591,7 @@ pub(super) mod tests {
     use tokio::time::{timeout, Instant};
 
     #[tokio::test]
-    async fn connector_home_marker_uses_served_role_epoch_and_skips_foreign_stores() {
+    async fn bus_changes_snapshot_omits_role_markers_and_skips_foreign_stores() {
         let handler = ProjectsHandler::with_runtime("bus-role".into(), || 700);
         let worker = handler.bus_changes_worker();
         assert!(worker.snapshot().await.unwrap().is_none());
@@ -618,11 +601,9 @@ pub(super) mod tests {
         store.observe_role_gen("connector_home", 13).unwrap();
         *handler.store.lock().unwrap() = Some(store.clone());
         let values = worker.snapshot().await.unwrap().unwrap();
-        assert_eq!(values["role.connector_home"], br#"{"epoch":13}"#);
-
-        handler.health.hub_membership.store(1, Ordering::Release);
-        let values = worker.snapshot().await.unwrap().unwrap();
-        assert_eq!(values["role.connector_home"], br#"{"epoch":0}"#);
+        assert!(!values.contains_key("role.connector_home"));
+        assert!(values.contains_key("registry"));
+        assert!(values.contains_key("catalog.install"));
 
         store
             .check_store_origin(Some("first-machine"), 700)
@@ -827,7 +808,6 @@ pub(super) mod tests {
             encode(&Profile { token: "u1:abc" }).unwrap(),
             br#"{"token":"u1:abc"}"#
         );
-        assert_eq!(encode(&Role { epoch: 8 }).unwrap(), br#"{"epoch":8}"#);
         assert_eq!(
             encode(&Catalog { generation: 7 }).unwrap(),
             br#"{"generation":7}"#
@@ -842,7 +822,6 @@ pub(super) mod tests {
                 token: &format!("u1:{}", "f".repeat(64)),
             })
             .unwrap(),
-            encode(&Role { epoch: i64::MAX }).unwrap(),
             encode(&Catalog {
                 generation: u64::MAX,
             })

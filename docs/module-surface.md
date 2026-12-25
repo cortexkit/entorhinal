@@ -163,13 +163,12 @@ owning operation for data.
 | `agents` | `{"generation":N,"incarnation":"…"}` | `agent.changes`: newest identity-change journal sequence, excluding project-only writes. |
 | `agent.waiting` | `{"generation":N,"incarnation":"…"}` | `agent.waiting_for` and `agent.where_many`: the machine-local waiting revision, advanced when a waiting row is added, removed or changes reason or refusal detail. |
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
-| `role.connector_home` | `{"epoch":13}` | The `connector_home` generation returned by `role.read`: the hub record's generation when selected, otherwise the local generation. |
 | `catalog.status` | `{"generation":N}` | `catalog.status_watch`: the process-local pinned-version status generation. |
 | `catalog.install` | `{"generation":N,"incarnation":"…"}` | `catalog.install_generation`: the machine-local install generation revision. Re-read after the marker changes. |
 | `fleet_epoch` | `{"generation":N,"incarnation":"…"}` | `fleet.epoch_current`: advances when the verified committed hub epoch or highest committed epoch held here changes. |
 
-One background task publishes all keys on startup, including the zero
-epoch marker. It wakes on journal commits, waiting row changes, catalog status and install-generation
+One background task publishes all keys on startup.
+It wakes on journal commits, waiting row changes, catalog status and install-generation
 changes, and fleet epoch cache changes, and publishes only values that differ from its last
 successful puts. When the bus connection changes, it republishes every key.
 Role updates do not wake it. It uses a separate SubcConsumer client connection
@@ -1250,11 +1249,12 @@ replace it while running with `catalog.update_role_declarations`.
   that watch ends (`StreamEnd`), as after a missed ack. Its lease lapses, so
   another computer's candidate can take the role. Its later calls for the
   role return `caller_forbidden`.
-- Until they declare, `reserved:plexus` keeps `connector_home` and
-  `reserved:magic-context` keeps `dreamer.*`, and another module's
-  declaration of those names is refused as a conflict. Once one of them
+- Until it declares, `reserved:magic-context` keeps `dreamer.*`, and another
+  module's declaration of those names is refused as a conflict. Once it
   declares anything under `role-lease/v1`, only its declaration counts. This
-  fallback will be removed once both modules declare their roles.
+  fallback will be removed once Magic Context declares its roles.
+  `connector_home` has no built-in owner: a module, including
+  `reserved:plexus`, may lease it only by declaring it under `role-lease/v1`.
 
 `role.read` and `ck roles` accept any valid role name, declared or not.
 Samples: [catalog entries](../test-vectors/role-lease-declarations-v1/catalog.json),

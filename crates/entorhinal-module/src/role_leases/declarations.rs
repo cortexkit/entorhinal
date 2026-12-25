@@ -18,14 +18,14 @@ mod tests;
 pub(crate) const CAPABILITY: &str = "role-lease/v1";
 const MAX_PATTERNS: usize = 64;
 
-/// The roles Plexus and Magic Context leased before modules could declare
-/// roles. A module that declares nothing under `role-lease/v1` (or whose
-/// declaration is malformed) keeps its row here, so running builds keep their
-/// leases until they ship a declaration; once a module declares, only its
+/// The roles Magic Context leased before modules could declare roles. A
+/// module that declares nothing under `role-lease/v1` (or whose declaration
+/// is malformed) keeps its row here, so running builds keep their leases
+/// until they ship a declaration; once a module declares, only its
 /// declaration counts. Remove this table, and the fallback in
-/// `Declarations::admit` that reads it, once every Plexus and Magic Context
-/// build still in use declares `connector_home` and `dreamer.*` itself.
-const BUILT_IN: [(&str, &str); 2] = [("plexus", "connector_home"), ("magic-context", "dreamer.*")];
+/// `Declarations::admit` that reads it, once every Magic Context build still
+/// in use declares `dreamer.*` itself.
+const BUILT_IN: [(&str, &str); 1] = [("magic-context", "dreamer.*")];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pattern {

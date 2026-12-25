@@ -185,17 +185,28 @@ async fn opening_a_watch_rereads_the_catalog_before_refusing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn built_in_roles_hold_until_the_module_declares() {
+async fn magic_context_built_in_roles_hold_until_it_declares() {
     let hub = Hub::new(None, false);
-    let mut plexus = entry("plexus", true, &[]);
-    plexus.as_object_mut().unwrap().remove("role_declarations");
-    let daemon = FakeDaemon::new(snapshot(1, vec![plexus]));
-    let handler = handler("plexus", &hub, &daemon);
-    let params = json!({"role": "connector_home"});
-    // Before the first read, and after a read where Plexus declares nothing.
+    let mut magic_context = entry("magic-context", true, &[]);
+    magic_context
+        .as_object_mut()
+        .unwrap()
+        .remove("role_declarations");
+    let daemon = FakeDaemon::new(snapshot(1, vec![magic_context]));
+    let handler = handler("magic-context", &hub, &daemon);
+    let params = json!({"role": "dreamer.global"});
+    // Before the first read, and after a read where Magic Context declares
+    // nothing, its built-in `dreamer.*` role is admitted. `connector_home` is not.
     handler
         .admit_role_lease_watch(params.clone(), ROUTE)
         .unwrap();
+    assert_eq!(
+        handler
+            .admit_role_lease_watch(json!({"role": "connector_home"}), ROUTE)
+            .unwrap_err()
+            .code,
+        "caller_forbidden"
+    );
     handler.start_role_declarations();
     pump().await;
     assert_eq!(catalog_reads(&daemon), 1);
@@ -203,19 +214,57 @@ async fn built_in_roles_hold_until_the_module_declares() {
         .admit_role_lease_watch(params.clone(), ROUTE)
         .unwrap();
 
-    daemon.restart(snapshot(2, vec![entry("plexus", true, &["watch.github"])]));
+    daemon.restart(snapshot(
+        2,
+        vec![entry("magic-context", true, &["dreamer.global"])],
+    ));
     daemon.catalog_notice(Some(2));
     pump().await;
     assert_eq!(catalog_reads(&daemon), 2);
     let error = handler
-        .open_role_lease_watch(params, ROUTE)
+        .open_role_lease_watch(json!({"role": "dreamer.pj-fern_01"}), ROUTE)
         .await
         .unwrap_err();
     assert_eq!(error.code, "caller_forbidden");
-    handler
-        .open_role_lease_watch(json!({"role": "watch.github"}), ROUTE)
+    handler.open_role_lease_watch(params, ROUTE).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn plexus_has_no_built_in_connector_home_fallback() {
+    let hub = Hub::new(None, false);
+    let mut plexus = entry("plexus", true, &[]);
+    plexus.as_object_mut().unwrap().remove("role_declarations");
+    let daemon = FakeDaemon::new(snapshot(1, vec![plexus]));
+    let handler = handler("plexus", &hub, &daemon);
+    let params = json!({"role": "connector_home"});
+
+    // Before any catalog read, `reserved:plexus` cannot lease `connector_home`
+    // without a declaration.
+    let error = handler
+        .admit_role_lease_watch(params.clone(), ROUTE)
+        .unwrap_err();
+    assert_eq!(error.code, "caller_forbidden");
+    handler.start_role_declarations();
+    pump().await;
+    assert_eq!(catalog_reads(&daemon), 1);
+    let before_open = catalog_reads(&daemon);
+    let error = handler
+        .open_role_lease_watch(params.clone(), ROUTE)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.code, "caller_forbidden");
+    assert!(catalog_reads(&daemon) > before_open);
+
+    // An explicit `role-lease/v1` declaration is required and sufficient.
+    let before_notice = catalog_reads(&daemon);
+    daemon.restart(snapshot(
+        2,
+        vec![entry("plexus", true, &["connector_home"])],
+    ));
+    daemon.catalog_notice(Some(2));
+    pump().await;
+    assert_eq!(catalog_reads(&daemon), before_notice + 1);
+    handler.open_role_lease_watch(params, ROUTE).await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
