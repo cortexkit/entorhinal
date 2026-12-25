@@ -149,3 +149,45 @@ async fn register_many_unsupported_peer_refuses_only_that_entry() {
     assert_eq!(position(&a), start + 1);
     ArchiveMachine::close_all([a, b]).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn register_on_hub_refreshes_precheck_sql_deadline_after_slow_folder_access_probe() {
+    let world = World::new().await;
+    let (mut a, b, prompts) = shared_pair(&world).await;
+    let root = a.machine.dir.join("slow-hub-folder");
+    std::fs::create_dir(&root).unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let started = std::sync::Mutex::new(Some(started_tx));
+    let release = std::sync::Mutex::new(release_rx);
+    a.machine.handler.folder_access_probe = Arc::new(move |path| {
+        if let Some(tx) = started.lock().unwrap().take() {
+            let _ = tx.send(path.to_path_buf());
+        }
+        let _ = release.lock().unwrap().recv();
+        crate::shared_write::probe_directory(path)
+    });
+
+    let reply: Value = {
+        let mut request = std::pin::pin!(a.call(
+            DIRECT,
+            "register",
+            json!({"projectId":"pj-hub-slow","name":"Slow Hub Folder","roots":[root]}),
+        ));
+        tokio::select! {
+            reply = &mut request => panic!("hub register finished before folder probe: {reply:?}"),
+            observed = started_rx => assert_eq!(observed.unwrap(), root),
+        }
+        // Exceed the 25 s SQL precheck budget while the OS folder prompt is open;
+        // the hub-mode precheck must start a fresh deadline after the probe returns.
+        tokio::time::advance(std::time::Duration::from_secs(40)).await;
+        assert_eq!(prompts.0.load(Ordering::Relaxed), 0);
+        release_tx.send(()).unwrap();
+
+        serde_json::from_slice(&response_body(request.await)).unwrap()
+    };
+    assert_eq!(reply["result"]["projectId"], "pj-hub-slow");
+    assert_eq!(prompts.0.load(Ordering::Relaxed), 1);
+    assert!(project_ids(&a).contains(&"pj-hub-slow".to_string()));
+    ArchiveMachine::close_all([a, b]).await;
+}
