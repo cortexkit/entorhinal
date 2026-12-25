@@ -8,7 +8,7 @@
         {
           "digest": "0559714dd398612f7b91e4b27c1bb2db56f6d4e025b5ef831500eb713450fbe5",
           "endOffset": 57,
-          "format": "cerebellum-marks/v1",
+          "format": "cerebellum-flags/1",
           "frozen": false,
           "ref": "agent-x",
           "ref_kind": "agent",

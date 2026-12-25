@@ -1,1 +1,9 @@
-Copy of Cerebellum's agent-data archive and restore samples v1 (cortexkit-role-agent-data 0.5.1, recorded from cerebellum main at 8af0c0419 through the real route handler of crates/cerebellum/src/agent_data.rs as README.md describes) from /Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/cerebellum-agent-data-archive-v1/, byte-identical except this file, copied 2026-12-19. SHA256SUMS has SHA-256 17dc8240a95e4b8cdcc5c2f7f5863ab49fd66b30b5dd26d4506982369a961e50 and covers every copied file, README.md included. Replace the folder only with a newer published copy; never edit a sample here.
+Byte-for-byte copy of Cerebellum's agent-data archive and restore samples v1
+from the shared scratch export at
+CortexKit-scratch/shared-cereb/cerebellum-agent-data-archive-v1-1225.
+Recorded through the real route handler on Cerebellum main at 42508e087,
+where archive-prepare.json emits cerebellum-flags/1. See README.md for the
+recorder and the exchanges it captured. SHA256SUMS has SHA-256
+13e6861f24ad5b9492f598d1b7dba96a6adf608637830cc3afd197c6c06c4f0c and covers
+every copied file, README.md included. Replace the folder only with a newer
+published copy; never edit a sample here.

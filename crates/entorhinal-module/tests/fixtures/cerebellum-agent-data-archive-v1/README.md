@@ -5,7 +5,7 @@ Real replies from cerebellum's agent-data participant
 route handler (`handle_route_request`, admitted as `reserved:entorhinal`) with
 the unit tests' fake session door. Contract: `cortexkit-role-agent-data`
 0.5.1, wire `agent-data/v1`. Recorded from cerebellum `main` at
-`8af0c0419` (checkpoint version 3 writer) by the ignored test
+`42508e087` (checkpoint version 3 writer) by the ignored test
 `agent_data::tests::archive_recorder::record_archive_and_restore_samples`:
 
 ```text

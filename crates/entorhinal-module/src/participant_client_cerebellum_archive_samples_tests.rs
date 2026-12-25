@@ -15,6 +15,7 @@
 //! driver does with each reply:
 //! - `describe`'s `archive` and `formats` reach this computer's hub record,
 //!   and its store's `sync_class` and `carried_import` feature read as sent;
+//! - every prepared archive item uses the advertised write format for its kind;
 //! - the release to an archive file answers `enforced: true`;
 //! - each restore `diverged` reaches the receiver's import-or-abort decision:
 //!   every recorded restore answers `at_cut`, which lets it import (an
@@ -91,7 +92,7 @@ const FILES: [(&str, &str); 17] = [
 ];
 const README: &str = "README.md";
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "17dc8240a95e4b8cdcc5c2f7f5863ab49fd66b30b5dd26d4506982369a961e50";
+const SUMS_SHA256: &str = "13e6861f24ad5b9492f598d1b7dba96a6adf608637830cc3afd197c6c06c4f0c";
 
 /// The cut the agent was archived under, the restore's own cut, and the
 /// archive file, as Cerebellum's README gives them.
@@ -117,6 +118,11 @@ struct SampleRequest {
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR)
+}
+
+fn read_sample(name: &str) -> Sample {
+    let bytes = std::fs::read(samples_dir().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn load_samples() -> BTreeMap<&'static str, Sample> {
@@ -167,8 +173,7 @@ fn load_samples() -> BTreeMap<&'static str, Sample> {
     FILES
         .into_iter()
         .map(|(name, _)| {
-            let sample: Sample =
-                serde_json::from_slice(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let sample = read_sample(name);
             assert_eq!(
                 Some(sample.name.as_str()),
                 name.strip_suffix(".json"),
@@ -481,6 +486,38 @@ async fn cerebellum_agent_data_samples_describe_archive_and_formats_reach_the_hu
     let read_back: crate::hub_moves::Participant = serde_json::from_value(record).unwrap();
     assert_eq!(read_back, advertised, "the entry reads back unchanged");
     assert!(read_back.formats.as_ref().is_some_and(|f| f.valid()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cerebellum_archive_prepare_items_match_declared_write_formats() {
+    let (participant, _) = sample_participant(DESCRIBE_FILE, &read_sample(DESCRIBE_FILE));
+    let described = describe_participants(&[participant]).await.unwrap();
+    let writes = &described[0].description.formats.as_ref().unwrap().writes;
+    assert_eq!(writes["agent"], "cerebellum-flags/1");
+
+    let sample = read_sample(PREPARE_FILE);
+    let Request::Prepare(cut) =
+        Request::decode(&sample.request.method, &sample.request.params).unwrap()
+    else {
+        panic!("{PREPARE_FILE} must record a prepare request");
+    };
+    let (participant, _) = sample_participant(PREPARE_FILE, &sample);
+    let prepared = ParticipantClient::new(&participant)
+        .prepare(&cut)
+        .await
+        .unwrap();
+    assert!(
+        !prepared.items.is_empty(),
+        "{PREPARE_FILE}: no prepared items"
+    );
+    for item in prepared.items {
+        assert_eq!(
+            Some(&item.format),
+            writes.get(&item.ref_kind),
+            "{PREPARE_FILE}: archive_format_unconfirmed for {}",
+            item.ref_kind
+        );
+    }
 }
 
 // An archive saves the agent to a file held by no computer. Cerebellum seals
