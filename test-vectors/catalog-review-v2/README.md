@@ -115,7 +115,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   operator route (`Direct`). Automations answers `compact/v2` flow views plus
   `card_facts` access comparisons: board-tidy keeps access (`wider: false`,
   `clears_values: false`, `growth: []`) while remind-at widens access
-  (`wider: true`, sorted `growth` adding `web_host_added` and `web_method_added`).
+  (`wider: true`, sorted `growth` adding `web_host_added` `"new.example"` and `web_method_added` `"new.example POST"`).
   Both flow facts appear in `sections[].facts[]` with `flow.update.access`, and
   `catalog.review_get` returns the same review. The recording test also applies
   the review on the local `Direct` route and checks that the widening flow makes

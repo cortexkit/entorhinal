@@ -323,8 +323,7 @@ fn growth(review: &Value) -> &Value {
 #[tokio::test]
 async fn catalog_flow_asks_growth_text_negotiates_prepare_get_and_apply() {
     let V2 { f, modules, .. } = installed_watch().await;
-    let original =
-        json!([{"kind":"op_added","item":"calendar.list","text":"List calendar events"}]);
+    let original = json!([{"kind":"op_added","item":"calendar.list","text":"Calendar: List calendar events."}]);
     answer_growth(&modules, original.clone());
     let mut params = section_change("update", NAME, VERSION);
     params["accepts"] = json!(["flow.growth_text"]);
@@ -359,7 +358,7 @@ async fn catalog_flow_asks_growth_text_negotiates_prepare_get_and_apply() {
     assert_eq!(result(app(&f, GET, get).await), *review);
 
     let mut changed = original;
-    changed[0]["text"] = json!("Read events from the selected calendar");
+    changed[0]["text"] = json!("Calendar: Read events from the selected calendar.");
     answer_growth(&modules, changed.clone());
     let error = refusal(app(&f, APPLY, apply(review, "first-growth-text-apply")).await);
     assert_eq!(error["code"], "review_changed", "{error}");
