@@ -2106,25 +2106,45 @@ mod tests {
             (*revision, epoch)
         }
 
-        /// The box and removal id of every `member.removed` entry.
-        fn removals(&self) -> Vec<(String, String)> {
+        /// The bodies of every log entry of this kind.
+        fn logged(&self, kind: &str) -> Vec<Value> {
             self.log
                 .lock()
                 .unwrap()
                 .iter()
                 .map(|bytes| UnverifiedRecord::parse(LOG_KEY, bytes).unwrap())
-                .filter(|record| record.header().kind == "member.removed")
-                .map(|record| {
-                    let body = record.unsealed().unwrap();
+                .filter(|record| record.header().kind == kind)
+                .map(|record| record.unsealed().unwrap().clone())
+                .collect()
+        }
+
+        /// The box and removal id of every `member.removed` entry.
+        fn removals(&self) -> Vec<(String, String)> {
+            self.logged("member.removed")
+                .iter()
+                .map(|body| {
                     let text = |key: &str| body[key].as_str().unwrap().to_owned();
                     (text("box_id"), text("removal_id"))
                 })
+                .collect()
+        }
+
+        /// The keys stored under this prefix, parts of a join response included.
+        fn keys(&self, prefix: &str) -> Vec<String> {
+            let kv = self.kv.lock().unwrap();
+            kv.keys()
+                .filter(|key| key.starts_with(prefix))
+                .cloned()
                 .collect()
         }
     }
 
     type Hold = (
         &'static str,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+    type WrapHold = (
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     );
@@ -2260,6 +2280,12 @@ mod tests {
         own: String,
         hub: Arc<MemoryHub>,
         keys: std::sync::Mutex<(BTreeSet<u64>, Option<PendingMint>)>,
+        /// Refuse the next join wrap with `fleet_members_mismatch`.
+        refuse_wrap: std::sync::atomic::AtomicBool,
+        /// Every member a join wrap was asked for, refused or not.
+        wraps_asked: std::sync::Mutex<Vec<String>>,
+        /// Hold the next join wrap until released.
+        hold_wrap: std::sync::Mutex<Option<WrapHold>>,
     }
 
     #[async_trait::async_trait]
@@ -2348,8 +2374,23 @@ mod tests {
                 already_held: !added,
             })
         }
-        async fn wrap_for(&self, _: &str) -> Result<Value, HandlerError> {
-            unreachable!("these tests admit no computer through a join")
+        async fn wrap_for(&self, member_id: &str) -> Result<Value, HandlerError> {
+            self.wraps_asked.lock().unwrap().push(member_id.into());
+            let held = self.hold_wrap.lock().unwrap().take();
+            if let Some((reached, release)) = held {
+                reached.send(()).unwrap();
+                release.await.unwrap();
+            }
+            if self
+                .refuse_wrap
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(HandlerError::new(
+                    "fleet_members_mismatch",
+                    "fixture still lists the member as removed",
+                ));
+            }
+            Ok(json!({ "to": member_id }))
         }
     }
 
@@ -2357,6 +2398,7 @@ mod tests {
         handler: crate::ProjectsHandler,
         link: Arc<MemoryLink>,
         peers: Arc<Peers>,
+        vault: Arc<MemoryVault>,
         controller: Arc<Controller<MemoryLink, crate::hub_write::tests::TestKeys>>,
         path: std::path::PathBuf,
     }
@@ -2387,6 +2429,14 @@ mod tests {
                 keys.clone(),
                 0,
             );
+            let vault = Arc::new(MemoryVault {
+                own: own.into(),
+                hub: hub.clone(),
+                keys: std::sync::Mutex::default(),
+                refuse_wrap: false.into(),
+                wraps_asked: std::sync::Mutex::default(),
+                hold_wrap: std::sync::Mutex::default(),
+            });
             let log = handler
                 .activate_hub_identity_log(
                     own.parse().unwrap(),
@@ -2394,11 +2444,7 @@ mod tests {
                         transport: link.clone(),
                         trust: keys,
                         signer: Arc::new(signer),
-                        vault: Arc::new(MemoryVault {
-                            own: own.into(),
-                            hub: hub.clone(),
-                            keys: std::sync::Mutex::default(),
-                        }),
+                        vault: vault.clone(),
                         peers: peers.clone(),
                     },
                 )
@@ -2414,6 +2460,7 @@ mod tests {
                 handler,
                 link,
                 peers,
+                vault,
                 controller: Controller::new(Arc::new(log)).unwrap(),
                 path,
             }
@@ -2631,6 +2678,192 @@ mod tests {
         let error = a.controller.deliver(&sound, within()).await.unwrap_err();
         assert_eq!(error.code, "record_invalid");
         assert_eq!(code(&sound).await, "hub_unavailable");
+        a.stop().await;
+    }
+
+    const REJOIN: &str = "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f";
+
+    /// Store a bucket record signed by another computer.
+    async fn put_as(hub: &MemoryHub, writer: &str, key: &str, body: Value) {
+        let keys = Arc::new(crate::hub_write::tests::TestKeys::new());
+        let signer =
+            cortexkit_claustrum_client::ClaustrumCredentialResolver::with_target(keys.clone(), 0);
+        let record = crate::fleet_record::prepare(
+            &signer,
+            keys.as_ref(),
+            &crate::fleet_record::Header {
+                kind: key.split('.').next().unwrap().into(),
+                key: key.into(),
+                writer: writer.into(),
+                writer_ep: 0,
+                entry_id: hub_write::new_op_id().unwrap(),
+            },
+            &body,
+        )
+        .await
+        .unwrap();
+        let mut kv = hub.kv.lock().unwrap();
+        let newest = kv.values().map(|(revision, _)| *revision).max();
+        let value = Some(record.into_bytes());
+        kv.insert(key.into(), (newest.unwrap_or(0) + 1, value));
+    }
+
+    /// Epoch 2 of the shared hub after C was removed and paired again. C has
+    /// asked for its keys, and nobody has answered yet.
+    async fn returning_computer() -> (Arc<MemoryHub>, Computer) {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        a.deliver(C, "100:permanent:7").await.unwrap();
+        pair(&paired, &[A, B, C]);
+        let request = json!({"v":1,"request_id":REJOIN,"after_removal_id":"100:permanent:7"});
+        put_as(&hub, C, &joining::request_key(C), request).await;
+        assert!(!hub.register().1.recipients.contains(C));
+        (hub, a)
+    }
+
+    fn assert_not_joined(hub: &MemoryHub, register: &(u64, Epoch)) {
+        assert_eq!(hub.register(), *register);
+        assert!(hub.keys("wrapjoin.").is_empty());
+        assert!(hub.logged("member.admitted").is_empty());
+    }
+
+    fn assert_joined(hub: &MemoryHub) {
+        assert!(hub.register().1.recipients.contains(C));
+        assert_eq!(
+            hub.keys("wrapjoin."),
+            [
+                format!("wrapjoin.{C}.{REJOIN}"),
+                format!("wrapjoin.{C}.{REJOIN}.{A}.0")
+            ]
+        );
+        assert_eq!(
+            hub.logged("member.admitted"),
+            [json!({"box_id":C,"after_removal_id":"100:permanent:7","request_id":REJOIN})]
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_refused_join_wrap_leaves_the_joiner_out_of_recipients() {
+        let (hub, a) = returning_computer().await;
+        let before = hub.register();
+        a.vault
+            .refuse_wrap
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let error = a.controller.join_work(Some(C), within()).await.unwrap_err();
+        assert_eq!(error.code, "fleet_members_mismatch");
+        assert_eq!(
+            *a.vault.wraps_asked.lock().unwrap(),
+            [format!("fed-computer:{C}")]
+        );
+        assert_not_joined(&hub, &before);
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_watch_retries_a_refused_join_wrap_until_the_joiner_is_admitted() {
+        use crate::hub_transport::{test_kv_feed, WatchedEntry};
+        use futures_util::StreamExt;
+
+        let (hub, a) = returning_computer().await;
+        let before = hub.register();
+        a.vault
+            .refuse_wrap
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let key = joining::request_key(C);
+        let (revision, value) = hub.kv.lock().unwrap()[&key].clone();
+        // The request arrives once; every later attempt is the watch's own retry.
+        let feed = test_kv_feed(a.handler.health.clone(), move || {
+            let request = KvDelivery::Entry(WatchedEntry {
+                key: key.clone(),
+                revision,
+                value: value.clone().unwrap(),
+                operation: async_nats::jetstream::kv::Operation::Put,
+            });
+            futures_util::stream::iter([(revision, request), (0, KvDelivery::CaughtUp)])
+                .chain(futures_util::stream::pending())
+        });
+        let controller = a.controller.clone();
+        let watch = tokio::spawn(async move { controller.watch_for(feed, RECOVERY, None).await });
+        let asked = || a.vault.wraps_asked.lock().unwrap().len();
+        timeout_at(within(), async {
+            while asked() == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the request reaches the vault");
+        assert_not_joined(&hub, &before);
+        timeout_at(within(), async {
+            while hub.logged("member.admitted").is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the refused join is retried");
+        watch.abort();
+        assert!(watch.await.unwrap_err().is_cancelled());
+        assert_joined(&hub);
+        assert_eq!(asked(), 2);
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_joiner_already_listed_without_a_wrap_is_still_sent_its_keys() {
+        let (hub, a) = returning_computer().await;
+        // Earlier versions listed the joiner before asking the vault, and could
+        // stop there when the vault refused.
+        let (revision, mut epoch) = hub.register();
+        epoch.recipients.insert(C.into());
+        a.write(KEY, KEY, revision, json!(epoch)).await;
+        let listed = hub.register();
+
+        a.controller.join_work(Some(C), within()).await.unwrap();
+        assert_eq!(
+            *a.vault.wraps_asked.lock().unwrap(),
+            [format!("fed-computer:{C}")]
+        );
+        assert_joined(&hub);
+        assert_eq!(hub.register(), listed, "the epoch needs no second write");
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_join_wraps_again_when_the_epoch_changes_during_the_wrap() {
+        let (hub, a) = returning_computer().await;
+        let (reached, held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        *a.vault.hold_wrap.lock().unwrap() = Some((reached, released));
+        let controller = a.controller.clone();
+        let joining = tokio::spawn(async move { controller.join_work(Some(C), within()).await });
+        timeout_at(within(), held).await.unwrap().unwrap();
+
+        // B commits epoch 3 while A's vault is still wrapping up to epoch 2.
+        let (_, old) = hub.register();
+        let mint_id = URL_SAFE_NO_PAD.encode([9; 16]);
+        let wrap = json!({"v":1,"epoch":3,"mint_id":mint_id,"to":A,"wrap":{"fixture_epoch":3}});
+        put_as(&hub, B, &wrap_key(3, &mint_id, A), wrap).await;
+        let rotated = Epoch {
+            e: 3,
+            state: State::Committed,
+            minter: B.into(),
+            mint_id: mint_id.clone(),
+            base_e: Some(old.e),
+            base_mint_id: Some(old.mint_id),
+            base_recipients: old.recipients.clone(),
+            recipients: old.recipients,
+            removed: vec![],
+        };
+        put_as(&hub, B, KEY, json!(rotated)).await;
+        release.send(()).unwrap();
+        joining.await.unwrap().unwrap();
+
+        assert_joined(&hub);
+        assert_eq!(hub.register().1.mint_id, mint_id);
+        assert_eq!(a.vault.wraps_asked.lock().unwrap().len(), 2);
+        let manifest = format!("wrapjoin.{C}.{REJOIN}");
+        let bytes = hub.kv.lock().unwrap()[&manifest].1.clone().unwrap();
+        let record = UnverifiedRecord::parse(&manifest, &bytes).unwrap();
+        assert_eq!(record.unsealed().unwrap()["through_epoch"], 3);
         a.stop().await;
     }
 }

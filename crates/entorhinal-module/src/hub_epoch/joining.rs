@@ -382,7 +382,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         };
         let request = Request::decode(&key, bytes, peer)?;
         let manifest = manifest_key(box_id, &request);
-        let epoch = loop {
+        // The recipient list tells other computers that this box can open the
+        // current epoch, so the box is added only once the vault has wrapped the
+        // keys for it. The vault can refuse for a while, for example until it
+        // forgets that a returning computer was removed. A missing manifest is
+        // what calls for a wrap: earlier versions listed the box first, so it may
+        // already be a recipient without ever having been sent its keys.
+        let mut wrapped: Option<(Epoch, Value)> = None;
+        let unpublished = loop {
             let Some(mut current) = self
                 .eligible_join(box_id, &request, entry.revision, deadline)
                 .await?
@@ -392,8 +399,25 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             if !self.is_current_peer(peer, deadline).await? {
                 return Ok(());
             }
+            let published = self
+                .reader
+                .transport
+                .kv_fence_entry(&manifest, deadline)
+                .await?
+                .is_some();
+            if !published
+                && wrapped
+                    .as_ref()
+                    .is_none_or(|(epoch, _)| epoch.mint_id != current.epoch.mint_id)
+            {
+                let wrap = self.wrap_join(peer, &current, deadline).await?;
+                wrapped = Some((current.epoch, wrap));
+                // Wrapping can take long enough for the epoch, the request or
+                // the pairing to change, so check them all again.
+                continue;
+            }
             if current.epoch.recipients.contains(box_id) {
-                break current;
+                break wrapped.filter(|_| !published);
             }
             current.epoch.recipients.insert(box_id.clone());
             current.epoch.validate()?;
@@ -416,57 +440,42 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             }
         };
 
-        if self
-            .reader
-            .transport
-            .kv_fence_entry(&manifest, deadline)
-            .await?
-            .is_none()
-        {
-            self.reader.ensure(&epoch, deadline).await?;
-            let Some(latest) = self
-                .eligible_join(box_id, &request, entry.revision, deadline)
-                .await?
-            else {
-                return Ok(());
-            };
-            if latest.revision != epoch.revision || !self.is_current_peer(peer, deadline).await? {
-                return Ok(());
-            }
-            let wrap = {
-                let _guard = timeout_at(deadline, self.reader.importing.lock())
-                    .await
-                    .map_err(|_| busy())?;
-                let vault = self.reader.control();
-                timeout_at(deadline, async {
-                    let status = self.reader.status(deadline).await?;
-                    if status.current != Some(epoch.epoch.e)
-                        || !(1..=epoch.epoch.e).all(|e| status.held.contains(&e))
-                    {
-                        return Err(unavailable());
-                    }
-                    vault
-                        .wrap_for(&format!("fed-computer:{}", peer.fingerprint))
-                        .await
-                })
-                .await
-                .map_err(|_| busy())??
-            };
-            self.publish_join(
-                box_id,
-                entry.revision,
-                &manifest,
-                &wrap,
-                epoch.epoch.e,
-                deadline,
-            )
-            .await?;
+        if let Some((epoch, wrap)) = unpublished {
+            self.publish_join(box_id, entry.revision, &manifest, &wrap, epoch.e, deadline)
+                .await?;
         }
         if request.after_removal_id.is_some() && self.assemble(&manifest, deadline).await?.is_some()
         {
             self.admit(peer, &request, entry.revision, deadline).await?;
         }
         Ok(())
+    }
+
+    /// Ask the vault to wrap every key up to the current epoch for `peer`.
+    async fn wrap_join(
+        &self,
+        peer: &PeerAnchor,
+        current: &Observed,
+        deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        self.reader.ensure(current, deadline).await?;
+        let _guard = timeout_at(deadline, self.reader.importing.lock())
+            .await
+            .map_err(|_| busy())?;
+        let vault = self.reader.control();
+        timeout_at(deadline, async {
+            let status = self.reader.status(deadline).await?;
+            if status.current != Some(current.epoch.e)
+                || !(1..=current.epoch.e).all(|e| status.held.contains(&e))
+            {
+                return Err(unavailable());
+            }
+            vault
+                .wrap_for(&format!("fed-computer:{}", peer.fingerprint))
+                .await
+        })
+        .await
+        .map_err(|_| busy())?
     }
 
     async fn is_current_peer(
