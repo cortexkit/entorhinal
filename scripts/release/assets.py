@@ -15,8 +15,18 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 
 BINARY = "ck-entorhinal"
+MACOS_APP = "CortexKit.app"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
 NOTICES_NAME = "THIRD-PARTY-NOTICES.md"
+MACOS_APP_FILES = frozenset({
+    f"{MACOS_APP}/Contents/Info.plist",
+    f"{MACOS_APP}/Contents/MacOS/{BINARY}",
+    f"{MACOS_APP}/Contents/Resources/CortexKit.icns",
+    f"{MACOS_APP}/Contents/Resources/{NOTICES_NAME}",
+    f"{MACOS_APP}/Contents/_CodeSignature/CodeResources",
+    f"{MACOS_APP}/Contents/CodeResources",
+})
+MACOS_APP_REQUIRED = MACOS_APP_FILES - {f"{MACOS_APP}/Contents/CodeResources"}
 MODULE_PAGE_NAME = "module-entorhinal.md"
 MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
 TRIPLET = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -58,8 +68,32 @@ def checksum(archive):
 
 
 def archive_member(archive, target):
-    expected = member_name(target)
     entries = archive.infolist()
+    if target.startswith("darwin-"):
+        files = {}
+        for entry in entries:
+            name = entry.filename
+            if name.endswith("/"):
+                if not name.startswith(f"{MACOS_APP}/"):
+                    raise ValueError(f"{archive.filename}: unexpected directory {name}")
+                continue
+            if name not in MACOS_APP_FILES or not entry.file_size:
+                raise ValueError(
+                    f"{archive.filename}: unexpected or empty entry {name}; expected only {MACOS_APP} app files"
+                )
+            if name in files:
+                raise ValueError(f"{archive.filename}: duplicate entry {name}")
+            files[name] = entry
+        missing = sorted(MACOS_APP_REQUIRED - files.keys())
+        if missing:
+            raise ValueError(f"{archive.filename}: missing required app files: {', '.join(missing)}")
+        program = files[f"{MACOS_APP}/Contents/MacOS/{BINARY}"]
+        mode = program.external_attr >> 16
+        if not stat.S_ISREG(mode) or not mode & stat.S_IXUSR:
+            raise ValueError(f"{archive.filename}: {program.filename} must be a regular executable")
+        return program
+
+    expected = member_name(target)
     if ([entry.filename for entry in entries] != [expected, NOTICES_NAME]
             or not all(entry.file_size for entry in entries)):
         raise ValueError(f"{archive.filename}: expected only a nonempty {expected} and {NOTICES_NAME} at the ZIP root")
@@ -166,10 +200,24 @@ def verify_target(args):
     path = archive_path(args.directory, args.target)
     with tempfile.TemporaryDirectory() as scratch, ZipFile(path) as archive:
         member = archive_member(archive, args.target)
-        executable = Path(scratch) / member.filename
-        with archive.open(member) as source, executable.open("xb") as destination:
-            shutil.copyfileobj(source, destination)
-        executable.chmod(0o755)
+        if args.target.startswith("darwin-"):
+            # macOS kills an app-packaged binary copied out of its .app bundle,
+            # so extract the complete CortexKit.app before probing the program.
+            for entry in archive.infolist():
+                if entry.filename.endswith("/"):
+                    continue
+                target_path = Path(scratch) / entry.filename
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(entry) as source, target_path.open("xb") as destination:
+                    shutil.copyfileobj(source, destination)
+                mode = entry.external_attr >> 16
+                target_path.chmod(0o755 if mode & stat.S_IXUSR else 0o644)
+            executable = Path(scratch) / member.filename
+        else:
+            executable = Path(scratch) / member.filename
+            with archive.open(member) as source, executable.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+            executable.chmod(0o755)
         if args.target.startswith("windows-"):
             # The build runner has the Visual C++ runtime installed, so running
             # the binary there can't show that it is missing one.
