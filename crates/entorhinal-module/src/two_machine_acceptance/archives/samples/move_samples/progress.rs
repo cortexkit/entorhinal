@@ -240,7 +240,7 @@ pub(super) async fn run() -> MoveRecords {
     watch.observe("released").await;
     records.push(
         "where-watch-during-move",
-        &a,
+        (&a, DIRECT),
         request.clone(),
         "streamed",
         "frames",

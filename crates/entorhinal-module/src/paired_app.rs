@@ -171,6 +171,18 @@ impl RouteAdmission {
             .filter(|facts| facts.peer_class == FederatedPeerClass::App)
             .map(|facts| facts.peer_name.as_str())
     }
+
+    /// Moves and ordinary move aborts can be confirmed from either paired device class.
+    pub(super) fn paired_move_device(&self) -> Option<&str> {
+        self.paired_peer()
+            .filter(|facts| {
+                matches!(
+                    facts.peer_class,
+                    FederatedPeerClass::App | FederatedPeerClass::Phone
+                )
+            })
+            .map(|facts| facts.peer_name.as_str())
+    }
 }
 
 #[cfg(test)]

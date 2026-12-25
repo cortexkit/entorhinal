@@ -13,6 +13,7 @@ mod broca_activation_preflight;
 mod broca_incompatible_version;
 mod diverged;
 mod floor_unsupported;
+mod paired_phone;
 mod participant_refused;
 mod progress;
 mod waiting;
@@ -35,15 +36,20 @@ impl MoveRecords {
         op: &str,
         params: Value,
     ) -> Value {
+        self.call_on(case, machine, DIRECT, op, params).await
+    }
+
+    async fn call_on(
+        &mut self,
+        case: &str,
+        machine: &ArchiveMachine,
+        key: RouteKey,
+        op: &str,
+        params: Value,
+    ) -> Value {
         let request = body(op, params);
         machine.residence_caught_up().await;
-        let outcome = Box::pin(
-            machine
-                .machine
-                .handler
-                .handle_served_request(&request, DIRECT),
-        )
-        .await;
+        let outcome = Box::pin(machine.machine.handler.handle_served_request(&request, key)).await;
         let (kind, reply) = match outcome {
             HandlerOutcome::Response(bytes) => ("response", String::from_utf8(bytes).unwrap()),
             HandlerOutcome::Error { code, message } => {
@@ -59,14 +65,21 @@ impl MoveRecords {
             ),
             other => panic!("{case}: expected a unary outcome, got {other:?}"),
         };
-        self.push(case, machine, request, kind, "reply_bytes", json!(reply));
+        self.push(
+            case,
+            (machine, key),
+            request,
+            kind,
+            "reply_bytes",
+            json!(reply),
+        );
         serde_json::from_str(&reply).unwrap()
     }
 
     fn push(
         &mut self,
         case: &str,
-        machine: &ArchiveMachine,
+        (machine, key): (&ArchiveMachine, RouteKey),
         request: Vec<u8>,
         outcome: &str,
         field: &str,
@@ -77,7 +90,7 @@ impl MoveRecords {
             B => "B",
             _ => unreachable!(),
         };
-        let route = &machine.machine.handler.route_admissions()[&DIRECT];
+        let route = &machine.machine.handler.route_admissions()[&key];
         self.entries.push(json!({
             "case":case, "computer":computer, "principal":route.principal,
             "request_bytes":String::from_utf8(request).unwrap(), "outcome":outcome,
@@ -284,8 +297,15 @@ async fn served_agent_move_v1_records_match_published_files() {
     let diverged_advanced_reason = Box::pin(diverged::run("advanced", true)).await;
     let diverged_advanced = Box::pin(diverged::run("advanced", false)).await;
     let diverged_unknown = Box::pin(diverged::run("unknown", false)).await;
+    // A move advances the fixture clock as it runs. Keep new cases after the
+    // published ones so existing timestamps stay fixed.
+    let moves_list = Box::pin(paired_phone::moves_list()).await;
+    let targets = Box::pin(paired_phone::targets()).await;
+    let folder_missing = Box::pin(paired_phone::folder_missing()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
-    let refresh = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
+    let refresh = ["UPDATE_VECTORS", "ENTO_WRITE_SERVED_VECTORS"]
+        .iter()
+        .any(|var| std::env::var(var).as_deref() == Ok("1"));
     let check = |file, bytes: Vec<u8>| {
         let path = root.join(file);
         if refresh {
@@ -306,9 +326,12 @@ async fn served_agent_move_v1_records_match_published_files() {
         ("diverged-advanced-reason.json", diverged_advanced_reason),
         ("diverged-advanced.json", diverged_advanced),
         ("diverged-unknown.json", diverged_unknown),
+        ("folder-missing.json", folder_missing),
+        ("moves-list.json", moves_list),
         ("outcomes.json", outcomes),
         ("participant-refused.json", participant_refused),
         ("progress.json", progress),
+        ("targets.json", targets),
     ] {
         let (sum, bytes) = records.publish(file);
         sums.push_str(&sum);
