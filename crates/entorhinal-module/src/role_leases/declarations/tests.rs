@@ -182,21 +182,29 @@ fn a_malformed_declaration_counts_as_none() {
     ];
     for (object, reason) in cases {
         let (declarations, notes) = loaded(&[
-            ("plexus", Some(true), "running", Some(object.clone())),
+            ("magic-context", Some(true), "running", Some(object.clone())),
             ("service-connections", Some(true), "running", Some(object)),
         ]);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(
-            matches!(&notes[0], Note::Warn(line) if line == &format!("role_declaration_malformed module=\"plexus\" {reason}")),
+            matches!(&notes[0], Note::Warn(line) if line == &format!("role_declaration_malformed module=\"magic-context\" {reason}")),
             "{notes:?}"
         );
-        // Plexus falls back to its built-in role; nothing else is declared.
+        // Magic Context falls back to its built-in role; nothing else is declared.
         assert_eq!(
-            declarations.admit("plexus", "connector_home"),
+            declarations.admit("magic-context", "dreamer.global"),
             Admission::BuiltIn
         );
         assert_eq!(
+            declarations.admit("magic-context", "connector_home"),
+            Admission::Forbidden
+        );
+        assert_eq!(
             declarations.admit("service-connections", "watch.github"),
+            Admission::Forbidden
+        );
+        assert_eq!(
+            declarations.admit("plexus", "connector_home"),
             Admission::Forbidden
         );
     }
@@ -217,8 +225,8 @@ fn a_malformed_declaration_counts_as_none() {
 
 #[test]
 fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
-    // Before any read, and when the modules declare nothing, the built-in
-    // table admits Plexus and Magic Context.
+    // Before any read, and when the modules declare nothing, only Magic
+    // Context's built-in table row admits; Plexus has no built-in role.
     for (declarations, _) in [
         (Declarations::default(), Vec::new()),
         loaded(&[
@@ -228,7 +236,11 @@ fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
     ] {
         assert_eq!(
             declarations.admit("plexus", "connector_home"),
-            Admission::BuiltIn
+            Admission::Forbidden
+        );
+        assert_eq!(
+            declarations.admit("magic-context", "connector_home"),
+            Admission::Forbidden
         );
         assert_eq!(
             declarations.admit("magic-context", "dreamer.pj-fern_01"),
@@ -243,7 +255,7 @@ fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
             Admission::Forbidden
         );
         assert_eq!(
-            declarations.admit("other", "connector_home"),
+            declarations.admit("other", "dreamer.global"),
             Admission::Forbidden
         );
     }
@@ -274,9 +286,9 @@ fn built_in_roles_apply_only_to_modules_that_declare_nothing() {
         Admission::Forbidden
     );
     // An empty list is a declaration too.
-    let (declarations, _) = loaded(&[("plexus", Some(true), "running", roles(&[]))]);
+    let (declarations, _) = loaded(&[("magic-context", Some(true), "running", roles(&[]))]);
     assert_eq!(
-        declarations.admit("plexus", "connector_home"),
+        declarations.admit("magic-context", "dreamer.global"),
         Admission::Forbidden
     );
 }
@@ -292,32 +304,38 @@ fn a_built_in_role_stays_with_its_module_while_it_declares_nothing() {
             roles(&["connector_home", "dreamer.*"]),
         ),
     ]);
+    // `connector_home` has no built-in owner, so one declaration is enough.
     assert_eq!(
         declarations.admit("plexus", "connector_home"),
-        Admission::BuiltIn
+        Admission::Forbidden
     );
     assert_eq!(
         declarations.admit("squatter", "connector_home"),
-        conflict(&["plexus", "squatter"])
+        Admission::Declared
     );
     // Magic Context isn't installed here, and still keeps its names.
     assert_eq!(
         declarations.admit("squatter", "dreamer.global"),
         conflict(&["magic-context", "squatter"])
     );
-    // Once Plexus declares, the ordinary two-declaration rule applies.
+    // Once Magic Context declares, the ordinary two-declaration rule applies.
     let (declarations, _) = loaded(&[
-        ("plexus", Some(true), "running", roles(&["connector_home"])),
+        (
+            "magic-context",
+            Some(true),
+            "running",
+            roles(&["dreamer.global"]),
+        ),
         (
             "squatter",
             Some(true),
             "running",
-            roles(&["connector_home"]),
+            roles(&["dreamer.global"]),
         ),
     ]);
-    let both = conflict(&["plexus", "squatter"]);
-    assert_eq!(declarations.admit("plexus", "connector_home"), both);
-    assert_eq!(declarations.admit("squatter", "connector_home"), both);
+    let both = conflict(&["magic-context", "squatter"]);
+    assert_eq!(declarations.admit("magic-context", "dreamer.global"), both);
+    assert_eq!(declarations.admit("squatter", "dreamer.global"), both);
 }
 
 #[test]

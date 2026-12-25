@@ -996,12 +996,6 @@ impl Residence {
         // Notify only the affected role. Renewal events must not wake every
         // candidate on the machine.
         self.role_changed(&key);
-        // Wake the bus publisher for the `role.connector_home` marker only
-        // after the record settles. Signaling a commit for a held delivery
-        // would also wake this watch and immediately retry the delivery.
-        if settled && key == "role.connector_home" {
-            self.commits.notify_waiters();
-        }
         // A node deferred during replay can settle after the feed has drained.
         // Wake readers after the held state clears, not just at KV catch-up.
         if key.starts_with("move.")

@@ -48,6 +48,37 @@ fn publish(file: &str, records: Vec<String>) {
     published_file("role-lease-v1", file, records);
 }
 
+/// Declares `connector_home` for Plexus and `dreamer.*` for Magic Context under
+/// `role-lease/v1`, so sample leases name an explicit declaration rather than a
+/// built-in fallback.
+async fn load_sample_role_declarations(handler: &mut ProjectsHandler) {
+    let entry = |module: &str, roles: &[&str]| {
+        json!({
+            "module_id": module, "state": "running", "roles": [], "control_ops": [],
+            "first_party": true,
+            "role_declarations": {"role-lease/v1": {"roles": roles}},
+        })
+    };
+    let daemon = crate::fake_daemon::FakeDaemon::new(crate::fake_daemon::DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![
+            entry("plexus", &["connector_home"]),
+            entry("magic-context", &["dreamer.*"]),
+        ],
+    ));
+    handler.participant_discovery = Arc::new(daemon.clone());
+    handler.provider_resolver = Arc::new(daemon);
+    handler.start_role_declarations();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !handler.role_leases.declarations_loaded() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn served_role_lease_v1_records_match_published_files() {
     let mut fixture = Fixture::new("served-role-lease").await;
@@ -70,6 +101,7 @@ async fn served_role_lease_v1_records_match_published_files() {
         leases.sample_view(role, rx);
         tx
     });
+    load_sample_role_declarations(&mut fixture.handler).await;
     let handler = Arc::new(std::mem::replace(
         &mut fixture.handler,
         ProjectsHandler::with_runtime(INCARNATION.into(), || 700),
@@ -209,6 +241,7 @@ async fn served_role_lease_v1_non_hub_records_match_published_files() {
     Arc::get_mut(&mut fixture.handler.role_leases)
         .unwrap()
         .sample_clock(move || now.load(Ordering::Relaxed));
+    load_sample_role_declarations(&mut fixture.handler).await;
     let handler = Arc::new(std::mem::replace(
         &mut fixture.handler,
         ProjectsHandler::with_runtime(INCARNATION.into(), || 700),
@@ -378,6 +411,7 @@ async fn served_role_lease_v1_yield_records_match_published_files() {
     ] {
         let mut fixture = Fixture::new("served-role-yield").await;
         let hub = sample_holder(Arc::get_mut(&mut fixture.handler.role_leases).unwrap());
+        load_sample_role_declarations(&mut fixture.handler).await;
         let handler = Arc::new(std::mem::replace(
             &mut fixture.handler,
             ProjectsHandler::with_runtime(INCARNATION.into(), || 700),

@@ -113,12 +113,60 @@ impl WatchTransport for LeaseSink {
     }
 }
 
-async fn assert_local_lease(handler: ProjectsHandler) {
+async fn assert_local_lease(mut handler: ProjectsHandler) {
     let route = (73, 4);
+    let mc_route = (73, 5);
     handler.route_admissions().insert(
         route,
         RouteAdmission::from_bind(Some(tests::reserved("plexus")), None),
     );
+    handler.route_admissions().insert(
+        mc_route,
+        RouteAdmission::from_bind(Some(tests::reserved("magic-context")), None),
+    );
+    // `connector_home` has no built-in owner: without a `role-lease/v1`
+    // declaration Plexus is refused even though the store keeps its role history.
+    let error = handler
+        .admit_role_lease_watch(json!({"role":"connector_home"}), route)
+        .unwrap_err();
+    assert_eq!(error.code, "caller_forbidden", "{error:?}");
+    // Magic Context still keeps its built-in `dreamer.*` fallback until it declares.
+    assert_eq!(
+        handler
+            .admit_role_lease_watch(json!({"role":"dreamer.global"}), mc_route)
+            .unwrap(),
+        "dreamer.global"
+    );
+    assert_eq!(
+        handler
+            .admit_role_lease_watch(json!({"role":"dreamer"}), mc_route)
+            .unwrap_err()
+            .code,
+        "caller_forbidden"
+    );
+
+    // With an explicit `role-lease/v1` declaration, Plexus leases
+    // `connector_home` and advances the preserved high-water mark.
+    let daemon = crate::fake_daemon::FakeDaemon::new(crate::fake_daemon::DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![json!({
+            "module_id": "plexus", "state": "running", "roles": [], "control_ops": [],
+            "first_party": true,
+            "role_declarations": {"role-lease/v1": {"roles": ["connector_home"]}},
+        })],
+    ));
+    handler.participant_discovery = Arc::new(daemon.clone());
+    handler.provider_resolver = Arc::new(daemon.clone());
+    handler.start_role_declarations();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !handler.role_leases.declarations_loaded() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
     let role = handler
         .admit_role_lease_watch(json!({"role":"connector_home"}), route)
         .unwrap();
@@ -134,5 +182,6 @@ async fn assert_local_lease(handler: ProjectsHandler) {
         lease["gen"], 14,
         "grant must advance the preserved high-water mark"
     );
+    handler.provider_resolver.stop().await;
     tests::stop_store_tasks(&handler).await;
 }

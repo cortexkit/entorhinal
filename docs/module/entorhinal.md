@@ -240,10 +240,10 @@ records as they were.
   only those. A third-party module's list is ignored, and a job two modules
   both list goes to neither until one of them drops it. If a module stops
   listing a job while it holds it, this computer lets the job go, so another
-  computer can take it. Plexus
-  and Magic Context keep their built-in jobs (`connector_home` and
-  `dreamer.*`) until they list their own. The
-  [module surface](../module-surface.md) describes the declaration.
+  computer can take it. Magic Context keeps its built-in job (`dreamer.*`)
+  until it lists its own; `connector_home` has no built-in owner, so Plexus
+  must list it in its manifest like any other module.
+  The [module surface](../module-surface.md) describes the declaration.
 - **Memory packs.** A project can record a memory pack, a package from a
   trusted publisher that gives Context and Memory Manager a memory profile for
   the project. It can also record a memory domain, a package-style name

@@ -128,7 +128,7 @@ impl Published {
 }
 
 #[tokio::test]
-async fn bus_changes_startup_publishes_preserved_role_epoch_after_migration_only_on_own_store() {
+async fn bus_changes_startup_publishes_without_role_marker_only_on_own_store() {
     use crate::sharing_baselines::{artifacts, install_handler, rows, StoreFile, BOX_A, NOW};
 
     let source = artifacts().join("disabled.db");
@@ -161,11 +161,11 @@ async fn bus_changes_startup_publishes_preserved_role_epoch_after_migration_only
             assert!(handler.bus_changes_task.lock().unwrap().is_none());
         } else {
             let mut published = Published::start(&handler, Arc::default());
+            let initial = published.take(KEYS).await;
             published.idle().await;
-            let roles = std::iter::from_fn(|| published.puts.try_recv().ok())
-                .filter_map(|(key, body)| (key == "role.connector_home").then_some(body))
-                .collect::<Vec<_>>();
-            assert_eq!(roles, vec![br#"{"epoch":13}"#.to_vec()]);
+            assert!(!initial.contains_key("role.connector_home"));
+            assert!(initial.contains_key("registry"));
+            published.quiet();
         }
         crate::tests::stop_store_tasks(&handler).await;
     }
@@ -440,7 +440,6 @@ pub(crate) const KEYS: &[&str] = &[
     "project.removal",
     "project.removals",
     "registry",
-    "role.connector_home",
 ];
 
 #[tokio::test]
@@ -608,7 +607,6 @@ async fn bus_changes_startup_write_kinds_and_unchanged_wakes() {
         initial["profile"],
         json!({"token":store.user_get(Default::default()).unwrap()["token"]})
     );
-    assert_eq!(initial["role.connector_home"], json!({"epoch":0}));
     assert_eq!(initial["catalog.status"], json!({"generation":0}));
     assert_eq!(
         initial["catalog.install"],
