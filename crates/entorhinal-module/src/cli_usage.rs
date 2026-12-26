@@ -325,7 +325,7 @@ pub(super) const ROLES: &[Verb] = &[
     verb("read", "<role>", "", "read the cached claim for a role"),
     verb(
         "take",
-        "<role> --reason <text>",
+        "<role> [--reason <text>]",
         "",
         "take a role after you verify it's you",
     ),

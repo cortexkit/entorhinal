@@ -1331,6 +1331,14 @@ fn build_roles(command: &Command) -> Result<(String, Value), String> {
 
     match (command.verb.as_str(), command.args.as_slice()) {
         ("read", [role]) if valid_role(role) => Ok(("role.read".into(), json!({"role":role}))),
+        ("take", [role]) if valid_role(role) => {
+            let mut bytes = [0; 16];
+            getrandom::getrandom(&mut bytes).map_err(|e| format!("draw request id: {e}"))?;
+            Ok((
+                "role.take".into(),
+                json!({"role":role,"reason":"","request_id":super::log_client::encode_hex(&bytes)}),
+            ))
+        }
         ("take", [role, flag, reason]) if flag == "--reason" && valid_role(role) => {
             let mut bytes = [0; 16];
             getrandom::getrandom(&mut bytes).map_err(|e| format!("draw request id: {e}"))?;
@@ -6364,9 +6372,16 @@ mod role_tests {
             json!({"role":"x","expected_epoch":7,"reason":"run coordinator","request_id":first_id})
         );
         assert_eq!(calls[2].2, Duration::from_secs(300));
+        let (no_reason_method, no_reason_params) =
+            build(&command(&["take", "watch.github"])).unwrap();
+        assert_eq!(no_reason_method, "role.take");
+        assert_eq!(no_reason_params["role"], "watch.github");
+        assert_eq!(no_reason_params["reason"], "");
+        assert_eq!(no_reason_params["request_id"].as_str().unwrap().len(), 32);
         for args in [
             ["take", "x", "--reason", "why", "extra"].as_slice(),
-            ["take", "x"].as_slice(),
+            ["take", "x", "--reason"].as_slice(),
+            ["take", "X"].as_slice(),
             ["read", "X"].as_slice(),
             ["read", "x", "extra"].as_slice(),
         ] {

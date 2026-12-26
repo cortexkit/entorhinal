@@ -468,11 +468,12 @@ impl Residence {
 
 fn role_take_summary(role: &str, epoch: i64, reason: &str) -> String {
     use entorhinal_core::prompt_text::escape_untrusted as escape;
-    format!(
-        "Take role '{}' at epoch {epoch}: {}",
-        escape(role),
-        escape(reason)
-    )
+    let role = escape(role);
+    if reason.trim().is_empty() {
+        format!("Take role '{role}' at epoch {epoch}")
+    } else {
+        format!("Take role '{role}' at epoch {epoch}: {}", escape(reason))
+    }
 }
 
 #[test]
@@ -480,6 +481,14 @@ fn prompt_text_role_take_escapes_reason() {
     entorhinal_core::prompt_text::fixtures::assert_prompt(
         "Take role 'keeper' at epoch 1: Sample Name",
         |name| role_take_summary("keeper", 1, name),
+    );
+    assert_eq!(
+        role_take_summary("watch.github", 3, ""),
+        "Take role 'watch.github' at epoch 3"
+    );
+    assert_eq!(
+        role_take_summary("watch.github", 3, "   "),
+        "Take role 'watch.github' at epoch 3"
     );
 }
 

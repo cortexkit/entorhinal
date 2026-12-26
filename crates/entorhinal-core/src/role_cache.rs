@@ -60,6 +60,7 @@ pub struct RoleTakeInput {
     pub role: String,
     pub expected_epoch: i64,
     pub request_id: String,
+    #[serde(default)]
     pub reason: String,
 }
 
