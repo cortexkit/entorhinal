@@ -778,10 +778,16 @@ pub struct CatalogPlan {
     pub created_at_ms: i64,
     pub ready_at_ms: Option<i64>,
 }
+/// Small backward clock-step grace so a routine NTP adjustment does not expire
+/// a just-prepared plan, while a plan dated far in the future cannot outlive
+/// `APP_PLAN_TTL_MS` after a clock correction.
+const CLOCK_SKEW_GRACE_MS: i64 = 60_000;
+
 impl CatalogPlan {
     pub fn app_install_expired(&self, now: i64) -> bool {
-        self.ready_at_ms
-            .is_none_or(|ready| now.saturating_sub(ready) >= APP_PLAN_TTL_MS)
+        self.ready_at_ms.is_none_or(|ready| {
+            !(-CLOCK_SKEW_GRACE_MS..APP_PLAN_TTL_MS).contains(&now.saturating_sub(ready))
+        })
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

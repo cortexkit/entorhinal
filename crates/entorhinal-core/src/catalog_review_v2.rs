@@ -77,6 +77,11 @@ pub struct StoredReview {
     pub replaced_by: Option<String>,
 }
 
+/// Small backward clock-step grace so a routine NTP adjustment does not expire
+/// a just-prepared review, while a review created far in the future cannot
+/// remain valid past its lifetime after a clock correction.
+const CLOCK_SKEW_GRACE_MS: i64 = 60_000;
+
 impl StoredReview {
     /// The served review: the stored body plus its identity and expiry.
     pub fn reply(&self) -> Value {
@@ -93,7 +98,8 @@ impl StoredReview {
         if let Some(next) = &self.replaced_by {
             return Err(replaced(next));
         }
-        if now >= self.expires_at_ms {
+        if now >= self.expires_at_ms || self.created_at_ms.saturating_sub(now) > CLOCK_SKEW_GRACE_MS
+        {
             return Err(domain(
                 "review_expired",
                 "the install review expired; prepare a new one",
@@ -745,5 +751,29 @@ mod tests {
             "grant_id_used"
         );
         write(&fence(&[])).unwrap();
+    }
+
+    #[test]
+    fn check_current_refuses_review_created_far_in_future_after_clock_step_back() {
+        let review = StoredReview {
+            id: "future".into(),
+            digest: "digest".into(),
+            change_digest: "change".into(),
+            requested_by: None,
+            hire_key: None,
+            args_digest: None,
+            body: json!({}),
+            internal: json!({}),
+            created_at_ms: 100_000_000,
+            expires_at_ms: 100_600_000,
+            replaced_by: None,
+        };
+        // Within 60 s NTP step-back grace: still accepted.
+        assert!(review.check_current(100_000_000 - 30_000).is_ok());
+        // Clock stepped back a full day: refused as expired instead of staying valid for a day.
+        assert_eq!(
+            code(review.check_current(100_000_000 - 86_400_000)),
+            "review_expired"
+        );
     }
 }

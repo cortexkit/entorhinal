@@ -527,6 +527,30 @@ fn render_card_everyday_and_omits_removed_publisher_always_option() {
     );
 }
 
+#[test]
+fn recorded_decision_refuses_settlement_dated_far_in_future_after_clock_step_back() {
+    let f = Fixture::new();
+    let mut row = f.row("projects_register", "future-settlement");
+    row.settlement = Some(entorhinal_core::agent::consent::RecordedSettlement {
+        elicitation_id: "el_future".into(),
+        state: "answered".into(),
+        choice: Some("approve_once".into()),
+        settled_at_ms: 100_000_000,
+        picks: None,
+        grant_containers: vec![],
+    });
+    // Within 60 s NTP step-back grace: still accepted.
+    assert!(matches!(
+        recorded_decision(&row, 100_000_000 - 30_000),
+        Some(ConsentDecision::Approved(_))
+    ));
+    // Clock stepped back a full day: refused as consent_lost instead of staying fresh for a day.
+    assert_eq!(
+        recorded_decision(&row, 100_000_000 - 86_400_000),
+        Some(ConsentDecision::Refused("consent_lost"))
+    );
+}
+
 #[tokio::test]
 async fn binding_mismatch_cannot_authorize_read_or_ambiguous_feed_recovery() {
     let f = Fixture::new();

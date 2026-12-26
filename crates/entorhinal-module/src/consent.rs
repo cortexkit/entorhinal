@@ -31,6 +31,10 @@ use crate::consent_client::{
 pub(super) const CARD_LIFETIME_MS: i64 = 600_000;
 pub(super) const AMBIGUOUS_LIFETIME_MS: i64 = 660_000;
 pub(super) const RETENTION_MS: i64 = 86_400_000;
+/// Small backward clock-step grace so a routine NTP adjustment does not reject
+/// a just-settled card, while a settlement dated far in the future cannot stay
+/// fresh past `RETENTION_MS` after a clock correction.
+const CLOCK_SKEW_GRACE_MS: i64 = 60_000;
 
 /// The handler's store slot, held weakly while a consent card is waiting.
 /// A card wait can last minutes, and a strong handle kept across it would hold
@@ -439,7 +443,7 @@ impl ConsentCoordinator {
 
 fn recorded_decision(row: &ConsentRequest, now: i64) -> Option<ConsentDecision> {
     let answer = row.settlement.as_ref()?;
-    if now.saturating_sub(answer.settled_at_ms) >= RETENTION_MS {
+    if !(-CLOCK_SKEW_GRACE_MS..RETENTION_MS).contains(&now.saturating_sub(answer.settled_at_ms)) {
         return Some(ConsentDecision::Refused("consent_lost"));
     }
     Some(match (answer.state.as_ref(), answer.choice.as_deref()) {
