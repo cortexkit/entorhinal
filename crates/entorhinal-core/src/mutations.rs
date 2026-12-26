@@ -2949,7 +2949,7 @@ mod agent_lifecycle_tests {
     fn import_bound(f: &Fixture, role: &str, project: &str, stored_workspace: &str) -> String {
         let template = create(f, "assistant", None, None, "Template");
         let mut row = f.store.agent_row(&template).unwrap().unwrap();
-        row.agent_id = "agent_16013c86".into();
+        row.agent_id = "agent_00001234".into();
         row.name = "Imported".into();
         row.role = role.into();
         row.project_id = Some(project.into());
@@ -5438,8 +5438,8 @@ mod project_replay_tests {
         // core, where it was created before its project lost its placement. Build
         // one through the real import so these cases cover that state too.
         if !placed {
-            source.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES('agent_16013c86','Head','test','head',?1,10,10)", [project]).unwrap();
-            source.execute_batch("INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_16013c86','workspace','historical','head','Head',10)").unwrap();
+            source.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES('agent_00001234','Head','test','head',?1,10,10)", [project]).unwrap();
+            source.execute_batch("INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_00001234','workspace','historical','head','Head',10)").unwrap();
         }
         f.store
             .with_principal("reserved:prefrontal-core")

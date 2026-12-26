@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn snapshot_and_every_change_op_pin_exact_row_claim_entry_key_sets() {
         let f = fixture(false);
-        import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES('agent_16013c86','Deleted','old','assistant',1,2,'deleted',3);");
+        import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES('agent_00001234','Deleted','old','assistant',1,2,'deleted',3);");
         let a = create(&f, "First", "assistant", None, None);
         let b = create(&f, "Second", "assistant", None, None);
         placed(&f, "pj-P", "W");

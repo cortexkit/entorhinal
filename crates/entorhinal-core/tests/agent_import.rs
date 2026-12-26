@@ -44,7 +44,7 @@ const C: &str = "agent_0000000000000003";
 const D: &str = "agent_0000000000000004";
 const E: &str = "agent_0000000000000005";
 const F: &str = "agent_0000000000000006";
-const LEGACY: &str = "agent_16013c86";
+const LEGACY: &str = "agent_00001234";
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -515,9 +515,9 @@ fn carried_fields_and_allowed_legacy_shapes_survive_import_and_rebuild() {
     f.claim(A, "Reusable", Some(505));
     f.claim(E, "Eve", Some(606));
     f.claim(F, "Fred", Some(707));
-    f.source.execute_batch(r#"UPDATE agent_name_claim SET namespace_kind='workspace',namespace_key='W1' WHERE agent_id IN ('agent_0000000000000002','agent_0000000000000003','agent_16013c86'); UPDATE agent_name_claim SET namespace_kind='workspace',namespace_key='W2' WHERE agent_id='agent_0000000000000004';
+    f.source.execute_batch(r#"UPDATE agent_name_claim SET namespace_kind='workspace',namespace_key='W1' WHERE agent_id IN ('agent_0000000000000002','agent_0000000000000003','agent_00001234'); UPDATE agent_name_claim SET namespace_kind='workspace',namespace_key='W2' WHERE agent_id='agent_0000000000000004';
         UPDATE agent SET avatar_version=2 WHERE agent_id='agent_0000000000000001';
-        UPDATE agent SET persona_ref='persona',wake_policy_json='{"schedule":true}',wake_policy_version=9,residence_machine_id='machine',residence_harness='broca',residence_address_json='{}',residence_epoch=8,residence_state='live',sleep=1 WHERE agent_id='agent_16013c86';
+        UPDATE agent SET persona_ref='persona',wake_policy_json='{"schedule":true}',wake_policy_version=9,residence_machine_id='machine',residence_harness='broca',residence_address_json='{}',residence_epoch=8,residence_state='live',sleep=1 WHERE agent_id='agent_00001234';
         UPDATE agent SET name_version=7,tag='carried tag',labels_json='["Red","Blue"]',generation=1000000 WHERE agent_id='agent_0000000000000004';
         CREATE VIEW hire_identity_mapping AS SELECT * FROM deliberately_absent_table;"#).unwrap();
     // The import must read only `agent` and `agent_name_claim`. Core's
