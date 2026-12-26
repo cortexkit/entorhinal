@@ -1259,6 +1259,11 @@ the rows that need approval get `approval_here: "needed"`. The review shows
 consumer sections as for other present packages, with no `update`, `picks`,
 or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
+A package that this computer leaves out of its install generation, for example a
+flow with no consumer here (`no_consumer`), needs no approval on it. Its row gets
+`here: "skipped"`, apply records no approval for it, and it doesn't make the review
+incomplete. If every package still to approve is left out, nothing could be checked
+for approval and the review is incomplete.
 
 Apply with `catalog.review_apply_checked`; local operator and paired Desktop
 routes can also use `catalog.review_apply`. The app shows the target computer.

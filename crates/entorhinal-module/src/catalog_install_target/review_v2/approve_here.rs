@@ -4,6 +4,7 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::{catalog_agent::CatalogPin, catalog_review_v2::StoredReview, RegistryError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use tokio::time::Instant;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -74,7 +75,7 @@ impl Work {
             .into_iter()
             .filter(|pkg| reached.contains(&pkg.pin.name))
             .collect();
-        let packages_to_approve = self
+        let unapproved = self
             .db({
                 let prepared = prepared.clone();
                 move |store| {
@@ -90,7 +91,7 @@ impl Work {
                 }
             })
             .await?;
-        if packages_to_approve.is_empty() {
+        if unapproved.is_empty() {
             return Err(approval.not_needed());
         }
         let machine = self.machine_id.as_deref().ok_or_else(|| {
@@ -99,6 +100,34 @@ impl Work {
                 "cannot bind the approval to this computer",
             )
         })?;
+
+        let catalog = match InstalledCatalog::read(self.daemon.as_ref()).await {
+            Ok(catalog) => Some(catalog),
+            Err(error) if error.code == "consumer_unavailable" => None,
+            Err(error) => return Err(error),
+        };
+        let skipped = match &catalog {
+            Some(catalog) => {
+                let recorded = self.recorded_skips(&selection, &selection).await?;
+                super::super::skipped_packages(&selection, &requires, catalog, &recorded)
+            }
+            None => BTreeMap::new(),
+        };
+        // This computer's install generation leaves a skipped package out, so
+        // the package needs no approval here and must not get one unchecked.
+        // When every unapproved package is skipped, there is nothing this
+        // review can approve, and it stays incomplete.
+        let applicable: Vec<_> = unapproved
+            .iter()
+            .filter(|pin| !skipped.contains_key(&pin.name))
+            .cloned()
+            .collect();
+        let leaves_out_skipped = !applicable.is_empty();
+        let packages_to_approve = if leaves_out_skipped {
+            applicable
+        } else {
+            unapproved
+        };
 
         let rows = Rows {
             candidates: &candidates,
@@ -118,29 +147,25 @@ impl Work {
                 let mut row = rows.row(pin, "present", None, summary);
                 if packages_to_approve.contains(pin) {
                     row["approval_here"] = json!("needed");
+                } else if leaves_out_skipped && skipped.contains_key(&pin.name) {
+                    row["here"] = json!("skipped");
                 }
                 row
             })
             .collect();
 
-        let catalog = match InstalledCatalog::read(self.daemon.as_ref()).await {
-            Ok(catalog) => Some(catalog),
-            Err(error) if error.code == "consumer_unavailable" => None,
-            Err(error) => return Err(error),
-        };
         let mut complete = catalog.is_some();
         let mut incomplete = super::Incomplete::default();
         let mut checked = Vec::new();
-        if let Some(catalog) = catalog {
-            let recorded = self.recorded_skips(&selection, &selection).await?;
-            let skipped =
-                super::super::skipped_packages(&selection, &requires, &catalog, &recorded);
+        if let Some(catalog) = &catalog {
             let flow_consumer = catalog.kinds().contains(&Kind::Flow);
             for pkg in prepared {
-                let skip = skipped.get(&pkg.pin.name);
-                complete &= skip.is_none();
-                if let Some(skip) = skip {
-                    for reason in super::Unchecked::skipped(&skip.reason, pkg.pin.kind, &catalog) {
+                if let Some(skip) = skipped.get(&pkg.pin.name) {
+                    if leaves_out_skipped {
+                        continue;
+                    }
+                    complete = false;
+                    for reason in super::Unchecked::skipped(&skip.reason, pkg.pin.kind, catalog) {
                         incomplete.add(&pkg.pin, &reason);
                     }
                 } else if flow_consumer && pkg.pin.kind == Kind::Flow {
