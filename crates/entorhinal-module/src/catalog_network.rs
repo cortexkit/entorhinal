@@ -159,6 +159,7 @@ pub struct RegistryClient {
     limits: Limits,
     clock: fn() -> i64,
 }
+#[derive(Debug)]
 pub(crate) struct RegistryReply {
     pub bytes: Vec<u8>,
     pub etag: Option<String>,
@@ -381,6 +382,31 @@ impl RegistryClient {
                 "json_too_large",
                 etag,
                 ReplyKind::Defaults,
+            ),
+        )
+        .await
+        .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))?
+    }
+    pub(crate) async fn fetch_browse(
+        &self,
+        cursor: Option<&str>,
+        etag: Option<&str>,
+    ) -> Result<RegistryReply, NetworkError> {
+        let mut url =
+            Url::parse("https://catalog.invalid/v1/browse").expect("static browse base URL parses");
+        url.query_pairs_mut().append_pair("limit", "50");
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("cursor", cursor);
+        }
+        let path = format!("v1/browse?{}", url.query().unwrap_or_default());
+        tokio::time::timeout(
+            self.limits.json_timeout,
+            self.download_reply(
+                &path,
+                self.limits.json_bytes,
+                "json_too_large",
+                etag,
+                ReplyKind::General,
             ),
         )
         .await

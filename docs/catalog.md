@@ -2031,6 +2031,75 @@ unchanged. A signed newer statement with an empty mapping clears the defaults.
 Registry removal refuses with `registry_has_status` if a defaults statement is
 held, just as it does for accepted status history.
 
+### Public catalog discovery cache (`catalog.available`)
+
+Entorhinal keeps one computer-wide cache of the unsigned public Catalog index
+(`GET <registry>/v1/browse?limit=50`, following `&cursor=...`) in three
+machine-local, non-journaled SQLite tables (`catalog_browse_state`,
+`catalog_browse_page`, `catalog_browse_package`, migration V75). Like
+`catalog_defaults`, they are excluded from shared entries and cleared by
+`store.adopt`; stores from another machine skip the background poller.
+
+The `@cortexkit` registry is resolved through the configured scope mapping
+(`catalog_registry_for_scope("@cortexkit")`). When that scope is unmapped or
+removed, refresh passes skip gracefully without HTTP or writes. A background
+poller separate from `catalog_poll` starts on `on_hello_ack` and polls once
+shortly after startup and then once per hour. Each page is cached with its
+cursor and strong `ETag` and refreshed with `If-None-Match`; a `304` reuses the
+stored page JSON (and its next cursor) only when its cursor matches the page's
+position. Refreshes refuse unknown `schema` (`ck-catalog-browse/v1` expected),
+malformed JSON, empty or duplicate cursors, and pagination past 64 pages. After
+the final page, all three tables are replaced in **one SQLite transaction** —
+never merged — and stamped with `read_at_ms`. Any page failure keeps the
+previous cached copy untouched and waits until the next hourly tick (no quick
+retries). `publisher` is derived as the `@scope` prefix of `name` before `/`.
+
+`catalog.available` (`reserved:prefrontal` and `Direct` unscoped routes only,
+others and flow-scoped routes get `caller_forbidden`) reads only from the
+read-only SQLite connection and answers immediately:
+
+- Before the first snapshot: `{"ready": false, "packages": []}`.
+- Once cached: `{ready: true, revision, read_at_ms, packages, next?}`. Each
+  package row is `{name, version, kind, title?, summary, publisher, first_party,
+  installed}`, sorted by `name`.
+  - Phase 1 admits only `first_party == 1 AND publisher == "@cortexkit"` rows,
+    `memory` rows only when `memory_role == "project"` (base, agent, and missing
+    roles are always excluded), and `ability` rows only when `platforms_json`
+    (when present as a JSON array of strings) contains this computer's platform
+    (`std::env::consts::OS`, as in install).
+  - `kinds` (optional non-empty array of `skill`, `flow`, `persona`, `memory`,
+    `plugin`, `ability`, `agent-plugin`), `after` (optional non-empty exclusive
+    `name` cursor), and `limit` (`1..=200`, default `100`) filter and page the
+    result with `LIMIT limit + 1`. Unknown fields or invalid values refuse
+    `invalid_request`.
+  - `title` is omitted when absent (`skip_serializing_if`), so callers fall back
+    to `name`. `installed` is computed live from `catalog_install_pin` by
+    package `name`. `next` is the last returned package's `name` when another
+    row follows, omitted otherwise.
+  - `revision` is a 64-hex SHA-256 over the stored `content_digest` (SHA-256
+    over all cached package rows' `name`, `kind`, `version`, `title`, `summary`,
+    `publisher`, `first_party`, `memory_role`, and `platforms_json` in `name`
+    order) plus `"\n"` and the sorted `(name, version)` pairs of
+    `catalog_install_pin`. It changes when cached package content or install
+    pins change, and stays identical across an unchanged `304` refresh and
+    across pages read from one unchanged snapshot.
+
+If `!ready` or `now_ms - read_at_ms >= 3_600_000`, `catalog.available` also
+kicks a non-blocking background refresh without waiting for it: only one
+refresh pass (hourly or on-demand) runs at a time, and on-demand triggers have
+a 60-second in-process cooldown after an attempt so offline callers never
+storm the registry.
+
+**Security boundary.** `/v1/browse` is unsigned and `title`/`summary` are
+publisher-written text for quoted presentation by `knowhow`. Neither these
+tables nor `query_catalog_available` are ever read by `catalog_prepare`,
+`catalog_install`, `catalog.review_prepare`, `catalog_trust`, or any signature,
+trust, or permission path. Installing still resolves and verifies signed
+manifests, publisher certificates, and status feeds from scratch.
+
+Byte-pinned served examples live in
+[`test-vectors/catalog-available-v1`](../test-vectors/catalog-available-v1/README.md).
+
 ### Signed default installs for new fleets
 
 The same signed statement can carry an `install` array of up to 16 unique

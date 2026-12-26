@@ -1150,6 +1150,10 @@ mod tests {
                     "catalog_fast_lane",
                     // This computer's registry observations and capability snapshot.
                     "catalog_update_poll",
+                    // Unsigned public browse cache for local discovery reads.
+                    "catalog_browse_state",
+                    "catalog_browse_page",
+                    "catalog_browse_package",
                     "placement_fact_published",
                     "catalog_starter_proof",
                     "catalog_publisher_grant",

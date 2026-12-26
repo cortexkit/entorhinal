@@ -190,9 +190,9 @@ applies these checks, in order, before decoding a request
 3. **Write rule.** By group, as the tables below say. A route with no recorded
    principal never passes a write rule.
 
-Except for the permission and user-profile queries, `catalog.preview_release`,
-and `catalog.publishable_scopes`, queries are open to every caller, including
-flow-scoped and unverified routes.
+Except for the permission and user-profile queries, `catalog.available`,
+`catalog.preview_release`, and `catalog.publishable_scopes`, queries are open
+to every caller, including flow-scoped and unverified routes.
 
 When a mutation needs Verify it's you, the daemon normally asks the operator to
 verify it's you and names the exact change. The folder operations below skip
@@ -759,6 +759,7 @@ the membership digest and fleet upgrade order.
 | `context.project` | query | any | Resolve a folder and read its memory policy, membership digest and stamp in one snapshot. |
 | `context.session` | query | any | Read Fonso resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
 | `catalog.defaults {}` | query | any | Read the held, verified `@cortexkit` defaults statement from the local read connection, without contacting the registry. Returns `{registry, seq, issued_at, defaults: [{domain, pack}]}` sorted by domain, or `{registry: null, defaults: []}` when no statement is held. |
+| `catalog.available {kinds?, after?, limit?}` | query | unscoped `reserved:prefrontal` and `Direct` only (`caller_forbidden` otherwise, including flow-scoped routes) | Cached public `/v1/browse` discovery from machine-local SQLite, never contacting the registry inline. Before the first fetch returns `{ready: false, packages: []}`. Once ready, returns `{ready: true, revision, read_at_ms, packages: [{name, version, kind, title?, summary, publisher, first_party, installed}], next?}` sorted by `name`: Phase 1 returns only `first_party == true` and `publisher == "@cortexkit"` rows, `memory` rows only with `memory_role == "project"`, and `ability` rows whose `platforms` array (when present) contains this computer's platform. `installed` is true iff `name` is in `catalog_install_pin`; `title` is omitted when absent; `next` is the last returned `name` when more rows follow. `kinds` (if present) is a non-empty subset of `skill`, `flow`, `persona`, `memory`, `plugin`, `ability`, `agent-plugin`; `after` (if present) is a non-empty exclusive `name` cursor; `limit` is 1..=200 (default 100); unknown fields or invalid values refuse `invalid_request`. `revision` is SHA-256 over the snapshot `content_digest` and sorted install-pin `(name, version)` pairs, so unchanged 304 refreshes keep it stable and it is shared by pages of one snapshot. A missing or stale (`>=` 1 hour) cache triggers a non-blocking single-flight background refresh with a 60 s attempt cooldown; a separate poller refreshes hourly. These unsigned rows are never read by install, review, trust, or permission paths. See [public catalog discovery](catalog.md#public-catalog-discovery-cache-catalogavailable). |
 | `catalog.read_blob {sha256, offset, length}` | query | reserved catalog consumer | Read a chunk of a verified stored archive or manifest. Returns `{bytes, offset, total}` with standard-base64 bytes. |
 | `catalog.read_member {archive_sha256, path, offset?, length?}` | query | reserved catalog consumer | Read a chunk of an inventory-listed file from a verified stored archive. Same reply as `catalog.read_blob`; defaults to offset `0` and length `1,048,576`. |
 
