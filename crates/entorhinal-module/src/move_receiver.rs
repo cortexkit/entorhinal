@@ -6,8 +6,8 @@ use crate::{
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
         backoff, cut_not_ready, cut_wait_expired, digest_reason, hold_module, participant_action,
-        skipped_streams, HoldLog, HubReady, PeerRefusal, RefusalLog, SkippedStreams, Worker,
-        CUT_NOT_READY_NOTE, POLL,
+        retry_wait, skipped_streams, HoldLog, HubReady, PeerRefusal, RefusalLog, SkippedStreams,
+        Worker, CUT_NOT_READY_NOTE, POLL,
     },
     participant_client::{AgentRef, ClientError, CutRequest, ImportReply, ParticipantClient, Refs},
     participant_discovery::Participant,
@@ -658,6 +658,7 @@ impl Receiver {
     /// Drop the retry deadline of a move that was waiting for the hub once the
     /// hub is ready again. The deadline is saved as cleared, so a step that
     /// succeeds without a checkpoint of its own does not wait for it later.
+    /// Also ignore a deadline that a clock set back since has made meaningless.
     async fn skip_hub_wait(
         &mut self,
         row: &mut AgentMove,
@@ -671,6 +672,10 @@ impl Receiver {
             progress.retry_at_ms = 0;
             progress.retry_streak = None;
             self.save(row, progress).await?;
+        }
+        let now = (self.worker.clock)();
+        if progress.retry_at_ms > now && retry_wait(now, progress.retry_at_ms).is_none() {
+            progress.retry_at_ms = 0;
         }
         Ok(())
     }
@@ -1003,8 +1008,10 @@ impl Receiver {
             }
             self.skip_hub_wait(&mut row, &mut progress).await?;
             let now = (self.worker.clock)();
-            if (!aborting || progress.retry_is_cleanup) && now < progress.retry_at_ms {
-                return Ok(Duration::from_millis((progress.retry_at_ms - now) as u64).min(POLL));
+            if !aborting || progress.retry_is_cleanup {
+                if let Some(remaining) = retry_wait(now, progress.retry_at_ms) {
+                    return Ok(remaining.min(POLL));
+                }
             }
             if let Some((hub, seen)) = hub_move {
                 self.advance_hub(&hub, &seen, &hub_plan, &mut row, &plan, &mut progress)
@@ -2047,10 +2054,8 @@ impl CutAccept {
         };
         let now = (self.worker.clock)();
         let retry_at = accept["retry_at_ms"].as_i64().unwrap_or(0);
-        if now < retry_at {
-            return Ok(Some(
-                Duration::from_millis((retry_at - now) as u64).min(POLL),
-            ));
+        if let Some(remaining) = retry_wait(now, retry_at) {
+            return Ok(Some(remaining.min(POLL)));
         }
         let attempts = accept["attempts"].as_i64().unwrap_or(0).saturating_add(1);
         // The hub driver accepted the cut before activating any participant.
@@ -2994,6 +2999,41 @@ mod tests {
             assert_eq!(retry_in(&row), seconds * 1_000);
         }
         assert_eq!(f.worker.row(&cut).await.unwrap().attempts, 14);
+        close(handler).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_and_cut_acceptance_retry_at_once_after_the_clock_is_set_back() {
+        let (mut f, handler) = published_move(json!([])).await;
+        let door = FakeDoor::new([0xaa; 16]);
+        f.worker.door = door.client();
+        door.script(
+            "cut.takeover",
+            crate::fake_door::Effect::Reply(
+                json!({"takeover":"in_progress","sessionRef":null,"code":null}),
+            ),
+        );
+        let ahead = simulated_clock() + 86_400_000;
+        let store = f.slot.lock().unwrap().clone().unwrap();
+        f.row.plan["_receiver"] = json!({"retry_at_ms":ahead});
+        assert!(store.update_agent_move(&f.row).unwrap());
+        assert_eq!(
+            f.receiver().tick().await.unwrap(),
+            Some(Duration::from_secs(1)),
+            "the takeover was not started"
+        );
+
+        let mut row = f.worker.row(&f.row.cut_id).await.unwrap();
+        row.plan["_receiver"]["hub_accepted"] = json!([]);
+        row.cut_accept = Some(json!({"state":"pending","attempts":1,"retry_at_ms":ahead}));
+        assert!(store.update_agent_move(&row).unwrap());
+        drop(store);
+        let accept = CutAccept::new(f.worker.clone(), row.cut_id);
+        assert_eq!(
+            accept.tick().await.unwrap(),
+            None,
+            "the pending acceptance kept waiting"
+        );
         close(handler).await;
     }
 

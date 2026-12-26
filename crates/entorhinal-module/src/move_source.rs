@@ -10,8 +10,8 @@ use crate::{
     hub_moves::{self, SeenMove, State as HubState},
     hub_residence::{MovePosition, MoveTransfer, Residence},
     move_driver::{
-        backoff, digest_reason, hold_module, participant_action, skipped_streams, HoldLog,
-        HubReady, PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
+        backoff, digest_reason, hold_module, participant_action, retry_wait, skipped_streams,
+        HoldLog, HubReady, PeerRefusal, RefusalLog, SkippedStreams, Worker, POLL,
     },
     participant_client::{
         AgentRef, ClientError, CutRequest, ParticipantClient, Refs, ReleaseRequest,
@@ -724,9 +724,10 @@ impl Source {
                 row.step != Step::Releasing
             };
         let now = (self.worker.clock)();
-        if (!aborting || plan.source.retry_is_cleanup) && now < plan.source.retry_at_ms {
-            let remaining = Duration::from_millis((plan.source.retry_at_ms - now) as u64);
-            return Ok(Some(remaining.min(POLL)));
+        if !aborting || plan.source.retry_is_cleanup {
+            if let Some(remaining) = retry_wait(now, plan.source.retry_at_ms) {
+                return Ok(Some(remaining.min(POLL)));
+            }
         }
         let result = if aborting {
             self.cleanup(&mut row, &mut plan, observed, hub_seen.as_ref())
@@ -3072,6 +3073,31 @@ mod tests {
         assert_eq!(source.tick().await.unwrap(), Some(Duration::ZERO));
         let complete = delays.len() + 1;
         assert_eq!(prepare_counts(&peers), [complete, complete, 1]);
+        assert_eq!(f.row().step, Step::Exported);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_retries_at_once_after_the_clock_is_set_back() {
+        let (f, peers) = prepare_retry_fixture([0, 1, 0]);
+        let mut source = f.source();
+        source.last_poll = Some(tokio::time::Instant::now());
+        assert_eq!(source.tick().await.unwrap(), Some(Duration::from_secs(1)));
+        // The deadline was saved while the clock ran a day ahead.
+        let mut row = f.row();
+        row.plan["_source"]["retry_at_ms"] = json!((f.worker.clock)() + 86_400_000);
+        assert!(f
+            .slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .update_agent_move(&row)
+            .unwrap());
+
+        let mut source = f.source();
+        source.last_poll = Some(tokio::time::Instant::now());
+        assert_eq!(source.tick().await.unwrap(), Some(Duration::ZERO));
+        assert_eq!(prepare_counts(&peers), [2, 2, 1]);
         assert_eq!(f.row().step, Step::Exported);
     }
 

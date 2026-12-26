@@ -1355,18 +1355,39 @@ impl HubReady {
     }
 }
 
+/// The longest delay `backoff` gives.
+const MAX_BACKOFF_SECS: u64 = 300;
+
 pub(crate) fn backoff(attempts: i64) -> Duration {
     Duration::from_secs(
         1u64.checked_shl(attempts.saturating_sub(1).clamp(0, 9) as u32)
-            .unwrap_or(300)
-            .min(300),
+            .unwrap_or(MAX_BACKOFF_SECS)
+            .min(MAX_BACKOFF_SECS),
     )
+}
+
+/// How long a move still waits for a saved wall-clock retry deadline, or `None`
+/// when it can run now. A deadline further away than any backoff was saved
+/// before the computer's clock was set back, so it no longer means anything.
+pub(crate) fn retry_wait(now: i64, retry_at_ms: i64) -> Option<Duration> {
+    let left = u64::try_from(retry_at_ms.saturating_sub(now)).ok()?;
+    (left > 0 && left <= MAX_BACKOFF_SECS * 1_000).then(|| Duration::from_millis(left))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{future::Future, task::Poll};
+
+    #[test]
+    fn a_retry_deadline_beyond_any_backoff_has_passed() {
+        assert_eq!(retry_wait(1_000, 0), None);
+        assert_eq!(retry_wait(1_000, 1_000), None);
+        assert_eq!(retry_wait(1_000, 1_001), Some(Duration::from_millis(1)));
+        assert_eq!(retry_wait(1_000, 301_000), Some(backoff(100)));
+        assert_eq!(retry_wait(1_000, 301_001), None);
+        assert_eq!(retry_wait(i64::MIN, i64::MAX), None);
+    }
 
     #[test]
     fn advertisement_skip_log_levels() {
