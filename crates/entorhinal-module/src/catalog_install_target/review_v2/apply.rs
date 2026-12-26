@@ -864,7 +864,7 @@ fn write_failure(error: HandlerError) -> Failure {
             | "operator_approval_stale"
             | "grant_id_used"
             | "install_review_pending"
-            | "pack_in_use"
+            | "package_in_use"
     );
     Failure {
         error,

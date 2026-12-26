@@ -16,28 +16,30 @@ use tokio::time::{timeout_at, Instant};
 const TOOL: &str = "catalog_install";
 
 /// The identity for a new proposal, whose `key` is made from the tool arguments
-/// and a counter that rises when the computer's install set changes. A refused
-/// proposal keeps its key together with its recorded outcome, so asking again
-/// before the next change takes the next free suffix.
+/// and a counter that rises when the computer's install set changes. Every new
+/// proposal carries a numeric suffix so a refused row never occupies 0.1.184's
+/// unsuffixed key (whose rollback replay path assumes any non-awaiting row was
+/// installed), while awaiting rows are still found by prefix across versions.
 fn unused_identity(
     store: &RegistryStore,
     caller: &str,
     key: String,
 ) -> Result<RequestIdentity, HandlerError> {
-    let mut identity = RequestIdentity {
-        agent_id: caller.into(),
-        tool: TOOL.into(),
-        request_key: key.clone(),
-    };
     let mut refused = 0_u32;
-    while store
-        .consent_request(&identity)?
-        .is_some_and(|request| request.state == RequestState::Refused)
-    {
+    loop {
+        let identity = RequestIdentity {
+            agent_id: caller.into(),
+            tool: TOOL.into(),
+            request_key: format!("{key}:{refused:010}"),
+        };
+        if !store
+            .consent_request(&identity)?
+            .is_some_and(|request| request.state == RequestState::Refused)
+        {
+            return Ok(identity);
+        }
         refused += 1;
-        identity.request_key = format!("{key}:{refused:010}");
     }
-    Ok(identity)
 }
 
 /// Refusals raised before the install is written, which repeating the same
@@ -53,7 +55,7 @@ fn refused_for_good(code: &str) -> bool {
             | "gone"
             | "invalid_reply"
             | "operator_approval_stale"
-            | "pack_in_use"
+            | "package_in_use"
             | "pick_invalid"
             | "pin_conflict"
             | "presence_required"

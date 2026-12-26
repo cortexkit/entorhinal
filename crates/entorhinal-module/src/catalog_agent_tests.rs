@@ -1042,6 +1042,29 @@ async fn catalog_install_tool_asks_again_after_a_final_refusal() {
             },
             "{code}"
         );
+        // Never save a refused row under 0.1.184's unsuffixed key
+        // (`propose:<hash>:<20-digit-rev>`), which 0.1.184 replays as installed.
+        let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+        let refused_key: String = db
+            .query_row(
+                "SELECT request_key FROM consent_request WHERE tool='catalog_install' AND state='refused'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            refused_key.ends_with(":0000000000"),
+            "{code}: refused row must keep a numeric suffix, got {refused_key}"
+        );
+        let unsuffixed = refused_key.strip_suffix(":0000000000").unwrap();
+        let unsuffixed_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM consent_request WHERE tool='catalog_install' AND request_key=?1",
+                [unsuffixed],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unsuffixed_count, 0, "{code}");
 
         f.cingulate
             .script("consent.await", Effect::AnswerWithPresence);
