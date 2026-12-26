@@ -108,6 +108,9 @@ impl ProjectsHandler {
         };
         let mut task = self.catch_up_task.lock().unwrap();
         if task.as_ref().is_none_or(|task| task.is_finished()) {
+            self.health
+                .hub_setup_state
+                .store(HealthGauges::HUB_SETUP_PROBING, Ordering::Relaxed);
             let worker = Worker {
                 health: self.health.clone(),
                 hub_switch: switch.clone(),
@@ -306,10 +309,15 @@ impl Worker {
             log_switch_result(&mut switch_error, &head);
             let head = match head {
                 Ok(head) => {
+                    self.health
+                        .hub_setup_state
+                        .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
                     probes.succeeded();
                     head
                 }
                 Err(_) => {
+                    // `session` already recorded NotSetUp/Unreachable on health;
+                    // otherwise a failed probe still leaves us probing.
                     probes.failed();
                     continue;
                 }
@@ -761,5 +769,53 @@ mod tests {
                 assert_eq!(woken.await.is_ok(), wakes);
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_probe_sets_hub_setup_state_probing_then_configured() {
+        let computer = Unpaired::start();
+        assert_eq!(
+            computer
+                .handler
+                .health
+                .hub_setup_state
+                .load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_PROBING
+        );
+        computer.back_off().await;
+        assert_eq!(
+            computer
+                .handler
+                .health
+                .hub_setup_state
+                .load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_PROBING,
+            "a probe error other than NotSetUp leaves state probing"
+        );
+        computer.at(500).await;
+        computer.hub.reachable.store(true, Ordering::SeqCst);
+        computer.handler.hub_move_status(json!({})).unwrap();
+        computer.at(506).await;
+        assert_eq!(
+            computer
+                .handler
+                .health
+                .hub_setup_state
+                .load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_CONFIGURED
+        );
+        computer.assert_joined();
+        let hub = computer
+            .hub
+            .store
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub;
+        assert_eq!(hub.log_state, "enabled");
+        assert!(
+            !hub.hub_ready,
+            "snapshot install leaves hub_ready unset until catch-up"
+        );
+        computer.stop().await;
     }
 }

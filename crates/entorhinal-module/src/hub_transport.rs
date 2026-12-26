@@ -398,11 +398,24 @@ impl Hub {
     }
 
     fn observe_hub_error(health: &HealthGauges, error: &BusError) {
-        if matches!(
-            error,
-            BusError::HubUnavailable(HubUnavailableReason::Moving)
-        ) {
-            health.hub.movement.observe_moving();
+        match error {
+            BusError::HubUnavailable(HubUnavailableReason::NotSetUp) => {
+                health
+                    .hub_setup_state
+                    .store(HealthGauges::HUB_SETUP_NOT_SET_UP, Ordering::Relaxed);
+            }
+            BusError::HubUnavailable(HubUnavailableReason::Unreachable) => {
+                health
+                    .hub_setup_state
+                    .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+            }
+            BusError::HubUnavailable(HubUnavailableReason::Moving) => {
+                health.hub.movement.observe_moving();
+                health
+                    .hub_setup_state
+                    .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+            }
+            _ => {}
         }
     }
 
@@ -417,6 +430,9 @@ impl Hub {
         if let Err(error) = client.client() {
             Self::observe_hub_error(health, &error);
         } else if *client.connection_state().borrow() == BusState::Connected {
+            health
+                .hub_setup_state
+                .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
             health.hub.movement.observe(ConnectionState {
                 hub: client.hub().map(|hub| HubRef {
                     id: hub.id().to_owned(),
@@ -1347,3 +1363,64 @@ fn unavailable(reason: &str) -> HandlerError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod setup_state_tests {
+    use super::*;
+
+    #[test]
+    fn hub_join_probe_state_tracks_hub_unavailable_reasons() {
+        let health = HealthGauges::default();
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_INACTIVE
+        );
+
+        Hub::observe_hub_error(
+            &health,
+            &BusError::HubUnavailable(HubUnavailableReason::NotSetUp),
+        );
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_NOT_SET_UP
+        );
+
+        // Pairing the computer later moves NotSetUp -> Configured.
+        Hub::observe_hub_error(
+            &health,
+            &BusError::HubUnavailable(HubUnavailableReason::Unreachable),
+        );
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_CONFIGURED
+        );
+
+        // An unrelated error does not invent a hub configuration.
+        Hub::observe_hub_error(&health, &BusError::HubNotGranted);
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_CONFIGURED
+        );
+
+        // If ck-bus later reports NotSetUp again, it overrides Configured.
+        Hub::observe_hub_error(
+            &health,
+            &BusError::HubUnavailable(HubUnavailableReason::NotSetUp),
+        );
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_NOT_SET_UP
+        );
+
+        // A moving hub is configured, and keeps the moving observation.
+        Hub::observe_hub_error(
+            &health,
+            &BusError::HubUnavailable(HubUnavailableReason::Moving),
+        );
+        assert_eq!(
+            health.hub_setup_state.load(Ordering::Relaxed),
+            HealthGauges::HUB_SETUP_CONFIGURED
+        );
+        assert!(health.hub.movement.connection().moving);
+    }
+}

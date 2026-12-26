@@ -925,3 +925,367 @@ async fn catalog_install_worker_rechecks_an_untrusted_publisher_every_hour() {
     clock_guard.send(()).unwrap();
     clock_task.await.unwrap().unwrap();
 }
+
+fn set_hub_sql(store: &RegistryStore, sql: &str) {
+    store
+        .apply_entry("fixture.hub_state", "{}", "test", None, |tx| {
+            tx.execute_batch(sql)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn seed_skill_pin(store: &RegistryStore, name: &str, key: &str) {
+    let skill = pin(Kind::Skill, name);
+    replace_pins(store, vec![skill.exact_pin()], key);
+}
+
+fn locked_names(reply: &Value) -> Vec<String> {
+    reply["locked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn refusal_code(outcome: HandlerOutcome) -> String {
+    crate::tool_provider::tests::error_code(outcome)
+}
+
+fn reopen_slot_store(f: &Fixture) -> RegistryStore {
+    *f.tools.handler.store.lock().unwrap() = None;
+    let store = RegistryStore::open(&f.tools.descriptor).unwrap();
+    *f.tools.handler.store.lock().unwrap() = Some(store.clone());
+    store
+}
+
+#[tokio::test]
+async fn catalog_install_target_refuses_store_unavailable_for_open_hub_join_and_restart() {
+    let f = Fixture::new().await;
+    let consumer = crate::tests::reserved(crate::WRITER_MODULE);
+    let store = f.store();
+    seed_skill_pin(&store, "@example/hello-skill", "seed-join-guard-pin");
+
+    let before = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+    assert_eq!(locked_names(&before), ["@example/hello-skill"]);
+    assert_eq!(before["active"], Value::Null);
+
+    assert!(store
+        .begin_hub_join(
+            "hub-target",
+            "fleet-target",
+            "fleet-old",
+            &json!({"report":{"state":"review"}})
+        )
+        .unwrap());
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+
+    // The join checkpoint survives a process restart, and the read stays refused.
+    drop(store);
+    let reopened = reopen_slot_store(&f);
+    assert!(reopened.pending_hub_join().unwrap().is_some());
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+
+    // In-memory join worker flag alone also refuses while no join row is present.
+    assert!(reopened.cancel_hub_join().unwrap());
+    f.tools
+        .handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+    f.tools
+        .handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(false, std::sync::atomic::Ordering::Release);
+
+    // Once the join is gone, the local install set answers again.
+    let after = result(f.op(consumer, GENERATION, json!({})).await);
+    assert_eq!(locked_names(&after), ["@example/hello-skill"]);
+    drop(reopened);
+}
+
+#[tokio::test]
+async fn catalog_install_target_refuses_store_unavailable_until_hub_catch_up_finishes_and_after_restart(
+) {
+    let f = Fixture::new().await;
+    let consumer = crate::tests::reserved(crate::WRITER_MODULE);
+    let store = f.store();
+    seed_skill_pin(&store, "@example/hello-skill", "seed-hub-guard-pin");
+    let selection = store.catalog_install_selection().unwrap();
+    let prepared = PreparedPlan {
+        packages: vec![PreparedPackage {
+            pin: selection.closure[0].clone(),
+            trust: "trusted".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        }],
+        moves: Value::Null,
+        connect_ref: None,
+        persona_review: None,
+        checks: vec![],
+    };
+    store
+        .catalog_ready_install_generation(
+            "generation:install:hub-guard",
+            (
+                &selection.digest().unwrap(),
+                &selection.incarnation_digest(),
+                None,
+            ),
+            InstallGenerationGraph::default(),
+            &prepared,
+            BTreeSet::from([crate::WRITER_MODULE.to_owned()]),
+            100,
+        )
+        .unwrap();
+    let ack = result(
+        f.op(
+            consumer.clone(),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":"generation:install:hub-guard"}),
+        )
+        .await,
+    );
+    assert_eq!(ack["generation"]["state"], "active");
+    drop(store);
+
+    // Enabling hub sharing (`state='enabling'` plus saved plan) refuses.
+    f.store()
+        .begin_hub_enable(&"ef".repeat(16), &"ab".repeat(16))
+        .unwrap();
+    let enabling = f.store().catalog_install_generation_snapshot().unwrap().hub;
+    assert!(enabling.hub_enable_plan);
+    assert_eq!(enabling.log_state, "enabling");
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+
+    // Snapshot installed (`enabled`, `hub_ready = 0`) before initial catch-up.
+    set_hub_sql(
+        &f.store(),
+        "UPDATE identity_log_state SET state='enabled', hub_log_base=0, last_applied_position=0, last_seen_head=0, hub_ready=0, enable_id=NULL, enable_snapshot_digest=NULL, enable_parts=NULL WHERE id=1;",
+    );
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+
+    assert!(f.store().mark_hub_ready().unwrap());
+    let ready = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+    assert_eq!(
+        ready["active"]["generation_id"],
+        "generation:install:hub-guard"
+    );
+    assert_eq!(locked_names(&ready), ["@example/hello-skill"]);
+
+    // Ordinary small catch-up after initial readiness keeps serving.
+    set_hub_sql(
+        &f.store(),
+        "UPDATE identity_log_state SET last_seen_head = last_applied_position + 4 WHERE id=1;",
+    );
+    let small_catch_up = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+    assert_eq!(
+        small_catch_up["active"]["generation_id"],
+        "generation:install:hub-guard"
+    );
+    assert_eq!(locked_names(&small_catch_up), ["@example/hello-skill"]);
+
+    // Restart with the hub offline and catch-up worker probing again: still serves.
+    set_hub_sql(
+        &f.store(),
+        "UPDATE identity_log_state SET last_applied_position = last_seen_head WHERE id=1;",
+    );
+    let reopened = reopen_slot_store(&f);
+    f.tools.handler.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_PROBING,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    f.tools
+        .handler
+        .health
+        .hub_switch_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    f.tools
+        .handler
+        .health
+        .hub_membership
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let after_restart = result(f.op(consumer, GENERATION, json!({})).await);
+    assert_eq!(
+        after_restart["active"]["generation_id"],
+        "generation:install:hub-guard"
+    );
+    assert_eq!(locked_names(&after_restart), ["@example/hello-skill"]);
+    drop(reopened);
+}
+
+#[tokio::test]
+async fn catalog_install_target_refuses_empty_store_store_unavailable_until_hub_discovery() {
+    let f = Fixture::new().await;
+    let consumer = crate::tests::reserved(crate::WRITER_MODULE);
+    let store = f.store();
+
+    // Non-empty registry before join_apply starts answers even while probing a hub.
+    seed_skill_pin(&store, "@example/hello-skill", "seed-discovery-local-pin");
+    assert!(
+        !store
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .registry_empty
+    );
+    for setup in [
+        crate::HealthGauges::HUB_SETUP_PROBING,
+        crate::HealthGauges::HUB_SETUP_CONFIGURED,
+    ] {
+        f.tools
+            .handler
+            .health
+            .hub_setup_state
+            .store(setup, std::sync::atomic::Ordering::Relaxed);
+        let local = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+        assert_eq!(locked_names(&local), ["@example/hello-skill"]);
+    }
+    f.tools.handler.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_INACTIVE,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    drop(store);
+
+    // Fresh empty store: probing/configured hub discovery refuses until NotSetUp
+    // or an empty-hub answer (`hub_switch_state == 1`).
+    let (empty_dir, empty_desc) = crate::tests::scratch_descriptor("empty-hub-discovery");
+    let empty = RegistryStore::open(&empty_desc).unwrap();
+    assert!(
+        empty
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .registry_empty
+    );
+    *f.tools.handler.store.lock().unwrap() = Some(empty);
+    assert!(
+        f.store()
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .registry_empty
+    );
+
+    f.tools
+        .handler
+        .health
+        .hub_switch_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    for setup in [
+        crate::HealthGauges::HUB_SETUP_PROBING,
+        crate::HealthGauges::HUB_SETUP_CONFIGURED,
+    ] {
+        f.tools
+            .handler
+            .health
+            .hub_setup_state
+            .store(setup, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+            "store_unavailable"
+        );
+    }
+
+    // Empty hub (`head == 0`) sets `hub_switch_waiting` (1): empty answers allowed.
+    f.tools
+        .handler
+        .health
+        .hub_switch_state
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let empty_hub = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+    assert_eq!(empty_hub["active"], Value::Null);
+    assert_eq!(empty_hub["ready"], json!([]));
+    assert_eq!(empty_hub["locked"], json!([]));
+
+    f.tools
+        .handler
+        .health
+        .hub_switch_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    for setup in [
+        crate::HealthGauges::HUB_SETUP_NOT_SET_UP,
+        crate::HealthGauges::HUB_SETUP_INACTIVE,
+    ] {
+        f.tools
+            .handler
+            .health
+            .hub_setup_state
+            .store(setup, std::sync::atomic::Ordering::Relaxed);
+        let standalone = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+        assert_eq!(standalone["active"], Value::Null);
+        assert_eq!(standalone["locked"], json!([]));
+    }
+
+    // adopt-store of a hub store on another machine resets to an empty disabled
+    // store with hub_ready = 0; it must also refuse while discovering a hub.
+    *f.tools.handler.store.lock().unwrap() = None;
+    let adopted = reopen_slot_store(&f);
+    set_hub_sql(
+        &adopted,
+        "UPDATE identity_log_state SET state='enabled', hub_log_base=0, hub_ready=1 WHERE id=1;",
+    );
+    adopted
+        .check_store_origin(Some("11111111111111111111111111111111"), 1)
+        .unwrap();
+    adopted
+        .adopt_store("22222222222222222222222222222222", false, 2)
+        .unwrap();
+    let after_adopt = adopted.catalog_install_generation_snapshot().unwrap().hub;
+    assert_eq!(after_adopt.log_state, "disabled");
+    assert!(after_adopt.registry_empty);
+    assert!(!after_adopt.hub_ready);
+    assert!(!after_adopt.pending_join);
+
+    f.tools.handler.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_PROBING,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+    f.tools.handler.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_CONFIGURED,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    assert_eq!(
+        refusal_code(f.op(consumer.clone(), GENERATION, json!({})).await),
+        "store_unavailable"
+    );
+    f.tools.handler.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_NOT_SET_UP,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let adopted_standalone = result(f.op(consumer, GENERATION, json!({})).await);
+    assert_eq!(adopted_standalone["active"], Value::Null);
+    assert_eq!(adopted_standalone["ready"], json!([]));
+    assert_eq!(adopted_standalone["locked"], json!([]));
+
+    *f.tools.handler.store.lock().unwrap() = None;
+    drop(adopted);
+    let _ = std::fs::remove_dir_all(empty_dir);
+}

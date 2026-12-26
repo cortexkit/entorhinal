@@ -131,6 +131,16 @@ CREATE TABLE hub_epoch_status (
 );
 "#;
 
+/// Stores already on a hub log before `hub_ready` was ever set started at 0.
+/// Only mark a store settled when no join is in flight, so upgrades from 0.1.184
+/// can read their install set offline while joining stores keep refusing.
+pub(crate) const V74_HUB_READY: &str = "UPDATE identity_log_state
+     SET hub_ready = 1
+   WHERE id = 1
+     AND state = 'enabled'
+     AND hub_log_base IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pending_join);";
+
 const ATTEMPT_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 pub(crate) const V30_HUB_MOVE: &str = r#"
@@ -315,6 +325,22 @@ pub(crate) fn fleet_identity(conn: &Connection) -> rusqlite::Result<Option<Strin
 }
 
 impl RegistryStore {
+    /// Record that initial hub catch-up has reached the hub head once. Returns
+    /// true only when this call flipped `hub_ready` from 0 to 1. A hub log
+    /// reinstall, hub join reset or store adoption resets it to 0.
+    pub fn mark_hub_ready(&self) -> Result<bool, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET hub_ready = 1
+                     WHERE id = 1 AND state = 'enabled' AND hub_log_base IS NOT NULL AND hub_ready = 0",
+                    [],
+                )
+                .map(|rows| rows > 0)
+            })
+            .map_err(RegistryError::Store)
+    }
+
     pub fn hub_log_wire_complete(&self) -> Result<bool, RegistryError> {
         self.read(log_wire_complete)
     }

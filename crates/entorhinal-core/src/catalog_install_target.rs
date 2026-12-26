@@ -1401,12 +1401,24 @@ fn read_install_generations(
         .collect()
 }
 
+/// Hub sync state read in the same snapshot as the install set, so callers
+/// serving the install set can tell whether it is complete yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallSetHubState {
+    pub log_state: String,
+    pub hub_ready: bool,
+    pub pending_join: bool,
+    pub hub_enable_plan: bool,
+    pub registry_empty: bool,
+}
+
 pub struct InstallGenerationSnapshot {
     pub generation: i64,
     pub generations: Vec<(CatalogGeneration, InstallGenerationFacts)>,
     pub selection: InstallSelection,
     pub error: Option<String>,
     pub default_errors: Vec<crate::catalog_default_install::Failure>,
+    pub hub: InstallSetHubState,
 }
 
 impl InstallGenerationSnapshot {
@@ -1477,12 +1489,30 @@ impl RegistryStore {
     ) -> Result<InstallGenerationSnapshot, RegistryError> {
         self.read(|conn| {
             let selection = read(conn)?;
+            let hub = conn.query_row(
+                "SELECT state, hub_ready != 0,
+                        EXISTS(SELECT 1 FROM pending_join),
+                        (enable_id IS NOT NULL AND hub_log_base IS NULL),
+                        (NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace) AND NOT EXISTS(SELECT 1 FROM agent))
+                 FROM identity_log_state WHERE id=1",
+                [],
+                |row| {
+                    Ok(InstallSetHubState {
+                        log_state: row.get(0)?,
+                        hub_ready: row.get(1)?,
+                        pending_join: row.get(2)?,
+                        hub_enable_plan: row.get(3)?,
+                        registry_empty: row.get(4)?,
+                    })
+                },
+            )?;
             Ok(InstallGenerationSnapshot {
                 generation: self.generation_from_connection(conn)?,
                 generations: read_install_generations(conn)?,
                 default_errors: crate::catalog_default_install::failures(conn, &selection)?,
                 selection,
                 error: pending_error(conn)?,
+                hub,
             })
         })
     }

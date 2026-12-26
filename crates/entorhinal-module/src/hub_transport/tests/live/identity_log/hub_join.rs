@@ -2166,3 +2166,275 @@ async fn leaves_agents_of_another_computer() {
         assert!(fleet_residence(&fleet, agent).await.is_none());
     }
 }
+
+const INSTALL_GEN_ROUTE: crate::RouteKey = (177, 1);
+
+fn consumer_admission() -> crate::RouteAdmission {
+    crate::RouteAdmission::from_bind(
+        Some(subc_protocol::Principal::Reserved {
+            module_id: crate::WRITER_MODULE.into(),
+        }),
+        None,
+    )
+}
+
+async fn read_install_generation(handler: &ProjectsHandler) -> HandlerOutcome {
+    handler
+        .handle_served_request(
+            &body(crate::catalog_install_target::GENERATION, json!({})),
+            INSTALL_GEN_ROUTE,
+        )
+        .await
+}
+
+fn install_locked_names(reply: &Value) -> Vec<String> {
+    reply["locked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn live_skill_pin(name: &str) -> entorhinal_core::catalog_agent::CatalogPin {
+    entorhinal_core::catalog_install_target::InstallPin {
+        name: name.into(),
+        version: "1.0.0".into(),
+        kind: entorhinal_catalog::Kind::Skill,
+        role: None,
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "11".repeat(32),
+                archive_sha256: "22".repeat(32),
+                publisher_fingerprint: "33".repeat(32),
+            },
+        ),
+        installed_by: entorhinal_core::catalog_install_target::InstalledBy::Person,
+        card_id: None,
+        set_at_ms: 100,
+    }
+    .exact_pin()
+}
+
+#[tokio::test]
+async fn hub_join_live_initial_catch_up_refuses_install_generation_until_head_and_offline_restart()
+{
+    Box::pin(live_initial_catch_up_install_generation_guard()).await;
+}
+
+async fn live_initial_catch_up_install_generation_guard() {
+    let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let _registry = crate::catalog_agent::tests::target_for_fleet_test(&mut rig.a.handler).await;
+    {
+        let a_store = rig.a.handler.with_store(|s| Ok(s.clone())).unwrap();
+        crate::catalog_agent::tests::install_target::replace_pins(
+            &a_store,
+            vec![
+                live_skill_pin("@example/hello-skill"),
+                live_skill_pin("@example/second-skill"),
+            ],
+            "live-initial-skills",
+        );
+        // Put the store back below after stopping a's tail.
+        drop(a_store);
+    }
+    rig.a
+        .handler
+        .route_admissions()
+        .insert(INSTALL_GEN_ROUTE, consumer_admission());
+
+    // Stop a's tail and hold hub_ready at 0 while hub head advances on b.
+    rig.a.handler.stop_hub_tail().await;
+    {
+        let a_store = rig.a.handler.with_store(|s| Ok(s.clone())).unwrap();
+        a_store
+            .apply_entry("fixture.unready", "{}", "test", None, |tx| {
+                tx.execute("UPDATE identity_log_state SET hub_ready=0 WHERE id=1", [])?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    append(
+        &rig.b,
+        json!({"op":"member.set_name","author":B,"display_name":"Bee"}),
+    )
+    .await;
+
+    // Initial snapshot present (state = 'enabled', hub_ready = 0), catch-up not at head.
+    assert_eq!(
+        code(read_install_generation(&rig.a.handler).await),
+        "store_unavailable"
+    );
+
+    // Restart a's tail: it catches up to head and marks hub_ready on its own.
+    *rig.a.handler.hub_tail_task.lock().unwrap() =
+        Some(rig.a.log.start_installed_tail_for_test().unwrap());
+    within(async {
+        while !rig
+            .a
+            .handler
+            .with_store(|s| {
+                s.catalog_install_generation_snapshot()
+                    .map(|snap| snap.hub.hub_ready)
+            })
+            .unwrap_or(false)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let caught_up = result(read_install_generation(&rig.a.handler).await);
+    assert_eq!(
+        install_locked_names(&caught_up),
+        ["@example/hello-skill", "@example/second-skill"]
+    );
+    assert!(caught_up.get("active").is_some());
+
+    // Reopen the store on a fresh handler with no hub connection and no tail
+    // running: a settled hub computer answers immediately even with the hub offline.
+    rig.a.handler.stop_hub_tail().await;
+    *rig.a.handler.store.lock().unwrap() = None;
+    let descriptor = store_descriptor(&rig._processes, "box-a");
+    let reopened = RegistryStore::open(&descriptor).unwrap();
+    assert!(
+        reopened
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .hub_ready
+    );
+    let mut offline = ProjectsHandler::with_runtime(A.into(), || 700);
+    offline.health.hub_setup_state.store(
+        crate::HealthGauges::HUB_SETUP_PROBING,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    *offline.store.lock().unwrap() = Some(reopened);
+    offline.catalog_agent.consumers = rig.a.handler.catalog_agent.consumers.clone();
+    offline
+        .route_admissions()
+        .insert(INSTALL_GEN_ROUTE, consumer_admission());
+    let after_offline_restart = result(read_install_generation(&offline).await);
+    assert_eq!(
+        install_locked_names(&after_offline_restart),
+        ["@example/hello-skill", "@example/second-skill"]
+    );
+    *offline.store.lock().unwrap() = None;
+}
+
+#[tokio::test]
+async fn hub_join_live_join_apply_open_refuses_install_generation_across_restart() {
+    Box::pin(join_apply_open_install_generation_guard()).await;
+}
+
+async fn join_apply_open_install_generation_guard() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    let _registry = crate::catalog_agent::tests::target_for_fleet_test(&mut local.a.handler).await;
+    seed_registry(&fleet.b, B, "Studio").await;
+    let keys = select_fleet(&local, &mut fleet, "guard-join").await;
+    let node = &mut local.a;
+    confirm(&mut node.handler);
+    node.handler
+        .route_admissions()
+        .insert(INSTALL_GEN_ROUTE, consumer_admission());
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+
+    // Interrupt hub.join_apply at the old fleet's key drop, after adoption and
+    // registry reset: the join stops with pending_join still on disk.
+    keys.state.lock().unwrap().interrupt_drop = true;
+    let interrupted = Box::pin(while_serving(
+        &server,
+        served(&node.handler, hub_join::APPLY, request.clone()),
+    ))
+    .await;
+    assert_eq!(code(interrupted), "vault_unavailable");
+    assert!(node
+        .handler
+        .with_store(|s| s.pending_hub_join())
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        code(read_install_generation(&node.handler).await),
+        "store_unavailable"
+    );
+
+    // Restart on the on-disk store with pending_join still open: still refused.
+    node.handler.stop_hub_tasks().await;
+    *node.handler.hub_shared_log.lock().unwrap() = None;
+    *node.handler.store.lock().unwrap() = None;
+    let descriptor = store_descriptor(&local._processes, "box-a");
+    let mut restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+    let reopened = within(async {
+        loop {
+            match RegistryStore::open(&descriptor) {
+                Ok(store) => break store,
+                Err(_) => sleep(Duration::from_millis(25)).await,
+            }
+        }
+    })
+    .await;
+    *restarted.store.lock().unwrap() = Some(reopened);
+    restarted.catalog_agent.consumers = node.handler.catalog_agent.consumers.clone();
+    restarted
+        .route_admissions()
+        .insert(INSTALL_GEN_ROUTE, consumer_admission());
+    direct(&restarted);
+    assert!(restarted
+        .with_store(|s| s.pending_hub_join())
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        code(read_install_generation(&restarted).await),
+        "store_unavailable"
+    );
+
+    // Resume the join to completion. The installed tail catches up and marks
+    // hub_ready, after which catalog.install_generation answers normally.
+    keys.state.lock().unwrap().interrupt_drop = false;
+    let leaf = chosen_leaf(&mut fleet, &restarted, "guard-join-restart").await;
+    restarted
+        .health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(crate::hub_move::HubRef {
+                id: "cd".repeat(32),
+                generation: 2,
+            }),
+            moving: false,
+        });
+    activate_scoped(&restarted, leaf, &keys);
+    let resumed = Box::pin(while_serving(
+        &server,
+        served(&restarted, hub_join::APPLY, request),
+    ))
+    .await;
+    result(resumed);
+    assert!(restarted
+        .with_store(|s| s.pending_hub_join())
+        .unwrap()
+        .is_none());
+    within(async {
+        while !restarted
+            .with_store(|s| {
+                s.catalog_install_generation_snapshot()
+                    .map(|snap| snap.hub.hub_ready)
+            })
+            .unwrap_or(false)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let reply = result(read_install_generation(&restarted).await);
+    assert!(
+        reply["locked"].is_array(),
+        "complete install generation reply: {reply}"
+    );
+}
