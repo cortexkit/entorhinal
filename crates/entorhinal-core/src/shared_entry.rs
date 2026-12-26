@@ -1186,6 +1186,8 @@ mod tests {
                     "hub_anchor",
                     // Reconstructed from hub journal rows, not transferred as snapshot rows.
                     "hub_membership",
+                    // Machine-local removal names and times rebuilt from the journal.
+                    "removed_project",
                     "hub_membership_scan",
                     "hub_held_epoch",
                     "hub_epoch_status",
