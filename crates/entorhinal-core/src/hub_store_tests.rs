@@ -407,3 +407,178 @@ fn hub_store_attempt_advances_once_and_ignores_an_old_target_after_restart() {
         Some(outcome)
     );
 }
+
+fn set_identity_log_state(store: &RegistryStore, sql: &str) {
+    store
+        .apply_entry("test.hub_ready", "{}", "test", None, |tx| {
+            tx.execute_batch(sql)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn hub_ready_flag(store: &RegistryStore) -> bool {
+    store
+        .read(|conn| {
+            conn.query_row(
+                "SELECT hub_ready != 0 FROM identity_log_state WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn hub_store_mark_hub_ready_only_marks_enabled_hub_log_and_resets_on_adoption() {
+    let f = Fixture::new("hub-ready-mark");
+    let path = descriptor(&f, "ready.db");
+    let store = RegistryStore::open(&path).unwrap();
+    let box_id = "ab".repeat(16);
+
+    assert!(
+        !store.mark_hub_ready().unwrap(),
+        "disabled log cannot be hub ready"
+    );
+    let snapshot = store.catalog_install_generation_snapshot().unwrap();
+    assert_eq!(snapshot.hub.log_state, "disabled");
+    assert!(!snapshot.hub.hub_ready);
+    assert!(snapshot.hub.registry_empty);
+
+    store.begin_hub_enable(&"cd".repeat(16), &box_id).unwrap();
+    let snapshot = store.catalog_install_generation_snapshot().unwrap();
+    assert_eq!(snapshot.hub.log_state, "enabling");
+    assert!(snapshot.hub.hub_enable_plan, "saved enable plan is visible");
+    assert!(!snapshot.hub.hub_ready);
+
+    let plan = store.hub_enable_plan().unwrap().unwrap();
+    let hub_snapshot: crate::enable_state::HubSnapshot =
+        serde_json::from_str(&plan.preimage).unwrap();
+    let parts = [(
+        crate::remote_apply::RemoteEntry {
+            position: 1,
+            entry_id: "11".repeat(16),
+            author: box_id.clone(),
+            signer: "test".into(),
+            key_id: "test".into(),
+            envelope_version: 1,
+            kind: "snapshot".into(),
+            entry: plan.preimage.clone().into_bytes(),
+        },
+        0,
+    )];
+    store
+        .install_hub_snapshot(&hub_snapshot, &parts, &box_id)
+        .unwrap();
+    let snapshot = store.catalog_install_generation_snapshot().unwrap();
+    assert_eq!(snapshot.hub.log_state, "enabled");
+    assert!(
+        !snapshot.hub.hub_ready,
+        "snapshot install starts hub_ready at 0"
+    );
+    assert!(
+        !snapshot.hub.hub_enable_plan,
+        "snapshot install clears enable plan"
+    );
+    assert!(!snapshot.hub.pending_join);
+
+    assert!(store.mark_hub_ready().unwrap());
+    assert!(!store.mark_hub_ready().unwrap(), "second mark is a no-op");
+    assert!(
+        store
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .hub_ready
+    );
+    drop(store);
+
+    let reopened = RegistryStore::open(&path).unwrap();
+    assert!(
+        reopened
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .hub_ready
+    );
+    assert!(!reopened.mark_hub_ready().unwrap());
+
+    // Adoption wipes the hub log state and must leave hub_ready at 0 as well.
+    reopened
+        .check_store_origin(Some("11111111111111111111111111111111"), 1)
+        .unwrap();
+    reopened
+        .adopt_store("22222222222222222222222222222222", false, 2)
+        .unwrap();
+    let snapshot = reopened.catalog_install_generation_snapshot().unwrap();
+    assert_eq!(snapshot.hub.log_state, "disabled");
+    assert!(!snapshot.hub.hub_ready);
+    assert!(!hub_ready_flag(&reopened));
+}
+
+#[test]
+fn hub_store_v74_marks_settled_hub_stores_ready_and_leaves_joining_stores_unready() {
+    let v74 = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 74)
+        .expect("migration 74 exists");
+    let prior = &MIGRATIONS[..v74];
+
+    let settled = Fixture::new("v74-settled");
+    let settled_path = descriptor(&settled, "settled.db");
+    let store = RegistryStore::open_with_migrations(&settled_path, prior).unwrap();
+    set_identity_log_state(
+        &store,
+        "UPDATE identity_log_state SET state='enabled', hub_log_base=0, last_applied_position=0, last_seen_head=0, hub_ready=0 WHERE id=1;",
+    );
+    assert!(!hub_ready_flag(&store));
+    drop(store);
+
+    let upgraded = RegistryStore::open(&settled_path).unwrap();
+    assert!(
+        hub_ready_flag(&upgraded),
+        "settled 0.1.184 store becomes ready"
+    );
+    let hub = upgraded.catalog_install_generation_snapshot().unwrap().hub;
+    assert!(hub.hub_ready);
+    assert_eq!(hub.log_state, "enabled");
+    assert!(!hub.pending_join);
+    drop(upgraded);
+
+    let joining = Fixture::new("v74-joining");
+    let joining_path = descriptor(&joining, "joining.db");
+    let store = RegistryStore::open_with_migrations(&joining_path, prior).unwrap();
+    set_identity_log_state(
+        &store,
+        "UPDATE identity_log_state SET state='enabled', hub_log_base=0, last_applied_position=0, last_seen_head=0, hub_ready=0 WHERE id=1;
+         INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step) VALUES(1,'hub','fleet','old','{}',1);",
+    );
+    drop(store);
+
+    let upgraded = RegistryStore::open(&joining_path).unwrap();
+    assert!(
+        !hub_ready_flag(&upgraded),
+        "store with pending_join stays unready"
+    );
+    let hub = upgraded.catalog_install_generation_snapshot().unwrap().hub;
+    assert!(!hub.hub_ready);
+    assert!(hub.pending_join);
+    drop(upgraded);
+
+    let local = Fixture::new("v74-local");
+    let local_path = descriptor(&local, "local.db");
+    drop(RegistryStore::open_with_migrations(&local_path, prior).unwrap());
+    let upgraded = RegistryStore::open(&local_path).unwrap();
+    assert!(
+        !hub_ready_flag(&upgraded),
+        "standalone disabled store stays unready"
+    );
+    assert_eq!(
+        upgraded
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .log_state,
+        "disabled"
+    );
+}

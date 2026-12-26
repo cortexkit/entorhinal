@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -687,6 +687,10 @@ struct HealthGauges {
     last_operation_ms: AtomicI64,
     log_state: AtomicU64,
     hub_switch_state: AtomicU64,
+    /// What hub discovery observed in this process run (`HUB_SETUP_*` constants).
+    /// Stays `HUB_SETUP_INACTIVE` when `catch_up` never started, such as in
+    /// standalone unit tests without a hub runtime.
+    hub_setup_state: AtomicU8,
     log_own_entries_applied: AtomicU64,
     log_mode: AtomicU64,
     log_applied: AtomicI64,
@@ -725,6 +729,16 @@ struct HealthGauges {
 }
 
 impl HealthGauges {
+    /// `catch_up` has not started a probe run in this process. Default (`0`).
+    #[cfg(test)]
+    pub(crate) const HUB_SETUP_INACTIVE: u8 = 0;
+    /// `catch_up` is running and has not yet learned whether a hub is set up.
+    pub(crate) const HUB_SETUP_PROBING: u8 = 1;
+    /// ck-bus reported `NotSetUp`: this computer has no hub configured.
+    pub(crate) const HUB_SETUP_NOT_SET_UP: u8 = 2;
+    /// A hub is configured here (connected, unreachable, moving or log head read).
+    pub(crate) const HUB_SETUP_CONFIGURED: u8 = 3;
+
     fn bus_changes_metrics(&self, mut metrics: Value) -> Value {
         metrics["livenessBusConnected"] =
             json!(if self.liveness_bus_connected.load(Ordering::Relaxed) {

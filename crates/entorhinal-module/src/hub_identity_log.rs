@@ -1792,6 +1792,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut held = None;
         let mut replayed_for = 0;
         let mut key_retry = KEY_RETRY_MIN;
+        // Whether this tail run has persisted hub_ready = 1 after catching up.
+        // Reset on every new tail start; a failed SQL write keeps this false and
+        // schedules a timer retry so an idle log cannot leave hub_ready at 0.
+        let mut hub_ready_marked = false;
+        let mut hub_ready_retry_at: Option<Instant> = None;
         loop {
             if !self.sql.available() {
                 self.stop(self.sequence() + 1, hub_write::store_unavailable());
@@ -1883,6 +1888,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     feed.replay();
                     anchor_change = Ok(false);
                 }
+                _ = async {
+                    match hub_ready_retry_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if hub_ready_retry_at.is_some() => {
+                    hub_ready_retry_at = None;
+                    anchor_change = Ok(false);
+                }
                 update = async {
                     tokio::select! {
                         biased;
@@ -1951,6 +1965,26 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 _ => {}
             }
             self.update_barrier();
+            if !self.caught_up() {
+                hub_ready_retry_at = None;
+            } else if !hub_ready_marked {
+                match self
+                    .sql
+                    .run(Instant::now() + READ_BUDGET, "mark_hub_ready", |store| {
+                        Ok(store.mark_hub_ready()?)
+                    })
+                    .await
+                {
+                    Ok(_) => {
+                        hub_ready_marked = true;
+                        hub_ready_retry_at = None;
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "identity_log", code = error.code, cause = error.message, "could not record hub store readiness after catch-up; retrying");
+                        hub_ready_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
+                }
+            }
             caught_up.send_replace(self.caught_up().then(|| self.sequence()));
         }
     }
@@ -2778,3 +2812,226 @@ fn position_conflict() -> HandlerError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_ready_tail_tests {
+    use super::*;
+    use crate::hub_transport::test_tail_feed;
+    use crate::hub_write::tests::TestKeys;
+    use cortexkit_claustrum_client::ClaustrumCredentialResolver;
+
+    const A: &str = "0123456789abcdef0123456789abcdef";
+    const B: &str = "fedcba9876543210fedcba9876543210";
+
+    struct StubLog;
+
+    impl LogTransport for StubLog {
+        fn tail(self: &Arc<Self>, _: u64) -> Feed<LogDelivery> {
+            unreachable!("test supplies the feed directly")
+        }
+    }
+
+    impl Transport for StubLog {
+        async fn log_entry(&self, _: u64, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+            Ok(None)
+        }
+
+        async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
+            Ok(0)
+        }
+
+        async fn kv_entry(
+            &self,
+            _: &str,
+            _: Instant,
+        ) -> Result<Option<crate::hub_transport::KvEntry>, HandlerError> {
+            Ok(None)
+        }
+
+        async fn kv_fence_entry(
+            &self,
+            _: &str,
+            _: Instant,
+        ) -> Result<Option<crate::hub_transport::KvEntry>, HandlerError> {
+            Ok(None)
+        }
+
+        async fn send(
+            &self,
+            _: &entorhinal_core::hub_store::HubAttemptWrite,
+            _: &str,
+            _: Instant,
+        ) -> Result<Option<u64>, HandlerError> {
+            Err(HandlerError::new(
+                "hub_unavailable",
+                "no log writes expected while idle",
+            ))
+        }
+    }
+
+    struct Cleanup(
+        std::path::PathBuf,
+        Arc<std::sync::Mutex<Option<RegistryStore>>>,
+    );
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().take();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn idle_tail(base: i64) -> (Cleanup, RegistryStore, Tail<StubLog, TestKeys>) {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("hub-ready-tail");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store
+            .apply_entry("agent.cutover", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='enabled',hub_log_base=?1,last_applied_position=?1,last_seen_head=?1 WHERE id=1",
+                    [base],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !store
+                .catalog_install_generation_snapshot()
+                .unwrap()
+                .hub
+                .hub_ready
+        );
+
+        let keys = Arc::new(TestKeys::new());
+        let peers = Arc::new(crate::hub_membership::tests::Roster(vec![
+            crate::hub_membership::tests::anchor(A, &keys),
+            crate::hub_membership::tests::anchor(B, &keys),
+        ]));
+        let signer = Arc::new(ClaustrumCredentialResolver::with_target(keys.clone(), 0));
+        let transport = Arc::new(StubLog);
+        let slot = Arc::new(std::sync::Mutex::new(Some(store.clone())));
+        let sql = HubSql::new(&slot, Arc::default());
+        let membership = Arc::new(Membership::new(
+            transport.clone(),
+            sql.clone(),
+            AnchorSource {
+                own_box: A.into(),
+                peers: peers.clone(),
+                signer: signer.clone(),
+            },
+        ));
+        let tail = Tail {
+            link: Arc::new(Link {
+                transport,
+                trust: keys.clone(),
+                signer,
+                vault: keys,
+                peers,
+            }),
+            sql,
+            health: Arc::new(HealthGauges::default()),
+            commits: Arc::new(Notify::new()),
+            base,
+            applied: base,
+            snapshot: Snapshot::default(),
+            membership,
+            writer: Arc::default(),
+            connected_head: None,
+            epoch: None,
+            highest_epoch: None,
+        };
+        (Cleanup(dir, slot), store, tail)
+    }
+
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("condition became true within timeout");
+    }
+
+    #[tokio::test]
+    async fn hub_identity_log_tail_marks_hub_ready_on_zero_entry_catch_up() {
+        let (cleanup, store, tail) = idle_tail(5);
+        let health = tail.health.clone();
+        let feed = test_tail_feed(health.clone(), 0, |_| futures_util::stream::pending());
+        let task = tokio::spawn(tail.run(feed));
+
+        wait_until(|| {
+            store
+                .catalog_install_generation_snapshot()
+                .unwrap()
+                .hub
+                .hub_ready
+        })
+        .await;
+        assert_eq!(health.hub_membership.load(Ordering::Acquire), 2);
+        assert_eq!(
+            store.identity_log_status().unwrap().last_applied_position,
+            5
+        );
+        assert!(
+            !store.mark_hub_ready().unwrap(),
+            "hub_ready was already persisted"
+        );
+
+        task.abort();
+        let _ = task.await;
+        drop(cleanup);
+    }
+
+    #[tokio::test]
+    async fn hub_identity_log_tail_retries_mark_hub_ready_after_sql_failure() {
+        let (cleanup, store, tail) = idle_tail(0);
+        store
+            .apply_entry("test.fail_hub_ready", "{}", "test", None, |tx| {
+                tx.execute_batch(
+                    "CREATE TEMP TRIGGER fail_hub_ready BEFORE UPDATE OF hub_ready ON identity_log_state
+                     WHEN NEW.hub_ready = 1
+                     BEGIN SELECT RAISE(ABORT, 'transient test failure'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let health = tail.health.clone();
+        let feed = test_tail_feed(health.clone(), 0, |_| futures_util::stream::pending());
+        let task = tokio::spawn(tail.run(feed));
+
+        // The tail catches up immediately and raises the barrier, while the
+        // trigger fails mark_hub_ready across several timer retries. Feed is
+        // idle (no further events), so only the retry timer can recover it.
+        wait_until(|| health.hub_membership.load(Ordering::Acquire) == 2).await;
+        tokio::time::sleep(Duration::from_millis(1_300)).await;
+        assert!(
+            !store
+                .catalog_install_generation_snapshot()
+                .unwrap()
+                .hub
+                .hub_ready
+        );
+        assert!(!task.is_finished(), "SQL failure must not stop the tail");
+
+        store
+            .apply_entry("test.allow_hub_ready", "{}", "test", None, |tx| {
+                tx.execute_batch("DROP TRIGGER IF EXISTS fail_hub_ready")?;
+                Ok(())
+            })
+            .unwrap();
+
+        wait_until(|| {
+            store
+                .catalog_install_generation_snapshot()
+                .unwrap()
+                .hub
+                .hub_ready
+        })
+        .await;
+        assert!(!task.is_finished());
+
+        task.abort();
+        let _ = task.await;
+        drop(cleanup);
+    }
+}

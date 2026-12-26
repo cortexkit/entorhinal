@@ -5,7 +5,7 @@ use crate::catalog_consumer::{
     self, Consumer, ConsumerDiscovery, InstalledCatalog, Replacements, ReviewChecks,
 };
 use crate::catalog_sql;
-use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
+use crate::{encode_result, invalid_params, HandlerError, HealthGauges, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
     key_fingerprint, names, record::VerifiedPackage, resolver, semver, status::State, Kind,
 };
@@ -25,7 +25,7 @@ use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{btree_map, BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{atomic::Ordering, Arc, Mutex, Weak};
 use std::time::Duration;
 use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
@@ -3246,6 +3246,7 @@ impl ProjectsHandler {
         let now = (self.clock)();
         let attempted = ack.clone();
         let work = self.install_work();
+        let health = self.health.clone();
         let result = timeout_at(deadline, work.db(move |store| {
             if let Some(ack) = &ack {
                 store.catalog_ack_install_generation(ack, &module_id, now)?;
@@ -3255,6 +3256,42 @@ impl ProjectsHandler {
                 return encode_result(json!({"generation":install_reply(generation,facts,&kinds,false)}));
             }
             let snapshot = store.catalog_install_generation_snapshot()?;
+            // A consumer treats missing locked packages as uninstalled and removes
+            // their permissions, so never answer from an install set that hub sync
+            // has not finished restoring on this computer.
+            if health.hub.movement.join_applying.load(Ordering::Acquire)
+                || snapshot.hub.pending_join
+            {
+                return Err(HandlerError::new(
+                    "store_unavailable",
+                    "catalog install set is unavailable while joining another hub",
+                ));
+            }
+            if snapshot.hub.hub_enable_plan || snapshot.hub.log_state == "enabling" {
+                return Err(HandlerError::new(
+                    "store_unavailable",
+                    "catalog install set is unavailable while enabling hub sharing",
+                ));
+            }
+            if snapshot.hub.log_state == "enabled" && !snapshot.hub.hub_ready {
+                return Err(HandlerError::new(
+                    "store_unavailable",
+                    "catalog install set is unavailable until initial hub catch-up finishes",
+                ));
+            }
+            if snapshot.hub.log_state == "disabled"
+                && snapshot.hub.registry_empty
+                && matches!(
+                    health.hub_setup_state.load(Ordering::Relaxed),
+                    HealthGauges::HUB_SETUP_PROBING | HealthGauges::HUB_SETUP_CONFIGURED
+                )
+                && health.hub_switch_state.load(Ordering::Relaxed) != 1
+            {
+                return Err(HandlerError::new(
+                    "store_unavailable",
+                    "catalog install set is unavailable until initial hub discovery finishes",
+                ));
+            }
             let generations = &snapshot.generations;
             let active = generations.iter().find(|(g, _)| matches!(g.state.as_str(), "active" | "degraded"));
             let selection = snapshot.selection;
