@@ -71,6 +71,13 @@ impl ProbeSchedule {
     }
 }
 
+/// Schedule the next attempt to start an installed log, waiting longer after
+/// each failure. Without a new time the expired timer would fire again at once.
+fn back_off(retry: &mut Option<Instant>, backoff: &mut Duration) {
+    *retry = Some(Instant::now() + *backoff);
+    *backoff = (*backoff * 2).min(Duration::from_secs(60));
+}
+
 /// Record the peers in `update` and return whether it adds one. A failed read
 /// says nothing about pairing, so it leaves `known` unchanged.
 fn adds_peer(known: &mut BTreeSet<String>, update: Result<Vec<PeerAnchor>, HandlerError>) -> bool {
@@ -217,13 +224,16 @@ impl Worker {
                         hub_retry = None;
                         continue;
                     }
-                    hub_retry = Some(Instant::now() + backoff);
-                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                    back_off(&mut hub_retry, &mut backoff);
                     continue;
                 }
                 Ok(None) => (),
                 Err(_) if !sql.available() => break,
-                Err(_) => continue,
+                Err(error) => {
+                    log_switch_result(&mut switch_error, &Err::<(), _>(error));
+                    back_off(&mut hub_retry, &mut backoff);
+                    continue;
+                }
             }
             let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
                 hub_retry = Some(Instant::now() + backoff);
@@ -237,8 +247,15 @@ impl Worker {
                     Ok((store.is_foreign(), store.hub_log_base()?))
                 })
                 .await;
-            let Ok((false, base)) = backend else {
-                continue;
+            let base = match backend {
+                Ok((false, base)) => base,
+                other => {
+                    if other.is_err() {
+                        log_switch_result(&mut switch_error, &other);
+                    }
+                    back_off(&mut hub_retry, &mut backoff);
+                    continue;
+                }
             };
             let switch = &self.hub_switch;
             if let Some(base) = base {
@@ -251,8 +268,7 @@ impl Worker {
                     self.health.hub_switch_state.store(0, Ordering::Relaxed);
                     break;
                 }
-                hub_retry = Some(Instant::now() + backoff);
-                backoff = (backoff * 2).min(Duration::from_secs(60));
+                back_off(&mut hub_retry, &mut backoff);
                 continue;
             }
             let (planned, state) = match sql
@@ -267,6 +283,7 @@ impl Worker {
                 Ok(state) => state,
                 Err(error) => {
                     log_switch_result(&mut switch_error, &Err::<(), _>(error));
+                    back_off(&mut hub_retry, &mut backoff);
                     continue;
                 }
             };
@@ -665,6 +682,63 @@ mod tests {
         assert_eq!(computer.probes(), expected);
         computer.assert_joined();
         computer.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_pauses_between_failed_store_reads() {
+        for (what, damage) in [
+            (
+                "saved join",
+                "INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step)
+                 VALUES(1,'hub','fleet','old','not json',0)",
+            ),
+            (
+                "log state",
+                "UPDATE identity_log_state SET hub_log_base='damaged' WHERE id=1",
+            ),
+        ] {
+            let file = StoreFile::new("catch-up-read-failure");
+            let store = file.open();
+            store
+                .apply_entry("fixture", "{}", "test", None, |tx| tx.execute_batch(damage))
+                .unwrap();
+            assert!(store.pending_hub_join().is_err() || store.hub_log_base().is_err());
+
+            let mut handler = ProjectsHandler::with_runtime(BOX.into(), || 700);
+            *handler.store.lock().unwrap() = Some(store.clone());
+            handler.health.hub_membership.store(1, Ordering::Release);
+            let (_rosters, watched) = mpsc::unbounded_channel();
+            handler.hub_switch = Some(Switch::with_probe(Arc::new(FakeHub {
+                store: store.clone(),
+                started: Instant::now(),
+                reachable: AtomicBool::new(false),
+                probes: Mutex::default(),
+                rosters: Mutex::new(Some(watched)),
+                preimage: String::new(),
+            })));
+            let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let flooded = Arc::new(tokio::sync::Notify::new());
+            let (count, stop) = (reads.clone(), flooded.clone());
+            store.set_read_hook(Some(Arc::new(move || {
+                if count.fetch_add(1, Ordering::Relaxed) > 100 {
+                    stop.notify_one();
+                }
+            })));
+            handler.start_catch_up();
+            // If the retry loop never pauses, the paused clock doesn't move and
+            // the sleep never ends, so the read count ends the wait instead.
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(60)) => {}
+                () = flooded.notified() => {}
+            }
+            let reads = reads.load(Ordering::Relaxed);
+            assert!(
+                (2..=20).contains(&reads),
+                "{what}: {reads} reads in a minute"
+            );
+            store.set_read_hook(None);
+            crate::tests::stop_catch_up(&handler).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

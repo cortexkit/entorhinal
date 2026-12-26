@@ -23,7 +23,11 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 // before reconnecting. It still retries after this long, in case it missed a
 // catalog change notice.
 const CATALOG_WAIT_CAP: Duration = Duration::from_secs(15 * 60);
+/// How many unpublished placement facts one read hands to the publisher.
+const FACT_PAGE: usize = 64;
 type Values = BTreeMap<&'static str, Vec<u8>>;
+/// Each key's last written value, with the connection that carried it.
+type Written = BTreeMap<&'static str, (u64, Vec<u8>)>;
 
 pub(super) fn ckbus_not_expected_back(error: &Error) -> bool {
     matches!(
@@ -95,6 +99,13 @@ pub(super) trait Sink: Send {
     async fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Failure>;
     async fn publish(&mut self, fact_id: &str, body: Vec<u8>) -> Result<(), Failure>;
     async fn connection_changed(&mut self);
+    /// A number that changes with each new connection, including one that
+    /// `ready`, `put` or `publish` noticed while working. A new connection may
+    /// face a bucket ck-bus re-provisioned empty, so values written on an
+    /// earlier connection may be gone.
+    fn connection(&self) -> u64 {
+        0
+    }
 }
 
 struct BusSink {
@@ -103,6 +114,7 @@ struct BusSink {
     client: Option<BusClient>,
     changes: Option<watch::Receiver<u64>>,
     register: Option<NatsRegister>,
+    connection: u64,
 }
 
 impl BusSink {
@@ -116,6 +128,7 @@ impl BusSink {
             client: None,
             changes: None,
             register: None,
+            connection: 0,
         }
     }
 
@@ -129,6 +142,7 @@ impl BusSink {
                 Ok(true) => {
                     changes.borrow_and_update();
                     self.register = None;
+                    self.connection += 1;
                 }
                 Err(_) => {
                     self.client = None;
@@ -153,6 +167,7 @@ impl BusSink {
                 .map_err(Failure::connect)?;
             self.changes = Some(client.connection_changes());
             self.client = Some(client);
+            self.connection += 1;
         }
         Ok(self.client.as_ref().expect("connected client"))
     }
@@ -212,9 +227,14 @@ impl Sink for BusSink {
                     self.changes = None;
                 }
                 self.register = None;
+                self.connection += 1;
             }
             None => std::future::pending().await,
         }
+    }
+
+    fn connection(&self) -> u64 {
+        self.connection
     }
 }
 
@@ -308,34 +328,53 @@ impl Worker {
         .map_err(|e| e.to_string())?
     }
 
-    async fn publish_placement(&self, sink: &mut impl Sink) -> Result<bool, Failure> {
-        let state = self
-            .placement_sql(|store| store.placement_publication())
-            .await?;
+    /// Publish every unpublished fact, oldest first.
+    async fn publish_placement(&self, sink: &mut impl Sink) -> Result<(), Failure> {
+        loop {
+            // Counting reads the whole history, so do it once per drain. The
+            // count after a drain also finds a fact that arrived behind it.
+            let state = self
+                .placement_sql(|store| store.placement_publication())
+                .await?;
+            let (mut published, mut unpublished) = (state.published, state.unpublished);
+            self.report_placement(published, unpublished);
+            if state.next.is_none() {
+                return Ok(());
+            }
+            let mut after = i64::MIN;
+            loop {
+                let page = self
+                    .placement_sql(move |store| store.placement_unpublished(after, FACT_PAGE))
+                    .await?;
+                let Some((last, _)) = page.last() else {
+                    break;
+                };
+                after = *last;
+                for (_, fact) in page {
+                    let body = placement_body(&fact)?;
+                    // The read job owns no store lease by the time the bus
+                    // await begins.
+                    sink.publish(&fact.fact_id, body).await?;
+                    // Only an acknowledged message earns a local checkpoint.
+                    self.placement_sql(move |store| {
+                        store.placement_mark_published(&fact.fact_id, super::unix_millis())
+                    })
+                    .await?;
+                    published += 1;
+                    unpublished = unpublished.saturating_sub(1);
+                    self.report_placement(published, unpublished);
+                }
+            }
+        }
+    }
+
+    fn report_placement(&self, published: u64, unpublished: u64) {
         self.health
             .placement_facts_published
-            .store(state.published, Ordering::Relaxed);
+            .store(published, Ordering::Relaxed);
         self.health
             .placement_facts_unpublished
-            .store(state.unpublished, Ordering::Relaxed);
-        let Some(fact) = state.next else {
-            return Ok(false);
-        };
-        let body = placement_body(&fact)?;
-        sink.publish(&fact.fact_id, body).await?;
-        // The read job owns no store lease by the time the bus await begins.
-        // Only an acknowledged message earns a local checkpoint.
-        self.placement_sql(move |store| {
-            store.placement_mark_published(&fact.fact_id, super::unix_millis())
-        })
-        .await?;
-        self.health
-            .placement_facts_published
-            .fetch_add(1, Ordering::Relaxed);
-        self.health
-            .placement_facts_unpublished
-            .fetch_sub(1, Ordering::Relaxed);
-        Ok(true)
+            .store(unpublished, Ordering::Relaxed);
     }
 
     async fn snapshot(&self) -> Result<Option<Values>, String> {
@@ -435,7 +474,7 @@ impl Worker {
     }
 
     async fn run(self, mut sink: impl Sink) {
-        let mut last = Values::new();
+        let mut last = Written::new();
         let mut published_join_change = 0;
         let mut backoff = INITIAL_BACKOFF;
         let mut failed_attempts = 0u64;
@@ -486,17 +525,14 @@ impl Worker {
             let result = if markers.as_ref().is_err_and(|error| error.not_expected_back) {
                 markers
             } else {
-                let mut placement = self.publish_placement(&mut sink).await;
-                while matches!(placement, Ok(true)) {
-                    placement = self.publish_placement(&mut sink).await;
-                }
+                let placement = self.publish_placement(&mut sink).await;
                 if placement
                     .as_ref()
                     .is_err_and(|error| error.not_expected_back)
                 {
-                    placement.map(|_| ())
+                    placement
                 } else {
-                    markers.and(placement.map(|_| ()))
+                    markers.and(placement)
                 }
             };
             if let Err(error) = result {
@@ -534,6 +570,15 @@ impl Worker {
                 failed_attempts = 0;
             }
             backoff = INITIAL_BACKOFF;
+            // Publishing facts may have moved to a new connection after the
+            // markers went out, so write them again there.
+            let connection = sink.connection();
+            if last
+                .values()
+                .any(|(written_on, _)| *written_on != connection)
+            {
+                continue;
+            }
             #[cfg(test)]
             self.idle.notify_one();
             tokio::select! {
@@ -567,20 +612,29 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {
 
 async fn publish(
     sink: &mut impl Sink,
-    last: &mut Values,
+    last: &mut Written,
     values: Values,
     health: &HealthGauges,
 ) -> Result<(), Failure> {
     sink.ready().await?;
-    for (key, value) in values {
-        if last.get(key) == Some(&value) {
-            continue;
+    loop {
+        let connection = sink.connection();
+        for (key, value) in &values {
+            if last
+                .get(key)
+                .is_some_and(|(written_on, old)| *written_on == connection && old == value)
+            {
+                continue;
+            }
+            sink.put(key, value.clone()).await?;
+            last.insert(*key, (sink.connection(), value.clone()));
+            health.bus_changes_puts.fetch_add(1, Ordering::Relaxed);
         }
-        sink.put(key, value.clone()).await?;
-        last.insert(key, value);
-        health.bus_changes_puts.fetch_add(1, Ordering::Relaxed);
+        // If a put moved to a new connection, write the earlier keys there too.
+        if sink.connection() == connection {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -779,6 +833,170 @@ pub(super) mod tests {
         handler.provider_resolver.stop().await;
         drop(handler);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[derive(Default)]
+    struct Bus {
+        bucket: BTreeMap<String, Vec<u8>>,
+        facts: Vec<String>,
+        down: bool,
+        /// The bus came back with an empty bucket; the next call notices it.
+        reconnected: bool,
+        /// Replace the connection and its bucket during the next publish.
+        replace_on_publish: bool,
+    }
+
+    /// Notices a new connection while working, as the real sink does, and
+    /// never through `connection_changed`.
+    struct ReconnectingSink {
+        bus: Arc<Mutex<Bus>>,
+        connection: u64,
+    }
+
+    #[async_trait]
+    impl Sink for ReconnectingSink {
+        async fn ready(&mut self) -> Result<(), Failure> {
+            let mut bus = self.bus.lock().unwrap();
+            if bus.down {
+                return Err("bus unavailable".to_string().into());
+            }
+            if std::mem::take(&mut bus.reconnected) {
+                self.connection += 1;
+            }
+            Ok(())
+        }
+
+        async fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Failure> {
+            self.ready().await?;
+            self.bus.lock().unwrap().bucket.insert(key.into(), value);
+            Ok(())
+        }
+
+        async fn publish(&mut self, fact_id: &str, _: Vec<u8>) -> Result<(), Failure> {
+            let mut bus = self.bus.lock().unwrap();
+            if std::mem::take(&mut bus.replace_on_publish) {
+                bus.bucket.clear();
+                self.connection += 1;
+            }
+            bus.facts.push(fact_id.into());
+            Ok(())
+        }
+
+        async fn connection_changed(&mut self) {
+            std::future::pending().await
+        }
+
+        fn connection(&self) -> u64 {
+            self.connection
+        }
+    }
+
+    fn insert_facts(store: &RegistryStore, first: i64, last: i64) {
+        store
+            .apply_entry("fixture", "{}", "test", None, |tx| {
+                tx.execute(
+                    "INSERT INTO placement_fact(fact_id,pos,project_id,effective_from_ms,recorded_at_ms)
+                     WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+                     SELECT 'fact-'||i,i,'pj-P',10,10 FROM n",
+                    [first, last],
+                )
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bus_changes_rewrites_an_empty_bucket_noticed_during_a_pass() {
+        let wait = |what: &'static str, notify: Arc<Notify>| async move {
+            timeout(Duration::from_secs(10), notify.notified())
+                .await
+                .unwrap_or_else(|_| panic!("publisher never {what}"));
+        };
+        let file = crate::sharing_baselines::StoreFile::new("bus-replaced-bucket");
+        let store = file.open();
+        let handler = ProjectsHandler::with_runtime("bus-replaced".into(), || 700);
+        *handler.store.lock().unwrap() = Some(store.clone());
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let worker = handler.bus_changes_worker();
+        let (idle, failed) = (worker.idle.clone(), worker.failed.clone());
+        *handler.bus_changes_task.lock().unwrap() =
+            Some(tokio::spawn(worker.run(ReconnectingSink {
+                bus: bus.clone(),
+                connection: 0,
+            })));
+        wait("published", idle.clone()).await;
+        let keys = || {
+            bus.lock()
+                .unwrap()
+                .bucket
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let all = keys();
+        assert!(all.len() > 5, "{all:?}");
+
+        // A commit during an outage starts a pass that fails. The retry then
+        // meets the new connection itself, so the worker isn't told about it.
+        bus.lock().unwrap().down = true;
+        handler.commits.notify_waiters();
+        wait("failed", failed).await;
+        {
+            let mut bus = bus.lock().unwrap();
+            bus.bucket.clear();
+            bus.reconnected = true;
+            bus.down = false;
+        }
+        wait("recovered", idle.clone()).await;
+        assert_eq!(keys(), all, "markers missing after the outage");
+
+        // The same when publishing a fact is what meets the new connection.
+        bus.lock().unwrap().replace_on_publish = true;
+        insert_facts(&store, 1, 1);
+        handler.commits.notify_waiters();
+        wait("published the fact", idle).await;
+        assert_eq!(bus.lock().unwrap().facts, ["fact-1"]);
+        assert_eq!(keys(), all, "markers missing after the fact");
+        handler.stop_bus_changes().await;
+    }
+
+    #[tokio::test]
+    async fn bus_changes_placement_backlog_is_read_in_pages() {
+        const FACTS: i64 = 200;
+        let file = crate::sharing_baselines::StoreFile::new("bus-placement-pages");
+        let store = file.open();
+        insert_facts(&store, 1, FACTS);
+        let handler = ProjectsHandler::with_runtime("bus-pages".into(), || 700);
+        *handler.store.lock().unwrap() = Some(store.clone());
+        let worker = handler.bus_changes_worker();
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut sink = ReconnectingSink {
+            bus: bus.clone(),
+            connection: 0,
+        };
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        store.set_read_hook(Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })));
+        worker.publish_placement(&mut sink).await.unwrap();
+        store.set_read_hook(None);
+
+        let expected: Vec<_> = (1..=FACTS).map(|pos| format!("fact-{pos}")).collect();
+        assert_eq!(bus.lock().unwrap().facts, expected);
+        // Two counts and one read per page, plus the empty page that ends the
+        // drain.
+        let pages = 200usize.div_ceil(FACT_PAGE);
+        assert_eq!(reads.load(Ordering::Relaxed), 2 + pages + 1);
+        let gauges = &handler.health;
+        assert_eq!(
+            gauges.placement_facts_published.load(Ordering::Relaxed),
+            200
+        );
+        assert_eq!(
+            gauges.placement_facts_unpublished.load(Ordering::Relaxed),
+            0
+        );
+        handler.bus_changes_sql.wait().await;
     }
 
     #[test]

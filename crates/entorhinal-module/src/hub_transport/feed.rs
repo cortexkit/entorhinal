@@ -91,8 +91,8 @@ impl Outage {
     }
 }
 
-type Open<T> =
-    dyn FnMut(Option<u64>) -> BoxFuture<'static, Result<Subscription<T>, Failure>> + Send;
+type Opening<T> = BoxFuture<'static, Result<Subscription<T>, Failure>>;
+type Open<T> = dyn FnMut(Option<u64>) -> Opening<T> + Send;
 
 struct Retry {
     at: Instant,
@@ -117,6 +117,10 @@ pub(crate) struct Feed<T> {
     health: Arc<HealthGauges>,
     kind: Kind,
     open: Box<Open<T>>,
+    /// An open in progress. Callers drop the `next_event` future whenever
+    /// another branch of their `select!` wins, so the open is kept here and
+    /// continues on the next call instead of starting over.
+    opening: Option<Opening<T>>,
     subscription: Option<Subscription<T>>,
     cursor: Option<u64>,
     durable_cursor: bool,
@@ -180,6 +184,7 @@ impl<T> Feed<T> {
             health,
             kind,
             open: Box::new(move |cursor| Box::pin(open(cursor))),
+            opening: None,
             subscription: None,
             cursor,
             durable_cursor: false,
@@ -204,6 +209,7 @@ impl<T> Feed<T> {
 
     pub(crate) fn replay(&mut self) {
         self.set_live(false);
+        self.opening = None;
         self.subscription = None;
     }
 
@@ -274,6 +280,7 @@ impl<T> Feed<T> {
             let event = tokio::select! {
                 biased;
                 () = health.hub.wait_for_bucket_reset() => {
+                    self.opening = None;
                     self.subscription = None;
                     self.set_live(false);
                     FeedEvent::BucketReset
@@ -312,7 +319,12 @@ impl<T> Feed<T> {
                 self.retry = None;
             }
             if self.subscription.is_none() {
-                match (self.open)(self.cursor).await {
+                if self.opening.is_none() {
+                    self.opening = Some((self.open)(self.cursor));
+                }
+                let opened = self.opening.as_mut().expect("open in progress").await;
+                self.opening = None;
+                match opened {
                     Ok(subscription) => {
                         self.subscription = Some(subscription);
                         self.reached();
@@ -367,5 +379,70 @@ impl<T> Feed<T> {
 impl<T> Drop for Feed<T> {
     fn drop(&mut self) {
         self.set_live(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use futures_util::stream;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+
+    /// Call `next_event` like a watch loop whose one-second timer keeps
+    /// winning its `select!`.
+    async fn next_despite_timer(feed: &mut Feed<()>) -> FeedEvent<()> {
+        loop {
+            tokio::select! {
+                event = feed.next_event() => return event,
+                () = sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hub_feed_open_slower_than_the_callers_timer_still_connects() {
+        let opens = Arc::new(AtomicU64::new(0));
+        let count = opens.clone();
+        let mut feed = Feed::kv(Arc::new(HealthGauges::default()), move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async {
+                sleep(Duration::from_millis(1_500)).await;
+                Ok(Subscription::new(None, stream::pending()))
+            }
+        });
+
+        let event = timeout(Duration::from_secs(30), next_despite_timer(&mut feed))
+            .await
+            .expect("the timer kept restarting the open");
+        assert!(matches!(event, FeedEvent::Connected));
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hub_feed_replay_abandons_an_open_in_progress() {
+        let opens = Arc::new(AtomicU64::new(0));
+        let count = opens.clone();
+        let mut feed: Feed<()> = Feed::kv(Arc::new(HealthGauges::default()), move |_| {
+            let first = count.fetch_add(1, Ordering::Relaxed) == 0;
+            async move {
+                if first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Subscription::new(None, stream::pending()))
+            }
+        });
+
+        assert!(timeout(Duration::from_secs(1), feed.next_event())
+            .await
+            .is_err());
+        feed.replay();
+        let event = timeout(Duration::from_secs(1), feed.next_event())
+            .await
+            .expect("the replay did not open again");
+        assert!(matches!(event, FeedEvent::Connected));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
     }
 }

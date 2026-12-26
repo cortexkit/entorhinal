@@ -10,6 +10,7 @@ use subc_client_rs::{CallOptions, SubcConsumer};
 use subc_protocol::{BindIdentity, RouteTarget};
 
 use super::{HandlerError, SealedBody, VAULT_LIMIT};
+use crate::log_client::TransportError;
 
 /// A vault resolver for this module's own credentials (its signing keys), over
 /// the shared `SubcConsumer` of `connector`.
@@ -285,13 +286,28 @@ impl VaultCall for SubcConsumer {
         )
         .await
         .map_err(|error| {
-            use crate::log_client::{service_call_error, warn_call_error, TransportError};
+            use crate::log_client::{service_call_error, warn_call_error};
             warn_call_error(MODULE, "management_surface", method, &error);
-            match service_call_error(error) {
-                TransportError::Refusal { code, .. } => refused(&code),
-                _ => HandlerError::new("vault_unavailable", "fleet epoch route unavailable"),
-            }
+            route_error(service_call_error(error))
         })
+    }
+}
+
+/// Map a failed vault call. While the vault is stopped, starting or being
+/// replaced, the daemon refuses its route with one of the codes below. The hub
+/// readers and writers retry `vault_unavailable`, but stop on codes they don't
+/// know, so all of these are reported as the outage they are.
+fn route_error(error: TransportError) -> HandlerError {
+    match error {
+        TransportError::Refusal { code, .. } => match code.as_str() {
+            "unknown_module" | "module_timeout" | "target_unavailable" | "module_reloading"
+            | "module_warming" => HandlerError::new(
+                "vault_unavailable",
+                format!("fleet epoch route unavailable: {code}"),
+            ),
+            code => refused(code),
+        },
+        _ => HandlerError::new("vault_unavailable", "fleet epoch route unavailable"),
     }
 }
 
@@ -425,3 +441,41 @@ struct Opened {
 
 #[cfg(test)]
 mod resolver_tests;
+
+#[cfg(test)]
+mod route_error_tests {
+    use super::*;
+
+    fn code_for(code: &str) -> String {
+        route_error(TransportError::Refusal {
+            code: code.into(),
+            detail: None,
+            message: None,
+        })
+        .code
+    }
+
+    #[test]
+    fn vault_route_outages_are_retryable_and_vault_answers_keep_their_code() {
+        for outage in [
+            "unknown_module",
+            "module_timeout",
+            "target_unavailable",
+            "module_reloading",
+            "module_warming",
+        ] {
+            assert_eq!(code_for(outage), "vault_unavailable", "{outage}");
+        }
+        for lost in [TransportError::Unavailable, TransportError::NoReply] {
+            assert_eq!(route_error(lost).code, "vault_unavailable");
+        }
+        for (answer, expected) in [
+            ("fleet_epoch_pending", "epoch_key_unavailable"),
+            ("fleet_epoch_open_failed", "fleet_epoch_open_failed"),
+            ("unknown_method", "unknown_method"),
+            ("invalid_params", "invalid_params"),
+        ] {
+            assert_eq!(code_for(answer), expected, "{answer}");
+        }
+    }
+}

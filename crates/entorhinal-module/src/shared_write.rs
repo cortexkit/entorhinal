@@ -307,6 +307,179 @@ mod tests {
         );
     }
 
+    /// A served local write that waits for SQLite's writer must hold a blocking
+    /// thread. This runtime has one worker, so waiting there stops everything.
+    #[tokio::test]
+    async fn a_local_write_waiting_for_sqlite_leaves_health_and_reads_answering() {
+        assert_eq!(tokio::runtime::Handle::current().metrics().num_workers(), 1);
+        let mut f = Fixture::new("write-off-runtime");
+        let root = f.dir.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let root = RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet", &root])
+            .status()
+            .unwrap()
+            .success());
+        let store = f.store();
+        store
+            .register(RegisterRequest {
+                project_id: Some("pj-P".into()),
+                name: "P".into(),
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let unserved = ProjectsHandler::with_runtime("0123456789abcdef".into(), || 700);
+        let handler = std::mem::replace(&mut f.handler, unserved).into_served().0;
+
+        let (parked, is_parked) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = store.clone();
+        let writer = std::thread::spawn(move || {
+            held.apply_entry("test.held", "{}", "test", None, |_| {
+                parked.send(()).unwrap();
+                // The bound only keeps a regression from hanging the suite.
+                let _ = released.recv_timeout(Duration::from_secs(10));
+                Ok(())
+            })
+            .unwrap();
+        });
+        is_parked.await.unwrap();
+
+        let body = |method: &str, params: Value| {
+            serde_json::to_vec(&json!({"method":method,"params":params})).unwrap()
+        };
+        let request = body("set_owned_remotes", json!({"root":root,"remotes":[]}));
+        let mut write = Box::pin(handler.handle_served_request(&request, ROUTE));
+        let read = body("enumerate", json!({}));
+        let others = async {
+            for _ in 0..3 {
+                let health = <ProjectsHandler as ModuleHandler>::health(&handler).await;
+                assert!(health.metrics.is_some());
+                let reply = handler.handle_served_request(&read, ROUTE).await;
+                assert!(matches!(reply, HandlerOutcome::Response(_)), "{reply:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            outcome = &mut write => panic!("the write ran on the runtime worker: {outcome:?}"),
+            () = others => {}
+        }
+        release.send(()).unwrap();
+        let reply = write.await;
+        assert!(matches!(reply, HandlerOutcome::Response(_)), "{reply:?}");
+        writer.join().unwrap();
+        handler.served_reads.wait().await;
+        drop(store);
+        handler.store.lock().unwrap().take();
+    }
+
+    /// A caller that leaves can't take back a commit that has started, so the
+    /// commit keeps the writer lock and still wakes the readers.
+    #[tokio::test]
+    async fn a_started_local_write_finishes_and_notifies_after_its_caller_leaves() {
+        static STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+        // The avatar is drawn inside the commit job, just before its write.
+        fn draw() -> Result<entorhinal_core::agent::StoredAgentAvatar, HandlerError> {
+            STARTED.notify_one();
+            fixed_avatar()
+        }
+        let mut f = Fixture::new("write-caller-left");
+        f.handler.agent_avatar_draw = draw;
+        let store = f.store();
+        let before = store.generation().unwrap();
+        let unserved = ProjectsHandler::with_runtime("0123456789abcdef".into(), || 700);
+        let handler = std::mem::replace(&mut f.handler, unserved).into_served().0;
+        let (parked, is_parked) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = store.clone();
+        let writer = std::thread::spawn(move || {
+            held.apply_entry("test.held", "{}", "test", None, |_| {
+                parked.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(10));
+                Ok(())
+            })
+            .unwrap();
+        });
+        is_parked.await.unwrap();
+
+        let request =
+            serde_json::to_vec(&json!({"method":"agent.create","params":agent("left")})).unwrap();
+        let committed = handler.commits.notified();
+        tokio::pin!(committed);
+        committed.as_mut().enable();
+        {
+            let mut write = Box::pin(handler.handle_served_request(&request, ROUTE));
+            tokio::select! {
+                biased;
+                outcome = &mut write => panic!("the write didn't wait for SQLite: {outcome:?}"),
+                () = STARTED.notified() => {}
+            }
+        }
+        assert!(
+            handler.writer.try_lock().is_err(),
+            "another write could start before this one ended"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), committed)
+            .await
+            .expect("the commit woke nobody");
+        writer.join().unwrap();
+        handler.served_reads.wait().await;
+        // The held entry and the new Fonso's.
+        assert!(store.generation().unwrap() >= before + 2);
+        assert_eq!(store.agent_changes(0, None).unwrap().entries.len(), 1);
+        drop(store);
+        handler.store.lock().unwrap().take();
+    }
+
+    #[test]
+    fn hub_move_root_keeps_the_old_project_for_this_computers_half() {
+        let f = Fixture::new("write-hub-move-root");
+        let store = f.store();
+        let [kept, moved] = ["kept", "moved"].map(|name| {
+            let path = f.dir.join(name);
+            std::fs::create_dir(&path).unwrap();
+            RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap()
+        });
+        store
+            .register(RegisterRequest {
+                project_id: Some("pj-P".into()),
+                name: "P".into(),
+                roots: vec![kept, moved.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='enabled',hub_log_base=0 WHERE id=1",
+                    [],
+                )
+            })
+            .unwrap();
+        let write = Write::decode(
+            "move_root_to_new_project",
+            json!({"fromProjectId":"pj-P","root":moved,"name":"Separated"}),
+        )
+        .unwrap();
+        let preview = preview_local(&store, "entry", None, None, 70, || {
+            write.clone().run(&store, "direct", 70, "", None, None)
+        })
+        .unwrap();
+        let HubPreview::Shared(body, local) = write.keep_local_intent(preview).unwrap() else {
+            panic!("a folder move is a shared write");
+        };
+        let local = serde_json::to_value(&local).unwrap();
+        assert_eq!(
+            local["transfer"],
+            json!({"from_project":"pj-P","root":moved})
+        );
+        assert!(!body.to_string().contains("from_project"));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn local_writes_and_liveness_never_touch_engram_on_enabled_store() {
         let mut f = Fixture::new("write-local");
@@ -2438,6 +2611,21 @@ fn interrupts_batch(error: &HandlerError) -> bool {
 }
 
 impl Write {
+    /// Add what this computer still has to do itself when the shared entry
+    /// lands, taken from the request: neither the entry nor its reply says it.
+    fn keep_local_intent(&self, preview: HubPreview) -> Result<HubPreview, HandlerError> {
+        Ok(match (preview, self) {
+            (HubPreview::Shared(body, local), Self::Member(_, callosum_name)) => {
+                let local = local.with_callosum_name(callosum_name.clone());
+                HubPreview::Shared(body, Box::new(local))
+            }
+            (HubPreview::Shared(body, local), Self::MoveRoot(request)) => {
+                HubPreview::Shared(body, Box::new(local.with_root_transfer(request)?))
+            }
+            (preview, _) => preview,
+        })
+    }
+
     fn folder_access_paths(&self) -> Option<&[String]> {
         Some(match self {
             Self::Folder(FolderWrite::Register(req), _) => &req.roots,
@@ -3022,7 +3210,66 @@ pub(super) async fn write_synced_member_name(
     }
 }
 
+/// Runs a served write's work on the local store on the blocking pool, so a
+/// stalled disk or a busy SQLite writer holds a blocking thread and never a
+/// runtime worker. The operations are counted, so draining can wait for them.
+/// `None` is a handler that a unit test built by value; it runs work inline.
+struct LocalSql(Option<Arc<crate::move_driver::SqlOperations>>);
+
+impl LocalSql {
+    async fn run<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        operation: &'static str,
+        work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
+    ) -> Result<T, HandlerError> {
+        let Some(operations) = &self.0 else {
+            return work();
+        };
+        let expired = move || {
+            HandlerError::new(
+                "identity_log_contended",
+                format!("{operation} deadline expired before it started"),
+            )
+        };
+        let mut job = tokio::task::spawn_blocking(operations.tracked(move || {
+            if Instant::now() >= deadline {
+                return Err(expired());
+            }
+            work()
+        }));
+        let finished = match timeout_at(deadline, &mut job).await {
+            Ok(finished) => finished,
+            Err(_) => {
+                // This cancels only work that is still queued. A transaction
+                // that has started can't be stopped, so wait for its outcome
+                // instead of reporting a failure that may have committed.
+                job.abort();
+                match job.await {
+                    Err(error) if error.is_cancelled() => return Err(expired()),
+                    finished => finished,
+                }
+            }
+        };
+        finished.map_err(|error| HandlerError::new("storage_error", error.to_string()))?
+    }
+}
+
+/// A served write that turned out to be local, with everything its commit needs.
+struct LocalCommit {
+    store: RegistryStore,
+    state: String,
+    request: WireRequest,
+    key: RouteKey,
+    principal: String,
+    prepared: Option<Write>,
+    approval: Option<Box<OperatorApproval>>,
+    agent_write: bool,
+    now: i64,
+}
+
 async fn hub_or_local_sql<R: Send + 'static>(
+    local: &LocalSql,
     store: Option<&RegistryStore>,
     hub: &crate::hub_write::HubSql,
     deadline: Instant,
@@ -3030,7 +3277,8 @@ async fn hub_or_local_sql<R: Send + 'static>(
     work: impl FnOnce(&RegistryStore) -> Result<R, HandlerError> + Send + 'static,
 ) -> Result<R, HandlerError> {
     if let Some(store) = store {
-        work(store)
+        let store = store.clone();
+        local.run(deadline, operation, move || work(&store)).await
     } else {
         hub.run(deadline, operation, work).await
     }
@@ -3666,6 +3914,7 @@ impl ProjectsHandler {
         }
         let candidate = agent_write || shared_candidate(&request.method);
         let hub_sql = self.served_hub_sql();
+        let local_sql = LocalSql(self.this.get().map(|_| self.served_reads.clone()));
         let mut early_deadline = received + DEADLINE;
         let read_backend = |store: &RegistryStore| Ok(store.hub_log_base()?.is_some());
         let hub = if !candidate {
@@ -3692,6 +3941,7 @@ impl ProjectsHandler {
         if request.method == super::member::SET_NAME {
             let params = request.params.clone();
             let name = hub_or_local_sql(
+                &local_sql,
                 store.as_ref(),
                 &hub_sql,
                 early_deadline,
@@ -3702,6 +3952,7 @@ impl ProjectsHandler {
             request.params = serde_json::to_value(name).expect("member name encodes");
         }
         let state = hub_or_local_sql(
+            &local_sql,
             store.as_ref(),
             &hub_sql,
             early_deadline,
@@ -3740,6 +3991,7 @@ impl ProjectsHandler {
             };
             let state = state.clone();
             hub_or_local_sql(
+                &local_sql,
                 store.as_ref(),
                 &hub_sql,
                 early_deadline,
@@ -3948,6 +4200,7 @@ impl ProjectsHandler {
                     paired_project.then(|| self.paired_prompt_suffix(admission.paired_app_device()))
                 };
                 hub_or_local_sql(
+                    &local_sql,
                     store.as_ref(),
                     &hub_sql,
                     early_deadline,
@@ -4142,6 +4395,7 @@ impl ProjectsHandler {
                 let method = request.method.clone();
                 let caller = principal.clone();
                 if let Some(body) = hub_or_local_sql(
+                    &local_sql,
                     store.as_ref(),
                     &hub_sql,
                     early_deadline,
@@ -4295,6 +4549,7 @@ impl ProjectsHandler {
         }
         // Re-read after the lock: enable/join can change state while we queue.
         let (state, hub) = hub_or_local_sql(
+            &local_sql,
             store.as_ref(),
             &hub_sql,
             deadline,
@@ -4369,33 +4624,8 @@ impl ProjectsHandler {
                 "identity log bootstrap is in progress",
             ));
         }
-        bootstrap_fence(&store, &state, &request)?;
-        let creating = request.method == "agent.create";
-        if creating {
-            if let Some(body) =
-                prepared
-                    .as_ref()
-                    .unwrap()
-                    .probe(&store, &request.method, &principal)?
-            {
-                return if request.method.starts_with("agent.") {
-                    self.attach_incarnation(body)
-                } else {
-                    Ok(body)
-                };
-            }
-        }
-        let agent_id = if creating {
-            (self.agent_id_draw)()?
-        } else {
-            String::new()
-        };
-        let avatar = if creating && request.params.get("avatar").is_none_or(Value::is_null) {
-            Some((self.agent_avatar_draw)()?)
-        } else {
-            None
-        };
         if install_digest.is_some() {
+            bootstrap_fence(&store, &state, &request)?;
             let mut confirmation = confirmation.expect("catalog write requires a prompt");
             if *confirmation.cancelled.borrow_and_update() {
                 return Err(agent_ops::OperatorConfirmError::Declined.into());
@@ -4437,15 +4667,81 @@ impl ProjectsHandler {
             self.commits.notify_waiters();
             return self.record_mutation(Ok(body));
         }
+        let commit = LocalCommit {
+            store,
+            state,
+            request,
+            key,
+            principal,
+            prepared,
+            approval,
+            agent_write,
+            now: (self.clock)(),
+        };
+        let Some(handler) = self.this.get().and_then(std::sync::Weak::upgrade) else {
+            return self.commit_local(commit);
+        };
+        // The job owns the guards, and it publishes its own commit. If this
+        // caller leaves, no other write can start before the job ends, and
+        // readers still hear about it.
+        local_sql
+            .run(deadline, "commit local write", move || {
+                let _writer = writer;
+                if confirmation
+                    .as_ref()
+                    .is_some_and(|guard| *guard.cancelled.borrow())
+                {
+                    return Err(agent_ops::OperatorConfirmError::Declined.into());
+                }
+                handler.commit_local(commit)
+            })
+            .await
+    }
+
+    /// The last checks, the journal commit and the wake-ups of a local write.
+    /// The caller holds the writer lock.
+    fn commit_local(&self, commit: LocalCommit) -> Result<Vec<u8>, HandlerError> {
+        let LocalCommit {
+            store,
+            state,
+            request,
+            key,
+            principal,
+            prepared,
+            approval,
+            agent_write,
+            now,
+        } = commit;
+        bootstrap_fence(&store, &state, &request)?;
+        let creating = request.method == "agent.create";
+        if creating {
+            if let Some(body) =
+                prepared
+                    .as_ref()
+                    .unwrap()
+                    .probe(&store, &request.method, &principal)?
+            {
+                return if request.method.starts_with("agent.") {
+                    self.attach_incarnation(body)
+                } else {
+                    Ok(body)
+                };
+            }
+        }
+        let agent_id = if creating {
+            (self.agent_id_draw)()?
+        } else {
+            String::new()
+        };
+        let avatar = if creating && request.params.get("avatar").is_none_or(Value::is_null) {
+            Some((self.agent_avatar_draw)()?)
+        } else {
+            None
+        };
         if agent_write {
-            let body = prepared.unwrap().run(
-                &store,
-                &principal,
-                (self.clock)(),
-                &agent_id,
-                avatar,
-                None,
-            )?;
+            let body = prepared
+                .unwrap()
+                .run(&store, &principal, now, &agent_id, avatar, None)?;
             self.commits.notify_waiters();
             return self.record_mutation(Ok(body));
         }
@@ -4454,7 +4750,7 @@ impl ProjectsHandler {
             let body = prepared.unwrap().run(
                 &store,
                 &principal,
-                (self.clock)(),
+                now,
                 &agent_id,
                 avatar,
                 approval.as_deref(),
@@ -4630,13 +4926,7 @@ impl ProjectsHandler {
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
                 })?;
-                Ok(match (preview, &write) {
-                    (HubPreview::Shared(body, local), Write::Member(_, callosum_name)) => {
-                        let local = local.with_callosum_name(callosum_name.clone());
-                        HubPreview::Shared(body, Box::new(local))
-                    }
-                    (preview, _) => preview,
-                })
+                write.keep_local_intent(preview)
             },
         );
         let attempt = sql.attempt(&key, deadline).await?;

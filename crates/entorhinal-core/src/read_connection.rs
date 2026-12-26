@@ -4,14 +4,16 @@
 //! only its own reader; the others keep answering.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex},
+    time::Instant,
 };
 
 use cortexkit_store_types::{StorageBackend, StorageDescriptor};
-use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags};
+use rusqlite::{ffi, params_from_iter, types::Value, Connection, OpenFlags};
 
-use crate::RegistryError;
+use crate::{RegistryError, RegistryStore};
 
 /// How many read-only connections a store opens. A burst of more reads than
 /// this waits for a free reader rather than opening another connection.
@@ -19,6 +21,29 @@ pub(crate) const READERS: usize = 4;
 
 /// A test seam run inside every read snapshot while the read holds its reader.
 pub(crate) type ReadHook = Arc<dyn Fn() + Send + Sync>;
+
+thread_local! {
+    /// After this time, reads on this thread fail instead of taking a reader.
+    static READ_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+impl RegistryStore {
+    /// Run `work` and refuse any store read it starts on this thread after
+    /// `deadline`, including one still waiting for a free reader then. Use it
+    /// when the caller stops waiting at `deadline`, so an answer nobody reads
+    /// doesn't take a reader from a current request. A read that already has its
+    /// reader runs to the end.
+    pub fn with_read_deadline<R>(deadline: Instant, work: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Instant>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                READ_DEADLINE.set(self.0);
+            }
+        }
+        let _restore = Restore(READ_DEADLINE.replace(Some(deadline)));
+        work()
+    }
+}
 
 pub(crate) struct ReadConnection {
     idle: Mutex<Vec<Connection>>,
@@ -47,7 +72,7 @@ impl ReadConnection {
         &self,
         query: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let mut reader = self.checkout();
+        let mut reader = self.checkout()?;
         let tx = reader.connection().transaction()?;
         let hook = self
             .hook
@@ -71,22 +96,44 @@ impl ReadConnection {
 
     /// Wait for a free reader. The returned guard puts it back when the read
     /// ends, including when the query panics (its transaction rolls back first).
-    fn checkout(&self) -> Reader<'_> {
+    /// Fails once the deadline set by `with_read_deadline` has passed.
+    fn checkout(&self) -> rusqlite::Result<Reader<'_>> {
+        let deadline = READ_DEADLINE.get();
         let mut idle = self
             .idle
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
+            let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|left| left.is_zero()) {
+                // The wakeup that ended this wait may have announced a free
+                // reader. Pass it on so another waiting read takes it.
+                if !idle.is_empty() {
+                    self.returned.notify_one();
+                }
+                return Err(rusqlite::Error::SqliteFailure(
+                    ffi::Error::new(ffi::SQLITE_BUSY),
+                    Some("the read deadline passed before a reader was free".into()),
+                ));
+            }
             if let Some(connection) = idle.pop() {
-                return Reader {
+                return Ok(Reader {
                     pool: self,
                     connection: Some(connection),
-                };
+                });
             }
-            idle = self
-                .returned
-                .wait(idle)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            idle = match remaining {
+                Some(left) => {
+                    self.returned
+                        .wait_timeout(idle, left)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .0
+                }
+                None => self
+                    .returned
+                    .wait(idle)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            };
         }
     }
 }
@@ -534,6 +581,58 @@ mod tests {
         });
         assert_eq!(entered.load(Ordering::SeqCst), READERS as u64 + 1);
         f.store.set_read_hook(None);
+    }
+
+    #[test]
+    fn a_read_still_waiting_at_its_deadline_fails_without_entering_a_snapshot() {
+        let f = Fixture::new();
+        // Park every read that enters a snapshot until the gate opens.
+        let entered = Arc::new(AtomicU64::new(0));
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (hook_entered, hook_gate) = (entered.clone(), gate.clone());
+        f.store.set_read_hook(Some(Arc::new(move || {
+            hook_entered.fetch_add(1, Ordering::SeqCst);
+            let (open, opened) = &*hook_gate;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = opened.wait(open).unwrap();
+            }
+        })));
+        thread::scope(|scope| {
+            let f = &f;
+            let reads = (0..READERS)
+                .map(|_| scope.spawn(move || f.store.generation().unwrap()))
+                .collect::<Vec<_>>();
+            let limit = Instant::now() + std::time::Duration::from_secs(10);
+            while entered.load(Ordering::SeqCst) < READERS as u64 {
+                assert!(Instant::now() < limit, "readers never filled");
+                thread::yield_now();
+            }
+            let (done_tx, done_rx) = mpsc::channel();
+            scope.spawn(move || {
+                let deadline = Instant::now() + std::time::Duration::from_millis(50);
+                let read =
+                    RegistryStore::with_read_deadline(deadline, || f.store.generation().is_err());
+                done_tx.send(read).unwrap();
+            });
+            // It must fail while every reader is still parked.
+            let refused = done_rx.recv_timeout(std::time::Duration::from_secs(10));
+            let started = entered.load(Ordering::SeqCst);
+            let (open, opened) = &*gate;
+            *open.lock().unwrap() = true;
+            opened.notify_all();
+            assert_eq!(refused, Ok(true));
+            assert_eq!(started, READERS as u64);
+            for read in reads {
+                assert_eq!(read.join().unwrap(), 0);
+            }
+        });
+        f.store.set_read_hook(None);
+        // The limit applies only to the work it was set for.
+        RegistryStore::with_read_deadline(Instant::now(), || {
+            assert!(f.store.generation().is_err());
+        });
+        assert_eq!(f.store.generation().unwrap(), 0);
     }
 
     #[test]

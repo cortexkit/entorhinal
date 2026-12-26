@@ -762,6 +762,17 @@ impl Residence {
         self.link.notify_waiters();
     }
 
+    /// Stop holding keys whose waiting delivery was dropped. The replay delivers
+    /// each of them again if the bucket still has it, and otherwise nothing
+    /// would ever settle the key.
+    fn forget_dropped(&self, pending: &HashMap<String, HeldDelivery>) {
+        self.watched
+            .write()
+            .unwrap()
+            .held
+            .retain(|key| pending.contains_key(key));
+    }
+
     fn finish_initial_watch(&self) {
         let mut watched = self.watched.write().unwrap();
         if !watched.initial {
@@ -815,6 +826,7 @@ impl Residence {
                         self.resync_where();
                         self.health.hub.wait_for_new_bucket().await;
                         pending.clear();
+                        self.forget_dropped(&pending);
                         feed.replay();
                     }
                     FeedEvent::Connected | FeedEvent::Disconnected => {
@@ -827,6 +839,7 @@ impl Residence {
                             pending.retain(|key, _| role_key_name(key).is_none() && !key.starts_with("move.") && !key.starts_with("node."));
                         }
                         self.reset_role_watch();
+                        self.forget_dropped(&pending);
                     }
                     FeedEvent::Item(KvDelivery::CaughtUp) => self.finish_initial_watch(),
                     FeedEvent::Item(KvDelivery::Entry(entry)) => {
@@ -2319,6 +2332,73 @@ pub(crate) mod move_wake_tests {
     async fn hub_changed(signals: &mut MoveSignals) -> bool {
         let woken = tokio::time::timeout(Duration::from_secs(5), signals.notified()).await;
         signals.take_hub_change() && woken.is_ok()
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+    }
+
+    /// A held residence record that the replacement bucket no longer has must
+    /// not keep its Fonso blocked.
+    #[tokio::test(start_paused = true)]
+    async fn hub_residence_bucket_reset_forgets_a_held_key_missing_from_the_new_bucket() {
+        const AGENT: &str = "agent_0000000000000042";
+        let (dir, descriptor) = crate::tests::scratch_descriptor("residence-held-reset");
+        let handler = ProjectsHandler::with_runtime("held-reset".into(), || 0);
+        *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+        install_observed_claim(&handler, AGENT, &"b".repeat(32));
+        let residence = handler.residence().unwrap();
+        let hub = &handler.health.hub;
+
+        // While the log is marked broken the watch can't judge an entry, so it
+        // holds the one the old bucket delivers. The new bucket is empty.
+        hub.movement.breach.store(true, Ordering::Release);
+        let mut opened = false;
+        let feed = test_kv_feed(handler.health.clone(), move || {
+            let delivery = if std::mem::replace(&mut opened, true) {
+                (0, KvDelivery::CaughtUp)
+            } else {
+                let entry = WatchedEntry {
+                    key: key(AGENT),
+                    revision: 2,
+                    value: b"unread".to_vec(),
+                    operation: Operation::Put,
+                };
+                (2, KvDelivery::Entry(entry))
+            };
+            stream::iter([delivery]).chain(stream::pending())
+        });
+        let watch = tokio::spawn(residence.clone().watch(feed));
+        until("the entry is held", || {
+            residence.kv_delivery_held(&key(AGENT))
+        })
+        .await;
+
+        let before = residence.watched.read().unwrap().incarnation;
+        hub.mark_bucket_reset();
+        until("the watch sees the reset", || {
+            residence.watched.read().unwrap().incarnation > before
+        })
+        .await;
+        hub.movement.breach.store(false, Ordering::Release);
+        hub.finish_move("new-hub".into());
+        until("the new bucket is replayed", || residence.ready()).await;
+        assert!(!residence.kv_delivery_held(&key(AGENT)));
+        assert!(residence.fresh(AGENT, None));
+
+        watch.abort();
+        let _ = watch.await;
+        drop(residence);
+        handler.hub_residence.lock().unwrap().take();
+        handler.hub_sql.wait().await;
+        handler.store.lock().unwrap().take();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The watch can catch up before the rest of the hub state does. Moves

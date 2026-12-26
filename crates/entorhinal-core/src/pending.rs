@@ -80,6 +80,44 @@ pub struct HubContinuation {
     /// was prepared. Saved locally when that entry applies, never sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callosum_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer: Option<RootTransfer>,
+}
+
+/// This computer's half of `move_root_to_new_project`: its registered folder
+/// leaves the old project when the entry that creates the new one applies.
+/// Other computers keep their checkouts where they are, so it is never sent.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct RootTransfer {
+    from_project: String,
+    root: String,
+}
+
+impl RootTransfer {
+    /// Take the folder out of its old project, with its binding, approval and
+    /// worker containers, as the local operation does. A folder that has since
+    /// left that project stays as it is, and `local_image` refuses it if it now
+    /// belongs to a third one.
+    fn detach(&self, tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_root WHERE canonical_root=?1 AND project_id=?2)",
+            [&self.root, &self.from_project],
+            |r| r.get(0),
+        )?;
+        if !owned {
+            return Ok(());
+        }
+        let removal = serde_json::to_value(crate::RemoveRootRequest {
+            project_id: self.from_project.clone(),
+            root: self.root.clone(),
+            actor: None,
+        })
+        .map_err(crate::shared_entry::decode_error)?;
+        let op = "remove_root";
+        let seq = super::append(tx, op, &removal, "log", None, now, "entorhinal")?;
+        crate::binding::replay_root_op(tx, seq, op, &removal, now)?;
+        Ok(())
+    }
 }
 
 impl HubContinuation {
@@ -90,6 +128,36 @@ impl HubContinuation {
     pub fn with_callosum_name(mut self, name: Option<String>) -> Self {
         self.callosum_name = name;
         self
+    }
+
+    /// Record that the previewed entry moves a registered folder out of
+    /// `request.from_project_id`. The folder's recorded key moves with it:
+    /// `prepare` finds none, because it only derives keys for new folders.
+    pub fn with_root_transfer(
+        mut self,
+        request: &crate::MoveRootToNewProjectRequest,
+    ) -> Result<Self, RegistryError> {
+        let root = self
+            .roots
+            .as_ref()
+            .and_then(|roots| roots.roots.first())
+            .ok_or_else(|| domain("record_invalid", "a folder move names no folder"))?
+            .clone();
+        let key: Option<crate::RootKey> =
+            serde_json::from_value(self.reply["result"]["rootKey"].clone())
+                .map_err(crate::shared_entry::decode_error)?;
+        if let Some(key) = key {
+            self.mappings = vec![crate::shared_entry::RootKeyMapping {
+                canonical_root: root.clone(),
+                kind: key.kind,
+                root_key: key.root_key,
+            }];
+        }
+        self.transfer = Some(RootTransfer {
+            from_project: request.from_project_id.clone(),
+            root,
+        });
+        Ok(self)
     }
 
     pub fn with_catalog_use_agents(mut self, agents: Vec<String>) -> Self {
@@ -180,6 +248,7 @@ impl HubContinuation {
             catalog_install_pins: Vec::new(),
             catalog_use_agents: Vec::new(),
             callosum_name: None,
+            transfer: None,
         })
     }
 }
@@ -322,6 +391,9 @@ pub(crate) fn apply_hub_local(
     };
     tx.execute_batch("SAVEPOINT hub_local_write")?;
     let result = (|| {
+        if let Some(transfer) = &continuation.transfer {
+            transfer.detach(tx, continuation.now)?;
+        }
         let image = local_image(tx, &continuation)?;
         restore_roots(tx, &image)?;
         let value = serde_json::to_value(image).map_err(crate::shared_entry::decode_error)?;
@@ -619,4 +691,236 @@ pub(crate) fn finish(tx: &Transaction<'_>, seq: Option<i64>) -> Result<(), Regis
         );
         Err(domain("hub_write_preview", "shared preview rolled back"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, process::Command, rc::Rc};
+
+    use super::*;
+    use crate::{
+        hub_store::{HubAttemptSend, HubAttemptWrite},
+        mutations::tests::Fixture,
+        remote_apply::RemoteEntry,
+        AddRootRequest, MoveRootToNewProjectRequest, RegisterRequest, ResolveRootKeyRequest,
+    };
+
+    const PROJECT: &str = "pj-P";
+    const KEY: &str = "test/separated";
+
+    fn repo(f: &Fixture, name: &str, remote: &str) -> String {
+        let root = f.dir(name);
+        let url = format!("https://github.com/{remote}.git");
+        for args in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", url.as_str()][..],
+        ] {
+            let status = Command::new("git").arg("-C").arg(&root).args(args).status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        }
+        root
+    }
+
+    /// A sharing computer whose project has two folders. Returns the one that
+    /// moves, bound and approved.
+    fn computer(label: &str) -> (Fixture, String) {
+        let f = Fixture::new(label);
+        f.store
+            .apply_entry("identity_log.enable", "{}", "fixture", None, |tx| {
+                tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+                tx.execute(
+                    "INSERT INTO self_identity VALUES(1,?1,1)",
+                    ["ab".repeat(16)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        f.store
+            .register(RegisterRequest {
+                project_id: Some(PROJECT.into()),
+                name: "Project".into(),
+                roots: vec![repo(&f, "kept", "test/kept")],
+                ..Default::default()
+            })
+            .unwrap();
+        let moved = repo(&f, "moved", KEY);
+        f.store
+            .add_root(AddRootRequest {
+                project_id: PROJECT.into(),
+                root: moved.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        f.store.bind_root(&moved, "test").unwrap();
+        f.store.approve_root(&moved, "test").unwrap();
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute("UPDATE identity_log_state SET hub_log_base=0", [])?;
+                Ok(())
+            })
+            .unwrap();
+        (f, moved)
+    }
+
+    fn owner(f: &Fixture, root: &str) -> String {
+        f.store.resolve(root).unwrap().project_id
+    }
+
+    fn approval(f: &Fixture, root: &str) -> (String, Option<String>) {
+        let trust = f.store.trust(root).unwrap().root_fields.unwrap();
+        let record = trust.root_records.iter().find(|r| r.root == root).unwrap();
+        (
+            record.approval.state.to_string(),
+            record.registration_epoch.clone(),
+        )
+    }
+
+    #[test]
+    fn hub_move_root_transfers_the_folder_only_on_the_computer_that_asked() {
+        let (local, moved) = computer("hub-move-root-local");
+        let (peer, theirs) = computer("hub-move-root-peer");
+        let before = approval(&local, &moved);
+        assert_eq!(before.0, "approved");
+        let request = MoveRootToNewProjectRequest {
+            from_project_id: PROJECT.into(),
+            root: moved.clone(),
+            name: "Separated".into(),
+            actor: None,
+        };
+
+        let captured = Rc::new(RefCell::new(None));
+        let output = captured.clone();
+        let id = "cd".repeat(16);
+        let previewed = local.store.preview_hub_write(
+            id.clone(),
+            move |body, reply| *output.borrow_mut() = Some((body, reply)),
+            || {
+                local
+                    .store
+                    .with_principal("direct")
+                    .move_root_to_new_project_at(request.clone(), 70)
+            },
+        );
+        assert!(previewed.is_err());
+        assert_eq!(owner(&local, &moved), PROJECT, "the preview rolled back");
+        let (bytes, reply) = captured.take().unwrap();
+        let project = reply["result"]["projectId"].as_str().unwrap().to_owned();
+        let continuation = HubContinuation::prepare(
+            &local.store,
+            &id,
+            70,
+            reply,
+            Some(HubRoots {
+                project: project.clone(),
+                roots: vec![moved.clone()],
+                parents: Vec::new(),
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .with_root_transfer(&request)
+        .unwrap();
+
+        let shared = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!shared.contains(&moved) && !shared.contains("from_project"));
+        let write = HubAttemptWrite {
+            request_key: "move".into(),
+            params_digest: "digest".into(),
+            key: "ck.fleet.idlog".into(),
+            expected: 0,
+            value: bytes.clone(),
+            step: "fixture".into(),
+        };
+        let send = HubAttemptSend {
+            op_id: id.clone(),
+            sent_at_ms: 70,
+            process: "fixture".into(),
+        };
+        assert!(local
+            .store
+            .persist_hub_attempt_with_local(&write, &send, None, Some(&continuation))
+            .unwrap());
+        let entry = RemoteEntry {
+            position: 1,
+            entry_id: id,
+            author: "ab".repeat(16),
+            signer: "fixture".into(),
+            key_id: "fixture".into(),
+            envelope_version: 1,
+            kind: "change".into(),
+            entry: bytes,
+        };
+        for f in [&local, &peer] {
+            f.store
+                .apply_hub_remote_entry(&entry, 0, b"fixture")
+                .unwrap();
+        }
+
+        let reply = local.store.hub_local_reply("move", "digest").unwrap();
+        let reply: Value = serde_json::from_slice(&reply.unwrap()).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(reply["result"]["projectId"], project.as_str());
+        let check = || {
+            assert_eq!(owner(&local, &moved), project);
+            assert_eq!(local.store.root_count(PROJECT).unwrap(), 1);
+            let roots = local
+                .store
+                .resolve_root_key(ResolveRootKeyRequest {
+                    project_id: project.clone(),
+                    kind: "remote".into(),
+                    root_key: KEY.into(),
+                })
+                .unwrap()
+                .roots;
+            assert_eq!(roots, [moved.as_str()], "the folder's key moved with it");
+            // The new project's folder needs a fresh approval.
+            let after = approval(&local, &moved);
+            assert_eq!(after.0, "unapproved");
+            assert!(after.1.is_some());
+            assert_ne!(after.1, before.1);
+        };
+        check();
+        assert!(local.store.verify().unwrap().ok);
+        local.store.rebuild().unwrap();
+        check();
+
+        // Another computer's checkout stays in the project it was added to.
+        assert_eq!(owner(&peer, &theirs), PROJECT);
+        assert_eq!(peer.store.root_count(PROJECT).unwrap(), 2);
+        assert!(peer.store.verify().unwrap().ok);
+    }
+
+    #[test]
+    fn hub_continuation_saved_without_a_root_transfer_still_decodes() {
+        let (local, moved) = computer("hub-move-root-saved");
+        let request = MoveRootToNewProjectRequest {
+            from_project_id: PROJECT.into(),
+            root: moved.clone(),
+            name: "Separated".into(),
+            actor: None,
+        };
+        let continuation = HubContinuation::prepare(
+            &local.store,
+            "entry",
+            70,
+            json!({"result":{"rootKey":{"kind":"remote","rootKey":KEY}}}),
+            Some(HubRoots {
+                project: "pj-new".into(),
+                roots: vec![moved],
+                parents: Vec::new(),
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let old = serde_json::to_value(&continuation).unwrap();
+        assert!(old.get("transfer").is_none());
+        let decoded: HubContinuation = serde_json::from_value(old).unwrap();
+        let transfer = decoded.with_root_transfer(&request).unwrap();
+        let saved = serde_json::to_value(&transfer).unwrap();
+        assert_eq!(saved["transfer"]["from_project"], PROJECT);
+        assert_eq!(saved["mappings"][0]["root_key"], KEY);
+    }
 }
