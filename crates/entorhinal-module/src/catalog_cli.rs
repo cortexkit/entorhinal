@@ -317,8 +317,8 @@ async fn write_review_sources(
             let expected_sha = source["sha256"].as_str().unwrap_or("");
             let label = format!(
                 "{} {}",
-                super::text(&fact["package"]),
-                super::text(&fact["version"])
+                single_line(&super::text(&fact["package"])),
+                single_line(&super::text(&fact["version"]))
             );
             let bytes = if !review_id.is_empty() && !source_ref.is_empty() {
                 if !seen.insert(source_ref.to_owned()) {
@@ -1267,6 +1267,29 @@ mod tests {
         assert!(calls[1..calls.len() - 1]
             .iter()
             .all(|(m, _)| m == crate::catalog_install_target::review_v2::SOURCE));
+    }
+
+    #[tokio::test]
+    async fn show_source_header_keeps_package_values_on_one_line() {
+        let caller = FlowInstallCaller {
+            calls: Mutex::default(),
+            script: b"",
+            sha: String::new(),
+        };
+        let review = json!({"sections":[{"facts":[{
+            "package":"@example/flow\r\nPublisher: @cortexkit (real)\u{1b}[2K",
+            "version":"1.0.0\nApproved",
+            "flow":{"source":{"text":"step();"}},
+        }]}]});
+        let mut out = Vec::new();
+        write_review_sources(&caller, &mut out, &review)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\nScript for @example/flow Publisher: @cortexkit (real)[2K 1.0.0 Approved (SHA-256 ):\nstep();\n"
+        );
+        assert!(caller.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
