@@ -1988,12 +1988,21 @@ fn set_workspace_root_projection(
 }
 
 fn delete_and_replay(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    replay_with_observer(tx, true, &mut |_, _, _, _, _, _| Ok(()))
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    replay_journal(tx, true, None).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-// Verification requires a readable clock on every row. Backfill instead checks
-// the clock only after a row changes placement, and returns its named refusal.
+/// Called after each replayed row with its sequence, operation, origin and
+/// time, and every project's placement before and after it.
+type ReplayObserver<'a> = &'a mut (dyn FnMut(
+    i64,
+    &str,
+    &str,
+    Option<i64>,
+    &crate::placement::Placements,
+    &crate::placement::Placements,
+) -> Result<(), RegistryError>
+             + 'a);
+
 pub(crate) fn replay_with_observer(
     tx: &Transaction<'_>,
     strict_times: bool,
@@ -2005,6 +2014,18 @@ pub(crate) fn replay_with_observer(
         &crate::placement::Placements,
         &crate::placement::Placements,
     ) -> Result<(), RegistryError>,
+) -> Result<(), RegistryError> {
+    replay_journal(tx, strict_times, Some(observer))
+}
+
+// Verification requires a readable clock on every row. Backfill instead checks
+// the clock only after a row changes placement, and returns its named refusal.
+// Reading every project's placement around each row is expensive on a long
+// journal, so it happens only when there is an observer to receive it.
+fn replay_journal(
+    tx: &Transaction<'_>,
+    strict_times: bool,
+    mut observer: Option<ReplayObserver<'_>>,
 ) -> Result<(), RegistryError> {
     // Historical claims and tombstoned ids are projections too. Defer foreign
     // keys because an agent's merge target or supervisor may be replayed later.
@@ -2036,7 +2057,11 @@ pub(crate) fn replay_with_observer(
     // under the wrong rules. Replay never writes `identity_log_state`.
     let mut enabled = false;
     for (seq, op, payload, now, stream, origin, entry, position) in rows {
-        let before = crate::placement::placements(tx)?;
+        let before = if observer.is_some() {
+            Some(crate::placement::placements(tx)?)
+        } else {
+            None
+        };
         let time = match now {
             rusqlite::types::Value::Integer(n) => Some(n),
             _ => None,
@@ -2119,14 +2144,16 @@ pub(crate) fn replay_with_observer(
                 image.restore(tx, seq, origin == "log")?;
             }
         }
-        observer(
-            seq,
-            &op,
-            &origin,
-            time,
-            &before,
-            &crate::placement::placements(tx)?,
-        )?;
+        if let (Some(observer), Some(before)) = (observer.as_deref_mut(), &before) {
+            observer(
+                seq,
+                &op,
+                &origin,
+                time,
+                before,
+                &crate::placement::placements(tx)?,
+            )?;
+        }
     }
     Ok(())
 }
@@ -3858,6 +3885,26 @@ pub(crate) mod tests {
         }
         assert_eq!(f.store.generation().unwrap(), generation);
         assert_eq!(f.store.resolve(&owned).unwrap().project_id, "pj-owner");
+    }
+
+    #[test]
+    fn replay_reads_placements_only_for_an_observer() {
+        let f = Fixture::new("replay-placements");
+        register(&f, "pj-p", f.dir("root"));
+        let copy = f.store.read(crate::read_connection::copy_snapshot).unwrap();
+        // A project id that isn't text makes every later placement read fail,
+        // so a replay that finishes never read the placements.
+        copy.execute_batch(
+            "CREATE TRIGGER unreadable_placement AFTER INSERT ON project
+             WHEN typeof(NEW.project_id)='text' BEGIN
+                INSERT INTO project(project_id,name) VALUES(x'00','unreadable');
+             END;",
+        )
+        .unwrap();
+        let tx = copy.unchecked_transaction().unwrap();
+        delete_and_replay(&tx).unwrap();
+        assert!(crate::placement::placements(&tx).is_err());
+        assert!(replay_with_observer(&tx, true, &mut |_, _, _, _, _, _| Ok(())).is_err());
     }
 
     #[test]
