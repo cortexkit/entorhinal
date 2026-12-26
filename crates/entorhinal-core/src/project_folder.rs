@@ -8,6 +8,9 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) const V57_PROJECT_FOLDER_JOBS: &str = "
     CREATE TABLE project_folder_job (
       job_id TEXT PRIMARY KEY NOT NULL,
@@ -412,12 +415,29 @@ fn destination(
         }
         placement
     } else {
-        supplied.ok_or_else(|| {
+        let workspace_id = supplied.ok_or_else(|| {
             domain(
                 "invalid_params",
                 "workspace_id is required for a new project",
             )
-        })?
+        })?;
+        if let Some(owner) = conn
+            .query_row(
+                "SELECT project_id FROM project_root_key WHERE kind=?1 AND root_key=?2 LIMIT 1",
+                params![key.kind, key.root_key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(domain(
+                "root_key_exists",
+                format!(
+                    "{} belongs to project_id {owner}; use attach_root",
+                    key.root_key
+                ),
+            ));
+        }
+        workspace_id
     };
     let (root, file_id, approval_seq) =
         crate::workspace_approval::project_folder_parent(conn, &workspace_id)?;

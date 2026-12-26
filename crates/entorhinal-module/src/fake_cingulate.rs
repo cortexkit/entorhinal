@@ -242,7 +242,7 @@ fn publish(s: &mut State, params: &Value) -> Result<Value, ConsentError> {
     let invalid = || refused("elicitation_invalid_request");
     let containers = params["containers_b64url"]
         .as_array()
-        .filter(|containers| (1..=32).contains(&containers.len()))
+        .filter(|containers| (1..=64).contains(&containers.len()))
         .ok_or_else(invalid)?;
     let mut checked = Vec::new();
     for container in containers {

@@ -298,6 +298,23 @@ pub(crate) fn restore_hub_snapshot(
     snapshot: &HubSnapshot,
     seq: i64,
 ) -> rusqlite::Result<()> {
+    restore_hub_snapshot_projection(tx, snapshot, seq, true)
+}
+
+pub(crate) fn replay_hub_snapshot(
+    tx: &Transaction<'_>,
+    snapshot: &HubSnapshot,
+    seq: i64,
+) -> rusqlite::Result<()> {
+    restore_hub_snapshot_projection(tx, snapshot, seq, false)
+}
+
+fn restore_hub_snapshot_projection(
+    tx: &Transaction<'_>,
+    snapshot: &HubSnapshot,
+    seq: i64,
+    prune_local_proof: bool,
+) -> rusqlite::Result<()> {
     let tables = &snapshot.tables;
     let before = SharedState::capture(tx)?;
     let expected = PROJECT_SHARED_TABLES
@@ -375,6 +392,11 @@ pub(crate) fn restore_hub_snapshot(
         }
     }
     project.restore(tx, seq, false)?;
+    // A rebuild can replay an older snapshot from before the local review's
+    // package was pinned. Only a live restore changes the pending proof.
+    if prune_local_proof {
+        crate::catalog_install_target::approval::prune_missing_proof(tx)?;
+    }
     if !hub_tables(tx)?.iter().eq(restored_tables()) {
         return Err(invalid_hub_snapshot());
     }
@@ -414,6 +436,69 @@ fn ensure_cutover(tx: &Transaction<'_>, now: i64, principal: &str) -> rusqlite::
 mod tests {
     use super::*;
     use crate::remote_apply::RemoteEntry;
+
+    #[test]
+    fn hub_snapshot_restore_prunes_only_missing_pending_install_proof() {
+        use crate::catalog_install_target::tests::{pin, replace, selection};
+        use crate::mutations::tests::Fixture;
+
+        const KEPT: &str = "@example/kept";
+        const MISSING: &str = "@example/missing";
+        let source = Fixture::new("snapshot-proof-source");
+        replace(&source.store, selection(vec![pin(KEPT)]), "source-pin");
+        let snapshot = HubSnapshot {
+            engram_through: 0,
+            excluded: Vec::new(),
+            image: HubImage::default(),
+            migration_id: "ef".repeat(16),
+            tables: source.store.read(hub_tables).unwrap(),
+        };
+        let machine = "ab".repeat(16);
+        let entries = [(
+            RemoteEntry {
+                position: 1,
+                entry_id: "11".repeat(16),
+                author: machine.clone(),
+                signer: "test".into(),
+                key_id: "test".into(),
+                envelope_version: 1,
+                kind: "snapshot".into(),
+                entry: vec![],
+            },
+            0,
+        )];
+
+        // The pending-proof table has one slot, so use one target per case.
+        for (package, expected) in [(MISSING, None), (KEPT, Some("card"))] {
+            let target = Fixture::new("snapshot-proof-target");
+            let store = &target.store;
+            replace(store, selection(vec![pin(package)]), "target-pin");
+            store
+                .db
+                .with_conn_fenced(|tx| {
+                    tx.execute(
+                        "INSERT INTO catalog_install_pending_proof VALUES(1,?1,'1.0.0','card')",
+                        [package],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            store
+                .install_hub_snapshot(&snapshot, &entries, &machine)
+                .unwrap();
+            let card: Option<String> = store
+                .read(|conn| {
+                    conn.query_row(
+                        "SELECT card_id FROM catalog_install_pending_proof",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                })
+                .unwrap();
+            assert_eq!(card.as_deref(), expected, "pending proof for {package}");
+        }
+    }
 
     #[test]
     fn catalog_auto_updates_join_rebases_the_switch_and_rebuilds() {

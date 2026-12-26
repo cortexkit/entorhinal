@@ -108,10 +108,6 @@ fn sign(picked: &Value, device: u8) -> Vec<Value> {
     let signer = fleet::Signer::Device {
         fingerprint: fleet::fingerprint(&public_key(device)),
     };
-    let signature = |text: &[u8]| {
-        let signature: Signature = key(device).sign(text);
-        signature.to_der().as_bytes().to_vec()
-    };
     let grants = picked["grants"].as_array().unwrap();
     let records: Vec<_> = grants
         .iter()
@@ -122,14 +118,24 @@ fn sign(picked: &Value, device: u8) -> Vec<Value> {
         .map(|record| record.canonical_digest().unwrap())
         .collect();
     digests.sort();
+    let input = match records.as_slice() {
+        [record] => fleet::signing_input(record, &signer),
+        _ => fleet::list_signing_input(&digests, &signer).unwrap(),
+    };
+    let signature: Signature = key(device).sign(&input);
+    let signature = signature.to_der();
     let containers = grants.iter().zip(&records).map(|(grant, record)| {
         let payload = decode(&grant["payload_b64url"]);
         let container = if records.len() == 1 {
-            let signature = signature(&fleet::signing_input(record, &signer));
-            fleet::encode_container(record, &signer, &signature, Some(&payload))
+            fleet::encode_container(record, &signer, signature.as_bytes(), Some(&payload))
         } else {
-            let signature = signature(&fleet::list_signing_input(&digests, &signer).unwrap());
-            fleet::encode_list_container(record, &signer, &digests, &signature, Some(&payload))
+            fleet::encode_list_container(
+                record,
+                &signer,
+                &digests,
+                signature.as_bytes(),
+                Some(&payload),
+            )
         };
         json!({"section":grant["section"],"grant_id":grant["grant_id"],
             "container_b64url":URL_SAFE_NO_PAD.encode(container.unwrap())})
@@ -718,6 +724,99 @@ async fn option_grant_publish_failure_keeps_the_install_and_a_replay_retries() {
             .is_none());
         assert_eq!(s.prompts(), 0);
     }
+}
+
+#[tokio::test]
+async fn option_grant_64_containers_publish_under_one_list_signature() {
+    let s = Signing::new().await;
+    let many = |count: usize| {
+        let mut reply = offer(1, "Read mail", true);
+        let template = reply["card_picks"]["sections"][0].clone();
+        let mut selections = json!({});
+        let holders: Vec<_> = (1..=count).collect();
+        reply["card_picks"]["sections"] = holders
+            .chunks(16)
+            .enumerate()
+            .map(|(index, chunk)| {
+                let key = format!("permission-group-{index}");
+                let ids: Vec<_> = chunk.iter().map(|n| format!("agent_{n:016x}")).collect();
+                let mut section = template.clone();
+                section["key"] = json!(key);
+                if index != 0 {
+                    section["kind"] = json!("assistant");
+                    section["label"] =
+                        json!(format!("Which assistants in group {index} may use Mail?"));
+                }
+                section["max"] = json!(ids.len());
+                section["options"] = ids.iter().map(|id| json!({"id":id,"label":id})).collect();
+                section["grant"]["records"] = chunk
+                    .iter()
+                    .zip(&ids)
+                    .map(|(n, id)| {
+                        json!({"grant_id":format!("{n:032x}"),
+                    "holders":{(id):{"holder":{"kind":"agent","agent_id":id}}}})
+                    })
+                    .collect();
+                selections[&key] = json!(ids);
+                section
+            })
+            .collect();
+        s.v2.modules.answer("plexus", move |_| reply.clone());
+        selections
+    };
+
+    many(65);
+    let mut params = add(PLUGIN);
+    params["accepts"] = json!([PICKS_GRANT]);
+    let error = refusal(s.phone(PREPARE, &params).await);
+    assert_eq!(error["code"], "consumer_contract_violation", "{error}");
+    assert_eq!(error["detail"]["field"], "grant", "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("too many records"),
+        "{error}"
+    );
+
+    let selections = many(64);
+    let review = s.prepare(PLUGIN).await;
+    let picked = s.picked(&review, &selections).await;
+    assert_eq!(picked["signatureList"], true);
+    let mut containers = sign(&picked, PHONE);
+    assert_eq!(containers.len(), 64);
+    assert!(serde_json::to_vec(&containers).unwrap().len() < 1_048_576);
+
+    containers.push(containers[0].clone());
+    let over = signed_apply(&review, "too-many", &selections, &containers);
+    assert_eq!(
+        error_code(app(&s.v2.f, APPLY, over).await),
+        "grant_containers_mismatch"
+    );
+    assert!(s.published().is_empty());
+    containers.pop();
+
+    let params = signed_apply(&review, "list-limit", &selections, &containers);
+    assert_eq!(
+        result(app(&s.v2.f, APPLY, params).await)["state"],
+        "applied"
+    );
+    assert_eq!(
+        s.prompts(),
+        0,
+        "the list signature must approve the install"
+    );
+    let texts: Vec<_> = containers.iter().map(|c| &c["container_b64url"]).collect();
+    assert_eq!(
+        s.published(),
+        [json!({"containers_b64url":texts,"subject_names":{"mail":"Mail"}})]
+    );
+    let card = s.card("plexus").await;
+    same_containers(&card["grant_containers"], &containers);
+    assert!(
+        card.get("grant_publish_pending").is_none(),
+        "Approvals must acknowledge all 64 grants"
+    );
 }
 
 #[tokio::test]

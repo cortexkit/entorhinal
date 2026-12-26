@@ -137,7 +137,7 @@ fn save_pending_card(
     Ok(changed != 0)
 }
 
-pub(super) fn prune_missing_proof(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn prune_missing_proof(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM catalog_install_pending_proof AS p WHERE NOT EXISTS (
          SELECT 1 FROM catalog_install_pin WHERE name=p.name AND version=p.version
          UNION ALL SELECT 1 FROM catalog_install_lock WHERE name=p.name AND json_extract(pin,'$.version')=p.version AND json_extract(pin,'$.source')='github')", [])?;
