@@ -18,6 +18,9 @@ const MARKER: &str = "_reconciled";
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How long a deleted session that may have registered again meanwhile gets to
+/// show up in the bucket before its new registration counts as ended too.
+const GONE_CONFIRM_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +54,9 @@ pub(super) struct Mirror {
     // Deletes have no value. Remember the identity decoded from each PUT, not
     // a split of the opaque KV key (harness and session ids may contain dots).
     keys: BTreeMap<String, (SessionKey, u64)>,
+    // The registration revision when each session's newest PUT was applied.
+    // A delete of that PUT can only speak for registrations up to it.
+    vouched: BTreeMap<SessionKey, i64>,
     put_order: u64,
     reconciled: bool,
     watch_live: bool,
@@ -141,7 +147,15 @@ impl Mirror {
             Update::Put(key, value) if !key.starts_with('_') => {
                 let entry: Entry = serde_json::from_slice(&value).map_err(Failure::decode)?;
                 let identity = SessionKey::new(&entry.harness, &entry.session_id);
-                self.remove_key(&key);
+                // A key reassigned to another session leaves the old one
+                // without a delete to report it.
+                if let Some(replaced) = self.remove_key(&key) {
+                    self.vouched.remove(&replaced);
+                }
+                self.vouched.insert(
+                    identity.clone(),
+                    entorhinal_core::RegistryStore::session_registration_revision(),
+                );
                 self.put_order += 1;
                 self.keys.insert(key, (identity.clone(), self.put_order));
                 self.sessions
@@ -358,18 +372,48 @@ impl Worker {
             {
                 self.upkeep.cancel(key);
             }
-            if let Some(key) = deleted {
-                self.upkeep.push(vec![entorhinal_core::GoneSession {
-                    harness: key.harness,
-                    session_id: key.session_id,
-                    runner: None,
-                    ended_at_ms: (self.clock)(),
-                    registration_revision: revision,
-                }]);
+        }
+        if let Some(key) = deleted {
+            let vouched = state.bus.vouched.remove(&key).unwrap_or(0);
+            if state.bus.authoritative() {
+                self.end(key, vouched, revision);
             }
         }
         self.gauges(&state.bus);
         Ok(state.bus.authoritative())
+    }
+
+    /// Queue the end of a session whose bucket key was deleted. The delete may
+    /// be older than a registration that has already arrived over RPC, so it
+    /// ends only a registration that the session's last PUT covered (up to
+    /// `vouched`) at once. A registration between that PUT and the processing
+    /// of the delete (up to `revision`) is ambiguous: the session either came
+    /// back, and then its PUT follows shortly, or registered again before it
+    /// went away. It ends only if the session is still absent after a delay.
+    fn end(&self, key: SessionKey, vouched: i64, revision: i64) {
+        let stamp = entorhinal_core::GoneSession {
+            harness: key.harness.clone(),
+            session_id: key.session_id.clone(),
+            runner: None,
+            ended_at_ms: (self.clock)(),
+            registration_revision: vouched,
+        };
+        if vouched < revision {
+            let later = entorhinal_core::GoneSession {
+                registration_revision: revision,
+                ..stamp.clone()
+            };
+            let liveness = self.liveness.clone();
+            let upkeep = self.upkeep.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(GONE_CONFIRM_DELAY).await;
+                let state = liveness.lock().unwrap_or_else(|e| e.into_inner());
+                if state.bus.authoritative() && !state.bus.sessions.contains_key(&key) {
+                    upkeep.push(vec![later]);
+                }
+            });
+        }
+        self.upkeep.push(vec![stamp]);
     }
 
     async fn run(self, mut source: impl Source) {
@@ -476,3 +520,85 @@ impl ProjectsHandler {
 #[cfg(test)]
 #[path = "liveness_bus_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod late_delete_tests {
+    use super::{
+        tests::{marker, put},
+        *,
+    };
+    use crate::sessions::tests::{provider, registration, result, Fixture, EXECUTIVE};
+
+    fn updates(worker: &Worker, updates: impl IntoIterator<Item = Update>) {
+        for update in updates {
+            worker.apply(Delivery::Update(update)).unwrap();
+        }
+    }
+
+    /// Two registered sessions the bucket reports active, each of which then
+    /// registers again before the delete of its key is processed.
+    async fn reregistered_before_delete(label: &str) -> (Fixture, String, Worker) {
+        let f = Fixture::new(label, true);
+        f.providers(
+            provider(crate::WRITER_MODULE),
+            provider(crate::WRITER_MODULE),
+        );
+        let agent = f.create("Reopened");
+        let worker = f.handler.liveness_bus_worker();
+        worker.liveness.lock().unwrap().bus.watch_started();
+        for round in 0..2 {
+            for session in ["back", "gone"] {
+                result(
+                    f.register(EXECUTIVE, registration(&agent, session, "broca", session))
+                        .await,
+                );
+            }
+            if round == 0 {
+                let live = ["back", "gone"].map(|s| put(s, "broca", s, "active"));
+                updates(&worker, live);
+                updates(&worker, [marker()]);
+                worker.apply(Delivery::CaughtUp).unwrap();
+            }
+        }
+        updates(
+            &worker,
+            ["back", "gone"].map(|s| Update::Delete(s.to_owned())),
+        );
+        (f, agent, worker)
+    }
+
+    fn ended(f: &Fixture, agent: &str, session: &str) -> Option<i64> {
+        f.handler
+            .with_store(|store| Ok(store.agent_sessions_filtered(agent, None, 10, false)?))
+            .unwrap()
+            .sessions
+            .into_iter()
+            .find(|row| row.session.as_deref() == Some(session))
+            .unwrap()
+            .ended_at_ms
+    }
+
+    /// Run the end-stamp writer until it has emptied its queue once.
+    async fn drain(f: &Fixture) {
+        let mut done = std::pin::pin!(f.handler.session_upkeep.stamps_done.notified());
+        done.as_mut().enable();
+        f.handler.start_session_upkeep();
+        done.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delete_processed_after_a_new_registration_does_not_end_it() {
+        let (f, agent, worker) = reregistered_before_delete("late-delete").await;
+        drain(&f).await;
+        assert_eq!(ended(&f, &agent, "back"), None);
+        assert_eq!(ended(&f, &agent, "gone"), None);
+
+        // One session is reported again; the other never comes back.
+        updates(&worker, [put("back", "broca", "back", "active")]);
+        while ended(&f, &agent, "gone").is_none() {
+            tokio::time::sleep(GONE_CONFIRM_DELAY).await;
+        }
+        assert_eq!(ended(&f, &agent, "back"), None);
+        f.handler.stop_session_upkeep().await;
+    }
+}
