@@ -2408,6 +2408,13 @@ fn apply_attach(
     tx: &Transaction<'_>,
     request: &AttachDerivedParentRequest,
 ) -> rusqlite::Result<()> {
+    // Attaching a container again after its root was rebound replaces the row
+    // from the retired binding. Any other existing row makes the insert fail.
+    tx.execute(
+        "DELETE FROM derived_root_parent
+         WHERE canonical_parent = ?1 AND project_id = ?2 AND source_root = ?3",
+        params![request.container, request.project_id, request.root],
+    )?;
     tx.execute(
         "INSERT INTO derived_root_parent (canonical_parent, project_id, source_root, registration_epoch)
          VALUES (?1, ?2, ?3, ?4)",
@@ -2725,7 +2732,8 @@ impl super::JournalWriter<'_> {
     /// Attach a worker container to a root's current binding. The caller names
     /// the binding it verified; the container is recorded only if that is
     /// still the root's active, approved binding and the checkout on disk is
-    /// still it. An identical attachment is a no-op.
+    /// still it. An identical attachment is a no-op. One made under an earlier
+    /// binding of the same root, since retired, is replaced.
     pub fn attach_derived_parent(
         &self,
         mut request: AttachDerivedParentRequest,
@@ -2745,11 +2753,10 @@ impl super::JournalWriter<'_> {
                 Some(owner) => return Err(root_conflict(owner, format!("{} is a root of {owner}, not {}", request.root, request.project_id))),
                 None => return Err(domain("root_not_registered", format!("{} is not a registered root", request.root))),
             }
-            let retired = tx
-                .query_row("SELECT 1 FROM retired_binding WHERE registration_epoch = ?1", [&request.registration_epoch], |row| row.get::<_, i64>(0))
-                .optional()?
-                .is_some();
-            if retired {
+            let is_retired = |epoch: &str| {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM retired_binding WHERE registration_epoch = ?1)", [epoch], |row| row.get::<_, bool>(0))
+            };
+            if is_retired(&request.registration_epoch)? {
                 return Err(domain("binding_retired", format!("epoch {} of {} has been retired", request.registration_epoch, request.root)));
             }
             if record.identity == "replaced" {
@@ -2766,17 +2773,25 @@ impl super::JournalWriter<'_> {
             }
             let existing = containers(tx)?;
             if let Some(same) = existing.iter().find(|c| c.parent == request.container) {
-                if same.project_id == request.project_id
-                    && same.source_root.as_deref() == Some(request.root.as_str())
-                    && same.epoch.as_deref() == Some(request.registration_epoch.as_str())
-                {
+                let same_root = same.project_id == request.project_id
+                    && same.source_root.as_deref() == Some(request.root.as_str());
+                if same_root && same.epoch.as_deref() == Some(request.registration_epoch.as_str()) {
                     return Ok(Action { changed: false, seq: None, value: value.clone(), payload: value });
                 }
-                return Err(domain("container_foreign", format!("{} is attached to another binding", request.container)));
+                // Rebinding a root keeps the containers attached under its old
+                // epoch, so that worktrees in them read as retired.
+                let replaceable = match &same.epoch {
+                    Some(epoch) if same_root => is_retired(epoch)?,
+                    _ => false,
+                };
+                if !replaceable {
+                    return Err(domain("container_foreign", format!("{} is attached to another binding", request.container)));
+                }
             }
             if let Some(other) = existing.iter().find(|c| {
-                path_prefix_or_equal(Path::new(&c.parent), Path::new(&request.container))
-                    || path_prefix_or_equal(Path::new(&request.container), Path::new(&c.parent))
+                c.parent != request.container
+                    && (path_prefix_or_equal(Path::new(&c.parent), Path::new(&request.container))
+                        || path_prefix_or_equal(Path::new(&request.container), Path::new(&c.parent)))
             }) {
                 return Err(domain("container_overlaps", format!("{} overlaps container {}", request.container, other.parent)));
             }
@@ -3736,6 +3751,54 @@ mod tests {
             (record.identity, record.approval.state),
             ("retired", "unapproved")
         );
+    }
+
+    #[test]
+    fn a_container_can_be_attached_again_after_its_root_is_rebound() {
+        let f = store("wt-reattach");
+        let root = repo(&f, "alpha", None);
+        let other = repo(&f, "beta", None);
+        register(&f, "pj-alpha", root.clone());
+        register(&f, "pj-beta", other.clone());
+        let epoch = bind(&f, &root);
+        let other_epoch = bind(&f, &other);
+        f.store.approve_root(&root, "test").unwrap();
+        f.store.approve_root(&other, "test").unwrap();
+        let container = f.dir("worktrees");
+        attach(&f, &container, "pj-alpha", &root, &epoch);
+        let wt = child_path(&container, &["task-1"]);
+        worktree(&root, &wt, "task-1");
+
+        fs::write(
+            Path::new(&root).join(".git").join(INCARNATION_FILE),
+            format!("{}\n", "e".repeat(64)),
+        )
+        .unwrap();
+        let epoch = bind(&f, &root);
+        f.store.approve_root(&root, "test").unwrap();
+        assert_eq!(first_record(&f, &wt).identity, "retired");
+
+        // Another root still can't take over the container.
+        assert!(matches!(
+            f.store.attach_derived_parent(attach_request(
+                &container,
+                "pj-beta",
+                &other,
+                &other_epoch
+            )),
+            Err(RegistryError::Domain { code, .. }) if code == "container_foreign"
+        ));
+        let request = attach_request(&container, "pj-alpha", &root, &epoch);
+        let attached = f.store.attach_derived_parent(request.clone()).unwrap();
+        assert_eq!(result(&attached)["noop"], false);
+        let record = first_record(&f, &wt);
+        assert_eq!(
+            (record.identity, record.approval.state),
+            ("bound", "approved")
+        );
+        let repeated = f.store.attach_derived_parent(request).unwrap();
+        assert_eq!(result(&repeated)["noop"], true);
+        assert!(f.store.verify().unwrap().replay.ok);
     }
 
     #[test]
