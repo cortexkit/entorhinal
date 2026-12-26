@@ -2062,10 +2062,11 @@ read-only SQLite connection and answers immediately:
 - Once cached: `{ready: true, revision, read_at_ms, packages, next?}`. Each
   package row is `{name, version, kind, title?, summary, publisher, first_party,
   installed}`, sorted by `name`.
-  - Phase 1 admits only `first_party == 1 AND publisher == "@cortexkit"` rows,
-    `memory` rows only when `memory_role == "project"` (base, agent, and missing
-    roles are always excluded), and `ability` rows only when `platforms_json`
-    (when present as a JSON array of strings) contains this computer's platform
+  - Only `first_party == 1 AND publisher == "@cortexkit"` rows are admitted
+    (first-party discovery only); `memory` rows are admitted only when
+    `memory_role == "project"` (base, agent, and missing roles are always
+    excluded), and `ability` rows only when `platforms_json` (when present as
+    a JSON array of strings) contains this computer's platform
     (`std::env::consts::OS`, as in install).
   - `kinds` (optional non-empty array of `skill`, `flow`, `persona`, `memory`,
     `plugin`, `ability`, `agent-plugin`), `after` (optional non-empty exclusive

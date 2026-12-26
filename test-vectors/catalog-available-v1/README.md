@@ -15,7 +15,7 @@ The fixture store uses a fixed clock (`1798312800000` ms). Case order:
    `{"result":{"packages":[],"ready":false}}`: `revision`, `read_at_ms`, and
    `next` are omitted.
 2. `ready_page_1`: after caching a browse snapshot containing first-party
-   `@cortexkit` skills and flows (plus rows that Phase 1 never returns, such as
+   `@cortexkit` skills and flows (plus rows that this read never returns, such as
    non-first-party packages and non-project memory roles, though only
    `skill`/`flow` rows are requested here), requests
    `{"kinds":["skill","flow"],"limit":2}`. It shows `ready: true`, `revision`
@@ -36,7 +36,7 @@ The fixture store uses a fixed clock (`1798312800000` ms). Case order:
   `memory`, `plugin`, `ability`, `agent-plugin`), optional non-empty `after`,
   optional `limit` (`1..=200`, default `100`). Unknown fields or invalid values
   refuse `invalid_request`.
-- Phase 1 serves only rows with `first_party == true` and `publisher ==
+- `catalog.available` serves only rows with `first_party == true` and `publisher ==
   "@cortexkit"`, only `memory` rows with `memory_role == "project"`, and `ability`
   rows whose `platforms` (when present) include this computer's platform.
   `installed` is computed live from `catalog_install_pin` by package `name`.
