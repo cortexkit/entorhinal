@@ -841,6 +841,87 @@ async fn fast_lane_is_due_by_either_clock_and_keeps_its_backoff() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn catalog_poll_fast_lane_failures_do_not_delay_the_first_hourly_retry() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Flow);
+    replace_pins(&store, vec![pin], "offline-flow");
+    let worker = f.worker();
+    let sql = worker.sql.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(async move { worker.run_polls(Duration::ZERO).await });
+    completed_pass(&mut completions, 1, Ok(())).await;
+    f.fake.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    let failed = || Err(Cow::Borrowed("registry_http_error"));
+    // The fast lane fails alone 10, 11, 13, 17, 25, 35, 45 and 55 minutes in.
+    let mut number = 2;
+    for minutes in [10, 1, 2, 4, 8, 10, 10, 10] {
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+        completed_pass(&mut completions, number, failed()).await;
+        number += 1;
+    }
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    let hourly = completed_pass(&mut completions, 10, failed()).await;
+    assert_eq!(
+        hourly["catalogConsecutiveFailures"], 9,
+        "health still counts the failures of both lanes"
+    );
+    // The fast lane isn't due for another ten minutes, so this is the hourly
+    // lane's retry after its first failure.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    completed_pass(&mut completions, 11, failed()).await;
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_fast_lane_successes_do_not_reset_the_hourly_backoff() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let flow = revocation_pin(&store, Kind::Flow);
+    // No registry serves this scope, so every hourly pass fails while the
+    // flow's own scope stays healthy.
+    let mut unmapped = revocation_pin(&store, Kind::Skill);
+    unmapped.name = "@other/hello-skill".into();
+    replace_pins(&store, vec![flow, unmapped], "one-broken-scope");
+    let worker = f.worker();
+    let sql = worker.sql.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(async move { worker.run_polls(Duration::ZERO).await });
+    let hourly = || Err(Cow::Borrowed("scope_unmapped"));
+    completed_pass(&mut completions, 1, hourly()).await;
+    // Minutes since the previous pass, and the lane that is due then. The hourly
+    // lane fails 0, 1, 3, 7, 15, 31 and 63 minutes in: its delay keeps doubling
+    // although the fast lane succeeds in between.
+    for (number, (minutes, result)) in (2..).zip([
+        (1, hourly()),
+        (2, hourly()),
+        (4, hourly()),
+        (8, hourly()),
+        (10, Ok(())),
+        (6, hourly()),
+        (1, Ok(())),
+        (10, Ok(())),
+        (10, Ok(())),
+        (10, Ok(())),
+        (1, hourly()),
+    ]) {
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+        completed_pass(&mut completions, number, result).await;
+    }
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn startup_hourly_offset_and_backoff_recovers() {
     for (failures, minutes) in [
         (0, 60),
@@ -980,6 +1061,44 @@ async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
         .unwrap();
     worker.maybe_updates(true).await.unwrap();
     assert_eq!(checks(), 1, "a check dated tomorrow held up the next one");
+}
+
+#[tokio::test]
+async fn catalog_poll_retry_repeats_a_failed_update_check_within_ten_minutes() {
+    let f = Fixture::new().await;
+    let listing = "/v1/packages/example/hello-skill";
+    f.fake.serve(
+        listing,
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let checked = || {
+        let calls = std::mem::take(&mut *f.fake.calls.lock().unwrap());
+        calls.iter().any(|path| path == listing)
+    };
+    // The fixture's clock stands still, so every pass is within ten minutes of
+    // the first check.
+    for _ in 0..2 {
+        assert!(worker.pass().await.is_err());
+        assert!(checked(), "a failed pass must have asked the registry");
+    }
+
+    crate::catalog_agent::tests::serve_script_free_skill(&f.fake, "@example/hello-skill", "2.0.0");
+    worker.pass().await.unwrap();
+    assert!(checked(), "the retry reported success without checking");
+    let installed = json!(worker
+        .store()
+        .unwrap()
+        .catalog_installed(entorhinal_core::catalog_use::Membership::Local(None))
+        .unwrap());
+    assert_eq!(installed["packages"][0]["update"]["version"], "2.0.0");
+
+    worker.pass().await.unwrap();
+    assert!(!checked(), "a successful check is not repeated so soon");
 }
 
 #[tokio::test]

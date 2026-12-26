@@ -981,8 +981,8 @@ async fn catalog_install_tool_asks_again_after_a_final_refusal() {
     use entorhinal_core::agent::consent::Authorization;
     for (code, answer) in [
         ("consent_declined", "deny"),
-        ("consent_expired", "deny"),
-        ("consent_lost", "deny"),
+        ("consent_expired", "expired"),
+        ("consent_lost", "lost"),
         ("operator_approval_stale", "approve_once"),
     ] {
         let f = Fixture::new().await;

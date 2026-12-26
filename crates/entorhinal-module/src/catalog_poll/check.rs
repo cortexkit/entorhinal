@@ -7,6 +7,9 @@ pub(crate) const CHECK_UPDATES: &str = "catalog.check_updates";
 #[derive(Default)]
 pub(crate) struct UpdateChecks {
     active: tokio::sync::Mutex<Option<Active>>,
+    /// Whether the last check failed for some packages. Such a check is still
+    /// saved with its time, so the ten-minute floor alone would skip its retry.
+    failed: AtomicBool,
     pub(super) wake: tokio::sync::Notify,
     #[cfg(test)]
     pub(crate) automatic_done: tokio::sync::Notify,
@@ -106,7 +109,13 @@ impl Worker {
                 return Ok(None);
             }
             let now = (self.clock)();
-            if let Some(remaining) = checked_at.and_then(|at| floor_remaining(now, at)) {
+            // Skipping the hourly retry of a failed check would report a success
+            // for a check that never ran. Those retries have their own backoff.
+            let retries_failure = hourly && self.checks.failed.load(Ordering::Relaxed);
+            let floor = checked_at
+                .filter(|_| !retries_failure)
+                .and_then(|at| floor_remaining(now, at));
+            if let Some(remaining) = floor {
                 return Ok(unchecked.then(|| Instant::now() + remaining));
             }
             *active = Some(Active {
@@ -127,6 +136,7 @@ impl Worker {
             }
             Err(error) => (false, Err(error)),
         };
+        self.checks.failed.store(result.is_err(), Ordering::Relaxed);
         *active = None;
         drop(active);
         if saved {
