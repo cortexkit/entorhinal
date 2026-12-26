@@ -59,6 +59,7 @@ Common refusals, before anything is written:
 | `invalid_request` | The target is this machine, or the arguments are malformed. |
 | `move_in_progress`, `move_cap` | The Fonso already has an open move, or this machine has four. |
 | `participant_unavailable` | A module that keeps Fonso data is missing or not ready. |
+| `receiver_format_unsupported` | The receiving computer runs a different version of a module (such as Third-Party Harnesses or Model Runner) whose data format does not match the sender's. Update both computers to matching versions and try again. |
 | `identity_log_disabled` | Enable the log first. |
 | `hub_not_ready` | Wait for the hub backend and residence watch, then try again. |
 
