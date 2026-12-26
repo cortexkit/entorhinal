@@ -1252,6 +1252,97 @@ async fn retry_refuses_saved_plan_without_target_label_as_consent_lost() {
     assert_eq!(fake.calls().len(), calls);
 }
 
+#[tokio::test]
+async fn failed_plan_read_keeps_an_approved_request_open_for_a_retry() {
+    let (f, fake) = fixture(0);
+    let args = workspace("unreadable-plan", "Worker");
+    assert_eq!(
+        error_code(f.call("projects_create_workspace", args.clone()).await),
+        "consent_pending"
+    );
+    let row = request(&f, "projects_create_workspace", "unreadable-plan", 0);
+    fake.answer(row.elicitation_id.as_deref().unwrap(), "approve_once");
+
+    sql(
+        &f,
+        "ALTER TABLE consent_write_plan RENAME TO unreadable_write_plan",
+    );
+    assert_eq!(
+        error_code(f.call("projects_create_workspace", args.clone()).await),
+        "storage_error"
+    );
+    assert_eq!(
+        request(&f, "projects_create_workspace", "unreadable-plan", 0).state,
+        RequestState::Awaiting
+    );
+    assert!(store(&f)
+        .agent_audit_page(None, None, None)
+        .unwrap()
+        .rows
+        .is_empty());
+
+    sql(
+        &f,
+        "ALTER TABLE unreadable_write_plan RENAME TO consent_write_plan",
+    );
+    let applied = tool_result(f.call("projects_create_workspace", args).await);
+    assert_eq!(applied["workspaceId"], "unreadable-plan");
+    assert_eq!(fake.card_count(), 1, "the first approval must still count");
+}
+
+#[tokio::test]
+async fn audit_says_deny_only_when_a_person_denied() {
+    let (f, fake) = fixture(0);
+    let tool = "projects_create_workspace";
+    let latest =
+        || match &store(&f).agent_audit_page(None, None, None).unwrap().rows[0].authorization {
+            Authorization::Card { answer, .. } => answer.clone(),
+            other => panic!("expected card evidence, got {other:?}"),
+        };
+
+    fake.script("consent.await", Effect::Answer("deny"));
+    assert_eq!(
+        error_code(f.call(tool, workspace("denied", "Denied")).await),
+        "consent_declined"
+    );
+    assert_eq!(latest(), "deny");
+
+    // The saved plan is gone for good, so nothing can be written any more.
+    for key in ["missing", "expired", "lost"] {
+        assert_eq!(
+            error_code(f.call(tool, workspace(key, key)).await),
+            "consent_pending"
+        );
+    }
+    sql(
+        &f,
+        "DELETE FROM consent_write_plan WHERE request_key='missing'",
+    );
+    assert_eq!(
+        error_code(f.call(tool, workspace("missing", "missing")).await),
+        "consent_lost"
+    );
+    assert_eq!(latest(), "lost");
+    assert_eq!(request(&f, tool, "missing", 0).state, RequestState::Refused);
+
+    fake.set_now(700_100);
+    assert_eq!(
+        error_code(f.call(tool, workspace("expired", "expired")).await),
+        "consent_expired"
+    );
+    assert_eq!(latest(), "expired");
+
+    // A card filed under another scope epoch cannot be trusted.
+    let mut stamp = f.stamp(0);
+    stamp.scope_epoch += 1;
+    f.admit(Some(&stamp));
+    assert_eq!(
+        error_code(f.call(tool, workspace("lost", "lost")).await),
+        "consent_lost"
+    );
+    assert_eq!(latest(), "lost");
+}
+
 #[test]
 fn malformed_core_reply_envelopes_are_invalid_reply() {
     for body in [
