@@ -77,17 +77,44 @@ pub fn check_data_refs(refs: &[MoveRef]) -> Result<(), String> {
     Ok(())
 }
 
+/// Which stored rows count as data. A session may be registered under a
+/// reference that was already in the set, and while it is live the reference
+/// belongs to the session: the rest of the set is what a move or archive plans
+/// as data. The row stays stored and counts again once that session ends.
+const DATA_ONLY: &str = "FROM agent_data_ref AS data WHERE data.agent_id=?1 AND NOT EXISTS (
+    SELECT 1 FROM session_binding AS live
+    WHERE live.ref_kind=data.ref_kind AND live.ref=data.ref
+      AND live.agent_id=data.agent_id AND live.ended_at_ms IS NULL)";
+
+/// The Fonso's data references that no live session of it holds, in ascending
+/// `(ref_kind, ref)` order. Planning, admission and export all read the set
+/// here, so they always agree on it.
 pub(crate) fn data_refs(conn: &Connection, agent_id: &str) -> rusqlite::Result<Vec<MoveRef>> {
-    conn.prepare(
+    read_refs(
+        conn,
+        agent_id,
+        &format!("SELECT data.ref_kind, data.ref {DATA_ONLY} ORDER BY data.ref_kind, data.ref"),
+    )
+}
+
+/// Every stored row, including one whose reference a live session holds.
+fn stored_refs(conn: &Connection, agent_id: &str) -> rusqlite::Result<Vec<MoveRef>> {
+    read_refs(
+        conn,
+        agent_id,
         "SELECT ref_kind, ref FROM agent_data_ref WHERE agent_id=?1 ORDER BY ref_kind, ref",
-    )?
-    .query_map([agent_id], |row| {
-        Ok(MoveRef {
-            ref_kind: row.get(0)?,
-            reference: row.get(1)?,
-        })
-    })?
-    .collect()
+    )
+}
+
+fn read_refs(conn: &Connection, agent_id: &str, sql: &str) -> rusqlite::Result<Vec<MoveRef>> {
+    conn.prepare(sql)?
+        .query_map([agent_id], |row| {
+            Ok(MoveRef {
+                ref_kind: row.get(0)?,
+                reference: row.get(1)?,
+            })
+        })?
+        .collect()
 }
 
 /// Make `refs` the Fonso's whole set; an empty slice clears it.
@@ -151,7 +178,7 @@ fn set_in(
     }
     let mut wanted = refs.to_vec();
     wanted.sort();
-    let changed = data_refs(tx, agent_id)? != wanted;
+    let changed = stored_refs(tx, agent_id)? != wanted;
     if changed {
         replace_data_refs(tx, agent_id, &wanted)?;
     }
@@ -175,22 +202,42 @@ impl RegistryStore {
         refs: &[MoveRef],
     ) -> Result<SetDataRefsResult, AgentMutationError> {
         check_data_refs(refs).map_err(|error| session_refusal("invalid_params", error, None))?;
-        // A refusal inside `Ok` commits the transaction; that is safe because
-        // every check runs before the first write.
-        self.db
-            .with_conn_fenced(|tx| Ok(set_in(tx, agent_id, refs)))
-            .map_err(|error| session_refusal("storage_error", error.to_string(), None))?
+        self.fenced_or_rolled_back(|tx| set_in(tx, agent_id, refs))
     }
 
-    /// The Fonso's data references in ascending `(ref_kind, ref)` order.
+    /// Run `write` in one fenced transaction that commits only when it
+    /// succeeds. `with_conn_fenced` commits whenever its closure returns `Ok`,
+    /// so an error handed back inside `Ok` would keep the statements that ran
+    /// before it, such as the delete of a replacement whose insert failed.
+    /// Every error therefore leaves the closure as an `Err`, and the original
+    /// one is kept aside for the caller.
+    fn fenced_or_rolled_back<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, AgentMutationError>,
+    ) -> Result<T, AgentMutationError> {
+        let mut failed = None;
+        let written = self.db.with_conn_fenced(|tx| {
+            write(tx).map_err(|error| {
+                failed = Some(error);
+                rusqlite::Error::QueryReturnedNoRows
+            })
+        });
+        written.map_err(|error| {
+            failed.unwrap_or_else(|| session_refusal("storage_error", error.to_string(), None))
+        })
+    }
+
+    /// The Fonso's data references in ascending `(ref_kind, ref)` order,
+    /// without those that a live session of it holds.
     pub fn agent_data_refs(&self, agent_id: &str) -> Result<Vec<MoveRef>, RegistryError> {
         self.read(|conn| data_refs(conn, agent_id))
     }
 
+    /// Whether [`Self::agent_data_refs`] would name any.
     pub fn agent_has_data_refs(&self, agent_id: &str) -> Result<bool, RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_data_ref WHERE agent_id=?1)",
+                &format!("SELECT EXISTS(SELECT 1 {DATA_ONLY})"),
                 [agent_id],
                 |row| row.get(0),
             )
@@ -383,6 +430,117 @@ mod tests {
         // Only a live session holds its reference.
         f.store.end_session("pi", "live", None, false, 20).unwrap();
         f.store.set_agent_data_refs(ID, &[session("live")]).unwrap();
+    }
+
+    #[test]
+    fn data_refs_keep_the_old_set_when_a_replacement_fails_part_way() {
+        let f = fixture("data-refs-rollback");
+        f.store
+            .set_agent_data_refs(ID, &[part("old-a"), part("old-b")])
+            .unwrap();
+        // ABORT undoes only the failing statement, so the transaction itself
+        // could still commit the delete and the first insert.
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER refuse_new_b BEFORE INSERT ON agent_data_ref
+                     WHEN NEW.ref='new-b'
+                     BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+                )
+            })
+            .unwrap();
+        let wanted = [part("new-a"), part("new-b")];
+        let error = f.store.set_agent_data_refs(ID, &wanted).unwrap_err();
+        assert_eq!(error.code, "storage_error");
+        assert!(error.message.contains("injected failure"), "{error:?}");
+        assert_eq!(
+            f.store.agent_data_refs(ID).unwrap(),
+            vec![part("old-a"), part("old-b")]
+        );
+        f.store
+            .db
+            .with_conn_fenced(|tx| tx.execute_batch("DROP TRIGGER refuse_new_b"))
+            .unwrap();
+        assert!(f.store.set_agent_data_refs(ID, &wanted).unwrap().changed);
+        assert_eq!(f.store.agent_data_refs(ID).unwrap(), wanted);
+    }
+
+    /// Admit a move with exactly what the store plans now, then export it.
+    fn admit_and_export(f: &Fixture, cut: &str) -> CarriedAgentState {
+        let refs = f.store.agent_bound_refs(ID).unwrap();
+        let data = f.store.agent_data_refs(ID).unwrap();
+        let row = checkpoint(
+            cut,
+            MoveSide::Source,
+            MoveStep::Preparing,
+            &[&refs[..], &data[..]].concat(),
+        );
+        f.store
+            .admit_agent_move_with_data_refs(&row, &refs, &data, 1)
+            .unwrap();
+        f.store.export_agent_state(cut, ID).unwrap()
+    }
+
+    #[test]
+    fn data_refs_naming_an_ended_session_travel_once_as_data() {
+        let f = fixture("data-refs-ended-then-data");
+        f.store.check_store_origin(Some("here"), 1).unwrap();
+        for name in ["both", "ended", "live"] {
+            register(&f.store, name);
+        }
+        for name in ["both", "ended"] {
+            f.store.end_session("pi", name, None, false, 20).unwrap();
+        }
+        f.store.set_agent_data_refs(ID, &[session("both")]).unwrap();
+        let state = admit_and_export(&f, "cut");
+        assert_eq!(state.data_refs, vec![session("both")]);
+        // An ended session that is not also data still travels.
+        assert_eq!(
+            state
+                .bindings
+                .iter()
+                .map(|b| b.session_ref.as_str())
+                .collect::<Vec<_>>(),
+            ["ended", "live"]
+        );
+        // The receiver accepts the same state.
+        crate::session_carry::check_carried_data_refs(
+            &[session("live"), session("both")],
+            &state.bindings,
+            &state.data_refs,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn data_refs_later_held_by_a_live_session_travel_once_as_a_session() {
+        let f = fixture("data-refs-data-then-session");
+        f.store
+            .set_agent_data_refs(ID, &[part("a"), session("both")])
+            .unwrap();
+        register(&f.store, "both");
+        assert_eq!(f.store.agent_data_refs(ID).unwrap(), vec![part("a")]);
+        let state = admit_and_export(&f, "cut");
+        assert_eq!(state.data_refs, vec![part("a")]);
+        assert_eq!(state.bindings.len(), 1);
+        assert_eq!(state.bindings[0].session_ref, "both");
+        assert_eq!(state.bindings[0].held_on, None);
+    }
+
+    #[test]
+    fn data_refs_overlap_is_data_again_after_its_session_ends() {
+        let f = fixture("data-refs-reused");
+        f.store.set_agent_data_refs(ID, &[session("both")]).unwrap();
+        register(&f.store, "both");
+        assert!(!f.store.agent_has_data_refs(ID).unwrap());
+        f.store.end_session("pi", "both", None, false, 20).unwrap();
+        assert_eq!(f.store.agent_data_refs(ID).unwrap(), vec![session("both")]);
+        register(&f.store, "both");
+        // The hidden row is still stored, so clearing the set removes it.
+        assert!(f.store.set_agent_data_refs(ID, &[]).unwrap().changed);
+        f.store.end_session("pi", "both", None, false, 20).unwrap();
+        assert!(!f.store.agent_has_data_refs(ID).unwrap());
     }
 
     #[test]
