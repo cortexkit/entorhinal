@@ -88,6 +88,7 @@ impl ProjectsHandler {
         self.commits.notify_waiters();
         self.start_catch_up();
         self.start_catalog_poll();
+        self.start_catalog_install_target();
         self.start_move_driver();
         self.move_wake.notify_one();
         self.catalog_poll_wake.notify_one();
@@ -247,3 +248,51 @@ impl ProjectsHandler {
 #[cfg(test)]
 #[path = "store_origin_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use crate::catalog_install_target::{InstallWorkerEvent, INSTALL_WORKER_EVENTS};
+
+    /// A foreign store starts no install worker, so adoption has to: otherwise
+    /// installed packages stay unprepared here until the module restarts.
+    #[tokio::test]
+    async fn adopting_a_store_starts_the_install_worker() {
+        const DIRECT: RouteKey = (70, 1);
+        let (dir, descriptor) = crate::tests::scratch_descriptor("adopted-install-worker");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store.check_store_origin(Some(&"1".repeat(32)), 1).unwrap();
+        drop(store);
+        let mut handler = ProjectsHandler::with_runtime("origin".into(), || 3);
+        handler.operator_confirmer = Arc::new(agent_ops::tests::Yes);
+        handler.route_admissions().insert(
+            DIRECT,
+            RouteAdmission::from_bind(Some(Principal::Direct), None),
+        );
+        let mut ack = crate::tests::hello_ack(&descriptor);
+        ack.machine_id = Some(serde_json::from_value(json!("2".repeat(32))).unwrap());
+        handler.on_hello_ack(&ack).await;
+        let running = || {
+            let tasks = handler.catalog_agent.tasks.lock().unwrap();
+            tasks.install.is_some()
+        };
+        assert!(handler.health.origin.is_foreign());
+        assert!(!running(), "a foreign store does no install work");
+
+        let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let adoption = handler.adopt_store(json!({}), DIRECT, tokio::time::Instant::now());
+        INSTALL_WORKER_EVENTS
+            .scope(observed, adoption)
+            .await
+            .unwrap();
+        assert!(running(), "adoption did not start the worker");
+        let pass = tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .expect("the worker finished a pass");
+        assert!(matches!(pass, Some(InstallWorkerEvent::Waiting { .. })));
+
+        crate::tests::stop_store_tasks(&handler).await;
+        drop(handler);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
