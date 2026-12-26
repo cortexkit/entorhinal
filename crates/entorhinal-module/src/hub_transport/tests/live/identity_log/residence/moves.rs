@@ -1443,7 +1443,7 @@ async fn hub_move_failed_takeover_status_aborts_with_door_detail() {
     );
     door.script(
         "cut.status",
-        DoorEffect::HubTakeoverFailed("unavailable".into(), Some(json!({"vaultCode":"closed"}))),
+        DoorEffect::HubTakeoverFailed("access_denied".into(), Some(json!({"vaultCode":"closed"}))),
     );
     poll_hub(&f.receiver, &f.b).await.unwrap();
     f.receiver_tick().await;
@@ -1451,7 +1451,7 @@ async fn hub_move_failed_takeover_status_aborts_with_door_detail() {
     assert!(f.receiver.row(CUT).await.unwrap().abort_requested.is_some());
     f.finish_receiver_abort().await;
     let row = f.receiver.row(CUT).await.unwrap();
-    assert_eq!(row.reason.as_deref(), Some("unavailable"));
+    assert_eq!(row.reason.as_deref(), Some("access_denied"));
     assert_eq!(row.detail.unwrap()["detail"]["vaultCode"], "closed");
     assert_eq!(f.door_count(B, "cut.takeover"), 1);
     assert_eq!(f.door_count(B, "cut.abort"), 1);

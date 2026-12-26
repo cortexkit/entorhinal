@@ -443,12 +443,21 @@ impl ConsentCoordinator {
 
 fn recorded_decision(row: &ConsentRequest, now: i64) -> Option<ConsentDecision> {
     let answer = row.settlement.as_ref()?;
-    if !(-CLOCK_SKEW_GRACE_MS..RETENTION_MS).contains(&now.saturating_sub(answer.settled_at_ms)) {
+    let age = now.saturating_sub(answer.settled_at_ms);
+    if age >= RETENTION_MS {
         return Some(ConsentDecision::Refused("consent_lost"));
     }
     Some(match (answer.state.as_ref(), answer.choice.as_deref()) {
-        ("answered", Some("approve_once")) => ConsentDecision::Approved(answer.clone()),
+        ("answered", Some("approve_once")) => {
+            if age < -CLOCK_SKEW_GRACE_MS {
+                return Some(ConsentDecision::Refused("consent_lost"));
+            }
+            ConsentDecision::Approved(answer.clone())
+        }
         ("answered", Some("approve_always_workspace" | "approve_always_publisher")) => {
+            if age < -CLOCK_SKEW_GRACE_MS {
+                return Some(ConsentDecision::Refused("consent_lost"));
+            }
             // The executor checks the approval against the saved action's grant
             // class and scope. A mismatch commits a terminal
             // refusal instead of a write or a broader standing permission.

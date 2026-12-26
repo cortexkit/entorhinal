@@ -3777,7 +3777,7 @@ mod tests {
             registration_epoch: first.clone(),
         };
         remove(&f, "pj-alpha");
-        register(&f, "pj-alpha", root.clone());
+        register(&f, "pj-alpha-2", root.clone());
         let second = bind(&f, &root);
         let token_after =
             fs::read_to_string(Path::new(&root).join(".git").join(INCARNATION_FILE)).unwrap();
@@ -4290,7 +4290,7 @@ mod tests {
             registration_epoch: lone_epoch,
         };
         remove(&f, "pj-lone");
-        register(&f, "pj-lone", lone.clone());
+        register(&f, "pj-lone-2", lone.clone());
         f.store.bind_unbound_roots("test").unwrap();
         check(
             "resolve-binding-retired.json",
@@ -4800,14 +4800,14 @@ mod root_membership_tests {
                 .unwrap();
             f.store
                 .register(RegisterRequest {
-                    project_id: Some("pj-home".into()),
-                    name: "pj-home".into(),
+                    project_id: Some("pj-home-2".into()),
+                    name: "pj-home-2".into(),
                     roots: vec![home.clone()],
                     ..Default::default()
                 })
                 .unwrap();
             f.store.bind_unbound_roots("test").unwrap();
-            refuse(with(&|_| {}))
+            refuse(with(&|r| r.project_id = "pj-home-2".into()))
         });
         files.push((
             "attach-refusals.json".into(),
@@ -4903,8 +4903,8 @@ mod root_membership_tests {
             .unwrap();
         f.store
             .register(RegisterRequest {
-                project_id: Some("pj-home".into()),
-                name: "pj-home".into(),
+                project_id: Some("pj-home-2".into()),
+                name: "pj-home-2".into(),
                 roots: vec![home.clone()],
                 ..Default::default()
             })
@@ -4912,14 +4912,13 @@ mod root_membership_tests {
         f.store.bind_unbound_roots("test").unwrap();
         f.store.approve_root(&home, "test").unwrap();
         let fresh = f.dir("containers-2");
-        refused(
-            f.store.attach_derived_parent(request(&fresh, &epoch)),
-            "binding_retired",
-        );
+        let mut stale_req = request(&fresh, &epoch);
+        stale_req.project_id = "pj-home-2".into();
+        refused(f.store.attach_derived_parent(stale_req), "binding_retired");
         let new_epoch = epoch_of(&f, &home);
-        f.store
-            .attach_derived_parent(request(&fresh, &new_epoch))
-            .unwrap();
+        let mut fresh_req = request(&fresh, &new_epoch);
+        fresh_req.project_id = "pj-home-2".into();
+        f.store.attach_derived_parent(fresh_req).unwrap();
     }
 }
 

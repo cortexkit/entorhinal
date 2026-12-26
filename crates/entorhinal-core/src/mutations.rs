@@ -1704,7 +1704,13 @@ fn mint_registration_id(
     roots: &[String],
 ) -> rusqlite::Result<String> {
     let id = mint("register1", name, roots);
-    if !project_id_was_removed(conn, &id)? {
+    let live = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project WHERE project_id=?1
+                       UNION ALL SELECT 1 FROM project_alias WHERE old_id=?1)",
+        [&id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if live || !project_id_was_removed(conn, &id)? {
         return Ok(id);
     }
     let mut salt = 1u64;
