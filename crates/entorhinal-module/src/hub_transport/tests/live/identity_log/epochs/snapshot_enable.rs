@@ -36,6 +36,9 @@ fn bootstrap(
 ) {
     let own = leaf.box_id.to_string();
     let mut handler = ProjectsHandler::with_runtime(own.clone(), || 700);
+    // Live hub tests run without a subc daemon, so member.set_name must not
+    // try default daemon connection-file discovery when reading Callosum's name.
+    handler.callosum_identity = Arc::new(super::super::NoCallosumIdentity);
     handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
         summaries: StdMutex::default(),
     });

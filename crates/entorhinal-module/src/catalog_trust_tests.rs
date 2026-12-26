@@ -269,7 +269,12 @@ async fn online_verification_refuses_an_archive_with_another_digest() {
         .unwrap();
     f.fake.serve(
         &format!("/v1/archives/{digest}"),
-        Reply::bytes(entorhinal_catalog::archive::write(&[]).unwrap()),
+        Reply::bytes(
+            entorhinal_catalog::archive::write(&[entorhinal_catalog::archive::Member::regular(
+                "ck.json", b"{}",
+            )])
+            .unwrap(),
+        ),
     );
     error(
         trust.verify_version(NAME, VERSION).await.unwrap_err(),

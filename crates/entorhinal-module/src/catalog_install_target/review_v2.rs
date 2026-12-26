@@ -813,7 +813,8 @@ impl Work {
         } else {
             ReviewUse::V2
         };
-        let (mut proposal, facts) = self
+        let work = self.for_pass();
+        let (mut proposal, facts) = work
             .propose_detailed(
                 edit,
                 now,
@@ -898,7 +899,7 @@ impl Work {
                 .iter()
                 .find(|pin| pin.name == name)
                 .expect("leaving package was held");
-            let (summary, title, first_party) = self.held_display(pin, deadline).await?;
+            let (summary, title, first_party) = work.held_display(pin, deadline).await?;
             if pin.name == change.subject() {
                 subject_title = title;
             }
@@ -940,7 +941,7 @@ impl Work {
             .filter(|pkg| !pkg.present || pkg.package.pin.kind == Kind::Flow && facts.flow_consumer)
             .map(|pkg| pkg.package.clone())
             .collect();
-        let sections = self
+        let sections = work
             .review_sections(
                 &requested,
                 &review_packages,

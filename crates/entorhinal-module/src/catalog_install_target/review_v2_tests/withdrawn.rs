@@ -23,7 +23,13 @@ fn with_state(mut entry: Value, state: &str, reason: &str) -> Value {
     status["state"] = json!(state);
     status["reason"] = json!(reason);
     status["sequence"] = json!(2);
-    entry["status"] = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
+    let key = if state == "tombstoned" {
+        status["registry_key_id"] = json!("root-1");
+        &vectors("status")["registry_keys"]["root-1"]
+    } else {
+        &vectors("statements")["keys"]["registry_status"][0]
+    };
+    entry["status"] = signed(status, key);
     entry
 }
 
