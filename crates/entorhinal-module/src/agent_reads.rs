@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use entorhinal_core::{agent::AgentChangesReply, RegistryStore};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
+use tokio::time::{timeout_at, Instant};
 
 use super::{encode_result, HandlerError, ProjectsHandler, RouteKey, WireRequest};
 
@@ -98,6 +99,16 @@ struct ChangesRequest {
     wait: Option<bool>,
 }
 
+fn read_timeout(method: &str) -> HandlerError {
+    HandlerError::new(
+        "read_timeout",
+        format!(
+            "'{method}' did not finish within {} s; retry",
+            SERVED_READ_DEADLINE.as_secs()
+        ),
+    )
+}
+
 fn decode<T: DeserializeOwned>(params: Value) -> Result<T, HandlerError> {
     serde_json::from_value(params)
         .map_err(|error| HandlerError::new("invalid_request", error.to_string()))
@@ -150,11 +161,8 @@ impl ProjectsHandler {
             return self.execute(request, key);
         };
         let method = request.method.clone();
-        let job = tokio::task::spawn_blocking(
-            self.served_reads
-                .tracked(move || handler.execute(request, key)),
-        );
-        self.finish_read(&method, job).await
+        self.run_read(&method, move || handler.execute(request, key))
+            .await
     }
 
     /// Run one store job on the blocking pool under the served-read deadline,
@@ -166,33 +174,38 @@ impl ProjectsHandler {
     ) -> Result<T, HandlerError> {
         let store = self.with_agent_store(|store| Ok(store.clone()))?;
         let _in_flight = InFlight::start();
-        let job = tokio::task::spawn_blocking(self.served_reads.tracked(move || job(&store)));
-        self.finish_read(method, job).await
+        self.run_read(method, move || job(&store)).await
     }
 
-    async fn finish_read<T>(
+    /// Run one read on the blocking pool under the served-read deadline. A read
+    /// that is still queued then never starts: its caller has been refused, and
+    /// running it would only delay the reads callers still wait for.
+    async fn run_read<T: Send + 'static>(
         &self,
         method: &str,
-        job: tokio::task::JoinHandle<Result<T, HandlerError>>,
+        read: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
     ) -> Result<T, HandlerError> {
-        match tokio::time::timeout(SERVED_READ_DEADLINE, job).await {
+        let deadline = Instant::now() + SERVED_READ_DEADLINE;
+        let queued = method.to_owned();
+        let mut job = tokio::task::spawn_blocking(self.served_reads.tracked(move || {
+            if Instant::now() >= deadline {
+                return Err(read_timeout(&queued));
+            }
+            RegistryStore::with_read_deadline(deadline.into_std(), read)
+        }));
+        match timeout_at(deadline, &mut job).await {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => Err(HandlerError::new(
                 "storage_error",
                 format!("read did not finish: {error}"),
             )),
             Err(_) => {
-                // The read is abandoned, not cancelled: a blocking job cannot
-                // be stopped, so it runs to completion, still counted in
-                // `served_reads`, and draining waits for it.
+                // This cancels only a read that is still queued. One that has
+                // started can't be stopped, so it runs to completion, still
+                // counted in `served_reads`, and draining waits for it.
+                job.abort();
                 tracing::warn!(target: "store", method, "served read passed its deadline");
-                Err(HandlerError::new(
-                    "read_timeout",
-                    format!(
-                        "'{method}' did not finish within {} s; retry",
-                        SERVED_READ_DEADLINE.as_secs()
-                    ),
-                ))
+                Err(read_timeout(method))
             }
         }
     }
@@ -1708,6 +1721,40 @@ mod tests {
         drained.await;
         store.set_read_hook(None);
         handler.store.lock().unwrap().take();
+    }
+
+    /// With every blocking thread busy, a read stays queued. If its deadline
+    /// passes there, it must not run once a thread is free.
+    #[test]
+    fn a_read_queued_past_its_deadline_never_runs() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let f = Fixture::new(false);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || {
+                let _ = released.recv_timeout(Duration::from_secs(10));
+            });
+            let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = ran.clone();
+            let mut read = Box::pin(f.handler.read_blocking("agent.changes", move |_| {
+                seen.store(true, Ordering::SeqCst);
+                Ok(())
+            }));
+            assert!(poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await);
+            tokio::time::advance(SERVED_READ_DEADLINE).await;
+            // Free the thread before the caller notices the timeout, so the
+            // queued job itself has to refuse.
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            f.handler.served_reads.wait().await;
+            assert!(!ran.load(Ordering::SeqCst), "an expired read still ran");
+            assert_eq!(read.await.unwrap_err().code, "read_timeout");
+        });
     }
 
     #[test]
