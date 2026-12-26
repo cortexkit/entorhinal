@@ -725,8 +725,8 @@ mod tests {
                 }
             })));
             handler.start_catch_up();
-            // A loop without a pause never lets the paused clock move, so it
-            // has to end the wait itself.
+            // If the retry loop never pauses, the paused clock doesn't move and
+            // the sleep never ends, so the read count ends the wait instead.
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_secs(60)) => {}
                 () = flooded.notified() => {}
