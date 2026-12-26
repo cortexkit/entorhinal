@@ -11,7 +11,7 @@ use cortexkit_role_tool_provider::{
     call::{check_versioned_call, ToolCallRequest, ToolMajorPin, VersionedSchemaPin},
     catalog::{
         check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
-        CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
+        CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply, ToolVersion,
     },
     describe::{Major, RoleDescribe},
     errors, ops,
@@ -27,8 +27,6 @@ use subc_protocol::{
 };
 
 const REPLY_MAX_MS: u64 = 120_000;
-// Accept pins for the first tool major before advertising a version in the catalog.
-const TOOL_PIN_MAJOR: u64 = 1;
 const ASSISTANT_CAPABILITY_TAG: &str = "entorhinal:agents.create/v1";
 const CATALOG_INSTALL_CAPABILITY_TAG: &str = "entorhinal:catalog.install/v1";
 
@@ -37,6 +35,7 @@ pub(super) struct AgentTool {
     pub name: &'static str,
     pub role: &'static str,
     pub writes: bool,
+    version: ToolVersion,
     description: &'static str,
     fields: &'static [&'static str],
     modes: &'static [CallMode],
@@ -44,13 +43,13 @@ pub(super) struct AgentTool {
 
 const CLASSIC_AND_CODEMODE: &[CallMode] = &[CallMode::Classic, CallMode::Codemode];
 const TOOLS: &[AgentTool] = &[
-    AgentTool { name: "projects_create_workspace", role: "assistant", writes: true,
+    AgentTool { name: "projects_create_workspace", role: "assistant", writes: true, version: ToolVersion::new(1, 0, 0),
         description: "Ask the user to create a workspace. Workspace creation always requires consent.",
         fields: &["workspace_id", "name"], modes: CLASSIC_AND_CODEMODE },
-    AgentTool { name: "projects_register", role: "assistant", writes: true,
+    AgentTool { name: "projects_register", role: "assistant", writes: true, version: ToolVersion::new(1, 0, 0),
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"], modes: CLASSIC_AND_CODEMODE },
-    AgentTool { name: "catalog_install", role: "*", writes: true,
+    AgentTool { name: "catalog_install", role: "*", writes: true, version: ToolVersion::new(1, 0, 0),
         description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for a Fonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
         fields: &["package"], modes: CLASSIC_AND_CODEMODE },
 ];
@@ -94,7 +93,8 @@ impl AgentTool {
             1,
             schema,
         )
-        .with_reply(Reply::new(REPLY_MAX_MS));
+        .with_reply(Reply::new(REPLY_MAX_MS))
+        .with_version(self.version);
         tool.description = Some(self.description.into());
         tool.modes = Some(self.modes.to_vec());
         // Catalog tags control which tools core exposes; route admission still
@@ -453,11 +453,16 @@ impl ProjectsHandler {
             let (schema_digest, semantics) = match &pin {
                 VersionedSchemaPin::Tp1(pin) => (&pin.schema_digest, Some(pin.semantics)),
                 VersionedSchemaPin::Tp2(pin) => {
-                    if pin.major != TOOL_PIN_MAJOR {
-                        let current =
-                            ToolMajorPin::new(tool.name, &definition.schema_digest, TOOL_PIN_MAJOR)
-                                .encode()
-                                .expect("catalog tool and digest form a canonical pin");
+                    // A tp2 pin names the advertised tool major, so compatibility
+                    // must follow the version of this particular tool.
+                    if pin.major != tool.version.major {
+                        let current = ToolMajorPin::new(
+                            tool.name,
+                            &definition.schema_digest,
+                            tool.version.major,
+                        )
+                        .encode()
+                        .expect("catalog tool and digest form a canonical pin");
                         return Err(provider_error(errors::tool_major_changed(
                             tool.name,
                             request.schema_pin.as_deref().expect("pin was parsed"),
