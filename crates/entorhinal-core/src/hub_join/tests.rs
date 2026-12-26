@@ -106,6 +106,35 @@ fn hub_join_history_reads_completed_rows_in_sequence_order() {
 }
 
 #[test]
+fn hub_join_reset_clears_pending_install_proof() {
+    let f = Fixture::new("join-pending-install-proof");
+    let store = &f.store;
+    store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "INSERT INTO catalog_install_pending_proof VALUES(1,'@example/plugin','1.0.0','old-card')",
+                [],
+            )
+        })
+        .unwrap();
+    assert!(store
+        .begin_hub_join("target", "new", "old", &json!({}))
+        .unwrap());
+    store.reset_for_hub_join(0, 1).unwrap();
+    let count: i64 = store
+        .read(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM catalog_install_pending_proof",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
     let fixture = Fixture::new("hub-join-old-residence");
     let store = &fixture.store;

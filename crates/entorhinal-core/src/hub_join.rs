@@ -312,6 +312,7 @@ fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         "DELETE FROM registry_journal;
          DELETE FROM catalog_default_install_genesis;
          DELETE FROM catalog_default_install_failure;
+         DELETE FROM catalog_install_pending_proof;
          DELETE FROM pending_entry;
          DELETE FROM hub_attempt;
          DELETE FROM hub_local_reply;

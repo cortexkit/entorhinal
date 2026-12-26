@@ -847,7 +847,12 @@ impl super::JournalWriter<'_> {
             }
         }
         let project_id = match req.project_id.clone() {
-            Some(id) => id,
+            Some(id) => {
+                if project_id_was_removed(tx, &id)? {
+                    return Err(domain("project_id_occupied", &id));
+                }
+                id
+            }
             None => {
                 if owners.len() == 1 {
                     owners.iter().next().unwrap().clone()
@@ -860,7 +865,7 @@ impl super::JournalWriter<'_> {
                         ),
                     ));
                 } else {
-                    mint("register1", &req.name, &req.roots)
+                    mint_registration_id(tx, &req.name, &req.roots)?
                 }
             }
         };
@@ -1101,6 +1106,8 @@ impl super::JournalWriter<'_> {
             });
         }
         self.admit_carry_and_domain(tx, &carries, domain_summary)?;
+        // Record the resolved ID so replay need not repeat live ID selection.
+        payload["projectId"] = json!(project_id);
         let seq = append(
             tx,
             "register",
@@ -1673,6 +1680,49 @@ pub(crate) fn mint(domain: &str, name: &str, roots: &[String]) -> String {
     format!("pj-{}", &h.finalize().to_hex()[..16])
 }
 
+fn project_id_was_removed(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    // The origin records the remove request; other replicas record the
+    // shared projection's project deletion instead.
+    conn.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM registry_journal WHERE op='remove'
+             AND COALESCE(json_extract(payload_json,'$.workspaceId'),json_extract(payload_json,'$.request.workspaceId')) IS NULL
+             AND COALESCE(json_extract(payload_json,'$.projectId'),json_extract(payload_json,'$.request.projectId'))=?1
+           UNION ALL
+           SELECT 1 FROM registry_journal j
+             JOIN json_each(CAST(j.entry AS TEXT),'$.tables.project.delete') deleted
+             WHERE j.op='project.shared' AND json_extract(deleted.value,'$.project_id')=?1
+         )",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+fn mint_registration_id(
+    conn: &Connection,
+    name: &str,
+    roots: &[String],
+) -> rusqlite::Result<String> {
+    let id = mint("register1", name, roots);
+    if !project_id_was_removed(conn, &id)? {
+        return Ok(id);
+    }
+    let mut salt = 1u64;
+    loop {
+        let candidate = mint(&format!("register1/{salt}"), name, roots);
+        let occupied = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project WHERE project_id=?1
+                           UNION ALL SELECT 1 FROM project_alias WHERE old_id=?1)",
+            [&candidate],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !occupied && !project_id_was_removed(conn, &candidate)? {
+            return Ok(candidate);
+        }
+        salt += 1;
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SeedReportEntry {
@@ -2172,7 +2222,7 @@ fn replay_journal(
             } else if op == crate::enable_state::HUB_SNAPSHOT {
                 let snapshot =
                     serde_json::from_value(image).map_err(super::shared_entry::decode_error)?;
-                crate::enable_state::restore_hub_snapshot(tx, &snapshot, seq)?;
+                crate::enable_state::replay_hub_snapshot(tx, &snapshot, seq)?;
             } else if crate::hub_store::MEMBERSHIP_OPS.contains(&op.as_str()) {
                 let position = position.ok_or_else(|| {
                     domain(
@@ -4123,6 +4173,68 @@ pub(crate) mod tests {
         delete_and_replay(&tx).unwrap();
         assert!(crate::placement::placements(&tx).is_err());
         assert!(replay_with_observer(&tx, true, &mut |_, _, _, _, _, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn project_remove_refuses_reusing_an_explicit_project_id() {
+        let f = Fixture::new("removed-explicit-id");
+        let req = RegisterRequest {
+            project_id: Some("pj-retired".into()),
+            name: "Old project".into(),
+            ..Default::default()
+        };
+        f.store.register(req.clone()).unwrap();
+        f.store
+            .remove(RemoveRequest {
+                project_id: req.project_id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let err = f
+            .store
+            .register(RegisterRequest {
+                name: "New project".into(),
+                ..req
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, RegistryError::Domain { ref code, ref message, detail: None }
+            if code == "project_id_occupied" && message == "pj-retired"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn project_remove_mints_a_fresh_id_on_each_reregistration_and_replays_it() {
+        let f = Fixture::new("removed-minted-id");
+        let root = f.dir("checkout");
+        let req = RegisterRequest {
+            name: "Same project name".into(),
+            roots: vec![root.clone()],
+            ..Default::default()
+        };
+        let mut ids = BTreeSet::new();
+        let mut current = String::new();
+        for attempt in 0..3 {
+            let reply = f.store.register(req.clone()).unwrap();
+            current = result(&reply)["projectId"].as_str().unwrap().to_owned();
+            assert!(ids.insert(current.clone()), "reused project ID {current}");
+            if attempt < 2 {
+                f.store
+                    .remove(RemoveRequest {
+                        project_id: Some(current.clone()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+
+        let verified = f.store.verify().unwrap();
+        assert!(verified.ok, "{verified:?}");
+        let rebuilt = f.store.rebuild().unwrap();
+        assert!(rebuilt.replay.ok, "{rebuilt:?}");
+        assert_eq!(f.store.resolve(&root).unwrap().project_id, current);
     }
 
     #[test]

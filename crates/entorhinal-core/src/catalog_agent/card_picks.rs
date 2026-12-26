@@ -10,8 +10,8 @@ use crate::{agent::consent::RecordedSettlement, RegistryError};
 /// The most packages one review pick section can name.
 const MAX_SECTION_PACKAGES: usize = 16;
 
-/// The most permission records that all sections of one check can offer.
-const MAX_GRANT_RECORDS: usize = 32;
+/// A device can sign at most 64 permission records with one list signature.
+const MAX_GRANT_RECORDS: usize = 64;
 
 /// Keep the original value alongside the digest returned to the card server.
 /// The typed view is only for validation; it never replaces the consumer value.
@@ -911,32 +911,46 @@ mod tests {
             *broken.pointer_mut(pointer).unwrap() = value;
             refused(&broken);
         }
+    }
 
-        // Up to 32 records across both sections.
-        let many = |second: usize| {
+    #[test]
+    fn section_grants_allow_up_to_64_records_across_sections() {
+        let many = |count: usize| {
             let mut value = with_grants();
-            for (section, count) in [(0, 16), (1, second)] {
-                let ids: Vec<_> = (0..count)
-                    .map(|n| format!("agent_{section}{n:02}"))
-                    .collect();
-                let section_value = &mut value["sections"][section];
-                section_value["options"] = ids
-                    .iter()
-                    .map(|id| json!({"id":id,"label":"Ada"}))
-                    .collect();
-                section_value["grant"]["records"] = ids
-                    .iter()
-                    .enumerate()
-                    .map(|(n, id)| {
-                        json!({"grant_id":format!("{section:02x}{n:030x}"),
+            let template = value["sections"][0].clone();
+            let sections = (0..count).collect::<Vec<_>>();
+            value["sections"] = sections
+                .chunks(16)
+                .enumerate()
+                .map(|(index, chunk)| {
+                    let ids: Vec<_> = chunk.iter().map(|n| format!("agent_{n:02}")).collect();
+                    let mut section = template.clone();
+                    section["key"] = json!(format!("section-{index}"));
+                    section["max"] = json!(ids.len());
+                    section["options"] = ids
+                        .iter()
+                        .map(|id| json!({"id":id,"label":"Ada"}))
+                        .collect();
+                    section["grant"]["records"] = chunk
+                        .iter()
+                        .zip(&ids)
+                        .map(|(n, id)| {
+                            json!({"grant_id":format!("{n:032x}"),
                             "holders":{(id):{"holder":{"kind":"agent","agent_id":id}}}})
-                    })
-                    .collect();
-            }
+                        })
+                        .collect();
+                    section
+                })
+                .collect();
             value
         };
-        CardPicks::from_check_with_grants(&many(16), ISSUER).unwrap();
-        refused(&many(17));
+        CardPicks::from_check_with_grants(&many(64), ISSUER).unwrap();
+        let error = CardPicks::from_check_with_grants(&many(65), ISSUER).unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Domain { ref code, ref message, .. }
+            if code == "consumer_contract_violation" && message.ends_with("too many records")),
+            "{error:?}"
+        );
     }
 
     #[test]
