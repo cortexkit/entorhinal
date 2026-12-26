@@ -2191,10 +2191,18 @@ pub(crate) fn replay_journal(
         crate::placement::replay_facts(tx, &value)?;
         let request = value.get("request").cloned().unwrap_or(value);
         if op == "store.adopt" {
-            crate::store_origin::clear_local_projections(
-                tx,
-                request["resetShared"].as_bool().unwrap_or(false),
-            )?;
+            match request["restoreMode"].as_str() {
+                Some("last_computer") => {
+                    crate::store_restore::clear_restore_projections(tx, false)?;
+                }
+                Some("same_computer") => {
+                    crate::store_restore::clear_restore_projections(tx, true)?;
+                }
+                _ => crate::store_origin::clear_local_projections(
+                    tx,
+                    request["resetShared"].as_bool().unwrap_or(false),
+                )?,
+            }
             enabled = false;
             continue;
         }
@@ -2491,7 +2499,7 @@ fn seed_id(identity: &str) -> String {
     format!("pj-{}", &h.finalize().to_hex()[..16])
 }
 
-fn replay(
+pub(crate) fn replay(
     tx: &Transaction<'_>,
     seq: i64,
     op: &str,
