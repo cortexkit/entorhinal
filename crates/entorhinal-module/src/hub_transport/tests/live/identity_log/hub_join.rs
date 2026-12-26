@@ -46,6 +46,40 @@ fn code(outcome: HandlerOutcome) -> String {
     }
 }
 
+#[tokio::test]
+async fn hub_join_report_rejects_stale_completed_join() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    start_on_old_hub(&rig).await;
+    let node = &rig.a;
+    node.handler.stop_hub_tail().await;
+    direct(&node.handler);
+    let store = node.handler.hub_sql().test_store();
+    let installed = store.installed_hub_id().unwrap().unwrap();
+    store.record_empty_hub_join(&installed, 1).unwrap();
+    let report = result(served(&node.handler, hub_join::REPORT, json!({})).await);
+    assert_eq!(report["hub_id"], installed);
+
+    for state in 4..=6 {
+        node.handler
+            .health
+            .log_state
+            .store(state, Ordering::Release);
+        assert_eq!(move_status(node)["state"], "fenced");
+        assert_eq!(
+            code(served(&node.handler, hub_join::REPORT, json!({})).await),
+            "no_join_pending"
+        );
+    }
+    node.handler.health.log_state.store(0, Ordering::Release);
+    store.record_empty_hub_join("older-hub", 2).unwrap();
+    assert_eq!(
+        code(served(&node.handler, hub_join::REPORT, json!({})).await),
+        "no_join_pending"
+    );
+}
+
 fn outsider_keys() -> TestKeys {
     TestKeys::with_seed(73)
 }

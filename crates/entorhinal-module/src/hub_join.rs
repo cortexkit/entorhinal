@@ -311,8 +311,18 @@ impl ProjectsHandler {
             return crate::encode_result(report);
         }
         if self.health.hub.movement.join_target().is_none() {
-            let done = self
-                .with_store(|s| s.hub_join_result())?
+            let hub = &self.health.hub;
+            let log_state = self
+                .health
+                .log_state
+                .load(std::sync::atomic::Ordering::Acquire);
+            if matches!(log_state, 4..=6) || (hub.bucket_was_reset() && !hub.movement.seeding()) {
+                return Err(no_join());
+            }
+            let (done, installed) =
+                self.with_store(|s| Ok((s.hub_join_result()?, s.installed_hub_id()?)))?;
+            let done = done
+                .filter(|done| installed.as_deref() == Some(done.hub_id.as_str()))
                 .ok_or_else(no_join)?;
             return crate::encode_result(done.report);
         }
