@@ -968,6 +968,114 @@ async fn agent_requests_catalog_no_question_still_checks_untrusted_publishers() 
     assert!(f.store().publisher_grants().unwrap().is_empty());
     assert_agent_requests_install_audit(&f, &reply, "card").await;
 }
+fn install_audit(f: &Fixture) -> Vec<entorhinal_core::agent::consent::AuditRow> {
+    let mut rows = f.store().agent_audit_page(None, None, None).unwrap().rows;
+    rows.retain(|row| row.action == "catalog_install");
+    rows
+}
+
+/// A refused card ends its request with one audit row, and the same arguments
+/// then file a new card, although nothing about the install set has changed.
+#[tokio::test]
+async fn catalog_install_tool_asks_again_after_a_final_refusal() {
+    use entorhinal_core::agent::consent::Authorization;
+    for (code, answer) in [
+        ("consent_declined", "deny"),
+        ("consent_expired", "deny"),
+        ("consent_lost", "deny"),
+        ("operator_approval_stale", "approve_once"),
+    ] {
+        let f = Fixture::new().await;
+        assert_eq!(
+            tool_result(f.install_package(NAME).await),
+            json!({"state":"waiting_for_approval","card_id":"el_1"})
+        );
+        match code {
+            "consent_declined" => f.cingulate.script("consent.await", Effect::Answer("deny")),
+            "consent_expired" => f
+                .cingulate
+                .set_now(clock() + crate::consent::CARD_LIFETIME_MS),
+            "consent_lost" => f
+                .cingulate
+                .script("consent.get", Effect::Refuse("elicitation_not_found")),
+            _ => {
+                // The approval covers the registries the card was prepared with.
+                f.store()
+                    .catalog_registry_add_test(
+                        "https://other.example.invalid",
+                        &["@other".into()],
+                        false,
+                        "test-registry-1",
+                        vectors("statements")["keys"]["registry_status"][0]["public_key_hex"]
+                            .as_str()
+                            .unwrap(),
+                        100,
+                    )
+                    .unwrap();
+                f.cingulate
+                    .script("consent.await", Effect::AnswerWithPresence);
+            }
+        }
+        let refused = f.install_package(NAME).await;
+        if code == "consent_declined" {
+            assert_eq!(tool_result(refused), json!({"state":"declined"}));
+        } else {
+            assert_eq!(error_code(refused), code);
+        }
+        assert_eq!(f.cingulate.card_count(), 1, "{code}");
+        assert!(f
+            .store()
+            .catalog_install_selection()
+            .unwrap()
+            .closure
+            .is_empty());
+        let audit = install_audit(&f);
+        assert_eq!(audit.len(), 1, "{code}");
+        assert_eq!(audit[0].agent_id, f.tools.agents[0]);
+        assert_eq!(audit[0].target, json!({"package":NAME,"version":"1.0.0"}));
+        assert_eq!(audit[0].outcome["error"]["code"], code);
+        assert_eq!(
+            audit[0].authorization,
+            Authorization::Card {
+                id: "el_1".into(),
+                answer: answer.into(),
+            },
+            "{code}"
+        );
+
+        f.cingulate
+            .script("consent.await", Effect::AnswerWithPresence);
+        let installed = tool_result(f.install_package(NAME).await);
+        assert_eq!(installed["state"], "installed", "{code}: {installed}");
+        assert_eq!(f.cingulate.card_count(), 2, "{code}");
+        assert_eq!(
+            f.store().catalog_install_selection().unwrap().pins[0]
+                .card_id
+                .as_deref(),
+            Some("el_2")
+        );
+        assert_eq!(install_audit(&f).len(), 2, "{code}");
+    }
+}
+
+/// A failure that may pass keeps the approved request open, so the retry uses
+/// the same card.
+#[tokio::test]
+async fn catalog_install_tool_keeps_an_approved_card_after_a_storage_failure() {
+    let f = Fixture::new().await;
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_install BEFORE INSERT ON catalog_install_pin BEGIN SELECT RAISE(ABORT,'test install write failure'); END").unwrap();
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    assert_eq!(error_code(f.install_package(NAME).await), "storage_error");
+    assert!(install_audit(&f).is_empty());
+    db.execute_batch("DROP TRIGGER fail_install").unwrap();
+    let installed = tool_result(f.install_package(NAME).await);
+    assert_eq!(installed["state"], "installed", "{installed}");
+    assert_eq!(f.cingulate.card_count(), 1);
+    assert_eq!(install_audit(&f).len(), 1);
+}
+
 #[tokio::test]
 async fn catalog_install_tool_validates_arguments_and_admission() {
     let f = Fixture::new().await;

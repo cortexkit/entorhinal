@@ -1462,6 +1462,11 @@ no authority.
   The caller, package and version (or its absence) identify one plan. Call again
   with identical arguments to resume preparation or an unanswered card without
   starting a second plan or raising a second card.
+  A final refusal ends the plan and adds an audit row: the card was declined, expired
+  or lost, or what it approved had changed by the time of the install. The next call
+  with the same arguments then makes a new plan with a new card. A plan stays open
+  while the outcome of its install is unknown. A plan that needed no question asks
+  after all if `/agent_requests` is no longer `no_question` when it is resumed.
 - The background job refreshes every involved scope's authenticated status feed,
   enumerates bounded candidates, verifies records/manifests/archives through
   `verify_version`, publishes verified archives to the blob store, and runs the
