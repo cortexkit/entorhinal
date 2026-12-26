@@ -18,6 +18,14 @@ const SLOW_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 /// deadlines finer than this are honoured at the next scan.
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
 
+/// Whether a release still waits for its saved wall-clock retry deadline. One
+/// further away than the slow retry was saved before the computer's clock was
+/// set back, so it no longer means anything.
+fn waits(now: i64, retry_at_ms: i64) -> bool {
+    let left = retry_at_ms.saturating_sub(now);
+    left > 0 && left <= SLOW_RETRY.as_millis() as i64
+}
+
 pub(crate) async fn run(worker: Worker) {
     let mut interval = tokio::time::interval(SCAN_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -50,7 +58,10 @@ pub(crate) async fn tick(worker: &Worker) -> Result<(), HandlerError> {
     for row in rows {
         let mut release = row.plan["_cut_release"].clone();
         if release["state"] != "pending"
-            || release["retry_at_ms"].as_i64().unwrap_or(0) > (worker.clock)()
+            || waits(
+                (worker.clock)(),
+                release["retry_at_ms"].as_i64().unwrap_or(0),
+            )
         {
             continue;
         }
@@ -426,6 +437,24 @@ mod tests {
         f.tick().await;
         assert_eq!(f.calls(), 1);
         advance(1).await;
+        f.tick().await;
+        assert_eq!(f.calls(), 2);
+        assert_eq!(f.state()["state"], "released");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn release_runs_again_after_the_clock_is_set_back() {
+        let f = Fixture::new(MoveSide::Receiver, MoveStep::Activated).await;
+        f.door.script(
+            "cut.release",
+            DoorEffect::Refuse("plane_version_unsupported".into()),
+        );
+        f.tick().await;
+        assert_eq!(f.state()["retry_at_ms"], clock() + 21_600_000);
+        // The whole slow retry is still a deadline worth waiting for.
+        f.tick().await;
+        assert_eq!(f.calls(), 1);
+        elapse(-1);
         f.tick().await;
         assert_eq!(f.calls(), 2);
         assert_eq!(f.state()["state"], "released");
