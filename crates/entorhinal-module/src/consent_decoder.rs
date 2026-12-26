@@ -83,6 +83,7 @@ struct Request {
     picks_digest: Option<String>,
     require_presence: Option<bool>,
     applies_to: Option<String>,
+    everyday: Option<bool>,
 }
 
 pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
@@ -188,6 +189,7 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
         request.parent_session_ref,
         request.binding,
         request.applies_to,
+        request.everyday,
     );
     for option in request.options {
         let _ = option.detail;

@@ -119,6 +119,7 @@ fn context() -> CardContext {
         target_scope: json!({"project_id":"P", "workspace_id":"W"}),
         approves_folder: false,
         applies_to_every_computer: false,
+        everyday: false,
         policy: Default::default(),
     }
 }
@@ -484,6 +485,46 @@ fn decoder_port_validates_optional_applies_to_tokens() {
             params["applies_to"]
         );
     }
+}
+
+#[test]
+fn render_card_everyday_and_omits_removed_publisher_always_option() {
+    let f = Fixture::new();
+    let row = f.row("projects_register", "everyday-key");
+    let mut plain = context();
+    plain.everyday = false;
+    let plain_card = render_card(&row, &plain).unwrap();
+    assert!(plain_card.get("everyday").is_none());
+    assert!(decoder::decode(plain_card).is_ok());
+
+    let mut everyday = context();
+    everyday.everyday = true;
+    let everyday_card = render_card(&row, &everyday).unwrap();
+    assert_eq!(everyday_card["everyday"], json!(true));
+    assert!(decoder::decode(everyday_card).is_ok());
+
+    let install_row = f.row("catalog_install", "pub-key");
+    let mut install_ctx = context();
+    install_ctx.target_scope = json!({
+        "operation": "install",
+        "target": {
+            "prepared": {
+                "packages": [{"root_certified": false}],
+                "checks": []
+            }
+        }
+    });
+    let install_card = render_card(&install_row, &install_ctx).unwrap();
+    let option_ids: Vec<&str> = install_card["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !option_ids.contains(&"approve_always_publisher"),
+        "removed publisher-always option must never be rendered: {option_ids:?}"
+    );
 }
 
 #[tokio::test]

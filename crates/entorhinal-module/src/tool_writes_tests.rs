@@ -1667,3 +1667,44 @@ async fn folder_presence_tool_register_approves_fresh_cards_but_not_standing_gra
     }
     assert!(store.verify().unwrap().ok);
 }
+
+#[tokio::test(start_paused = true)]
+async fn projects_register_everyday_requires_cingulate_card_check_setting() {
+    async fn capture(tool: &str, advertises_check_setting: bool) -> Value {
+        let (mut f, fake) = fixture(0);
+        let consumers = crate::catalog_agent::tests::fixture_consumers(&store(&f));
+        if advertises_check_setting {
+            consumers.listed.lock().unwrap().push(json!({
+                "module_id": "cingulate",
+                "ready": true,
+                "roles": [],
+                "control_ops": [],
+                "capabilities": {
+                    "provides": [crate::consent::CARD_CHECK_SETTING_CAPABILITY],
+                    "requires": []
+                }
+            }));
+        }
+        f.handler.catalog_agent.consumers = consumers;
+        let args = if tool == "projects_register" {
+            register(&f, "everyday-check", "Everyday project")
+        } else {
+            workspace("everyday-ws", "Everyday workspace")
+        };
+        assert_eq!(error_code(f.call(tool, args).await), "consent_pending");
+        fake.calls()
+            .into_iter()
+            .find(|call| call.method == "consent.request")
+            .expect("consent.request was sent")
+            .params
+    }
+
+    let legacy = capture("projects_register", false).await;
+    assert!(legacy.get("everyday").is_none());
+
+    let marked = capture("projects_register", true).await;
+    assert_eq!(marked["everyday"], json!(true));
+
+    let workspace_card = capture("projects_create_workspace", true).await;
+    assert!(workspace_card.get("everyday").is_none());
+}

@@ -96,6 +96,7 @@ pub(super) struct CardContext {
     pub target_scope: Value,
     pub approves_folder: bool,
     pub applies_to_every_computer: bool,
+    pub everyday: bool,
     pub policy: CardPolicy,
 }
 
@@ -124,20 +125,6 @@ pub(super) fn render_card(
     let mut options = vec![json!({"id":"approve_once", "label":approve_label, "effect":"grant"})];
     if context.policy == CardPolicy::Standard && row.identity.tool == "projects_register" {
         options.push(json!({"id":"approve_always_workspace", "label":"Approve always for this workspace", "effect":"grant"}));
-    }
-    if context.policy == CardPolicy::Standard
-        && row.identity.tool == "catalog_install"
-        && context.target_scope["operation"] == "install"
-        && context.target_scope["target"]["prepared"]["packages"]
-            .as_array()
-            .is_some_and(|packages| {
-                !packages.is_empty()
-                    && packages
-                        .iter()
-                        .all(|p| p["root_certified"] == false && p.get("source").is_none())
-            })
-    {
-        options.push(json!({"id":"approve_always_publisher","label":"Always allow installs from these publishers for this Fonso","effect":"grant"}));
     }
     options.push(json!({"id":"deny", "label":"Deny", "effect":"decline"}));
     let key = external_key(&row.identity);
@@ -181,6 +168,9 @@ pub(super) fn render_card(
     });
     if context.applies_to_every_computer {
         card["applies_to"] = json!("every_computer");
+    }
+    if context.everyday {
+        card["everyday"] = json!(true);
     }
     if context.policy.requires_presence() {
         card["require_presence"] = json!(true);
@@ -226,6 +216,7 @@ pub(super) fn render_card(
 
 pub(super) const CARD_PICKS_CAPABILITY: &str = "consent-card-picks/v1";
 pub(super) const CARD_APPLIES_TO_CAPABILITY: &str = "card-applies-to/v1";
+pub(super) const CARD_CHECK_SETTING_CAPABILITY: &str = "card-check-setting/v1";
 
 fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent::ConsumerCheck]) {
     let Some(picks) = checks.iter().find_map(|check| check.picks.as_ref()) else {

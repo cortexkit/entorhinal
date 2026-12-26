@@ -307,6 +307,31 @@ impl ProjectsHandler {
                 .agent_row(caller)?
                 .ok_or_else(|| consent_lost("requesting Fonso row disappeared before consent"))?
                 .name;
+            let slot = std::sync::Arc::downgrade(&self.store);
+            // Hold no store handle while checking capabilities or waiting on
+            // the card: the wait can last minutes, and a handle would keep the
+            // SQLite file open after the module closes the store. Open it again
+            // once the card settles.
+            drop(store);
+            // Only send `everyday: true` when Approvals advertises
+            // `card-check-setting/v1`; older builds refuse unknown fields.
+            let everyday = tool.name == "projects_register"
+                && row.elicitation_id.is_none()
+                && matches!(
+                    tokio::time::timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
+                        .await,
+                    Ok(Ok(catalog))
+                        if catalog
+                            .modules
+                            .into_iter()
+                            .find(|entry| entry.module_id == "cingulate")
+                            .and_then(|entry| entry.capabilities)
+                            .is_some_and(|caps| {
+                                caps.provides
+                                    .iter()
+                                    .any(|name| name == crate::consent::CARD_CHECK_SETTING_CAPABILITY)
+                            })
+                );
             let context = CardContext {
                 caller_label: caller_name,
                 target_kind: target_kind.into(),
@@ -314,13 +339,9 @@ impl ProjectsHandler {
                 target_scope: plan.target.clone(),
                 approves_folder: plan.approves_folder(),
                 applies_to_every_computer: false,
+                everyday,
                 policy: plan.card_policy,
             };
-            let slot = std::sync::Arc::downgrade(&self.store);
-            // Hold no store handle while the card waits: the wait can last
-            // minutes, and a handle would keep the SQLite file open after the
-            // module closes the store. Open it again once the card settles.
-            drop(store);
             let obtained = self
                 .consent_coordinator
                 .obtain_leased(

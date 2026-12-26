@@ -529,6 +529,7 @@ impl ProjectsHandler {
                 target_scope,
                 approves_folder: false,
                 applies_to_every_computer,
+                everyday: false,
                 policy: write.card_policy,
             };
             if asks_now {

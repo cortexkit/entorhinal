@@ -7437,6 +7437,9 @@ mod tests {
             sessions::ORCHESTRATOR_CAPABILITY,
             sessions::HOST_CAPABILITY,
             cortexkit_role_agent_data::PROVIDES,
+            consent::CARD_PICKS_CAPABILITY,
+            consent::CARD_APPLIES_TO_CAPABILITY,
+            consent::CARD_CHECK_SETTING_CAPABILITY,
         ];
         for name in declared
             .into_iter()

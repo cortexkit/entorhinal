@@ -64,6 +64,7 @@ fn install_card(picks: CardPicks) -> Value {
         }),
         approves_folder: false,
         applies_to_every_computer: false,
+        everyday: false,
         policy: Default::default(),
     };
     render_card(&row, &context).unwrap()
