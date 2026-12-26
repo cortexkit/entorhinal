@@ -307,6 +307,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hub_move_root_keeps_the_old_project_for_this_computers_half() {
+        let f = Fixture::new("write-hub-move-root");
+        let store = f.store();
+        let [kept, moved] = ["kept", "moved"].map(|name| {
+            let path = f.dir.join(name);
+            std::fs::create_dir(&path).unwrap();
+            RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap()
+        });
+        store
+            .register(RegisterRequest {
+                project_id: Some("pj-P".into()),
+                name: "P".into(),
+                roots: vec![kept, moved.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='enabled',hub_log_base=0 WHERE id=1",
+                    [],
+                )
+            })
+            .unwrap();
+        let write = Write::decode(
+            "move_root_to_new_project",
+            json!({"fromProjectId":"pj-P","root":moved,"name":"Separated"}),
+        )
+        .unwrap();
+        let preview = preview_local(&store, "entry", None, None, 70, || {
+            write.clone().run(&store, "direct", 70, "", None, None)
+        })
+        .unwrap();
+        let HubPreview::Shared(body, local) = write.keep_local_intent(preview).unwrap() else {
+            panic!("a folder move is a shared write");
+        };
+        let local = serde_json::to_value(&local).unwrap();
+        assert_eq!(
+            local["transfer"],
+            json!({"from_project":"pj-P","root":moved})
+        );
+        assert!(!body.to_string().contains("from_project"));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn local_writes_and_liveness_never_touch_engram_on_enabled_store() {
         let mut f = Fixture::new("write-local");
@@ -2438,6 +2483,21 @@ fn interrupts_batch(error: &HandlerError) -> bool {
 }
 
 impl Write {
+    /// Add what this computer still has to do itself when the shared entry
+    /// lands, taken from the request: neither the entry nor its reply says it.
+    fn keep_local_intent(&self, preview: HubPreview) -> Result<HubPreview, HandlerError> {
+        Ok(match (preview, self) {
+            (HubPreview::Shared(body, local), Self::Member(_, callosum_name)) => {
+                let local = local.with_callosum_name(callosum_name.clone());
+                HubPreview::Shared(body, Box::new(local))
+            }
+            (HubPreview::Shared(body, local), Self::MoveRoot(request)) => {
+                HubPreview::Shared(body, Box::new(local.with_root_transfer(request)?))
+            }
+            (preview, _) => preview,
+        })
+    }
+
     fn folder_access_paths(&self) -> Option<&[String]> {
         Some(match self {
             Self::Folder(FolderWrite::Register(req), _) => &req.roots,
@@ -4630,13 +4690,7 @@ impl ProjectsHandler {
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
                 })?;
-                Ok(match (preview, &write) {
-                    (HubPreview::Shared(body, local), Write::Member(_, callosum_name)) => {
-                        let local = local.with_callosum_name(callosum_name.clone());
-                        HubPreview::Shared(body, Box::new(local))
-                    }
-                    (preview, _) => preview,
-                })
+                write.keep_local_intent(preview)
             },
         );
         let attempt = sql.attempt(&key, deadline).await?;
