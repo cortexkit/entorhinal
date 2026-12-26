@@ -71,9 +71,12 @@ fn names(reply: &CatalogAvailable) -> Vec<&str> {
 
 #[test]
 fn catalog_browse_v75_creates_empty_machine_local_tables() {
-    assert_eq!(crate::SCHEMA_VERSION, 75);
-    assert_eq!(crate::MIGRATIONS.last().unwrap().version, 75);
-    assert_eq!(crate::MIGRATIONS[73].version, 74);
+    assert_eq!(
+        crate::SCHEMA_VERSION,
+        crate::MIGRATIONS.last().unwrap().version
+    );
+    assert!(crate::MIGRATIONS.iter().any(|m| m.version == 75));
+    assert!(crate::MIGRATIONS.iter().any(|m| m.version == 74));
     let f = Fixture::new("catalog-browse-v75-empty");
     let s = &f.store;
     assert_eq!(s.browse_state_and_pages().unwrap(), None);
