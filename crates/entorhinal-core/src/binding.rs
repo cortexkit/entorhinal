@@ -862,21 +862,41 @@ impl RegistryStore {
     }
 }
 
-/// Create the token file exclusively. If another writer got there first, its
-/// token is the checkout's identity and is returned instead.
+/// Create the token file without replacing an existing one. If another writer
+/// got there first, its token is the checkout's identity and is returned
+/// instead.
 fn create_token(common: &Path, token: &str) -> Result<String, String> {
+    create_token_with(common, token, |file| {
+        file.write_all(format!("{token}\n").as_bytes())
+    })
+}
+
+/// The token is written to a file next to the final one, which gets its name
+/// only once the content is on disk. A crash or a full disk therefore never
+/// leaves an empty or partial token, which would block binding the checkout
+/// until someone deleted the file.
+fn create_token_with(
+    common: &Path,
+    token: &str,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<String, String> {
     let path = common.join(INCARNATION_FILE);
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
+    // Worktrees of one repository share this folder and can bind at the same
+    // time; part of the random token keeps their staged files apart.
+    let unique = &token[token.len().saturating_sub(16)..];
+    let staged = common.join(format!("{INCARNATION_FILE}.{unique}.tmp"));
+    let placed = fs::File::create(&staged)
+        .and_then(|mut file| {
+            write(&mut file)?;
+            file.sync_all()
+        })
+        .and_then(|()| place_token(&staged, &path));
+    // Nothing reads a staged file, so one that can't be removed is harmless.
+    let _ = fs::remove_file(&staged);
+    match placed {
+        Ok(()) => {
             // On Windows, syncing the file is the strongest available step;
             // opening a directory for sync_all is not supported by std.
-            file.write_all(format!("{token}\n").as_bytes())
-                .and_then(|()| file.sync_all())
-                .map_err(|error| format!("{}: {error}", path.display()))?;
             #[cfg(unix)]
             fs::File::open(common)
                 .and_then(|directory| directory.sync_all())
@@ -890,6 +910,22 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
             DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
         },
         Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Give a fully written token its final name, or fail with `AlreadyExists`.
+fn place_token(staged: &Path, path: &Path) -> std::io::Result<()> {
+    match fs::hard_link(staged, path) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+    // Some drives, exFAT ones for example, have no hard links. Renaming is
+    // atomic there too but would replace an existing token, so look first.
+    match path.symlink_metadata() {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => fs::rename(staged, path),
+        Err(error) => Err(error),
     }
 }
 
@@ -1909,36 +1945,12 @@ impl super::JournalWriter<'_> {
         canonical_root: &str,
         actor: &str,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.set_approval(canonical_root, actor, true)
-    }
-
-    /// Withdraw a root's approval.
-    pub fn unapprove_root(
-        &self,
-        canonical_root: &str,
-        actor: &str,
-    ) -> Result<Vec<u8>, RegistryError> {
-        self.set_approval(canonical_root, actor, false)
-    }
-
-    fn set_approval(
-        &self,
-        canonical_root: &str,
-        actor: &str,
-        approve: bool,
-    ) -> Result<Vec<u8>, RegistryError> {
-        let op = if approve {
-            "approve_root"
-        } else {
-            "unapprove_root"
-        };
         let root_key = canonical_query_path(Path::new(canonical_root))?.0;
-        let actor = actor.to_string();
-        self.mutation(op, None, move |tx| {
+        self.mutation("approve_root", None, |tx| {
             let checkouts = Checkouts::of(&root_key);
             let record = root_record(tx, &root_key, &checkouts)?;
             let Some(epoch) = record.registration_epoch.clone() else {
-                if approve && record.identity == "unverifiable" {
+                if record.identity == "unverifiable" {
                     match checkouts.identity(&root_key) {
                         DiskIdentity::Unverifiable(failure) => {
                             return Err(failure.approval_refusal(&root_key))
@@ -1960,39 +1972,164 @@ impl super::JournalWriter<'_> {
                     format!("{root_key} is {}", record.identity),
                 ));
             };
-            let approved = record.approval.state == "approved";
+            let approved = approve_in(
+                tx,
+                &root_key,
+                &epoch,
+                actor,
+                self.principal,
+                super::now_unix_millis(),
+            )?;
             let value = json!({"canonicalRoot": root_key, "registrationEpoch": epoch});
-            if approved == approve {
-                return Ok(Action {
+            Ok(match approved {
+                Some((seq, payload)) => Action {
+                    changed: true,
+                    seq: Some(seq),
+                    value,
+                    payload,
+                },
+                None => Action {
                     changed: false,
                     seq: None,
                     value: value.clone(),
                     payload: value,
-                });
-            }
-            let payload = serde_json::to_value(ApprovalPayload {
-                canonical_root: root_key.clone(),
-                registration_epoch: epoch.clone(),
+                },
             })
-            .map_err(|error| domain("encode_failed", error.to_string()))?;
-            let seq = super::mutations::append(
-                tx,
-                op,
-                &payload,
-                &actor,
-                None,
-                super::now_unix_millis(),
-                self.principal,
-            )?;
-            replay_binding_op(tx, seq, op, &payload)?;
+        })
+    }
+
+    /// Withdraw a root's approval, whatever is on disk at its path now.
+    pub fn unapprove_root(
+        &self,
+        canonical_root: &str,
+        actor: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let resolved = canonical_query_path(Path::new(canonical_root)).map(|(root, _)| root);
+        let root = self.read(|conn| Ok(root_to_unapprove(conn, canonical_root, resolved)))??;
+        self.withdraw_approval(&root, actor)
+    }
+
+    /// Withdraw the approval of the binding on record. The folder isn't read: an
+    /// approval skipped because the folder is unmounted or replaced would apply
+    /// again as soon as the bound checkout returned.
+    fn withdraw_approval(&self, root: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
+        self.mutation("unapprove_root", None, |tx| {
+            let Some(binding) = active_binding(tx, root)? else {
+                return Err(domain("root_not_bound", format!("{root} is unbound")));
+            };
+            let approved = approval_for(tx, &binding.epoch)?.journal_seq.is_some();
+            let payload = json!(ApprovalPayload {
+                canonical_root: root.to_owned(),
+                registration_epoch: binding.epoch,
+            });
+            let seq = if approved {
+                let seq = super::mutations::append(
+                    tx,
+                    "unapprove_root",
+                    &payload,
+                    actor,
+                    None,
+                    super::now_unix_millis(),
+                    self.principal,
+                )?;
+                replay_binding_op(tx, seq, "unapprove_root", &payload)?;
+                Some(seq)
+            } else {
+                None
+            };
             Ok(Action {
-                changed: true,
-                seq: Some(seq),
-                value,
+                changed: approved,
+                seq,
+                value: payload.clone(),
                 payload,
             })
         })
     }
+}
+
+fn is_registered_root(conn: &Connection, root: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_root WHERE canonical_root = ?1)",
+        [root],
+        |row| row.get(0),
+    )
+}
+
+/// The registered root to unapprove: `resolved`, where the path leads now, or
+/// the path as typed when `resolved` isn't a registered root or couldn't be
+/// read. By the time an approval is withdrawn, the folder may be unreadable or
+/// a link to somewhere else.
+fn root_to_unapprove(
+    conn: &Connection,
+    typed: &str,
+    resolved: Result<String, RegistryError>,
+) -> Result<String, RegistryError> {
+    if let Ok(root) = &resolved {
+        if is_registered_root(conn, root)? {
+            return resolved;
+        }
+    }
+    let typed = super::lexical_path(Path::new(typed))
+        .to_string_lossy()
+        .into_owned();
+    if is_registered_root(conn, &typed)? {
+        return Ok(typed);
+    }
+    resolved
+}
+
+/// The nearest registered root at or above a path. Like resolving, it stops at
+/// a separate checkout inside a project.
+fn enclosing_root(
+    conn: &Connection,
+    path: &super::ResolvePath,
+) -> rusqlite::Result<Option<String>> {
+    for (folder, git) in path.ancestors() {
+        let root = folder.to_string_lossy().into_owned();
+        if is_registered_root(conn, &root)? {
+            return Ok(Some(root));
+        }
+        if git.is_some() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The project a path belongs to, and each of its roots with whether it has a
+/// binding. Only `path` itself was read from disk, never the project's roots.
+fn project_to_unapprove(
+    conn: &Connection,
+    raw_path: &str,
+    path: Result<super::ResolvePath, RegistryError>,
+) -> Result<(String, Vec<(String, bool)>), RegistryError> {
+    let resolved = match path {
+        Ok(path) => Ok(enclosing_root(conn, &path)?.unwrap_or(path.canonical_path)),
+        Err(error) => Err(error),
+    };
+    let root = root_to_unapprove(conn, raw_path, resolved)?;
+    let project_id = conn
+        .query_row(
+            "SELECT project_id FROM project_root WHERE canonical_root = ?1",
+            [&root],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            domain(
+                "not_found",
+                format!("{raw_path} is not inside a registered root"),
+            )
+        })?;
+    let mut statement = conn.prepare(
+        "SELECT pr.canonical_root, rb.canonical_root IS NOT NULL FROM project_root pr
+         LEFT JOIN root_binding rb ON rb.canonical_root = pr.canonical_root
+         WHERE pr.project_id = ?1 ORDER BY pr.canonical_root",
+    )?;
+    let roots = statement
+        .query_map([&project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((project_id, roots))
 }
 
 impl RegistryStore {
@@ -2372,6 +2509,13 @@ fn apply_attach(
     tx: &Transaction<'_>,
     request: &AttachDerivedParentRequest,
 ) -> rusqlite::Result<()> {
+    // Attaching a container again after its root was rebound replaces the row
+    // from the retired binding. Any other existing row makes the insert fail.
+    tx.execute(
+        "DELETE FROM derived_root_parent
+         WHERE canonical_parent = ?1 AND project_id = ?2 AND source_root = ?3",
+        params![request.container, request.project_id, request.root],
+    )?;
     tx.execute(
         "INSERT INTO derived_root_parent (canonical_parent, project_id, source_root, registration_epoch)
          VALUES (?1, ?2, ?3, ?4)",
@@ -2689,7 +2833,8 @@ impl super::JournalWriter<'_> {
     /// Attach a worker container to a root's current binding. The caller names
     /// the binding it verified; the container is recorded only if that is
     /// still the root's active, approved binding and the checkout on disk is
-    /// still it. An identical attachment is a no-op.
+    /// still it. An identical attachment is a no-op. One made under an earlier
+    /// binding of the same root, since retired, is replaced.
     pub fn attach_derived_parent(
         &self,
         mut request: AttachDerivedParentRequest,
@@ -2709,11 +2854,10 @@ impl super::JournalWriter<'_> {
                 Some(owner) => return Err(root_conflict(owner, format!("{} is a root of {owner}, not {}", request.root, request.project_id))),
                 None => return Err(domain("root_not_registered", format!("{} is not a registered root", request.root))),
             }
-            let retired = tx
-                .query_row("SELECT 1 FROM retired_binding WHERE registration_epoch = ?1", [&request.registration_epoch], |row| row.get::<_, i64>(0))
-                .optional()?
-                .is_some();
-            if retired {
+            let is_retired = |epoch: &str| {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM retired_binding WHERE registration_epoch = ?1)", [epoch], |row| row.get::<_, bool>(0))
+            };
+            if is_retired(&request.registration_epoch)? {
                 return Err(domain("binding_retired", format!("epoch {} of {} has been retired", request.registration_epoch, request.root)));
             }
             if record.identity == "replaced" {
@@ -2730,17 +2874,25 @@ impl super::JournalWriter<'_> {
             }
             let existing = containers(tx)?;
             if let Some(same) = existing.iter().find(|c| c.parent == request.container) {
-                if same.project_id == request.project_id
-                    && same.source_root.as_deref() == Some(request.root.as_str())
-                    && same.epoch.as_deref() == Some(request.registration_epoch.as_str())
-                {
+                let same_root = same.project_id == request.project_id
+                    && same.source_root.as_deref() == Some(request.root.as_str());
+                if same_root && same.epoch.as_deref() == Some(request.registration_epoch.as_str()) {
                     return Ok(Action { changed: false, seq: None, value: value.clone(), payload: value });
                 }
-                return Err(domain("container_foreign", format!("{} is attached to another binding", request.container)));
+                // Rebinding a root keeps the containers attached under its old
+                // epoch, so that worktrees in them read as retired.
+                let replaceable = match &same.epoch {
+                    Some(epoch) if same_root => is_retired(epoch)?,
+                    _ => false,
+                };
+                if !replaceable {
+                    return Err(domain("container_foreign", format!("{} is attached to another binding", request.container)));
+                }
             }
             if let Some(other) = existing.iter().find(|c| {
-                path_prefix_or_equal(Path::new(&c.parent), Path::new(&request.container))
-                    || path_prefix_or_equal(Path::new(&request.container), Path::new(&c.parent))
+                c.parent != request.container
+                    && (path_prefix_or_equal(Path::new(&c.parent), Path::new(&request.container))
+                        || path_prefix_or_equal(Path::new(&request.container), Path::new(&c.parent)))
             }) {
                 return Err(domain("container_overlaps", format!("{} overlaps container {}", request.container, other.parent)));
             }
@@ -2763,12 +2915,16 @@ impl super::JournalWriter<'_> {
     /// operator approves a project, seeing all of its roots, so approval is
     /// refused unless every root's checkout is identified: approving a project
     /// with a root nobody can identify would approve whatever lands there.
+    /// Withdrawing covers every root, including one that can't be read now.
     pub fn set_project_approval(
         &self,
         raw_path: &str,
         actor: &str,
         approve: bool,
     ) -> Result<Vec<u8>, RegistryError> {
+        if !approve {
+            return self.unapprove_project(raw_path, actor);
+        }
         let reply = self.resolve_walk(raw_path, None)?;
         let fields = reply.root_fields.clone().unwrap_or(RootFields {
             matched_root: None,
@@ -2782,42 +2938,36 @@ impl super::JournalWriter<'_> {
                 format!("{raw_path} is not inside a registered root"),
             ));
         }
-        if approve {
-            if let Some(record) = fields.root_records.iter().find(|r| r.identity != "bound") {
-                if record.identity == "unverifiable" {
-                    match disk_identity(&record.root) {
-                        DiskIdentity::Unverifiable(failure) => {
-                            return Err(failure.approval_refusal(&record.root))
-                        }
-                        DiskIdentity::Folder(_)
-                            if self
-                                .read(|conn| active_binding(conn, &record.root))?
-                                .is_some_and(|bound| bound.folder.is_none()) =>
-                        {
-                            return Err(
-                                IdentityFailure::git_became_plain().approval_refusal(&record.root)
-                            );
-                        }
-                        _ => {}
+        if let Some(record) = fields.root_records.iter().find(|r| r.identity != "bound") {
+            if record.identity == "unverifiable" {
+                match disk_identity(&record.root) {
+                    DiskIdentity::Unverifiable(failure) => {
+                        return Err(failure.approval_refusal(&record.root))
                     }
+                    DiskIdentity::Folder(_)
+                        if self
+                            .read(|conn| active_binding(conn, &record.root))?
+                            .is_some_and(|bound| bound.folder.is_none()) =>
+                    {
+                        return Err(
+                            IdentityFailure::git_became_plain().approval_refusal(&record.root)
+                        );
+                    }
+                    _ => {}
                 }
-                return Err(domain(
-                    "root_not_bound",
-                    format!(
-                        "{} is {}; nothing is approved",
-                        record.root, record.identity
-                    ),
-                ));
             }
+            return Err(domain(
+                "root_not_bound",
+                format!(
+                    "{} is {}; nothing is approved",
+                    record.root, record.identity
+                ),
+            ));
         }
         let mut roots = Vec::new();
         for record in &fields.root_records {
-            if record.identity != "bound" {
-                continue;
-            }
-            let outcome: Value =
-                serde_json::from_slice(&self.set_approval(&record.root, actor, approve)?)
-                    .map_err(|error| domain("encode_failed", error.to_string()))?;
+            let outcome: Value = serde_json::from_slice(&self.approve_root(&record.root, actor)?)
+                .map_err(|error| domain("encode_failed", error.to_string()))?;
             roots.push(json!({
                 "root": record.root,
                 "registrationEpoch": outcome["result"]["registrationEpoch"],
@@ -2825,6 +2975,31 @@ impl super::JournalWriter<'_> {
             }));
         }
         super::mutations::wire_value(json!({"projectId": reply.project_id, "roots": roots}))
+    }
+
+    /// Withdraw the approval of every root of the project a path belongs to. The
+    /// reply lists all of them. A root that was never bound has no approval to
+    /// withdraw; it is listed as unchanged, without an epoch.
+    fn unapprove_project(&self, raw_path: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
+        let path = read_root(raw_path, super::ResolvePath::read_path)
+            .unwrap_or_else(|failure| Err(failure.refusal(raw_path)));
+        let (project_id, roots) =
+            self.read(|conn| Ok(project_to_unapprove(conn, raw_path, path)))??;
+        let mut replies = Vec::with_capacity(roots.len());
+        for (root, bound) in roots {
+            let outcome: Value = if bound {
+                serde_json::from_slice(&self.withdraw_approval(&root, actor)?)
+                    .map_err(|error| domain("encode_failed", error.to_string()))?
+            } else {
+                json!({"result": {"registrationEpoch": null, "noop": true}})
+            };
+            replies.push(json!({
+                "root": root,
+                "registrationEpoch": outcome["result"]["registrationEpoch"],
+                "noop": outcome["result"]["noop"],
+            }));
+        }
+        super::mutations::wire_value(json!({"projectId": project_id, "roots": replies}))
     }
 }
 
@@ -3499,6 +3674,56 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_token_write_leaves_the_checkout_bindable() {
+        let f = store("token-interrupted");
+        let root = repo(&f, "alpha", None);
+        register(&f, "pj-alpha", root.clone());
+        let common = Path::new(&root).join(".git");
+        let token_files = || {
+            fs::read_dir(&common)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(INCARNATION_FILE))
+                .collect::<Vec<_>>()
+        };
+        create_token_with(&common, &"a".repeat(64), |file| {
+            file.write_all(b"aaaa")?;
+            // Stopping here, as a crash would, must not leave a partial token.
+            assert!(!common.join(INCARNATION_FILE).exists());
+            Err(std::io::Error::other("no space left"))
+        })
+        .unwrap_err();
+        assert!(token_files().is_empty());
+
+        bind(&f, &root);
+        assert_eq!(first_record(&f, &root).identity, "bound");
+        assert_eq!(token_files(), [INCARNATION_FILE]);
+        let token = token_of(&root);
+        assert_eq!(create_token(&common, &"b".repeat(64)).unwrap(), token);
+        assert_eq!(token_of(&root), token);
+        assert_eq!(token_files(), [INCARNATION_FILE]);
+    }
+
+    #[test]
+    fn a_token_is_placed_without_hard_links_but_never_over_an_existing_one() {
+        let f = store("token-rename");
+        let common = PathBuf::from(f.dir("common"));
+        let staged = common.join("staged");
+        let path = common.join("placed");
+        // Folders can't be hard-linked, so staging one stands in for a drive
+        // that has no hard links at all.
+        fs::create_dir(&staged).unwrap();
+        place_token(&staged, &path).unwrap();
+        assert!(path.exists() && !staged.exists());
+        fs::create_dir(&staged).unwrap();
+        assert_eq!(
+            place_token(&staged, &path).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert!(staged.exists());
+    }
+
+    #[test]
     fn a_reclone_at_the_same_path_loses_approval_and_rebinding_retires_the_old_epoch() {
         let f = store("reclone");
         let root = repo(&f, "alpha", None);
@@ -3650,6 +3875,54 @@ mod tests {
             (record.identity, record.approval.state),
             ("retired", "unapproved")
         );
+    }
+
+    #[test]
+    fn a_container_can_be_attached_again_after_its_root_is_rebound() {
+        let f = store("wt-reattach");
+        let root = repo(&f, "alpha", None);
+        let other = repo(&f, "beta", None);
+        register(&f, "pj-alpha", root.clone());
+        register(&f, "pj-beta", other.clone());
+        let epoch = bind(&f, &root);
+        let other_epoch = bind(&f, &other);
+        f.store.approve_root(&root, "test").unwrap();
+        f.store.approve_root(&other, "test").unwrap();
+        let container = f.dir("worktrees");
+        attach(&f, &container, "pj-alpha", &root, &epoch);
+        let wt = child_path(&container, &["task-1"]);
+        worktree(&root, &wt, "task-1");
+
+        fs::write(
+            Path::new(&root).join(".git").join(INCARNATION_FILE),
+            format!("{}\n", "e".repeat(64)),
+        )
+        .unwrap();
+        let epoch = bind(&f, &root);
+        f.store.approve_root(&root, "test").unwrap();
+        assert_eq!(first_record(&f, &wt).identity, "retired");
+
+        // Another root still can't take over the container.
+        assert!(matches!(
+            f.store.attach_derived_parent(attach_request(
+                &container,
+                "pj-beta",
+                &other,
+                &other_epoch
+            )),
+            Err(RegistryError::Domain { code, .. }) if code == "container_foreign"
+        ));
+        let request = attach_request(&container, "pj-alpha", &root, &epoch);
+        let attached = f.store.attach_derived_parent(request.clone()).unwrap();
+        assert_eq!(result(&attached)["noop"], false);
+        let record = first_record(&f, &wt);
+        assert_eq!(
+            (record.identity, record.approval.state),
+            ("bound", "approved")
+        );
+        let repeated = f.store.attach_derived_parent(request).unwrap();
+        assert_eq!(result(&repeated)["noop"], true);
+        assert!(f.store.verify().unwrap().replay.ok);
     }
 
     #[test]
@@ -4278,6 +4551,119 @@ mod root_membership_tests {
                 .set_project_approval(&f.dir("elsewhere"), "test", true),
             "not_found",
         );
+    }
+
+    /// Run `check` while the checkout at `root` is somewhere else, optionally
+    /// with a different checkout in its place, then put the original back.
+    fn while_away(f: &Fixture, root: &str, replaced: bool, check: impl FnOnce()) {
+        let away = child_path(&f.dir("away"), &["checkout"]);
+        fs::rename(root, &away).unwrap();
+        if replaced {
+            fs::create_dir_all(Path::new(root).join(".git")).unwrap();
+        }
+        check();
+        if replaced {
+            fs::remove_dir_all(root).unwrap();
+        }
+        fs::rename(&away, root).unwrap();
+    }
+
+    fn root_states(f: &Fixture, path: &str) -> Vec<(String, &'static str, &'static str)> {
+        f.store
+            .trust(path)
+            .unwrap()
+            .root_fields
+            .unwrap()
+            .root_records
+            .into_iter()
+            .map(|record| (record.root, record.identity, record.approval.state))
+            .collect()
+    }
+
+    #[test]
+    fn unapproving_a_project_covers_a_root_that_is_away_or_replaced() {
+        for replaced in [false, true] {
+            for from_missing_root in [false, true] {
+                let f = store("unapprove-project-away");
+                let home = repo(&f, "home", None);
+                let second = repo(&f, "second", None);
+                let unbound = repo(&f, "unbound", None);
+                register(&f, "pj-home", home.clone());
+                add(&f, "pj-home", &second).unwrap();
+                f.store.bind_unbound_roots("test").unwrap();
+                f.store.set_project_approval(&home, "test", true).unwrap();
+                add(&f, "pj-home", &unbound).unwrap();
+
+                while_away(&f, &second, replaced, || {
+                    let path = if from_missing_root { &second } else { &home };
+                    let reply = f.store.set_project_approval(path, "test", false).unwrap();
+                    assert_eq!(
+                        result(&reply),
+                        json!({"projectId": "pj-home", "roots": [
+                            {"root": home, "registrationEpoch": epoch_of(&f, &home), "noop": false},
+                            {"root": second, "registrationEpoch": epoch_of(&f, &second), "noop": false},
+                            {"root": unbound, "registrationEpoch": null, "noop": true},
+                        ]})
+                    );
+                });
+                assert_eq!(
+                    root_states(&f, &home),
+                    [
+                        (home, "bound", "unapproved"),
+                        (second, "bound", "unapproved"),
+                        (unbound, "unbound", "unapproved"),
+                    ]
+                );
+                assert!(f.store.verify().unwrap().replay.ok);
+            }
+        }
+    }
+
+    #[test]
+    fn unapproving_a_root_works_while_it_is_away_or_replaced() {
+        for replaced in [false, true] {
+            let f = store("unapprove-root-away");
+            let home = repo(&f, "home", None);
+            register(&f, "pj-home", home.clone());
+            f.store.bind_unbound_roots("test").unwrap();
+            f.store.approve_root(&home, "test").unwrap();
+            while_away(&f, &home, replaced, || {
+                for noop in [false, true] {
+                    let reply = result(&f.store.unapprove_root(&home, "test").unwrap());
+                    assert_eq!(reply["registrationEpoch"], epoch_of(&f, &home));
+                    assert_eq!(reply["noop"], noop);
+                }
+            });
+            assert_eq!(
+                root_states(&f, &home),
+                [(home.clone(), "bound", "unapproved")]
+            );
+            assert!(f.store.verify().unwrap().replay.ok);
+        }
+    }
+
+    #[test]
+    fn unapproving_works_while_the_folder_cannot_be_read() {
+        for whole_project in [false, true] {
+            let f = store("unapprove-stalled");
+            let home = repo(&f, "home", None);
+            register(&f, "pj-home", home.clone());
+            f.store.bind_unbound_roots("test").unwrap();
+            f.store.approve_root(&home, "test").unwrap();
+            let epoch = epoch_of(&f, &home);
+            let (release, stalled) = std::sync::mpsc::channel::<()>();
+            RegistryStore::before_root_read(home.clone(), move || {
+                let _ = stalled.recv();
+            });
+            if whole_project {
+                f.store.set_project_approval(&home, "test", false).unwrap();
+            } else {
+                f.store.unapprove_root(&home, "test").unwrap();
+            }
+            let approval = f.store.read(|conn| approval_for(conn, &epoch)).unwrap();
+            assert_eq!(approval, unapproved());
+            drop(release);
+        }
     }
 
     /// Pins the attach contract that callers decode: the request, the success

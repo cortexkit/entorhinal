@@ -334,6 +334,46 @@ pub(crate) fn root_conflict(owner: &str, message: impl Into<String>) -> Registry
     }
 }
 
+/// Refuse a root that another project already has as a folder or a worker
+/// container.
+fn refuse_foreign_root(
+    conn: &Connection,
+    root: &str,
+    project_id: &str,
+) -> Result<(), RegistryError> {
+    if let Some(owner) = conn
+        .query_row(
+            "SELECT project_id FROM project_root WHERE canonical_root=?1",
+            [root],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        if owner != project_id {
+            return Err(root_conflict(
+                &owner,
+                format!("root {root} is owned by {owner}"),
+            ));
+        }
+    }
+    if let Some(owner) = conn
+        .query_row(
+            "SELECT project_id FROM derived_root_parent WHERE canonical_parent=?1",
+            [root],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        if owner != project_id {
+            return Err(root_conflict(
+                &owner,
+                format!("root {root} is claimed by {owner}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_workspace_id(raw: &str) -> Result<String, RegistryError> {
     super::agent::validate_workspace_id(raw)
         .map_err(|error| domain("invalid_workspace_id", error.to_string()))
@@ -871,36 +911,7 @@ impl super::JournalWriter<'_> {
         }
         let mut chosen = BTreeMap::new();
         for root in &req.roots {
-            if let Some(owner) = tx
-                .query_row(
-                    "SELECT project_id FROM project_root WHERE canonical_root=?1",
-                    [root],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                if owner != project_id {
-                    return Err(root_conflict(
-                        &owner,
-                        format!("root {root} is owned by {owner}"),
-                    ));
-                }
-            }
-            if let Some(owner) = tx
-                .query_row(
-                    "SELECT project_id FROM derived_root_parent WHERE canonical_parent=?1",
-                    [root],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                if owner != project_id {
-                    return Err(root_conflict(
-                        &owner,
-                        format!("root {root} is claimed by {owner}"),
-                    ));
-                }
-            }
+            refuse_foreign_root(tx, root, &project_id)?;
             chosen.insert(
                 root.clone(),
                 match root_keys.and_then(|keys| keys.get(root)) {
@@ -1400,6 +1411,9 @@ impl super::JournalWriter<'_> {
             crate::rootless::require_folders(tx, &id)?;
             if let Some(target) = tx.query_row("SELECT project_id FROM project_alias WHERE old_id=?1", [&req.implicit_id], |r| r.get::<_, String>(0)).optional()? {
                 if target != id { return Err(domain("alias_conflict", target)); }
+            }
+            for root in &req.roots {
+                refuse_foreign_root(tx, root, &id)?;
             }
             let existing = tx.query_row("SELECT name FROM project WHERE project_id=?1", [&id], |r| r.get::<_, String>(0)).optional()?;
             if req.project_id.is_none() && existing.is_some() && super::log_schema::log_enabled(tx)? {
@@ -1974,12 +1988,21 @@ fn set_workspace_root_projection(
 }
 
 fn delete_and_replay(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    replay_with_observer(tx, true, &mut |_, _, _, _, _, _| Ok(()))
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    replay_journal(tx, true, None).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-// Verification requires a readable clock on every row. Backfill instead checks
-// the clock only after a row changes placement, and returns its named refusal.
+/// Called after each replayed row with its sequence, operation, origin and
+/// time, and every project's placement before and after it.
+type ReplayObserver<'a> = &'a mut (dyn FnMut(
+    i64,
+    &str,
+    &str,
+    Option<i64>,
+    &crate::placement::Placements,
+    &crate::placement::Placements,
+) -> Result<(), RegistryError>
+             + 'a);
+
 pub(crate) fn replay_with_observer(
     tx: &Transaction<'_>,
     strict_times: bool,
@@ -1991,6 +2014,18 @@ pub(crate) fn replay_with_observer(
         &crate::placement::Placements,
         &crate::placement::Placements,
     ) -> Result<(), RegistryError>,
+) -> Result<(), RegistryError> {
+    replay_journal(tx, strict_times, Some(observer))
+}
+
+// Verification requires a readable clock on every row. Backfill instead checks
+// the clock only after a row changes placement, and returns its named refusal.
+// Reading every project's placement around each row is expensive on a long
+// journal, so it happens only when there is an observer to receive it.
+fn replay_journal(
+    tx: &Transaction<'_>,
+    strict_times: bool,
+    mut observer: Option<ReplayObserver<'_>>,
 ) -> Result<(), RegistryError> {
     // Historical claims and tombstoned ids are projections too. Defer foreign
     // keys because an agent's merge target or supervisor may be replayed later.
@@ -2022,7 +2057,11 @@ pub(crate) fn replay_with_observer(
     // under the wrong rules. Replay never writes `identity_log_state`.
     let mut enabled = false;
     for (seq, op, payload, now, stream, origin, entry, position) in rows {
-        let before = crate::placement::placements(tx)?;
+        let before = if observer.is_some() {
+            Some(crate::placement::placements(tx)?)
+        } else {
+            None
+        };
         let time = match now {
             rusqlite::types::Value::Integer(n) => Some(n),
             _ => None,
@@ -2105,14 +2144,16 @@ pub(crate) fn replay_with_observer(
                 image.restore(tx, seq, origin == "log")?;
             }
         }
-        observer(
-            seq,
-            &op,
-            &origin,
-            time,
-            &before,
-            &crate::placement::placements(tx)?,
-        )?;
+        if let (Some(observer), Some(before)) = (observer.as_deref_mut(), &before) {
+            observer(
+                seq,
+                &op,
+                &origin,
+                time,
+                before,
+                &crate::placement::placements(tx)?,
+            )?;
+        }
     }
     Ok(())
 }
@@ -3798,6 +3839,72 @@ pub(crate) mod tests {
         let resolved = f.store.resolve_project_id(&old).unwrap();
         assert_eq!(resolved.project_id, "pj-explicit");
         assert!(!resolved.gone);
+    }
+
+    #[test]
+    fn upgrade_implicit_refuses_a_root_owned_by_another_project() {
+        let f = Fixture::new("upgrade-foreign-root");
+        let owned = f.dir("owned");
+        let container = f.dir("container");
+        let other = f.dir("other");
+        f.store
+            .register(RegisterRequest {
+                project_id: Some("pj-owner".into()),
+                name: "Owner".into(),
+                roots: vec![owned.clone()],
+                derived_root_parents: vec![container.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        register(&f, "pj-other", other.clone());
+        let generation = f.store.generation().unwrap();
+        // The first request would create a project. The second changes nothing
+        // but still must not report the root as belonging to pj-other.
+        for (project, implicit, root) in [
+            ("pj-new", "pj-implicit-new".to_owned(), &owned),
+            ("pj-other", implicit_project_id(&other), &owned),
+            ("pj-new", "pj-implicit-new".to_owned(), &container),
+        ] {
+            let error = f
+                .store
+                .upgrade_implicit(UpgradeImplicitRequest {
+                    implicit_id: implicit,
+                    project_id: Some(project.into()),
+                    name: project.into(),
+                    roots: vec![root.clone()],
+                    ..Default::default()
+                })
+                .unwrap_err();
+            match error {
+                RegistryError::Domain { code, detail, .. } => {
+                    assert_eq!(code, "root_conflict", "{project}");
+                    assert_eq!(detail, Some(json!({"project_id": "pj-owner"})));
+                }
+                error => panic!("expected a refusal, got {error:?}"),
+            }
+        }
+        assert_eq!(f.store.generation().unwrap(), generation);
+        assert_eq!(f.store.resolve(&owned).unwrap().project_id, "pj-owner");
+    }
+
+    #[test]
+    fn replay_reads_placements_only_for_an_observer() {
+        let f = Fixture::new("replay-placements");
+        register(&f, "pj-p", f.dir("root"));
+        let copy = f.store.read(crate::read_connection::copy_snapshot).unwrap();
+        // A project id that isn't text makes every later placement read fail,
+        // so a replay that finishes never read the placements.
+        copy.execute_batch(
+            "CREATE TRIGGER unreadable_placement AFTER INSERT ON project
+             WHEN typeof(NEW.project_id)='text' BEGIN
+                INSERT INTO project(project_id,name) VALUES(x'00','unreadable');
+             END;",
+        )
+        .unwrap();
+        let tx = copy.unchecked_transaction().unwrap();
+        delete_and_replay(&tx).unwrap();
+        assert!(crate::placement::placements(&tx).is_err());
+        assert!(replay_with_observer(&tx, true, &mut |_, _, _, _, _, _| Ok(())).is_err());
     }
 
     #[test]
