@@ -38,6 +38,11 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// limits how many downloaded archives it holds in memory.
 const CONCURRENT_PACKAGES: usize = 8;
 const MAX_CANDIDATES: usize = 1024;
+/// How often a package whose publisher isn't trusted here is checked again when
+/// nothing changed on this computer. Asking costs several registry requests and
+/// nearly always gets the same answer, but a certificate that CortexKit issues
+/// for the publisher later is only visible at the registry.
+pub(super) const REFUSED_PUBLISHER_RETRY: Duration = Duration::from_secs(60 * 60);
 
 #[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
@@ -3094,13 +3099,16 @@ impl ProjectsHandler {
                 let missing_role = error
                     .as_ref()
                     .is_some_and(catalog_consumer::is_missing_role);
+                let publisher_refused = error
+                    .as_ref()
+                    .is_some_and(|error| error.code == "publisher_trust_required");
                 // A pass that has nothing left to do, or that waits for a person
                 // to approve a publisher, repeats itself until something changes.
                 let settled = match &error {
                     None => inputs
                         .as_ref()
                         .is_some_and(|inputs| inputs.prepared || inputs.selection.pins.is_empty()),
-                    Some(error) => missing_role || error.code == "publisher_trust_required",
+                    Some(_) => missing_role || publisher_refused,
                 };
                 let code = error
                     .as_ref()
@@ -3110,6 +3118,8 @@ impl ProjectsHandler {
                 if ready_changed || failure_changed {
                     commits.notify_waiters();
                 }
+                let recheck_at =
+                    publisher_refused.then(|| Instant::now() + REFUSED_PUBLISHER_RETRY);
                 #[cfg(test)]
                 observe(InstallWorkerEvent::Waiting {
                     error: error.as_ref().map(|error| error.code.clone()),
@@ -3126,8 +3136,10 @@ impl ProjectsHandler {
                             }
                             // A settled pass cannot change without a new input or a
                             // catalog change, for example one that adds a missing role.
-                            // Keep periodic retries as a fallback if the watch goes down.
+                            // Keep periodic retries as a fallback if the watch goes down,
+                            // and look for a new publisher certificate now and then.
                             let suppressed = settled
+                                && recheck_at.is_none_or(|at| Instant::now() < at)
                                 && catalog_changes.is_some()
                                 && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live)
                                 && inputs.is_some()

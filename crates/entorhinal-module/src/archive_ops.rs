@@ -10,7 +10,7 @@ use super::{
         busy_refusal, carried_data, carried_participants, check_live_ref_cap, freeze_participants,
         move_busy, plan_move_participants, prepare_others, waiting_unsupported, BusyProbe,
     },
-    move_driver::{backoff, Worker},
+    move_driver::{backoff, retry_wait, Worker},
     participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
     participant_discovery::Participant,
     session_move::DATA_REFS_FORMAT,
@@ -1099,11 +1099,8 @@ async fn wait_tick(
         return Ok(None);
     }
     let due = row.plan[WAIT]["retry_at_ms"].as_i64().unwrap_or_default();
-    let remaining = due.saturating_sub((worker.clock)());
-    if remaining > 0 {
-        return Ok(Some(
-            Duration::from_millis(remaining as u64).min(Duration::from_secs(30)),
-        ));
+    if let Some(remaining) = retry_wait((worker.clock)(), due) {
+        return Ok(Some(remaining.min(Duration::from_secs(30))));
     }
 
     let participants: Vec<MoveParticipant> =
@@ -2207,7 +2204,9 @@ mod tests {
         f.runner()
             .set_busy(reference, BusyRef::new(BusyState::Idle));
         f.set_liveness("s", "idle");
-        NOW.store(91700, Ordering::Relaxed);
+        // The saved deadline is 91700. Seen from a clock that was set back by
+        // more than any backoff, it is stale, so the archive goes on at once.
+        NOW.store(91700 - 24 * 60 * 60 * 1000, Ordering::Relaxed);
         assert_eq!(
             wait_tick(&worker, cut, &f.handler.liveness).await.unwrap(),
             None
