@@ -323,9 +323,9 @@ impl ProjectsHandler {
                     Ok(Ok(catalog))
                         if catalog
                             .modules
-                            .into_iter()
+                            .iter()
                             .find(|entry| entry.module_id == "cingulate")
-                            .and_then(|entry| entry.capabilities)
+                            .and_then(|entry| entry.capabilities.as_ref())
                             .is_some_and(|caps| {
                                 caps.provides
                                     .iter()

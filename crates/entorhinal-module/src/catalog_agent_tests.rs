@@ -252,7 +252,7 @@ pub(crate) struct FakeConsumers {
     cingulate_picks: AtomicBool,
     cingulate_applies_to: AtomicBool,
     /// More daemon catalog rows, such as modules that consume no package kind.
-    listed: Mutex<Vec<Value>>,
+    pub(crate) listed: Mutex<Vec<Value>>,
 }
 
 impl FakeConsumers {
