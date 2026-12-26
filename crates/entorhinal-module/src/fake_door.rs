@@ -255,21 +255,6 @@ impl FakeDoor {
         };
         Ok(serde_json::to_vec(&json!({"result":{"floor":floor}})).unwrap())
     }
-    pub(crate) fn replace_payload(&self, cut: &str, bytes: Vec<u8>, rehash: bool) {
-        let mut state = self.state.lock().unwrap();
-        let record = state.cuts.get_mut(cut).unwrap();
-        let item = record
-            .items
-            .iter_mut()
-            .find(|i| i.stream == "reserved:entorhinal")
-            .unwrap();
-        if rehash {
-            item.digest = entorhinal_catalog::sha256_hex(&bytes);
-            item.end_offset = bytes.len() as u64;
-        }
-        let key = (record.author.clone(), item.session_ref.clone());
-        state.payloads.insert(key, bytes);
-    }
     pub(crate) fn cut(&self, cut_id: &str) -> Option<Cut> {
         self.state.lock().unwrap().cuts.get(cut_id).cloned()
     }
