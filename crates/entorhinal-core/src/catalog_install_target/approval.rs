@@ -76,17 +76,19 @@ pub struct InstallApprovalWrite {
     pub tool_request: Option<ConsentRequest>,
 }
 
-fn record_packages(conn: &Connection, packages: &[CatalogPin]) -> rusqlite::Result<()> {
+/// Returns whether any of the packages was not approved before.
+fn record_packages(conn: &Connection, packages: &[CatalogPin]) -> rusqlite::Result<bool> {
+    let mut added = false;
     for pin in packages {
         let Some(d) = pin.source.catalog() else {
             continue;
         };
-        conn.execute(
+        added |= conn.execute(
             "INSERT OR IGNORE INTO catalog_install_approval VALUES(?1,?2,?3,?4)",
             params![pin.name, pin.version, d.manifest_sha256, d.archive_sha256],
-        )?;
+        )? != 0;
     }
-    Ok(())
+    Ok(added)
 }
 
 pub(super) fn pending_card(conn: &Connection) -> rusqlite::Result<Option<String>> {
@@ -304,8 +306,10 @@ impl InstallApprovalWrite {
                 "computer install pins changed before recording approval",
             ));
         }
-        if self.source.checked_here() {
-            record_packages(tx, &self.packages)?;
+        // The install worker ignores a commit that leaves the marker as it was,
+        // so a new approval must move it for the waiting packages to install.
+        if self.source.checked_here() && record_packages(tx, &self.packages)? {
+            super::advance_marker(tx)?;
         }
         if let Some((request, approval)) = &self.review {
             approve_saved_review(tx, request, approval.clone(), now)?;
@@ -514,5 +518,50 @@ impl RegistryStore {
             fence.finish(tx, &reply, now)?;
             Ok(reply)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog_install_target::tests::{pin, replace, selection};
+    use crate::mutations::tests::Fixture;
+
+    /// The install worker runs again only after the install revision changes.
+    #[test]
+    fn a_new_approval_on_this_computer_advances_the_install_revision_once() {
+        let f = Fixture::new("install-approval-revision");
+        let package = pin("@example/waiting");
+        replace(&f.store, selection(vec![package.clone()]), "install");
+        let digest = f
+            .store
+            .catalog_install_selection()
+            .unwrap()
+            .digest()
+            .unwrap();
+        let approve = |source| {
+            let write = InstallApprovalWrite {
+                source,
+                packages: vec![package.exact_pin()],
+                review: None,
+                tool_request: None,
+            };
+            let before = f.store.catalog_install_revision().unwrap();
+            f.store
+                .catalog_record_local_install_approval(&write, &digest, &Value::Null, 100)
+                .unwrap();
+            f.store.catalog_install_revision().unwrap() - before
+        };
+        assert_eq!(approve(InstallApprovalSource::DesktopSkipped), 0);
+        assert_eq!(approve(InstallApprovalSource::ComputerPrompt), 1);
+        assert!(f
+            .store
+            .catalog_install_has_local_approval(&package.exact_pin())
+            .unwrap());
+        assert_eq!(
+            approve(InstallApprovalSource::ComputerPrompt),
+            0,
+            "approving the same package again changes nothing"
+        );
     }
 }
