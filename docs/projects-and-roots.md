@@ -228,9 +228,13 @@ A clone that has already moved into its final folder is kept while the shared
 registry cannot confirm whether registration succeeded (`hub_write_unsettled`,
 or `interrupted` after restart). Do not remove it or retry with the same folder
 while that outcome is unknown. The job reports the result when the registry
-settles: `done` on success, or `failed` and the folder is removed on a definite
-refusal. If the project or workspace was removed, registration fails but the
-checkout is kept.
+settles: `done` on success, or `failed` on a definite refusal. That later
+refusal leaves the folder where it is and gives its path in the failure message;
+nothing you added there is deleted. The same applies if Entorhinal stops after
+the move but before registration starts: after restart, the job is `interrupted`
+and names the folder it left. Clones that fail or are cancelled before the move
+still remove their hidden staging folders. If the project or workspace was
+removed, registration fails but the checkout is kept.
 
 ## Approve a project for autonomous work
 
