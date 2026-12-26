@@ -252,11 +252,13 @@ impl LateImports {
         mut refusal: WaitingRefusal,
         now: i64,
     ) -> Option<WaitingReason> {
+        // A start in the future was saved before the clock was set back. Keeping
+        // it would extend the deadline by that change, so the wait starts again.
         let since = self
             .retry
             .get(&id)
             .and_then(|retry| retry.cut_not_ready_since)
-            .unwrap_or(now);
+            .map_or(now, |since| since.min(now));
         if cut_wait_expired(since, now) {
             refusal
                 .message
@@ -647,6 +649,32 @@ mod tests {
         imports.back_off(id("a"), set_back);
         assert!(imports.waiting_out(&id("a"), set_back));
         assert_eq!(imports.next_retry(set_back), Some(backoff(2)));
+    }
+
+    #[test]
+    fn a_cut_wait_begun_before_the_clock_was_set_back_starts_again() {
+        use crate::move_driver::CUT_NOT_READY_DEADLINE_MS;
+        let mut imports = LateImports::default();
+        let mut wait = |now: i64| {
+            let id = (
+                ("agent".into(), "module".into(), "cut".into()),
+                String::new(),
+            );
+            let refusal = WaitingRefusal {
+                code: "cut_not_ready".into(),
+                message: None,
+            };
+            imports.wait_for_cut(id, refusal, now)
+        };
+        assert!(wait(86_400_000).is_none());
+
+        let set_back = 1_000;
+        assert!(wait(set_back).is_none());
+        assert!(wait(set_back + CUT_NOT_READY_DEADLINE_MS - 1).is_none());
+        assert!(matches!(
+            wait(set_back + CUT_NOT_READY_DEADLINE_MS),
+            Some(WaitingReason::ImportFailed { .. })
+        ));
     }
 
     /// A condition only the operator clears (an external resource missing)
