@@ -2279,7 +2279,7 @@ mod tests {
         placed(&f, "pj-spare", "W1");
         let template = assistant(&f, "Template", "template");
         let mut imported = row(&f, &template);
-        imported.agent_id = "agent_16013c86".into();
+        imported.agent_id = "agent_00001234".into();
         imported.name = "Imported".into();
         imported.role = "head".into();
         imported.project_id = Some("pj-P".into());
@@ -2300,11 +2300,11 @@ mod tests {
         );
         assert_eq!(
             error.detail,
-            Some(json!({"agent_id":"agent_16013c86","request_key":null}))
+            Some(json!({"agent_id":"agent_00001234","request_key":null}))
         );
-        let rename = json!({"agent_id":"agent_16013c86","name":"Renamed","request_key":"rename"});
+        let rename = json!({"agent_id":"agent_00001234","name":"Renamed","request_key":"rename"});
         call(&f, "agent.rename", rename, 60);
-        let claims = f.store.agent_claims("agent_16013c86").unwrap();
+        let claims = f.store.agent_claims("agent_00001234").unwrap();
         assert_eq!(claims.len(), 2);
         assert!(claims
             .iter()
@@ -2312,10 +2312,10 @@ mod tests {
         assert_eq!(claims[0].released_at_ms, Some(60));
         assert_eq!(claims[1].released_at_ms, None);
         assert_eq!(
-            row(&f, "agent_16013c86").workspace_id.as_deref(),
+            row(&f, "agent_00001234").workspace_id.as_deref(),
             Some("W1")
         );
-        assert_eq!(row(&f, "agent_16013c86").agent_generation, 1_000_001);
+        assert_eq!(row(&f, "agent_00001234").agent_generation, 1_000_001);
         assert_eq!(entries(&f).last().unwrap().agent_generation, 1_000_001);
         let before = projection(&f);
         f.store.rebuild().unwrap();
@@ -2323,10 +2323,10 @@ mod tests {
         call(
             &f,
             "agent.rename",
-            json!({"agent_id":"agent_16013c86","name":"Again","request_key":"rename-again"}),
+            json!({"agent_id":"agent_00001234","name":"Again","request_key":"rename-again"}),
             70,
         );
-        assert_eq!(row(&f, "agent_16013c86").agent_generation, 1_000_002);
+        assert_eq!(row(&f, "agent_00001234").agent_generation, 1_000_002);
         f.store
             .db
             .with_conn_fenced(|tx| {
@@ -2336,7 +2336,7 @@ mod tests {
         refuse(
             &f,
             "agent.rename",
-            json!({"agent_id":"agent_16013c86","name":"Blocked","request_key":"pj-unplaced"}),
+            json!({"agent_id":"agent_00001234","name":"Blocked","request_key":"pj-unplaced"}),
             "unresolved_workspace",
         );
     }

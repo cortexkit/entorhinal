@@ -522,13 +522,13 @@ pub(super) mod tests {
     fn resolve_pins_live_retired_merged_imported_deleted_and_unknown_shapes() {
         let f = fixture(false);
         assert_eq!(
-            read(&f, "agent.resolve", json!({"agent_id":"agent_16013c86"})),
-            json!({"agent_id":"agent_16013c86","status":"unknown","merged_into":null,"gone":null,"generation":0})
+            read(&f, "agent.resolve", json!({"agent_id":"agent_00001234"})),
+            json!({"agent_id":"agent_00001234","status":"unknown","merged_into":null,"gone":null,"generation":0})
         );
-        import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES('agent_16013c86','Deleted','old','assistant',1,2,'deleted',3);");
+        import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES('agent_00001234','Deleted','old','assistant',1,2,'deleted',3);");
         assert_eq!(
-            read(&f, "agent.resolve", json!({"agent_id":"agent_16013c86"})),
-            json!({"agent_id":"agent_16013c86","status":"retired","merged_into":null,"gone":{"reason":"deleted","at":3},"generation":2})
+            read(&f, "agent.resolve", json!({"agent_id":"agent_00001234"})),
+            json!({"agent_id":"agent_00001234","status":"retired","merged_into":null,"gone":{"reason":"deleted","at":3},"generation":2})
         );
         let a = create(&f, "Live", "assistant", None, None);
         let b = create(&f, "Retire", "assistant", None, None);

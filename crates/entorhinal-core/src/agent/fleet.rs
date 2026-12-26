@@ -394,7 +394,7 @@ mod tests {
             json!({"incarnation":INCARNATION,"generation":0,"logPosition":0,"token":format!("{INCARNATION}:0"),"unchanged":false,"agents":[]})
         );
         import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms,merged_into_agent_id) VALUES
-            ('agent_16013c86','Deleted','tag','assistant',1,2,'deleted',3,NULL),
+            ('agent_00001234','Deleted','tag','assistant',1,2,'deleted',3,NULL),
             ('agent_0000000000000001','Merged','tag','assistant',1,2,'merged',3,'agent_0000000000000002'),
             ('agent_0000000000000002','Live','tag','assistant',1,2,NULL,NULL,NULL);
             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_0000000000000002','assistant','global','live','Live',1);");

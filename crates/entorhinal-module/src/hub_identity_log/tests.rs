@@ -881,13 +881,13 @@ async fn hub_membership_never_serves_local_role_generation_after_activation() {
     let handler = ProjectsHandler::with_runtime("membership-read".into(), || 700);
     *handler.store.lock().unwrap() = Some(tail.sql.test_store());
     tail.sql.test_store().apply_entry("agent.cutover", "{}", "test", None, |tx| {
-        tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES('agent_16013c86','Test','','assistant',1,1)", [])?;
+        tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES('agent_00001234','Test','','assistant',1,1)", [])?;
         Ok(())
     }).unwrap();
     tail.sql.test_store().observe_role_gen("test", 7).unwrap();
     let read = || {
         let location = handler
-            .agent_where(json!({"agent_id":"agent_16013c86"}))
+            .agent_where(json!({"agent_id":"agent_00001234"}))
             .unwrap();
         let role = handler.role_read(json!({"role":"test"})).unwrap();
         [location, role]
