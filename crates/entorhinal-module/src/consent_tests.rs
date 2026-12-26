@@ -355,6 +355,31 @@ async fn never_committed_request_waits_eleven_minutes_and_captures_even_at_cutof
 }
 
 #[tokio::test]
+async fn request_without_a_card_ends_after_the_clock_is_set_back() {
+    const CREATED: i64 = 10_000_000;
+    let f = Fixture::new();
+    f.fake.set_now(CREATED);
+    let row = f.row("projects_register", "key");
+    f.fake.script("consent.request", Effect::FailBefore);
+    assert_eq!(
+        f.obtain(&row).await.decision,
+        ConsentDecision::Pending(None)
+    );
+    // A smaller correction may leave a real card that can still be answered.
+    f.fake.set_now(CREATED - AMBIGUOUS_LIFETIME_MS + 1);
+    assert_eq!(
+        f.obtain(&row).await.decision,
+        ConsentDecision::Pending(None)
+    );
+    f.fake.set_now(CREATED - AMBIGUOUS_LIFETIME_MS);
+    assert_eq!(
+        f.obtain(&row).await.decision,
+        ConsentDecision::Refused("consent_lost")
+    );
+    assert_eq!(f.fake.card_count(), 0);
+}
+
+#[tokio::test]
 async fn definite_refusal_deletes_row_but_cancelled_preserves_ambiguous_request() {
     let f = Fixture::new();
     let row = f.row("projects_register", "key");

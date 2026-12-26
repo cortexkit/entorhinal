@@ -510,9 +510,13 @@ async fn resolve(
     result
 }
 
+/// Whether a request that never got a card id has waited too long to trust. A
+/// clock that was set back can leave the creation time in the future. Counting
+/// the distance both ways still ends such a request, while a small correction
+/// does not end one whose card may yet be answered.
 fn unresolved(row: &ConsentRequest, now: i64) -> ConsentDecision {
     if row.elicitation_id.is_none()
-        && now.saturating_sub(row.created_at_ms) >= AMBIGUOUS_LIFETIME_MS
+        && now.abs_diff(row.created_at_ms) >= AMBIGUOUS_LIFETIME_MS.unsigned_abs()
     {
         ConsentDecision::Refused("consent_lost")
     } else {
