@@ -2027,6 +2027,7 @@ mod tests {
             "workspace.remove_preview",
             "project.merge_preview",
             "project.removals",
+            "project.removed",
             "project.removal_receipt",
             "project.removal_receipts",
             "project.folder_job",

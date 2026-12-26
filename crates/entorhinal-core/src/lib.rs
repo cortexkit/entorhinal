@@ -775,6 +775,9 @@ impl RegistryStore {
         } else {
             migrations
         };
+        let had_removed_project = db
+            .with_conn(project_removed::table_exists)
+            .map_err(RegistryError::Store)?;
         let outcome = db
             .migrate(MIGRATION_NAMESPACE, migrations)
             .map_err(RegistryError::Store)?;
@@ -789,11 +792,10 @@ impl RegistryStore {
                 outcome.recorded, outcome.chain_max
             )));
         }
-        // MigrationOutcome::applied is a count of migrations applied by this run
-        // and outcome.recorded is the resulting version, so together they say
-        // migration 74 just ran. Backfill its journal-derived table once here so
-        // stores upgrading from V73 immediately match verify() and rebuild().
-        if outcome.applied > 0 && outcome.recorded == 74 {
+        // Whenever migration 74 creates `removed_project` (including multi-step
+        // upgrades past V74), backfill it from the journal so the projection
+        // immediately matches verify() and rebuild().
+        if !had_removed_project && chain_max >= 74 {
             db.with_conn_fenced(project_removed::backfill_from_journal)
                 .map_err(RegistryError::Store)?;
         }

@@ -1319,6 +1319,18 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("agent_data_ref"),
             Value::Null,
         ],
+        vec![
+            json!("table"),
+            json!("removed_project"),
+            json!("removed_project"),
+            json!("CREATE TABLE removed_project (\n    project_id TEXT PRIMARY KEY NOT NULL,\n    name TEXT NOT NULL,\n    removed_at_ms INTEGER NOT NULL\n)"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_removed_project_1"),
+            json!("removed_project"),
+            Value::Null,
+        ],
     ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
@@ -1380,6 +1392,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_auto_update_provenance",
         "catalog_auto_update_tried",
         "catalog_auto_update_offer",
+        "removed_project",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }

@@ -15,7 +15,7 @@ pub struct RemovedProject {
 // Stores opened on migration chains older than V74 have no removed_project
 // table yet. Projection writes on those stores skip it; V74 creates the table
 // and backfills it from the journal before the store serves.
-fn table_exists(conn: &Connection) -> rusqlite::Result<bool> {
+pub(crate) fn table_exists(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_project')",
         [],
@@ -83,6 +83,13 @@ pub(crate) fn journal_created_at(tx: &Transaction<'_>, seq: i64) -> rusqlite::Re
 /// replaced with the rows replay derived. This keeps historical renames,
 /// merges, snapshots and store adoptions identical to verify() and rebuild().
 pub(crate) fn backfill_from_journal(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let has_journal: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM registry_journal)", [], |row| {
+            row.get(0)
+        })?;
+    if !has_journal {
+        return Ok(());
+    }
     tx.execute_batch("SAVEPOINT removed_project_backfill")?;
     let replayed = (|| {
         crate::mutations::replay_journal(tx, false, None)
