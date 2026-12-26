@@ -664,6 +664,16 @@ impl JoinPlan {
         }) {
             kept.remove(&orphan.agent_id);
         }
+        // Where each live workspace head works after the join. The fleet's row
+        // stands for one that both sides know, so it comes last.
+        let leads: BTreeMap<String, String> = own
+            .agents
+            .iter()
+            .filter(|e| kept.contains(&e.agent_id))
+            .chain(&fleet.agents)
+            .filter(|e| e.row.role == "workspace_head" && e.row.status == "live")
+            .filter_map(|e| Some((e.agent_id.clone(), e.row.workspace_id.clone()?)))
+            .collect();
         let mut staying = Vec::new();
         let mut carried = Vec::new();
         for mut entry in own.agents {
@@ -744,13 +754,16 @@ impl JoinPlan {
             }
             let before = row.name.clone();
             let mut workspace = row.workspace_id.clone();
+            let mut unplaced = false;
             if let Some(p) = &mut row.project_id {
                 let old = p.clone();
                 if let Some(new) = mapping.get(&old) {
                     *p = new.clone();
                 }
                 workspace = if b.rows("project").iter().any(|r| r["project_id"] == *p) {
-                    placement(b, p)
+                    let theirs = placement(b, p);
+                    unplaced = theirs.is_none();
+                    theirs
                 } else {
                     placement(a, &old)
                 }
@@ -774,6 +787,35 @@ impl JoinPlan {
                         row.agent_generation += 1;
                     } else {
                         heads.insert(p.clone(), (row.agent_id.clone(), row.name.clone()));
+                    }
+                }
+            }
+            if row.status == "live" {
+                // A project Fonso's name is claimed in its project's workspace,
+                // so none can be live in a project the fleet hasn't placed.
+                if unplaced {
+                    return Err(domain(
+                        "unresolved_workspace",
+                        format!(
+                            "Fonso {} works in project {}, which has no workspace in the selected fleet; assign it one there, then review the join again",
+                            plain(&before),
+                            row.project_id.as_deref().unwrap_or("")
+                        ),
+                    ));
+                }
+                // A head reports only to a workspace head in its own workspace,
+                // and the fleet can place the project in another one.
+                if matches!(row.role.as_str(), "head" | "workspace_head") {
+                    if let Some(supervisor) = row.supervisor_agent_id.take_if(|s| {
+                        leads
+                            .get(s)
+                            .is_some_and(|at| Some(at) != workspace.as_ref())
+                    }) {
+                        summary.push(format!(
+                            "Fonso {} joins without its supervisor {}, which works in another workspace",
+                            prompt_label(&before),
+                            crate::prompt_text::escape_untrusted(&supervisor)
+                        ));
                     }
                 }
             }
@@ -1120,5 +1162,140 @@ pub(crate) fn public_roots_payload(payload: String) -> String {
         value.to_string()
     } else {
         payload
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{mutations::tests::Fixture, AssignWorkspaceRequest, RegisterRequest};
+
+    const HEAD: &str = "agent_0000000000000001";
+    const LEAD: &str = "agent_0000000000000002";
+    const HIREE: &str = "agent_0000000000000003";
+    const PROJECT: &str = "pj-atlas";
+
+    fn register(f: &Fixture, workspace: Option<&str>) {
+        f.store
+            .register(RegisterRequest {
+                project_id: Some(PROJECT.into()),
+                name: "Atlas".into(),
+                workspace_id: workspace.map(str::to_owned),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn assign(f: &Fixture, workspace: &str) {
+        f.store
+            .assign_workspace(AssignWorkspaceRequest {
+                project_id: PROJECT.into(),
+                workspace_id: workspace.into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    /// A computer with the project placed in Work and live Fonsos it holds.
+    fn local(label: &str, agents: &[(&str, Value)]) -> Fixture {
+        let f = Fixture::new(label);
+        register(&f, Some("Work"));
+        f.store
+            .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+            .unwrap();
+        for &(id, ref shape) in agents {
+            let mut request = shape.clone();
+            request["name"] = format!("Robin {}", &id[id.len() - 1..]).into();
+            request["tag"] = "fixture".into();
+            request["request_key"] = id.into();
+            f.store
+                .with_principal("test")
+                .agent_mutation_with_id("agent.create", request, 100, Some(id))
+                .unwrap();
+            let held = json!({"v":1,"gen":1,"holder":"box-a","holder_ep":1,"writer":"box-a","forced":false});
+            f.store
+                .record_hub_kv(
+                    &format!("residence.{id}"),
+                    1,
+                    Some((b"verified", Some(&held))),
+                    100,
+                )
+                .unwrap();
+        }
+        f
+    }
+
+    fn build(local: &Fixture, fleet: &Fixture) -> Result<JoinPlan, RegistryError> {
+        JoinPlan::build(
+            "hub-b",
+            local.store.capture_hub_join(true).unwrap(),
+            fleet.store.capture_hub_join(false).unwrap(),
+            "box-a",
+            "Workshop",
+            200,
+        )
+    }
+
+    fn created<'a>(plan: &'a JoinPlan, id: &str) -> &'a Value {
+        plan.writes
+            .iter()
+            .find(|write| write["op"] == "agent.create" && write["agent_id"] == id)
+            .unwrap_or_else(|| panic!("the plan creates no {id}"))
+    }
+
+    #[test]
+    fn hub_join_refuses_a_live_project_agent_whose_fleet_project_is_unplaced() {
+        for (id, role) in [(HEAD, "head"), (HIREE, "hiree")] {
+            let shape = json!({"role":role,"project_id":PROJECT});
+            let local = local("join-unplaced-local", &[(id, shape)]);
+            let fleet = Fixture::new("join-unplaced-fleet");
+            register(&fleet, None);
+            match build(&local, &fleet) {
+                Err(RegistryError::Domain { code, message, .. }) => {
+                    assert_eq!(code, "unresolved_workspace", "{role}");
+                    assert!(message.contains(PROJECT), "{message}");
+                }
+                Err(error) => panic!("{role}: {error}"),
+                Ok(_) => panic!("{role} would join with a name claimed in no workspace"),
+            }
+
+            // Placing the project in the fleet clears the refusal, and the
+            // name is claimed there.
+            assign(&fleet, "Other");
+            let plan = build(&local, &fleet).unwrap();
+            let claim = &created(&plan, id)["claims"][0];
+            assert_eq!(claim["namespace_kind"], "workspace");
+            assert_eq!(claim["namespace_key"], "Other");
+        }
+    }
+
+    #[test]
+    fn hub_join_drops_a_supervisor_left_in_another_workspace() {
+        let local = local(
+            "join-supervisor-local",
+            &[
+                (LEAD, json!({"role":"workspace_head","workspace_id":"Work"})),
+                (
+                    HEAD,
+                    json!({"role":"head","project_id":PROJECT,"supervisor_agent_id":LEAD}),
+                ),
+            ],
+        );
+        // The fleet doesn't know the project: it stays in Work, and so does
+        // the link.
+        let unknown = Fixture::new("join-supervisor-unknown");
+        let plan = build(&local, &unknown).unwrap();
+        assert_eq!(created(&plan, HEAD)["row"]["supervisor_agent_id"], LEAD);
+
+        let elsewhere = Fixture::new("join-supervisor-elsewhere");
+        register(&elsewhere, Some("Other"));
+        let plan = build(&local, &elsewhere).unwrap();
+        assert!(created(&plan, HEAD)["row"]["supervisor_agent_id"].is_null());
+        assert_eq!(created(&plan, LEAD)["row"]["workspace_id"], "Work");
+        let summary = plan.report["summary"].to_string();
+        assert!(
+            summary.contains("without its supervisor"),
+            "the review must say so: {summary}"
+        );
     }
 }
