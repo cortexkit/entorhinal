@@ -321,6 +321,51 @@ async fn cached_client_reuses_one_tcp_connection_across_dropped_handles() {
 }
 
 #[tokio::test]
+async fn waking_from_sleep_replaces_cached_clients() {
+    use std::sync::atomic::Ordering;
+    crate::install_test_tls_provider();
+    let server = serve_keep_alive_http().await;
+    let cache = Mutex::new(HashMap::new());
+    let build_plain = |connect: Duration| {
+        Client::builder()
+            .no_proxy()
+            .connect_timeout(connect)
+            .build()
+            .map_err(transport)
+    };
+    let get = || cached_client(&cache, Duration::from_secs(6), build_plain).unwrap();
+    let start = std::time::Instant::now();
+    let reading = |awake_ms: u64, slept_ms: u64| ClockReading {
+        awake: start + Duration::from_millis(awake_ms),
+        with_sleep_ms: 1_000 + awake_ms + slept_ms,
+    };
+    let mut last_use = None;
+    let mut used_at = |now| drop_clients_after_sleep(&cache, &mut last_use, now);
+
+    used_at(reading(0, 0));
+    let first = get();
+    http_get_ok(&first, &server.url()).await;
+    // An hour awake and a gap below the limit both keep the client.
+    used_at(reading(3_600_000, 0));
+    used_at(reading(3_600_000, 4_999));
+    assert!(Arc::ptr_eq(&first, &get()));
+
+    used_at(reading(3_630_000, 4_999 + 5_000));
+    let second = get();
+    assert!(!Arc::ptr_eq(&first, &second));
+    http_get_ok(&second, &server.url()).await;
+    assert_eq!(
+        server.accepted.load(Ordering::SeqCst),
+        2,
+        "the request after waking must open a new connection"
+    );
+
+    // One sleep replaces the client once.
+    used_at(reading(3_660_000, 4_999 + 5_000));
+    assert!(Arc::ptr_eq(&second, &get()));
+}
+
+#[tokio::test]
 async fn proxy_custom_reuses_pooled_destination_and_resolves_new_pool_keys() {
     crate::install_test_tls_provider();
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -32,7 +32,8 @@ use subc_client_rs::{CatalogList, SupervisorListResponse};
 use crate::{
     door_client::DoorError,
     move_driver::{
-        backoff, cut_not_ready, cut_wait_expired, participant_action, Worker, CUT_NOT_READY_NOTE,
+        backoff, cut_not_ready, cut_wait_expired, participant_action, retry_wait, Worker,
+        CUT_NOT_READY_NOTE,
     },
     move_receiver::carried_member,
     participant_client::{AgentRef, ClientError, CutRequest, ParticipantClient, Refs, Refusal},
@@ -230,7 +231,9 @@ fn settle(op: &str, error: ClientError) -> Settle {
 
 impl LateImports {
     fn waiting_out(&self, id: &(RowKey, String), now: i64) -> bool {
-        self.retry.get(id).is_some_and(|retry| now < retry.retry_at)
+        self.retry
+            .get(id)
+            .is_some_and(|retry| retry_wait(now, retry.retry_at).is_some())
     }
 
     fn back_off(&mut self, id: (RowKey, String), now: i64) {
@@ -372,9 +375,8 @@ impl LateImports {
         self.retry
             .iter()
             .filter(|(id, _)| !self.held.contains_key(id))
-            .map(|(_, retry)| retry.retry_at)
+            .map(|(_, retry)| retry_wait(now, retry.retry_at).unwrap_or_default())
             .min()
-            .map(|at| Duration::from_millis(at.saturating_sub(now).max(0) as u64))
     }
 
     async fn late_import(
@@ -623,6 +625,29 @@ fn queued_id(discard: &WaitingDiscard) -> (RowKey, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_scheduled_before_the_clock_was_set_back_runs_now() {
+        let mut imports = LateImports::default();
+        let id = |agent: &str| -> (RowKey, String) {
+            (
+                (agent.to_owned(), "module".into(), "cut".into()),
+                String::new(),
+            )
+        };
+        let now = 86_400_000;
+        imports.back_off(id("a"), now);
+        assert!(imports.waiting_out(&id("a"), now));
+        assert_eq!(imports.next_retry(now), Some(backoff(1)));
+
+        let set_back = 1_000;
+        assert!(!imports.waiting_out(&id("a"), set_back));
+        assert_eq!(imports.next_retry(set_back), Some(Duration::ZERO));
+        // The next failure schedules a normal wait on the corrected clock.
+        imports.back_off(id("a"), set_back);
+        assert!(imports.waiting_out(&id("a"), set_back));
+        assert_eq!(imports.next_retry(set_back), Some(backoff(2)));
+    }
 
     /// A condition only the operator clears (an external resource missing)
     /// brings no catalog change, so a late import refused that way retries on

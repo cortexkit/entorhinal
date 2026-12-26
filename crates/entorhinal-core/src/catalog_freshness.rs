@@ -13,6 +13,9 @@ CREATE TABLE catalog_fast_lane(name TEXT NOT NULL, version TEXT NOT NULL,
  entered_at_ms INTEGER NOT NULL, stale_since_ms INTEGER, PRIMARY KEY(name,version));
 "#;
 pub const STALE_AFTER_MS: i64 = 900_000;
+/// How far in the future a saved time may lie before it counts as written by a
+/// clock that has since been set back.
+const CLOCK_SKEW_MS: i64 = 60_000;
 
 // Poll both the requested selection and the one whose bytes are still in use.
 pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint) AS (
@@ -30,13 +33,15 @@ pub(crate) struct Notifications(std::sync::Arc<std::sync::Mutex<Option<Listener>
 
 /// Records a confirmation and returns whether it cleared a stale marker. The
 /// clock alone is not a catalog change: it only moves the next deadline later.
+/// Confirmations finishing out of order keep the later time, but one saved
+/// before the clock was set back is replaced.
 pub(crate) fn confirm(
     tx: &Transaction<'_>,
     name: &str,
     version: &str,
     now: i64,
 ) -> rusqlite::Result<bool> {
-    tx.execute("INSERT INTO catalog_status_confirmation VALUES(?1,?2,?3) ON CONFLICT(name,version) DO UPDATE SET last_confirmed_ms=max(last_confirmed_ms,excluded.last_confirmed_ms)", params![name,version,now])?;
+    tx.execute("INSERT INTO catalog_status_confirmation VALUES(?1,?2,?3) ON CONFLICT(name,version) DO UPDATE SET last_confirmed_ms=CASE WHEN last_confirmed_ms>excluded.last_confirmed_ms+?4 THEN excluded.last_confirmed_ms ELSE max(last_confirmed_ms,excluded.last_confirmed_ms) END", params![name,version,now,CLOCK_SKEW_MS])?;
     let cleared = tx.execute(
         "UPDATE catalog_fast_lane SET stale_since_ms=NULL
          WHERE name=?1 AND version=?2 AND stale_since_ms IS NOT NULL",
@@ -59,8 +64,23 @@ pub(crate) fn stale_since(
     .map(Option::flatten)
 }
 
+/// Marks flows stale whose last confirmation is too old. After the clock was set
+/// back, a saved time can lie in the future. The age of such a confirmation is
+/// unknown, so the flow is stale until the next one. Such a lane entry starts
+/// its grace period again, or the flow would stay stale after confirmation.
 fn advance(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
-    tx.execute("UPDATE catalog_fast_lane SET stale_since_ms=max(entered_at_ms,coalesce((SELECT last_confirmed_ms FROM catalog_status_confirmation c WHERE c.name=catalog_fast_lane.name AND c.version=catalog_fast_lane.version),entered_at_ms))+?1 WHERE stale_since_ms IS NULL AND ?2 >= max(entered_at_ms,coalesce((SELECT last_confirmed_ms FROM catalog_status_confirmation c WHERE c.name=catalog_fast_lane.name AND c.version=catalog_fast_lane.version),entered_at_ms))+?1", params![STALE_AFTER_MS,now])?;
+    tx.execute(
+        "UPDATE catalog_fast_lane SET entered_at_ms=?1 WHERE entered_at_ms>?1+?2",
+        params![now, CLOCK_SKEW_MS],
+    )?;
+    const FRESH_FROM: &str = "max(entered_at_ms,coalesce((SELECT last_confirmed_ms FROM catalog_status_confirmation c WHERE c.name=catalog_fast_lane.name AND c.version=catalog_fast_lane.version),entered_at_ms))";
+    tx.execute(
+        &format!(
+            "UPDATE catalog_fast_lane SET stale_since_ms=min({FRESH_FROM}+?1,?2)
+             WHERE stale_since_ms IS NULL AND (?2>={FRESH_FROM}+?1 OR {FRESH_FROM}>?2+?3)"
+        ),
+        params![STALE_AFTER_MS, now, CLOCK_SKEW_MS],
+    )?;
     Ok(())
 }
 
@@ -252,5 +272,45 @@ mod tests {
         );
         let journal = f.store.verify().unwrap();
         assert!(journal.ok, "{journal:?}");
+    }
+
+    #[test]
+    fn a_confirmation_dated_in_the_future_does_not_keep_a_flow_fresh() {
+        let f = Fixture::new("catalog-freshness-clock-back");
+        let mut flow = pin("@example/flow");
+        flow.kind = entorhinal_catalog::Kind::Flow;
+        replace(&f.store, selection(vec![flow.clone()]), "flow-lock");
+        let flow = flow.exact_pin();
+        let confirm_at = |now| {
+            f.store
+                .catalog_transaction(|tx| {
+                    confirm(tx, &flow.name, &flow.version, now).map_err(store_error)
+                })
+                .unwrap();
+        };
+        let stale_at = |now| {
+            f.store.catalog_advance_freshness(now).unwrap();
+            f.store
+                .read(|c| stale_since(c, &flow.name, &flow.version))
+                .unwrap()
+        };
+        let ahead = 86_400_000;
+        f.store
+            .catalog_sync_fast_lane(std::slice::from_ref(&flow), ahead)
+            .unwrap();
+        confirm_at(ahead);
+        assert_eq!(stale_at(ahead - CLOCK_SKEW_MS), None, "small clock change");
+
+        let set_back = 1_000_000;
+        assert_eq!(stale_at(set_back), Some(set_back));
+        confirm_at(set_back + 1);
+        assert_eq!(stale_at(set_back + 1), None, "confirmed on the new clock");
+        assert_eq!(
+            stale_at(set_back + STALE_AFTER_MS),
+            None,
+            "one millisecond before the deadline"
+        );
+        let deadline = set_back + 1 + STALE_AFTER_MS;
+        assert_eq!(stale_at(deadline), Some(deadline));
     }
 }

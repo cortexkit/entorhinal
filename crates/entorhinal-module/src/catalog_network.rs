@@ -177,8 +177,56 @@ enum ReplyKind {
 // short-lived RegistryClient instances so sequential fetches reuse tunnels.
 fn pooled_client(connect_timeout: Duration) -> Result<Arc<Client>, CatalogError> {
     static CLIENTS: OnceLock<Mutex<HashMap<Duration, Arc<Client>>>> = OnceLock::new();
+    static LAST_USE: Mutex<Option<ClockReading>> = Mutex::new(None);
     let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        // Held until the old clients are gone, so a second caller can't pick
+        // one up between the check and the removal.
+        let mut last_use = LAST_USE.lock().unwrap_or_else(|e| e.into_inner());
+        drop_clients_after_sleep(clients, &mut last_use, ClockReading::now());
+    }
     cached_client(clients, connect_timeout, build_registry_client)
+}
+
+/// The same moment on a clock that may stop while the computer sleeps and on
+/// one that keeps running.
+#[derive(Clone, Copy)]
+struct ClockReading {
+    awake: std::time::Instant,
+    with_sleep_ms: u64,
+}
+
+impl ClockReading {
+    fn now() -> Self {
+        Self {
+            awake: std::time::Instant::now(),
+            with_sleep_ms: crate::role_leases::monotonic_ms(),
+        }
+    }
+
+    fn slept_since(&self, earlier: &Self) -> Duration {
+        Duration::from_millis(self.with_sleep_ms.saturating_sub(earlier.with_sleep_ms))
+            .saturating_sub(self.awake.saturating_duration_since(earlier.awake))
+    }
+}
+
+/// A shorter gap between the two clocks is rounding or clock adjustment.
+const SLEEP_GAP: Duration = Duration::from_secs(5);
+
+/// Connections rarely survive sleep, but the pool measures how long they were
+/// idle on a clock that stops during sleep, so it would hand out a dead one.
+/// Where that clock keeps running, no gap shows here and the pool's own idle
+/// limit removes the connection. Requests already running keep their client.
+fn drop_clients_after_sleep(
+    clients: &Mutex<HashMap<Duration, Arc<Client>>>,
+    last_use: &mut Option<ClockReading>,
+    now: ClockReading,
+) {
+    let slept = last_use.is_some_and(|last| now.slept_since(&last) >= SLEEP_GAP);
+    *last_use = Some(now);
+    if slept {
+        clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 fn cached_client(
@@ -209,6 +257,11 @@ fn build_registry_client(connect_timeout: Duration) -> Result<Client, CatalogErr
         .redirect(Policy::none())
         .connect_timeout(connect_timeout)
         .pool_idle_timeout(Duration::from_secs(90))
+        // Pings find a dead HTTP/2 connection in 20 seconds, before the
+        // 30-second limit of a metadata request runs out on it.
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(5))
+        .http2_keep_alive_while_idle(true)
         .no_proxy()
         .proxy(registry_proxy())
         .build()

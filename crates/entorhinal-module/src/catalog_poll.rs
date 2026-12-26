@@ -30,6 +30,43 @@ fn fast_delay(failures: u64) -> Duration {
         (60_000 * (1u64 << failures.saturating_sub(1).min(4))).min(FAST_MS)
     })
 }
+/// When the ten-minute lane polls next. The deadline is kept in monotonic time
+/// and in wall time: a sleeping computer stops the first clock but not the
+/// staleness limit, which holds flows by wall time.
+struct FastLane {
+    failures: u64,
+    due: Instant,
+    scheduled_at_ms: i64,
+    delay_ms: i64,
+}
+impl FastLane {
+    fn new(delay: Duration, now_ms: i64) -> Self {
+        Self {
+            failures: 0,
+            due: Instant::now() + delay,
+            scheduled_at_ms: now_ms,
+            delay_ms: delay.as_millis() as i64,
+        }
+    }
+    fn schedule(&mut self, succeeded: bool, now_ms: i64) {
+        let failures = if succeeded {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
+        *self = Self {
+            failures,
+            ..Self::new(fast_delay(failures), now_ms)
+        };
+    }
+    /// A wall clock that is now earlier than when the delay started was set
+    /// back, which can also mark flows stale, so that polls too. Each poll
+    /// starts a new delay, so failures still back off.
+    fn is_due(&self, now_ms: i64) -> bool {
+        let waited = now_ms.saturating_sub(self.scheduled_at_ms);
+        Instant::now() >= self.due || !(0..self.delay_ms).contains(&waited)
+    }
+}
 const ERRORS: &[&str] = &[
     "catalog_poll_failed",
     "catalog_timeout",
@@ -213,11 +250,15 @@ pub(crate) fn default_install_summary(failures: &[&Failure]) -> Option<String> {
     }
 }
 
+/// The wait before the next hourly pass. A failed pass is retried after a
+/// minute, because the first request after the computer wakes often fails on a
+/// network that isn't back yet. The wait doubles with each further failure, up
+/// to six hours.
 fn delay(now: i64, offset: u64, failures: u64) -> Duration {
     let ms = if failures == 0 {
         HOUR_MS - (now.rem_euclid(HOUR_MS as i64) as u64 + HOUR_MS - offset) % HOUR_MS
     } else {
-        HOUR_MS * (1u64 << failures.min(3)).min(6)
+        (60_000 * (1u64 << (failures - 1).min(9))).min(6 * HOUR_MS)
     };
     Duration::from_millis(ms)
 }
@@ -760,8 +801,7 @@ impl Worker {
     async fn run_polls(&self, initial_delay: Duration) {
         let mut offset = None;
         let mut hourly = tokio::time::Instant::now() + initial_delay;
-        let mut fast = hourly;
-        let mut fast_failures: u64 = 0;
+        let mut fast = FastLane::new(initial_delay, (self.clock)());
         loop {
             if self.store.upgrade().is_none() {
                 return;
@@ -815,24 +855,15 @@ impl Worker {
                 hourly = tokio::time::Instant::now()
                     + delay((self.clock)(), offset.unwrap_or(0), failures);
                 if fast_scopes.as_ref().is_ok_and(|s| !s.is_empty()) {
-                    fast_failures = if ok {
-                        0
-                    } else {
-                        fast_failures.saturating_add(1)
-                    };
-                    fast = tokio::time::Instant::now() + fast_delay(fast_failures);
+                    fast.schedule(ok, (self.clock)());
                 }
-            } else if now >= fast {
+            } else if fast.is_due((self.clock)()) {
                 if let Ok(scopes) = fast_scopes {
                     if !scopes.is_empty() {
                         let result = self.scopes(scopes).await;
-                        fast_failures = if result.is_ok() {
-                            0
-                        } else {
-                            fast_failures.saturating_add(1)
-                        };
+                        let ok = result.is_ok();
                         self.health.catalog.finish(result, (self.clock)());
-                        fast = tokio::time::Instant::now() + fast_delay(fast_failures);
+                        fast.schedule(ok, (self.clock)());
                     }
                 }
             }
@@ -845,11 +876,12 @@ impl Worker {
             };
             // Minute ticks discover registry scopes from flows newly pinned by
             // live agents, so network polling includes newly installed packages.
-            // Freshness has its own exact-deadline timer. Hourly retries retain
-            // their independent monotonic deadline and six-hour cap.
+            // They also notice a fast lane that became overdue while the
+            // computer slept. Freshness has its own exact-deadline timer. Hourly
+            // retries retain their independent monotonic deadline and six-hour cap.
             let tick = tokio::time::Instant::now() + Duration::from_secs(60);
-            let fast_due = if fast > tokio::time::Instant::now() {
-                fast
+            let fast_due = if fast.due > tokio::time::Instant::now() {
+                fast.due
             } else {
                 tick
             };

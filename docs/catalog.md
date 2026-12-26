@@ -2074,7 +2074,8 @@ already contains either table or an install write carrying default-install histo
 The hourly phase is a random millisecond offset in `[0, 3600000)`, saved once in
 machine-local `catalog_poll_clock` storage, not the shared identity journal. Startup
 polls immediately; subsequent successful passes align to that wall-clock phase.
-One failed pass backs off for 2 hours, then 4, then 6 (capped), measured by Tokio's
+One failed pass is retried after one minute; the wait doubles with each further
+failure, capped at six hours, measured by Tokio's
 monotonic timer. A successful pass resets failures and returns to the next hourly
 phase. Scopes are rediscovered each pass; one scope's failure does not skip others.
 The poller holds only a weak store slot, and opens transient store handles solely
@@ -2091,7 +2092,7 @@ module's health status and do not include the foreground prepare refresh.
 Implementation decisions where the CortexKit catalog contract v1 leaves details
 open: one schedule and
 backoff apply to a whole pass; the first
-retry is 2 hours; success realigns to the hourly phase rather than retaining retry
+retry is one minute; success realigns to the hourly phase rather than retaining retry
 drift; the first blocked pin in closure order supplies a generation's single error
 while `pinned_status` lists all status news; an already degraded generation updates
 its blocking reason on subsequent status news. The local scheduling table is
@@ -2100,7 +2101,9 @@ and is never replicated to other machines through the shared identity journal.
 
 Flows pinned by any live Fonso whose verified manifest requires at least one
 capability also use a ten-minute lane. Its failure retries are one minute,
-doubling to a ten-minute cap, independent of the hourly lane's backoff. Minute
+doubling to a ten-minute cap, independent of the hourly lane's backoff. The lane
+also polls on the next minute tick once its delay has passed by wall time, which
+happens after sleep, or when the wall clock was set back. Minute
 ticks discover pins from the content store (without refetching manifests). An
 independent freshness timer wakes at the earliest persisted fifteen-minute
 deadline, including while a registry HTTP request is pending. Post-commit
@@ -2115,7 +2118,10 @@ restart; migration 19 is unchanged. Install records lane entry in its pin
 transaction; other incoming live pins are discovered on the next minute tick.
 A pin becomes stale 900,000 ms after its last confirmation in the lane (or entry
 if never confirmed there). `stale_since_ms` is that deadline, and clears on a
-successful confirmation. It appears on generation `pinned_status` notices and
+successful confirmation. After the clock was set back, a confirmation dated more
+than a minute in the future makes the pin stale at once, with the current time as
+`stale_since_ms`, and a lane entry dated that far ahead starts its grace period
+again. `stale_since_ms` appears on generation `pinned_status` notices and
 on `context.session`'s flow-pin `status` object. Skills and capability-free flows
 never receive it. Staleness does not degrade generations or block activation:
 core holds execution until status is fresh again. Fresh replies retain their
