@@ -21,7 +21,8 @@ enum Known {
     #[default]
     Nothing,
     /// Callosum doesn't let this module ask. Such versions predate computers
-    /// introduced by another computer.
+    /// introduced by another computer, so this only applies while no answer has
+    /// listed computers yet.
     Everyone,
     Listed(Vec<Computer>),
 }
@@ -64,7 +65,15 @@ impl State {
             Ok(reply) => Reply::deserialize(reply)
                 .map(|reply| Known::Listed(reply.computers))
                 .map_err(|_| invalid_reply()),
-            Err(error) if error.code == "fed_not_authorized" => Ok(Known::Everyone),
+            // An earlier list proves that Callosum knows about introduced
+            // computers. A refusal after that is an outage, and must not turn
+            // an introduced computer into one a person paired.
+            Err(error)
+                if error.code == "fed_not_authorized"
+                    && !matches!(self.known, Known::Listed(_)) =>
+            {
+                Ok(Known::Everyone)
+            }
             Err(error) => Err(error),
         };
         match known {
@@ -245,7 +254,12 @@ mod tests {
         assert!(state.accept(Ok(reply), &peers));
         assert_eq!(verified(&state, &peers), [true, true, false]);
 
-        for error in [refused("fed_internal"), Err(unavailable()), Ok(json!({}))] {
+        for error in [
+            refused("fed_internal"),
+            refused("fed_not_authorized"),
+            Err(unavailable()),
+            Ok(json!({})),
+        ] {
             assert!(!state.accept(error, &peers));
             assert_eq!(verified(&state, &peers), [true, true, false]);
             assert!(state.read.is_none(), "a failed read is retried");
