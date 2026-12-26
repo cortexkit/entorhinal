@@ -1386,13 +1386,12 @@ An ask approval needs no separate Verify it's you. App approval needs a
 computer confirmation only if the review has picks (`presence: true`), even
 from a trusted app. A declined confirmation creates no Fonso or pins.
 
-The ordinary identity write (including its residence claim on a hub) lands
-first. A second shared write records the pins; its local transaction also
-records the generation and approves the review. Another computer can briefly
-see the identity without the pins. If the second write fails, retry the same
-`agent.create` arguments and key: the create replays and the install resumes.
-The successful create reply adds `install: {state: "installed", package,
-version, generation}`. An ask approval records `installed_by: "hire"` and the
+The shared install-target write commits first (recording the pins, generation,
+and review approval). A second shared write then creates the Fonso identity
+(and claims its residence on a hub), re-checking the exact persona at its own
+log position. If the second write fails transiently, retry the same
+`agent.create` arguments and key to resume. The successful create reply adds
+`install: {state: "installed", package, version, generation}`. An ask approval records `installed_by: "hire"` and the
 ask id as `card_id`. App approval records `installed_by: "person"` and the
 review id as `card_id`. For consumer facts and selections, pass the **review
 id** to `catalog.card_status` in either case.

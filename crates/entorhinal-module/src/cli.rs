@@ -6380,13 +6380,16 @@ mod role_tests {
         assert_eq!(no_reason_params["request_id"].as_str().unwrap().len(), 32);
         for args in [
             ["take", "x", "--reason", "why", "extra"].as_slice(),
-            ["take", "x", "--reason"].as_slice(),
             ["take", "X"].as_slice(),
             ["read", "X"].as_slice(),
             ["read", "x", "extra"].as_slice(),
         ] {
             assert!(build(&command(args)).is_err());
         }
+        assert!(matches!(
+            parse(Face::Roles, &["take".into(), "x".into(), "--reason".into()]),
+            Invocation::Refuse(_)
+        ));
         assert!(matches!(
             parse(Face::Roles, &["--reason".into()]),
             Invocation::Refuse(_)

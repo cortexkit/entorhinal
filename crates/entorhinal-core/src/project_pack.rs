@@ -711,19 +711,15 @@ fn prompt(
             |count| format!("Nightly upkeep skips {count} memories in absent categories."),
         );
         let compact_impact = affected.map_or_else(
-            || impact.clone(),
+            || "Affected memories couldn't be counted.".to_owned(),
             |count| format!("Nightly upkeep skips {count} memories."),
         );
-        let explanation = if affected.is_none() {
-            "Nightly upkeep skips absent categories."
-        } else {
-            "New tasks replace old ones."
-        };
         for project in [escape(project), escape(project_id)] {
             for summary in [
-                format!("Use memory pack {name} {version} for project {project}? Memories and end dates stay. {impact} {explanation}"),
-                format!("Use memory pack {name} {version} for project {project}? Memories and end dates stay. {compact_impact}"),
-                format!("{name} {version} for {project}? {compact_impact}"),
+                format!("Use memory pack {name} {version} for project {project}? Memories and end dates stay. {impact} New tasks replace old ones."),
+                format!("Use memory pack {name} {version} for project {project}? Memories stay. {compact_impact} New tasks replace old ones."),
+                format!("{name} {version} for {project}? Memories stay. New tasks replace old ones. {compact_impact}"),
+                format!("{name} {version} for {project}? Memories stay. New tasks replace old ones."),
             ] {
                 if summary.chars().count() <= limit {
                     return Ok(summary);

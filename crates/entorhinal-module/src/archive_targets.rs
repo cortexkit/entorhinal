@@ -576,6 +576,7 @@ mod tests {
     fn archive_targets_reports_waits_for_module_only_for_modules_that_can_wait() {
         let mut source = vec![
             module("occipital", true, &["agent"], &[("agent", "o/1")]),
+            module("prefrontal", true, &["agent"], &[("agent", "p/1")]),
             module("broca", false, &["session"], &[("session", "b/1")]),
         ];
         add_carried(
@@ -603,8 +604,10 @@ mod tests {
                 {"kind":"different_runner","module":"broca"},
                 {"kind":"waits_for_module","module":"browser"},
                 {"kind":"waits_for_module","module":"occipital"},
+                {"kind":"different_runner","module":"prefrontal"},
             ])
         );
+        assert!(!crate::hub_moves::can_wait("prefrontal"));
         assert!(!can_take(&source, &waits, true));
         // Until every computer reads `waiting`, a missing module is a different
         // runner, and data already waiting here can't travel at all.
@@ -615,6 +618,7 @@ mod tests {
                 {"kind":"different_runner","module":"broca"},
                 {"kind":"waits_for_module","module":"browser"},
                 {"kind":"different_runner","module":"occipital"},
+                {"kind":"different_runner","module":"prefrontal"},
             ])
         );
         assert!(!can_take(&source, &older, false));
@@ -623,6 +627,7 @@ mod tests {
             B,
             vec![
                 participant("broca", &["session"], Some((&[], &["b/1"]))),
+                participant("prefrontal", &["agent"], Some((&[], &["p/1"]))),
                 // Runs the carried module: it imports the carried streams.
                 participant("browser", &["agent"], None),
             ],

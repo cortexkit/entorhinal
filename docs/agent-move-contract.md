@@ -865,9 +865,10 @@ cannot move (`agent_data_waiting`, `detail: {modules}`).
   on *computer* until it's installed there".
 - **Before the seal.** Each participant whose data travels (it exported
   items, or it is carried) and that the destination's node record doesn't
-  list goes into the plan's sorted `waiting` list. Model Runner (`broca`),
-  Third-Party Harnesses (`thalamus-harness`), Magic Context (`magic-context`)
-  and Entorhinal never wait: a destination without one still stops the move.
+  list goes into the plan's sorted `waiting` list. Agent Coordination
+  (`prefrontal`), Model Runner (`broca`), Third-Party Harnesses
+  (`thalamus-harness`), Magic Context (`magic-context`) and Entorhinal never
+  wait: a destination without one still stops the move.
   A waiting module the person wasn't told about stops it with
   `waiting_changed` (`detail: {module, waiting}`). The seal includes each
   carried module's waiting streams as they were received.

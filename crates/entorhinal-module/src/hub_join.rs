@@ -317,10 +317,19 @@ impl ProjectsHandler {
             return crate::encode_result(done.report);
         }
         let (target, mut plan) = self.build_join_report(deadline).await?;
-        if ["agents", "projects", "workspaces", "staying"]
-            .iter()
-            .all(|key| plan.report[key].as_array().is_some_and(Vec::is_empty))
-        {
+        // Auto-complete without a review only for a genuinely empty Direct
+        // registry: no agents, projects, workspaces, profile difference, or
+        // installed packages that would be wiped silently, and never from a
+        // non-Direct or flow-scoped read caller.
+        let admission = self.admission_for(key);
+        let can_auto_complete = admission.principal == Some(subc_protocol::Principal::Direct)
+            && admission.flow_id.is_none()
+            && plan.report["profile_differs"] == false
+            && ["agents", "projects", "workspaces", "staying"]
+                .iter()
+                .all(|key| plan.report[key].as_array().is_some_and(Vec::is_empty))
+            && self.with_store(|s| Ok(s.catalog_install_selection()?.pins.is_empty()))?;
+        if can_auto_complete {
             plan.report["summary"] = json!([]);
             let pending = self.save_hub_join(&target, plan, deadline).await?;
             Box::pin(self.run_hub_join(pending)).await?;

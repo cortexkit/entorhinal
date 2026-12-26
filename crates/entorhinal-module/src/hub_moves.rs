@@ -23,8 +23,13 @@ pub(crate) const MOVE_WAITING_OP: &str = "agent.move.waiting";
 
 /// Modules a Fonso's chats need to run: a destination without one of them
 /// cannot take the Fonso, so their data never waits for a later install.
-pub(crate) const NEVER_WAITS: [&str; 4] =
-    ["broca", "entorhinal", "magic-context", "thalamus-harness"];
+pub(crate) const NEVER_WAITS: [&str; 5] = [
+    "broca",
+    "entorhinal",
+    "magic-context",
+    "prefrontal",
+    "thalamus-harness",
+];
 
 pub(crate) fn can_wait(module: &str) -> bool {
     !NEVER_WAITS.contains(&module)

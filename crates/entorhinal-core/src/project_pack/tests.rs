@@ -22,6 +22,59 @@ fn prompt_text_project_pack_set_and_clear_escape_project_and_pack_names() {
 }
 
 #[test]
+fn project_pack_set_prompt_keeps_both_facts_across_all_tiers() {
+    for (pack_name, version, project, affected) in [
+        ("@scope/pack", "1.0.0", "Short", Some(3)),
+        ("@scope/pack", "1.0.0", "Short", None),
+        (
+            "@scope/a-fairly-long-memory-pack-name",
+            "1.2.3",
+            "A moderately long project name",
+            Some(12),
+        ),
+        (
+            "@scope/a-fairly-long-memory-pack-name",
+            "1.2.3",
+            "A moderately long project name",
+            None,
+        ),
+        (
+            "@org-with-a-very-long-scope-name/memory-pack-name-that-forces-short-fallback",
+            "12.34.56",
+            "A very long project name that falls back to project id",
+            Some(99),
+        ),
+        (
+            "@org-with-a-very-long-scope-name/memory-pack-name-that-forces-short-fallback",
+            "12.34.56",
+            "A very long project name that falls back to project id",
+            None,
+        ),
+    ] {
+        let pack = PackIdentity {
+            name: pack_name.into(),
+            version: version.into(),
+            manifest_sha256: String::new(),
+            archive_sha256: String::new(),
+            publisher_fingerprint: String::new(),
+        };
+        let text = prompt(project, PROJECT, Some(&pack), affected).unwrap();
+        assert!(
+            text.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT,
+            "over limit: {text}"
+        );
+        assert!(
+            text.contains("Memories") && text.contains("stay."),
+            "missing memories-stay fact: {text}"
+        );
+        assert!(
+            text.contains("New tasks replace old ones."),
+            "missing upkeep-replacement fact: {text}"
+        );
+    }
+}
+
+#[test]
 fn project_pack_preview_clear_prompt_keeps_the_full_fallback_name_within_the_limit() {
     let name = format!(
         "@{}/{}",
