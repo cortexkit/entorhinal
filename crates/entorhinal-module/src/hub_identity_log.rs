@@ -1975,9 +1975,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     })
                     .await
                 {
-                    Ok(_) => {
+                    Ok(marked) => {
                         hub_ready_marked = true;
                         hub_ready_retry_at = None;
+                        if marked {
+                            self.commits.notify_waiters();
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(target: "identity_log", code = error.code, cause = error.message, "could not record hub store readiness after catch-up; retrying");

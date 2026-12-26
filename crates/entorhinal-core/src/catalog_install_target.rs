@@ -1493,7 +1493,10 @@ impl RegistryStore {
                 "SELECT state, hub_ready != 0,
                         EXISTS(SELECT 1 FROM pending_join),
                         (enable_id IS NOT NULL AND hub_log_base IS NULL),
-                        (NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace) AND NOT EXISTS(SELECT 1 FROM agent))
+                        (NOT EXISTS(SELECT 1 FROM project)
+                         AND NOT EXISTS(SELECT 1 FROM workspace)
+                         AND NOT EXISTS(SELECT 1 FROM agent)
+                         AND NOT EXISTS(SELECT 1 FROM catalog_install_lock))
                  FROM identity_log_state WHERE id=1",
                 [],
                 |row| {
