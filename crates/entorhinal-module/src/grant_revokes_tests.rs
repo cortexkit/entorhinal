@@ -88,7 +88,7 @@ const APPLIED_TIME: i64 = 1_500_200;
 fn event(id: &str) -> Vec<u8> {
     serde_json::to_vec(
         &json!({"revoke_id":"rvk_42", "module":"entorhinal", "grant_id":id,
-        // Stale read evidence must not override Cingulate's request timestamp.
+        // Cingulate can send timestamps that do not match the stored grant.
         "granted_at_ms": 1_000_000, "requested_at_ms": REQUEST_TIME}),
     )
     .unwrap()
@@ -104,11 +104,11 @@ fn record_vector(name: &str, body: &[u8]) {
     assert_eq!(std::fs::read(path).unwrap(), body);
 }
 
-fn workspace_grant(f: &Fixture, store: &RegistryStore, granted_at_ms: i64) {
+fn workspace_grant(f: &Fixture, store: &RegistryStore, id: &str, granted_at_ms: i64) {
     store
         .consent_transaction(|tx| {
             tx.put_grant(&StandingGrant {
-                id: "grt_02".into(),
+                id: id.into(),
                 holder_agent_id: f.agents[0].clone(),
                 class: GrantClass::RegisterProject,
                 scope_id: "W".into(),
@@ -121,7 +121,7 @@ fn workspace_grant(f: &Fixture, store: &RegistryStore, granted_at_ms: i64) {
 }
 
 #[tokio::test]
-async fn grant_revoke_workspace_confirmations_match_served_vectors() {
+async fn grant_revoke_workspace_clock_skew_matches_served_vectors() {
     let mut f = Fixture::new();
     f.handler.clock = || APPLIED_TIME;
     let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
@@ -129,9 +129,7 @@ async fn grant_revoke_workspace_confirmations_match_served_vectors() {
     let mut bus = FakeInbox::default();
     let id = "grt_02";
 
-    // An in-place refresh with a timestamp equal to the request is still revoked.
-    workspace_grant(&f, &store, REQUEST_TIME - 1);
-    workspace_grant(&f, &store, REQUEST_TIME);
+    workspace_grant(&f, &store, id, APPLIED_TIME + 1);
     let confirmed = bus.deliver(&worker, event(id)).await;
     record_vector("revoked", &confirmed);
     assert_eq!(
@@ -145,13 +143,40 @@ async fn grant_revoke_workspace_confirmations_match_served_vectors() {
         store.consent_grants().unwrap()[0].revoked_at_ms,
         Some(APPLIED_TIME)
     );
+}
 
-    workspace_grant(&f, &store, REQUEST_TIME + 1);
-    let confirmed = bus.deliver(&worker, event(id)).await;
-    record_vector("kept-regranted", &confirmed);
-    assert_eq!(store.consent_grants().unwrap()[0].revoked_at_ms, None);
-    let missing = bus.deliver(&worker, event("not-a-grant")).await;
-    assert_eq!(json_body(&missing)["outcome"], "not_found");
+#[test]
+fn grant_revoke_legacy_confirmation_encoding_matches_served_vector() {
+    let confirmation = Confirmation {
+        revoke_id: "rvk_42".into(),
+        grant_id: "grt_02".into(),
+        outcome: RevokeOutcome::KeptRegranted,
+        applied_at_ms: APPLIED_TIME,
+    };
+    record_vector(
+        "kept-regranted",
+        &serde_json::to_vec(&confirmation).unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn grant_revoke_workspace_superseded_id_leaves_regrant_live() {
+    let mut f = Fixture::new();
+    f.handler.clock = || APPLIED_TIME;
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    let worker = f.handler.grant_revoke_worker();
+    workspace_grant(&f, &store, "workspace-old", REQUEST_TIME - 2);
+    workspace_grant(&f, &store, "workspace-new", REQUEST_TIME - 1);
+
+    let body = FakeInbox::default()
+        .deliver(&worker, event("workspace-old"))
+        .await;
+    assert_eq!(json_body(&body)["outcome"], "not_found");
+    let grants = store.consent_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].id, "workspace-new");
+    assert_eq!(grants[0].card_ref, format!("el_{}", REQUEST_TIME - 1));
+    assert_eq!(grants[0].revoked_at_ms, None);
 }
 
 fn json_body(body: &[u8]) -> serde_json::Value {
@@ -173,23 +198,27 @@ async fn grant_revoke_first_drain_stops_waiting_at_two_seconds() {
     );
 }
 
+fn publisher_grant(f: &Fixture, granted_at_ms: i64) -> PublisherGrant {
+    PublisherGrant {
+        id: "publisher-old".into(),
+        publisher_fingerprint: "ab".repeat(32),
+        operation: Operation::Install,
+        placement_agent_id: f.agents[0].clone(),
+        ceiling: vec!["cap/old.read@1".into()],
+        card_ref: Some("el_old".into()),
+        granted_at_ms,
+        revoked_at_ms: None,
+    }
+}
+
 #[tokio::test]
-async fn grant_revoke_legacy_publisher_respects_refresh_and_writes_one_audit_row() {
+async fn grant_revoke_legacy_publisher_clock_skew_writes_one_revoke_audit_row() {
     let mut f = Fixture::new();
     f.handler.clock = || APPLIED_TIME;
     let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
     let worker = f.handler.grant_revoke_worker();
     let mut bus = FakeInbox::default();
-    let mut grant = PublisherGrant {
-        id: "pg_legacy".into(),
-        publisher_fingerprint: "ab".repeat(32),
-        operation: Operation::Install,
-        placement_agent_id: f.agents[0].clone(),
-        ceiling: vec![],
-        card_ref: Some("el_old".into()),
-        granted_at_ms: REQUEST_TIME - 1,
-        revoked_at_ms: None,
-    };
+    let grant = publisher_grant(&f, APPLIED_TIME + 1);
     store
         .insert_publisher_grant(&grant, &json!("setup"))
         .unwrap();
@@ -204,19 +233,12 @@ async fn grant_revoke_legacy_publisher_respects_refresh_and_writes_one_audit_row
             revoked_at
         );
     }
-    grant.granted_at_ms = REQUEST_TIME + 1;
-    store
-        .insert_publisher_grant(&grant, &json!("setup"))
-        .unwrap();
-    let body = bus.deliver(&worker, event(&grant.id)).await;
-    assert_eq!(json_body(&body)["outcome"], "kept_regranted");
-    assert_eq!(store.publisher_grants().unwrap()[0].revoked_at_ms, None);
     let audit = store.catalog_audit().unwrap();
     let kinds: Vec<_> = audit
         .iter()
         .map(|row| row["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["grant_insert", "grant_revoke", "grant_refresh"]);
+    assert_eq!(kinds, ["grant_insert", "grant_revoke"]);
     assert_eq!(
         audit[1]["detail"]["principal"],
         json!(crate::tests::reserved("cingulate"))
@@ -224,11 +246,66 @@ async fn grant_revoke_legacy_publisher_respects_refresh_and_writes_one_audit_row
 }
 
 #[tokio::test]
+async fn grant_revoke_publisher_superseded_id_leaves_regrant_live() {
+    let mut f = Fixture::new();
+    f.handler.clock = || APPLIED_TIME;
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    let worker = f.handler.grant_revoke_worker();
+    let mut grant = publisher_grant(&f, REQUEST_TIME - 2);
+    store
+        .insert_publisher_grant(&grant, &json!("setup"))
+        .unwrap();
+    grant.id = "publisher-new".into();
+    grant.ceiling = vec!["cap/new.read@1".into()];
+    grant.card_ref = Some("el_new".into());
+    grant.granted_at_ms = REQUEST_TIME - 1;
+    store
+        .insert_publisher_grant(&grant, &json!("setup"))
+        .unwrap();
+
+    let body = FakeInbox::default()
+        .deliver(&worker, event("publisher-old"))
+        .await;
+    assert_eq!(json_body(&body)["outcome"], "not_found");
+    let grants = store.publisher_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].id, grant.id);
+    assert_eq!(grants[0].card_ref, grant.card_ref);
+    assert_eq!(grants[0].ceiling, ["cap/new.read@1", "cap/old.read@1"]);
+    assert_eq!(grants[0].revoked_at_ms, None);
+}
+
+#[tokio::test]
+async fn grant_revoke_publisher_regrant_drops_revoked_ceiling() {
+    let f = Fixture::new();
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    let principal = json!("setup");
+    let mut grant = publisher_grant(&f, REQUEST_TIME - 1);
+    store.insert_publisher_grant(&grant, &principal).unwrap();
+    assert!(store
+        .revoke_publisher_grant(&grant.id, APPLIED_TIME, &principal)
+        .unwrap());
+
+    grant.id = "publisher-new".into();
+    grant.ceiling = vec!["cap/new.read@1".into()];
+    grant.card_ref = Some("el_new".into());
+    grant.granted_at_ms = APPLIED_TIME + 1;
+    store.insert_publisher_grant(&grant, &principal).unwrap();
+
+    let grants = store.publisher_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].ceiling, ["cap/new.read@1"]);
+    assert_eq!(grants[0].id, grant.id);
+    assert_eq!(grants[0].card_ref, grant.card_ref);
+    assert_eq!(grants[0].revoked_at_ms, None);
+}
+
+#[tokio::test]
 async fn grant_revoke_publish_failure_leaves_delivery_unacked_and_first_drain_pending() {
     let mut f = Fixture::new();
     f.handler.clock = || APPLIED_TIME;
     let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
-    workspace_grant(&f, &store, REQUEST_TIME - 1);
+    workspace_grant(&f, &store, "grt_02", REQUEST_TIME - 1);
     let worker = f.handler.grant_revoke_worker();
     let body = event("grt_02");
     let mut bus = FakeInbox {

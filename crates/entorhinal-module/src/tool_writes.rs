@@ -66,6 +66,13 @@ fn approval_grant(
     Ok(plan.grant_class.zip(scope.map(str::to_owned)))
 }
 
+fn new_grant_id() -> Result<String, HandlerError> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|_| HandlerError::new("entropy_unavailable", "cannot allocate grant id"))?;
+    Ok(format!("grant:{:032x}", u128::from_be_bytes(bytes)))
+}
+
 fn load_request(
     store: &RegistryStore,
     identity: &RequestIdentity,
@@ -424,19 +431,20 @@ impl ProjectsHandler {
                                 "approved consent settlement has no card id",
                             ));
                         }
-                        let grant =
-                            approval_grant(&plan, choice)?.map(|(class, scope_id)| StandingGrant {
-                                id: format!(
-                                    "grant:{}",
-                                    crate::consent::external_key(&row.identity)
-                                ),
+                        let grant = if let Some((class, scope_id)) = approval_grant(&plan, choice)?
+                        {
+                            Some(StandingGrant {
+                                id: new_grant_id()?,
                                 holder_agent_id: caller.into(),
                                 class,
                                 scope_id,
                                 granted_at_ms: (self.clock)(),
                                 card_ref: answer.elicitation_id.clone(),
                                 revoked_at_ms: None,
-                            });
+                            })
+                        } else {
+                            None
+                        };
                         Ok::<_, HandlerError>((choice.to_owned(), grant))
                     })();
                     let (choice, grant) = match approval {
