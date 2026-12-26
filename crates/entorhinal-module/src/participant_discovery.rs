@@ -4,7 +4,7 @@
 //! available does not admit it: the move driver must also check ref kinds,
 //! liveness and busy state before recording the move.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -94,9 +94,16 @@ impl ParticipantDiscovery for SubcParticipantDiscovery {
     }
 }
 
+pub(crate) const END_ACCOUNT_WAIT_CAPABILITY: &str = "end-account-wait/v1";
+
 pub(crate) struct Participant {
     pub(crate) module_id: String,
     pub(crate) transport: Arc<dyn LogTransport>,
+}
+
+pub(crate) struct DiscoveredParticipants {
+    pub(crate) participants: Vec<Participant>,
+    pub(crate) end_account_wait: BTreeSet<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,6 +128,14 @@ fn refusal(error: TransportError) -> Value {
 pub(crate) async fn discover_participants(
     daemon: &dyn ParticipantDiscovery,
 ) -> Result<Vec<Participant>, ParticipantUnavailable> {
+    Ok(discover_participants_with_capabilities(daemon)
+        .await?
+        .participants)
+}
+
+pub(crate) async fn discover_participants_with_capabilities(
+    daemon: &dyn ParticipantDiscovery,
+) -> Result<DiscoveredParticipants, ParticipantUnavailable> {
     let configured = daemon
         .supervisor_list()
         .await
@@ -184,6 +199,7 @@ pub(crate) async fn discover_participants(
     }
 
     let mut participants = Vec::new();
+    let mut end_account_wait = BTreeSet::new();
     for (module_id, supervisor) in required {
         let transport =
             daemon
@@ -196,12 +212,28 @@ pub(crate) async fn discover_participants(
                         "route_refusal": refusal(error),
                     }),
                 })?;
+        let advertised_end_account_wait =
+            registered[module_id]
+                .capabilities
+                .as_ref()
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .provides
+                        .iter()
+                        .any(|name| name == END_ACCOUNT_WAIT_CAPABILITY)
+                });
+        if advertised_end_account_wait {
+            end_account_wait.insert(module_id.to_owned());
+        }
         participants.push(Participant {
             module_id: module_id.into(),
             transport,
         });
     }
-    Ok(participants)
+    Ok(DiscoveredParticipants {
+        participants,
+        end_account_wait,
+    })
 }
 
 #[cfg(test)]
@@ -327,6 +359,59 @@ mod tests {
                     })
                 },
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn end_account_wait_capability_is_recorded_only_for_advertising_participants() {
+        let mut with_capability = participant("alpha");
+        with_capability["capabilities"]["provides"] =
+            json!([PROVIDES, END_ACCOUNT_WAIT_CAPABILITY]);
+        let mut wrong_version = participant("gamma");
+        wrong_version["capabilities"]["provides"] = json!([PROVIDES, "end-account-wait/v2"]);
+        // A non-participant that names the capability is not an agent-data
+        // participant and is not opened.
+        let mut non_participant = participant("other");
+        non_participant["capabilities"]["provides"] = json!([END_ACCOUNT_WAIT_CAPABILITY]);
+        non_participant["ready"] = json!(false);
+
+        let daemon = daemon(
+            vec![
+                configured("alpha", true, "running"),
+                configured("beta", true, "running"),
+                configured("gamma", true, "running"),
+                configured("other", true, "running"),
+            ],
+            vec![
+                with_capability,
+                participant("beta"),
+                wrong_version,
+                non_participant,
+            ],
+        );
+        let discovered = discover_participants_with_capabilities(&daemon)
+            .await
+            .unwrap();
+        assert_eq!(
+            discovered
+                .participants
+                .iter()
+                .map(|p| p.module_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta", "gamma"]
+        );
+        assert_eq!(
+            discovered.end_account_wait,
+            BTreeSet::from(["alpha".to_owned()])
+        );
+
+        let legacy = discover_participants(&daemon).await.unwrap();
+        assert_eq!(
+            legacy
+                .iter()
+                .map(|p| p.module_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta", "gamma"]
         );
     }
 

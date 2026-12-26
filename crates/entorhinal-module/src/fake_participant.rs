@@ -44,6 +44,8 @@ struct State {
     scripts: BTreeMap<String, VecDeque<Effect>>,
     calls: Vec<Request>,
     wire_calls: Vec<(String, Value)>,
+    end_account_wait_default: bool,
+    end_account_wait_calls: Vec<String>,
     /// Run once after the next call of a method is handled, so a test can
     /// change the world between two calls.
     hooks: BTreeMap<String, Box<dyn FnOnce() + Send>>,
@@ -77,6 +79,8 @@ impl FakeParticipant {
                 scripts: BTreeMap::new(),
                 calls: vec![],
                 wire_calls: vec![],
+                end_account_wait_default: true,
+                end_account_wait_calls: vec![],
                 hooks: BTreeMap::new(),
             }),
         }
@@ -159,6 +163,13 @@ impl FakeParticipant {
     pub(crate) fn wire_calls(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().wire_calls.clone()
     }
+    /// Default `ended` flag for unscripted `runner_head.end_account_wait` calls.
+    pub(crate) fn set_end_account_wait(&self, ended: bool) {
+        self.state.lock().unwrap().end_account_wait_default = ended;
+    }
+    pub(crate) fn end_account_wait_calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().end_account_wait_calls.clone()
+    }
     pub(crate) fn cut(&self, cut_id: &str) -> Option<CutState> {
         self.state.lock().unwrap().cuts.get(cut_id).cloned()
     }
@@ -212,6 +223,36 @@ impl FakeParticipant {
                 cortexkit_role_agent_data::errors::codes::INVALID_REQUEST,
                 None,
             ));
+        }
+        // `runner_head.end_account_wait` is declared under `end-account-wait/v1`
+        // on the same service, outside the ten cut-scoped `agent_data.*` ops.
+        if method == END_ACCOUNT_WAIT_METHOD {
+            if object.len() != 1 || !object.get("agent_id").is_some_and(Value::is_string) {
+                return Err(refuse(
+                    cortexkit_role_agent_data::errors::codes::INVALID_REQUEST,
+                    None,
+                ));
+            }
+            let agent_id = object["agent_id"].as_str().unwrap().to_owned();
+            let mut state = self.state.lock().unwrap();
+            state.wire_calls.push((method.into(), params));
+            state.end_account_wait_calls.push(agent_id);
+            let effect = state.scripts.get_mut(method).and_then(VecDeque::pop_front);
+            return match effect {
+                Some(Effect::Refuse(refusal)) => Err(TransportError::Refusal {
+                    code: refusal.code,
+                    detail: refusal.detail,
+                    message: refusal.message,
+                }),
+                Some(Effect::FailBefore(error)) | Some(Effect::LoseReply(error)) => Err(error),
+                Some(Effect::Reply(raw)) => {
+                    Ok(serde_json::to_vec(&json!({"result": raw})).expect("fake reply serializes"))
+                }
+                None => Ok(serde_json::to_vec(
+                    &json!({"result": {"ended": state.end_account_wait_default}}),
+                )
+                .expect("fake reply serializes")),
+            };
         }
         let request = Request::decode(method, &Value::Object(object))
             .map_err(|error| refuse(error.code.as_str(), error.detail))?;

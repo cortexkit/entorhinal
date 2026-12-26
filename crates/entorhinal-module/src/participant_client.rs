@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use cortexkit_role_agent_data::errors::{allowed_refusals, RefusalCode};
 #[cfg(test)]
@@ -97,6 +97,27 @@ struct CancelledReply {
 enum CancelledOutcome {
     #[serde(rename = "cancelled")]
     Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum EndAccountWaitError {
+    /// `busy` carrying `detail.retryable == true`: the runner did not confirm
+    /// the end within its own wait window, so retrying is allowed.
+    RetryableBusy {
+        detail: Value,
+        message: Option<String>,
+    },
+    Refused(Refusal),
+    OutcomeUnknown,
+    InvalidReply(String),
+}
+
+pub(crate) const END_ACCOUNT_WAIT_METHOD: &str = "runner_head.end_account_wait";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndAccountWaitReply {
+    ended: bool,
 }
 
 #[derive(Clone)]
@@ -262,6 +283,58 @@ impl ParticipantClient {
         request: &ReleaseRequest,
     ) -> Result<ReleaseReply, ClientError> {
         self.call(Request::Release(request.clone())).await
+    }
+
+    /// `runner_head.end_account_wait` (`end-account-wait/v1`) on the same
+    /// internal `agent-data` route. It takes an `agent_id`, not cut refs, and a
+    /// lost reply is never resent here: ending a turn is not cut-scoped, so an
+    /// unknown outcome fails closed in admission.
+    pub(crate) async fn end_account_wait(
+        &self,
+        agent_id: &str,
+    ) -> Result<bool, EndAccountWaitError> {
+        let bytes = self
+            .transport
+            .call(END_ACCOUNT_WAIT_METHOD, json!({"agent_id": agent_id}))
+            .await
+            .map_err(|error| match error {
+                TransportError::Refusal {
+                    code,
+                    detail,
+                    message,
+                } => {
+                    if code == "busy"
+                        && detail
+                            .as_ref()
+                            .and_then(|value| value.get("retryable"))
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    {
+                        EndAccountWaitError::RetryableBusy {
+                            detail: detail.unwrap_or(Value::Null),
+                            message,
+                        }
+                    } else {
+                        EndAccountWaitError::Refused(Refusal {
+                            code,
+                            detail,
+                            message,
+                        })
+                    }
+                }
+                TransportError::NoReply | TransportError::Unavailable => {
+                    EndAccountWaitError::OutcomeUnknown
+                }
+            })?;
+        match serde_json::from_slice::<ReplyEnvelope<EndAccountWaitReply>>(&bytes) {
+            Ok(reply) => Ok(reply.result.ended),
+            Err(error) => match serde_json::from_slice::<CancelledReply>(&bytes) {
+                Ok(CancelledReply {
+                    outcome: CancelledOutcome::Cancelled,
+                }) => Err(EndAccountWaitError::OutcomeUnknown),
+                Err(_) => Err(EndAccountWaitError::InvalidReply(error.to_string())),
+            },
+        }
     }
 }
 
@@ -1312,6 +1385,101 @@ mod refusal_tests {
                 .collect::<Vec<_>>(),
             ["agent_data.prepare", "agent_data.status"]
         );
+    }
+
+    use async_trait::async_trait;
+    use std::collections::VecDeque;
+
+    struct RawQueueTransport {
+        answers: Mutex<VecDeque<Result<Vec<u8>, TransportError>>>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    #[async_trait]
+    impl LogTransport for RawQueueTransport {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            self.calls.lock().unwrap().push((method.to_owned(), params));
+            self.answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted answer")
+        }
+    }
+
+    #[tokio::test]
+    async fn participant_client_prefrontal_end_account_wait_classifies_replies_and_transport_errors(
+    ) {
+        let cases = [
+            (Ok(br#"{"result":{"ended":true}}"#.to_vec()), Ok(true)),
+            (Ok(br#"{"result":{"ended":false}}"#.to_vec()), Ok(false)),
+            (
+                Ok(br#"{"outcome":"cancelled"}"#.to_vec()),
+                Err(EndAccountWaitError::OutcomeUnknown),
+            ),
+            (
+                Ok(br#"{"result":{"ended":true,"extra":1}}"#.to_vec()),
+                Err(EndAccountWaitError::InvalidReply(String::new())),
+            ),
+            (
+                Err(TransportError::NoReply),
+                Err(EndAccountWaitError::OutcomeUnknown),
+            ),
+            (
+                Err(TransportError::Unavailable),
+                Err(EndAccountWaitError::OutcomeUnknown),
+            ),
+            (
+                Err(TransportError::Refusal {
+                    code: "busy".into(),
+                    detail: Some(json!({"retryable": true})),
+                    message: Some("not ended in time".into()),
+                }),
+                Err(EndAccountWaitError::RetryableBusy {
+                    detail: json!({"retryable": true}),
+                    message: Some("not ended in time".into()),
+                }),
+            ),
+            // A busy without retryable == true is a refusal, not a retryable busy.
+            (
+                Err(TransportError::Refusal {
+                    code: "busy".into(),
+                    detail: None,
+                    message: None,
+                }),
+                Err(EndAccountWaitError::Refused(Refusal {
+                    code: "busy".into(),
+                    detail: None,
+                    message: None,
+                })),
+            ),
+        ];
+        for (index, (answer, expected)) in cases.into_iter().enumerate() {
+            let transport = Arc::new(RawQueueTransport {
+                answers: Mutex::new(VecDeque::from([answer])),
+                calls: Mutex::new(Vec::new()),
+            });
+            let client = ParticipantClient::new(&Participant {
+                module_id: "prefrontal".into(),
+                transport: transport.clone(),
+            });
+            let result = client.end_account_wait("head").await;
+            if index == 3 {
+                assert!(
+                    matches!(result, Err(EndAccountWaitError::InvalidReply(_))),
+                    "{result:?}"
+                );
+            } else {
+                assert_eq!(result, expected);
+            }
+            assert_eq!(
+                transport.calls.lock().unwrap().as_slice(),
+                &[(
+                    END_ACCOUNT_WAIT_METHOD.to_owned(),
+                    json!({"agent_id": "head"})
+                )]
+            );
+        }
     }
 }
 

@@ -6,9 +6,14 @@ use super::{
     encode_result,
     hub_moves::{can_wait, Formats, Node, MOVE_WAITING_OP},
     hub_residence::Residence,
-    participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
-    participant_discovery::{discover_participants, Participant},
+    participant_client::{
+        self, AgentRef, EndAccountWaitError, ParticipantClient, PlannedParticipant,
+    },
+    participant_discovery::{
+        discover_participants, discover_participants_with_capabilities, Participant,
+    },
     sessions::MoveLiveness,
+    shared_write::OPERATOR_BOUND,
     HandlerError, ProjectsHandler, RouteKey,
 };
 use cortexkit_role_agent_data::{busy::BusyState, describe::PREPARE_OTHERS};
@@ -22,12 +27,13 @@ use entorhinal_core::{
     RegistryStore,
 };
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use crate::session_move::DATA_REFS_FORMAT;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
-use tokio::time::Instant;
+use tokio::time::{timeout_at, Instant};
 
 pub(super) const MOVE: &str = "agent.move";
 
@@ -417,7 +423,16 @@ impl ProjectsHandler {
             })
             .await?;
         check_live_ref_cap(&refs, &data_refs)?;
-        let mut available = self.discover_move_participants().await?;
+        let discovered =
+            discover_participants_with_capabilities(self.participant_discovery.as_ref())
+                .await
+                .map_err(|e| HandlerError {
+                    code: e.code().into(),
+                    message: "participant unavailable".into(),
+                    detail: Some(e.detail),
+                })?;
+        let end_account_wait = discovered.end_account_wait;
+        let mut available = discovered.participants;
         // Entorhinal's own participant carries the agent's session bindings,
         // with their network history, in a stream of its own. Every enabled
         // entorhinal serves that participant, and discovery refuses the move
@@ -509,7 +524,16 @@ impl ProjectsHandler {
             crate::move_readiness::check(&selection, readiness).map_err(Into::into)
         })
         .await?;
-        self.move_idle(received, &refs, &plan).await?;
+        if direct || paired_device {
+            self.move_idle_allowing_account_pause(
+                &request.agent_id,
+                received,
+                &refs,
+                &plan,
+                &end_account_wait,
+            )
+            .await?;
+        }
         let mut confirmation = None;
         if direct || paired_device {
             let waiting: Vec<&str> = approved_waiting
@@ -562,7 +586,14 @@ impl ProjectsHandler {
                     crate::move_readiness::check(&selection, readiness).map_err(Into::into)
                 })
                 .await?;
-                self.move_idle(received, &refs, &plan).await?;
+                self.move_idle_or_end_account_wait(
+                    &request.agent_id,
+                    received,
+                    &refs,
+                    &plan,
+                    &end_account_wait,
+                )
+                .await?;
                 Ok::<_, HandlerError>(version)
             };
             let rechecked = tokio::select! {
@@ -585,6 +616,15 @@ impl ProjectsHandler {
                 }
             };
             confirmation = Some(guard);
+        } else {
+            self.move_idle_or_end_account_wait(
+                &request.agent_id,
+                received,
+                &refs,
+                &plan,
+                &end_account_wait,
+            )
+            .await?;
         }
         let mut participants = freeze_participants(&plan);
         participants.extend(carried);
@@ -1030,6 +1070,107 @@ impl ProjectsHandler {
         }
     }
 
+    /// Before "Verify it's you", allow a lone account-limit pause to reach the
+    /// prompt, but never end it before the person confirms. Any other busy
+    /// state refuses immediately.
+    async fn move_idle_allowing_account_pause(
+        &self,
+        agent_id: &str,
+        received: Instant,
+        refs: &[MoveRef],
+        plan: &[PlannedParticipant],
+        end_account_wait: &BTreeSet<String>,
+    ) -> Result<(), HandlerError> {
+        let busy = self.move_busy(received, refs, plan).await?;
+        if busy.is_empty()
+            || account_limit_pause_only(agent_id, &busy, plan, end_account_wait).is_some()
+        {
+            Ok(())
+        } else {
+            Err(busy_refusal("agent_busy", busy))
+        }
+    }
+
+    /// Check idle after confirmation (or directly for unconfirmed moves).
+    /// When only an account-limit pause on a chat and that chat's settling
+    /// session state block the move, ask the runner to end the pause and wait
+    /// briefly for liveness to settle.
+    async fn move_idle_or_end_account_wait(
+        &self,
+        agent_id: &str,
+        received: Instant,
+        refs: &[MoveRef],
+        plan: &[PlannedParticipant],
+        end_account_wait: &BTreeSet<String>,
+    ) -> Result<(), HandlerError> {
+        let busy = self.move_busy(received, refs, plan).await?;
+        if busy.is_empty() {
+            return Ok(());
+        }
+        let Some(client) = account_limit_pause_only(agent_id, &busy, plan, end_account_wait) else {
+            return Err(busy_refusal("agent_busy", busy));
+        };
+        let end_deadline =
+            (Instant::now() + Duration::from_secs(25)).min(received + OPERATOR_BOUND);
+        let ended = match timeout_at(end_deadline, client.end_account_wait(agent_id)).await {
+            Ok(Ok(ended)) => ended,
+            Ok(Err(EndAccountWaitError::RetryableBusy { detail, message })) => {
+                return Err(HandlerError {
+                    code: "agent_busy".into(),
+                    message: message
+                        .unwrap_or_else(|| "the runner has not ended the account wait".into()),
+                    detail: Some(json!({
+                        "refs": busy,
+                        "retryable": true,
+                        "end_account_wait": detail,
+                    })),
+                });
+            }
+            Ok(Err(EndAccountWaitError::Refused(refusal))) => {
+                return Err(end_account_wait_unavailable(
+                    client,
+                    json!({"refusal": {
+                        "code": refusal.code,
+                        "detail": refusal.detail,
+                        "message": refusal.message,
+                    }}),
+                ));
+            }
+            Ok(Err(EndAccountWaitError::OutcomeUnknown)) => {
+                return Err(end_account_wait_unavailable(
+                    client,
+                    json!({"error": "outcome_unknown"}),
+                ));
+            }
+            Ok(Err(EndAccountWaitError::InvalidReply(message))) => {
+                return Err(end_account_wait_unavailable(
+                    client,
+                    json!({"error": "invalid_reply", "message": message}),
+                ));
+            }
+            Err(_) => {
+                return Err(end_account_wait_unavailable(
+                    client,
+                    json!({"error": "timeout"}),
+                ));
+            }
+        };
+        if ended {
+            let deadline = (Instant::now() + Duration::from_secs(5)).min(received + OPERATOR_BOUND);
+            let mut last_busy = self.move_busy(received, refs, plan).await?;
+            while !last_busy.is_empty() {
+                if Instant::now() >= deadline {
+                    return Err(busy_refusal("agent_busy", last_busy));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                last_busy = self.move_busy(received, refs, plan).await?;
+            }
+            Ok(())
+        } else {
+            self.move_idle(received, refs, plan).await
+        }
+    }
+
     pub(super) async fn move_busy(
         &self,
         received: Instant,
@@ -1047,6 +1188,108 @@ impl ProjectsHandler {
             .collect();
         Ok(move_busy(refs, answers, &probes).await)
     }
+}
+
+fn end_account_wait_unavailable(client: &ParticipantClient, extra: Value) -> HandlerError {
+    let mut detail = json!({
+        "module_id": client.module_id,
+        "op": participant_client::END_ACCOUNT_WAIT_METHOD,
+    });
+    if let (Some(object), Value::Object(extra)) = (detail.as_object_mut(), extra) {
+        object.extend(extra);
+    }
+    HandlerError {
+        code: "participant_unavailable".into(),
+        message: format!(
+            "{} did not confirm ending the account wait",
+            client.module_id
+        ),
+        detail: Some(detail),
+    }
+}
+
+/// Fail closed unless the runner advertised `end-account-wait/v1`, the only
+/// agent-level pause is `account_limit_pause` on this Fonso's own `agent` ref,
+/// and every other busy entry is that exact chat settling with a planned
+/// participant or `agent.session_liveness` (`session_active` only).
+fn account_limit_pause_only<'a>(
+    agent_id: &str,
+    busy: &[Value],
+    plan: &'a [PlannedParticipant],
+    end_account_wait: &BTreeSet<String>,
+) -> Option<&'a ParticipantClient> {
+    let mut pauses = busy
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["reason_code"].as_str() == Some("account_limit_pause"));
+    let (pause_index, pause) = pauses.next()?;
+    if pauses.next().is_some() {
+        return None;
+    }
+    if pause["ref_kind"].as_str() != Some("agent") || pause["ref"].as_str() != Some(agent_id) {
+        return None;
+    }
+    let module_id = pause["participant"].as_str()?;
+    if !end_account_wait.contains(module_id) {
+        return None;
+    }
+    let client = &plan
+        .iter()
+        .find(|participant| participant.client.module_id == module_id)?
+        .client;
+    let paused_ref = pause["detail"]["ref"]
+        .as_str()
+        .filter(|reference| !reference.is_empty())?;
+    let paused_ref_kind = match pause["detail"].get("ref_kind") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_str() {
+            Some(kind) if !kind.is_empty() => Some(kind),
+            _ => return None,
+        },
+    };
+
+    for (index, entry) in busy.iter().enumerate() {
+        if index == pause_index {
+            continue;
+        }
+        if entry["ref"].as_str() != Some(paused_ref) {
+            return None;
+        }
+        let kind_matches = match paused_ref_kind {
+            Some(kind) => entry["ref_kind"].as_str() == Some(kind),
+            None => entry["ref_kind"]
+                .as_str()
+                .is_some_and(|kind| kind != "agent"),
+        };
+        if !kind_matches {
+            return None;
+        }
+        if entry["participant"].as_str() == Some("agent.session_liveness") {
+            if entry["reason_code"].as_str() != Some("session_active") {
+                return None;
+            }
+            continue;
+        }
+        if matches!(
+            entry["reason_code"].as_str(),
+            Some("busy_unknown" | "liveness_unknown" | "delegated_work_open")
+        ) {
+            return None;
+        }
+        let participant_id = entry["participant"].as_str()?;
+        let entry_kind = entry["ref_kind"].as_str()?;
+        let covered = plan.iter().any(|participant| {
+            participant.client.module_id == participant_id
+                && participant
+                    .refs
+                    .iter()
+                    .any(|held| held.ref_kind == entry_kind && held.r#ref == paused_ref)
+        });
+        if !covered {
+            return None;
+        }
+    }
+    Some(client)
 }
 
 pub(super) struct BusyProbe<'a> {
@@ -1178,6 +1421,16 @@ mod tests {
     struct Discovery {
         daemon: FakeDaemon,
         participant: Arc<FakeParticipant>,
+        overrides: std::sync::Mutex<std::collections::BTreeMap<String, Arc<FakeParticipant>>>,
+    }
+
+    impl Discovery {
+        fn use_participant(&self, module_id: &str, participant: Arc<FakeParticipant>) {
+            self.overrides
+                .lock()
+                .unwrap()
+                .insert(module_id.to_owned(), participant);
+        }
     }
 
     #[async_trait]
@@ -1195,6 +1448,9 @@ mod tests {
             module_id: &str,
         ) -> Result<Arc<dyn LogTransport>, TransportError> {
             self.daemon.open_participant(module_id).await?;
+            if let Some(participant) = self.overrides.lock().unwrap().get(module_id) {
+                return Ok(participant.clone());
+            }
             Ok(self.participant.clone())
         }
     }
@@ -1279,6 +1535,7 @@ mod tests {
             let discovery = Arc::new(Discovery {
                 daemon: FakeDaemon::new(snapshot()),
                 participant: Arc::new(FakeParticipant::new(&["session"], vec![])),
+                overrides: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             });
             let prompt = Arc::new(Prompt::default());
             let resolver = FakeResolver::new();
@@ -2474,5 +2731,1001 @@ mod tests {
         assert!(f.handler.residence().is_none());
         assert_eq!(code(f.move_(DIRECT, &id).await), "hub_not_ready");
         f.assert_no_side_effects();
+    }
+
+    mod account_wait_tests {
+        use super::*;
+        use crate::liveness_bus::tests::{put, reconcile};
+        use crate::participant_client::Refusal;
+        use crate::participant_discovery::END_ACCOUNT_WAIT_CAPABILITY;
+        use cortexkit_role_agent_data::busy::{BusyEntry, BusyState};
+
+        const PRE: &str = "prefrontal";
+        const RUNNER: &str = "broca";
+        const SESSION_REF_KIND: &str = "pi-session";
+        const CHAT_REF: &str = "chat-session-1";
+        const HARNESS: &str = "pi";
+        const SESSION_ID: &str = "native-session-1";
+
+        /// Drive a paused-clock future to completion. Steps of 100ms let the
+        /// move driver's 100ms poll sleeps fire while keeping every SQL step's
+        /// fresh 20s deadline far away. Never measures real elapsed time.
+        async fn drive_paused<F: std::future::Future>(future: F) -> F::Output {
+            tokio::pin!(future);
+            let started = Instant::now();
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut future => return result,
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                        tokio::time::advance(Duration::from_millis(50)).await;
+                    }
+                }
+                assert!(
+                    Instant::now().duration_since(started) < Duration::from_secs(90),
+                    "paused move did not finish within 90s of virtual time"
+                );
+            }
+        }
+
+        struct RecordingConfirmer {
+            outcome: Result<(), OperatorConfirmError>,
+            prefrontal: Arc<FakeParticipant>,
+            events: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl OperatorConfirmer for RecordingConfirmer {
+            async fn confirm_operator(
+                &self,
+                summary: &str,
+                _: RouteKey,
+            ) -> Result<(), OperatorConfirmError> {
+                assert!(!summary.is_empty());
+                assert!(
+                    self.prefrontal.end_account_wait_calls().is_empty(),
+                    "end_account_wait must never be called before Verify it's you"
+                );
+                self.events.lock().unwrap().push("confirm".into());
+                self.outcome
+            }
+        }
+
+        fn set_pause_busy(prefrontal: &FakeParticipant, agent_id: &str, detail: Value) {
+            prefrontal.set_busy(
+                AgentRef::new("agent", agent_id),
+                BusyEntry::new(BusyState::Busy)
+                    .with_reason_code("account_limit_pause")
+                    .with_reason("waiting for account usage limit reset")
+                    .with_detail(detail)
+                    .unwrap(),
+            );
+        }
+
+        struct Scenario {
+            f: Fixture,
+            agent_id: String,
+            prefrontal: Arc<FakeParticipant>,
+            broca: Arc<FakeParticipant>,
+            events: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Scenario {
+            async fn new(
+                capability: bool,
+                confirm: Result<(), OperatorConfirmError>,
+                pause_detail: Value,
+                liveness: Option<&str>,
+            ) -> Self {
+                let mut f = Fixture::new(true).await;
+                let prefrontal = Arc::new(FakeParticipant::new(&["agent"], vec![]));
+                let events = Arc::new(Mutex::new(Vec::new()));
+                Arc::get_mut(&mut f.handler).unwrap().operator_confirmer =
+                    Arc::new(RecordingConfirmer {
+                        outcome: confirm,
+                        prefrontal: prefrontal.clone(),
+                        events: events.clone(),
+                    });
+                let agent_id = f.create().await;
+                prefrontal.hold(AgentRef::new("agent", &agent_id));
+                set_pause_busy(&prefrontal, &agent_id, pause_detail);
+
+                let broca = Arc::new(FakeParticipant::new(
+                    &[SESSION_REF_KIND],
+                    vec![AgentRef::new(SESSION_REF_KIND, CHAT_REF)],
+                ));
+                f.discovery.use_participant(PRE, prefrontal.clone());
+                f.discovery.use_participant(RUNNER, broca.clone());
+
+                let mut pre_provides = vec![cortexkit_role_agent_data::PROVIDES];
+                if capability {
+                    pre_provides.push(END_ACCOUNT_WAIT_CAPABILITY);
+                }
+                f.discovery.daemon.restart(DaemonSnapshot::new(
+                    2,
+                    vec![
+                        json!({"module_id":PRE,"state":"running","enabled":true,"live":true,"health":"ok"}),
+                        json!({"module_id":RUNNER,"state":"running","enabled":true,"live":true,"health":"ok"}),
+                    ],
+                    vec![
+                        json!({"module_id":PRE,"ready":true,"not_ready":null,"control_ops":[],"roles":[provider_role()],
+                            "capabilities":{"provides":pre_provides,"requires":[],"must_never_reach":[]}}),
+                        json!({"module_id":RUNNER,"ready":true,"not_ready":null,"control_ops":[],"roles":[provider_role()],
+                            "capabilities":{"provides":["agent-data/v1"],"requires":[],"must_never_reach":[]}}),
+                    ],
+                ));
+
+                f.store()
+                    .register_session(&entorhinal_core::SessionRegistration {
+                        agent_id: &agent_id,
+                        ref_kind: SESSION_REF_KIND,
+                        session_ref: CHAT_REF,
+                        harness: HARNESS,
+                        session_id: SESSION_ID,
+                        project_root: None,
+                        registered_by: "host",
+                        runner: Some(RUNNER),
+                        role: None,
+                        network: None,
+                        now_ms: 700,
+                    })
+                    .unwrap();
+                if let Some(state) = liveness {
+                    let mut mirror = f.handler.liveness.lock().unwrap();
+                    reconcile(&mut mirror);
+                    mirror
+                        .bus
+                        .apply(put("live-key", HARNESS, SESSION_ID, state))
+                        .unwrap();
+                }
+
+                crate::hub_residence::install_observed_claim(&f.handler, &agent_id, SOURCE);
+                crate::hub_residence::install_observed_node(
+                    &f.handler,
+                    TARGET,
+                    json!({
+                        "v":1,"box":TARGET,"engram_hub_cuts":true,"written_at":700,
+                        "participants":[
+                            {"module":PRE,"optional":false,"ref_kinds":["agent"]},
+                            {"module":RUNNER,"optional":false,"ref_kinds":[SESSION_REF_KIND]},
+                        ],
+                        "install_pin_digest":null,"install_incarnation_digest":null,
+                        "install_trust_waiting":[]
+                    }),
+                )
+                .await;
+
+                Self {
+                    f,
+                    agent_id,
+                    prefrontal,
+                    broca,
+                    events,
+                }
+            }
+
+            async fn move_to(&self, key: RouteKey, request_key: &str) -> HandlerOutcome {
+                self.f
+                    .call(
+                        key,
+                        MOVE,
+                        json!({"agent_id":self.agent_id,"to":TARGET,"request_key":request_key}),
+                    )
+                    .await
+            }
+
+            fn end_wait_count(&self) -> usize {
+                self.prefrontal.end_account_wait_calls().len()
+            }
+
+            /// Clear Prefrontal's agent-level pause after `end_account_wait`
+            /// answers, without changing session liveness.
+            fn clear_pause_after_end(&self) {
+                let prefrontal = self.prefrontal.clone();
+                let agent_ref = AgentRef::new("agent", &self.agent_id);
+                let events = self.events.clone();
+                self.prefrontal.after(
+                    crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                    move || {
+                        events.lock().unwrap().push("end_account_wait".into());
+                        prefrontal.set_busy(agent_ref, BusyEntry::new(BusyState::Idle));
+                    },
+                );
+            }
+
+            fn assert_agent_busy(&self, outcome: HandlerOutcome) -> Value {
+                let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+                    panic!("expected agent_busy with detail, got {outcome:?}");
+                };
+                assert_eq!(code, "agent_busy");
+                assert!(detail["refs"].is_array(), "{detail}");
+                assert!(self.f.store().list_agent_moves().unwrap().is_empty());
+                detail
+            }
+        }
+
+        #[test]
+        fn account_limit_pause_only_enforces_every_fail_closed_rule() {
+            let plan = vec![
+                PlannedParticipant {
+                    client: ParticipantClient::new(&Participant {
+                        module_id: "prefrontal".into(),
+                        transport: Arc::new(FakeParticipant::new(&[], vec![])),
+                    }),
+                    refs: vec![AgentRef::new("agent", "head")],
+                    description: cortexkit_role_agent_data::describe::DescribeReply::new(
+                        vec!["agent".into()],
+                        vec![],
+                        false,
+                    ),
+                },
+                PlannedParticipant {
+                    client: ParticipantClient::new(&Participant {
+                        module_id: "broca".into(),
+                        transport: Arc::new(FakeParticipant::new(&[], vec![])),
+                    }),
+                    refs: vec![AgentRef::new("pi-session", "chat-1")],
+                    description: cortexkit_role_agent_data::describe::DescribeReply::new(
+                        vec!["pi-session".into()],
+                        vec![],
+                        false,
+                    ),
+                },
+            ];
+            let enabled = BTreeSet::from(["prefrontal".to_owned(), "broca".to_owned()]);
+            let pause = json!({
+                "ref_kind":"agent","ref":"head","participant":"prefrontal",
+                "reason_code":"account_limit_pause","reason":"paused",
+                "detail":{"ref":"chat-1","ref_kind":"pi-session"},
+            });
+            let liveness_active = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"agent.session_liveness",
+                "reason_code":"session_active","reason":null,
+            });
+
+            // Positive cases.
+            for (label, busy) in [
+                ("pause alone", vec![pause.clone()]),
+                (
+                    "liveness active same chat",
+                    vec![pause.clone(), liveness_active.clone()],
+                ),
+            ] {
+                let client = account_limit_pause_only("head", &busy, &plan, &enabled)
+                    .unwrap_or_else(|| panic!("{label}: expected Some(client)"));
+                assert_eq!(client.module_id, "prefrontal");
+            }
+            // detail.ref_kind null is treated as omitted, and a non-liveness
+            // planned participant with a non-excluded reason on the chat is allowed.
+            let mut pause_null_kind = pause.clone();
+            pause_null_kind["detail"]["ref_kind"] = Value::Null;
+            let broca_run_active = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"broca",
+                "reason_code":"run_active","reason":"turn still cancelling",
+            });
+            assert!(account_limit_pause_only(
+                "head",
+                &[pause_null_kind, broca_run_active.clone()],
+                &plan,
+                &enabled,
+            )
+            .is_some());
+            // Omitted detail.ref_kind also matches a non-agent ref_kind.
+            let mut pause_no_kind = pause.clone();
+            pause_no_kind["detail"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ref_kind");
+            assert!(account_limit_pause_only(
+                "head",
+                &[pause_no_kind.clone(), liveness_active.clone()],
+                &plan,
+                &enabled,
+            )
+            .is_some());
+
+            // Negative cases.
+            let mut wrong_ref_kind = pause.clone();
+            wrong_ref_kind["ref_kind"] = json!("pi-session");
+            let mut wrong_agent = pause.clone();
+            wrong_agent["ref"] = json!("other-agent");
+            let mut other_participant = pause.clone();
+            other_participant["participant"] = json!("broca");
+            let mut empty_detail_ref = pause.clone();
+            empty_detail_ref["detail"]["ref"] = json!("");
+            let mut non_string_ref = pause.clone();
+            non_string_ref["detail"]["ref"] = json!(7);
+            let mut no_detail = pause.clone();
+            no_detail.as_object_mut().unwrap().remove("detail");
+
+            let mut kind_empty = pause.clone();
+            kind_empty["detail"]["ref_kind"] = json!("");
+            let mut kind_number = pause.clone();
+            kind_number["detail"]["ref_kind"] = json!(12);
+            let mut kind_bool = pause.clone();
+            kind_bool["detail"]["ref_kind"] = json!(true);
+            let mut kind_array = pause.clone();
+            kind_array["detail"]["ref_kind"] = json!(["pi-session"]);
+            let mut kind_object = pause.clone();
+            kind_object["detail"]["ref_kind"] = json!({"kind":"pi-session"});
+
+            let different_chat = json!({
+                "ref_kind":"pi-session","ref":"other-chat","participant":"agent.session_liveness",
+                "reason_code":"session_active",
+            });
+            let agent_level_other_reason = json!({
+                "ref_kind":"agent","ref":"head","participant":"broca",
+                "reason_code":"run_active",
+            });
+            let liveness_unknown = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"agent.session_liveness",
+                "reason_code":"liveness_unknown",
+            });
+            let liveness_busy_unknown = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"agent.session_liveness",
+                "reason_code":"busy_unknown",
+            });
+            let liveness_other_reason = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"agent.session_liveness",
+                "reason_code":"turn_in_flight",
+            });
+            let mut broca_delegated = broca_run_active.clone();
+            broca_delegated["reason_code"] = json!("delegated_work_open");
+            let mut broca_busy_unknown = broca_run_active.clone();
+            broca_busy_unknown["reason_code"] = json!("busy_unknown");
+            let mut broca_liveness_unknown = broca_run_active.clone();
+            broca_liveness_unknown["reason_code"] = json!("liveness_unknown");
+            let broca_wrong_chat = json!({
+                "ref_kind":"pi-session","ref":"chat-2","participant":"broca",
+                "reason_code":"run_active",
+            });
+            let broca_wrong_kind = json!({
+                "ref_kind":"broca-session","ref":"chat-1","participant":"broca",
+                "reason_code":"run_active",
+            });
+            let uncovered_participant = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"unknown-module",
+                "reason_code":"run_active",
+            });
+            // broca's entry has ref_kind "pi-session" but we test a participant in plan
+            // whose refs do not cover that ref:
+            let prefrontal_on_chat = json!({
+                "ref_kind":"pi-session","ref":"chat-1","participant":"prefrontal",
+                "reason_code":"run_active",
+            });
+
+            let negatives: Vec<(&str, Vec<Value>, BTreeSet<String>)> = vec![
+                ("empty busy", vec![], enabled.clone()),
+                (
+                    "no pause entry",
+                    vec![liveness_active.clone()],
+                    enabled.clone(),
+                ),
+                (
+                    "two pause entries",
+                    vec![pause.clone(), pause.clone()],
+                    enabled.clone(),
+                ),
+                (
+                    "two pauses one with same chat ref in detail",
+                    vec![
+                        pause.clone(),
+                        json!({"ref_kind":"agent","ref":"head","participant":"prefrontal","reason_code":"account_limit_pause"}),
+                    ],
+                    enabled.clone(),
+                ),
+                (
+                    "wrong ref_kind on pause",
+                    vec![wrong_ref_kind],
+                    enabled.clone(),
+                ),
+                ("wrong agent on pause", vec![wrong_agent], enabled.clone()),
+                (
+                    "pause participant not in end_account_wait",
+                    vec![other_participant],
+                    BTreeSet::from(["prefrontal".to_owned()]),
+                ),
+                ("empty detail.ref", vec![empty_detail_ref], enabled.clone()),
+                (
+                    "non-string detail.ref",
+                    vec![non_string_ref],
+                    enabled.clone(),
+                ),
+                ("missing detail", vec![no_detail], enabled.clone()),
+                ("empty detail.ref_kind", vec![kind_empty], enabled.clone()),
+                ("number detail.ref_kind", vec![kind_number], enabled.clone()),
+                ("bool detail.ref_kind", vec![kind_bool], enabled.clone()),
+                ("array detail.ref_kind", vec![kind_array], enabled.clone()),
+                ("object detail.ref_kind", vec![kind_object], enabled.clone()),
+                (
+                    "different chat ref",
+                    vec![pause.clone(), different_chat],
+                    enabled.clone(),
+                ),
+                (
+                    "agent-level other busy reason",
+                    vec![pause.clone(), agent_level_other_reason.clone()],
+                    enabled.clone(),
+                ),
+                (
+                    "liveness_unknown from session_liveness",
+                    vec![pause.clone(), liveness_unknown],
+                    enabled.clone(),
+                ),
+                (
+                    "busy_unknown from session_liveness",
+                    vec![pause.clone(), liveness_busy_unknown],
+                    enabled.clone(),
+                ),
+                (
+                    "session_liveness other reason code",
+                    vec![pause.clone(), liveness_other_reason],
+                    enabled.clone(),
+                ),
+                (
+                    "delegated_work_open from planned participant",
+                    vec![pause.clone(), broca_delegated],
+                    enabled.clone(),
+                ),
+                (
+                    "busy_unknown from planned participant",
+                    vec![pause.clone(), broca_busy_unknown],
+                    enabled.clone(),
+                ),
+                (
+                    "liveness_unknown from planned participant",
+                    vec![pause.clone(), broca_liveness_unknown],
+                    enabled.clone(),
+                ),
+                (
+                    "wrong chat on planned participant",
+                    vec![pause.clone(), broca_wrong_chat],
+                    enabled.clone(),
+                ),
+                (
+                    "wrong ref_kind on planned participant",
+                    vec![pause.clone(), broca_wrong_kind],
+                    enabled.clone(),
+                ),
+                (
+                    "participant not in plan",
+                    vec![pause.clone(), uncovered_participant],
+                    enabled.clone(),
+                ),
+                (
+                    "planned participant does not cover that ref",
+                    vec![pause.clone(), prefrontal_on_chat],
+                    enabled.clone(),
+                ),
+            ];
+            for (label, busy, caps) in negatives {
+                assert!(
+                    account_limit_pause_only("head", &busy, &plan, &caps).is_none(),
+                    "{label}: expected None"
+                );
+            }
+
+            // Participant in end_account_wait but absent from plan fails closed.
+            let pause_other_cap = json!({
+                "ref_kind":"agent","ref":"head","participant":"cap-only",
+                "reason_code":"account_limit_pause",
+                "detail":{"ref":"chat-1"},
+            });
+            let caps_with_extra = BTreeSet::from(["cap-only".to_owned(), "prefrontal".to_owned()]);
+            assert!(
+                account_limit_pause_only("head", &[pause_other_cap], &plan, &caps_with_extra,)
+                    .is_none()
+            );
+
+            // When detail.ref_kind is omitted, another agent-kind entry fails closed.
+            assert!(account_limit_pause_only(
+                "head",
+                &[pause_no_kind, agent_level_other_reason],
+                &plan,
+                &enabled,
+            )
+            .is_none());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_capability_absent_refuses_agent_busy_without_calling_it() {
+            for key in [DIRECT, ORCH] {
+                let s = Scenario::new(
+                    false,
+                    Ok(()),
+                    json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                    Some("active"),
+                )
+                .await;
+                let outcome = drive_paused(s.move_to(key, "move-a")).await;
+                s.assert_agent_busy(outcome);
+                assert_eq!(s.end_wait_count(), 0);
+                assert!(s.events.lock().unwrap().is_empty());
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn account_limit_pause_declined_confirmation_never_calls_end_account_wait() {
+            let s = Scenario::new(
+                true,
+                Err(OperatorConfirmError::Declined),
+                json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                Some("active"),
+            )
+            .await;
+            let outcome = drive_paused(s.move_to(DIRECT, "move-b")).await;
+            assert_eq!(code(outcome), "operator_declined");
+            // Prompt ran (pre-confirm passed), yet end_account_wait never ran.
+            assert_eq!(s.events.lock().unwrap().as_slice(), ["confirm"]);
+            assert_eq!(s.end_wait_count(), 0);
+            assert!(s.f.store().list_agent_moves().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn account_limit_pause_confirmed_move_ends_after_confirm_and_polls_liveness() {
+            let s = Scenario::new(
+                true,
+                Ok(()),
+                json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                Some("active"),
+            )
+            .await;
+            // Liveness stays Active right after the wait ends, then settles to
+            // idle 250ms later (after two 100ms poll sleeps). One hook per method.
+            let liveness = s.f.handler.liveness.clone();
+            let agent_id = s.agent_id.clone();
+            let prefrontal = s.prefrontal.clone();
+            let events = s.events.clone();
+            s.prefrontal.after(
+                crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                move || {
+                    events.lock().unwrap().push("end_account_wait".into());
+                    prefrontal.set_busy(
+                        AgentRef::new("agent", agent_id),
+                        BusyEntry::new(BusyState::Idle),
+                    );
+                    let liveness = liveness.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        liveness
+                            .lock()
+                            .unwrap()
+                            .bus
+                            .apply(put("live-key", HARNESS, SESSION_ID, "idle"))
+                            .unwrap();
+                    });
+                },
+            );
+
+            let busy_before = s
+                .broca
+                .wire_calls()
+                .iter()
+                .filter(|(method, _)| method == "agent_data.busy")
+                .count();
+            let outcome = drive_paused(s.move_to(DIRECT, "move-c")).await;
+            let admitted = result(outcome);
+            assert_eq!(admitted["step"], "preparing");
+
+            assert_eq!(
+                s.prefrontal.end_account_wait_calls(),
+                vec![s.agent_id.clone()]
+            );
+            assert_eq!(
+                s.events.lock().unwrap().as_slice(),
+                ["confirm", "end_account_wait"]
+            );
+            let busy_after = s
+                .broca
+                .wire_calls()
+                .iter()
+                .filter(|(method, _)| method == "agent_data.busy")
+                .count()
+                - busy_before;
+            assert!(
+                busy_after >= 4,
+                "expected initial busy read plus multiple polls while liveness settles, got {busy_after}"
+            );
+            assert_eq!(s.f.store().list_agent_moves().unwrap().len(), 1);
+            assert!(s.prefrontal.frozen().is_empty(), "admission never freezes");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn account_limit_pause_without_ref_kind_matches_ref_on_unconfirmed_move() {
+            for detail in [
+                json!({"ref": CHAT_REF}),
+                json!({"ref": CHAT_REF, "ref_kind": Value::Null}),
+            ] {
+                let s = Scenario::new(true, Ok(()), detail, Some("idle")).await;
+                s.clear_pause_after_end();
+                let outcome = drive_paused(s.move_to(ORCH, "move-d")).await;
+                assert_eq!(result(outcome)["step"], "preparing");
+                assert_eq!(s.end_wait_count(), 1);
+                assert!(
+                    s.events.lock().unwrap().as_slice() == ["end_account_wait"],
+                    "unconfirmed moves never prompt: {:?}",
+                    s.events.lock().unwrap()
+                );
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn account_limit_pause_with_omitted_ref_kind_matches_session_active_liveness() {
+            // Omitted detail.ref_kind also matches an active session's
+            // ref_kind (non-"agent") on the same ref.
+            let s = Scenario::new(true, Ok(()), json!({"ref": CHAT_REF}), Some("active")).await;
+            let liveness = s.f.handler.liveness.clone();
+            let prefrontal = s.prefrontal.clone();
+            let agent_id = s.agent_id.clone();
+            s.prefrontal.after(
+                crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                move || {
+                    prefrontal.set_busy(
+                        AgentRef::new("agent", agent_id),
+                        BusyEntry::new(BusyState::Idle),
+                    );
+                    liveness
+                        .lock()
+                        .unwrap()
+                        .bus
+                        .apply(put("live-key", HARNESS, SESSION_ID, "idle"))
+                        .unwrap();
+                },
+            );
+            let outcome = drive_paused(s.move_to(DIRECT, "move-d2")).await;
+            assert_eq!(result(outcome)["step"], "preparing");
+            assert_eq!(s.end_wait_count(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn account_limit_pause_alongside_other_busy_refuses_before_confirm() {
+            // Each case keeps the account_limit_pause entry and adds one
+            // disallowed busy entry. For DIRECT the refusal must precede any
+            // prompt; for ORCH it must also refuse and never call end.
+            for case in ["unrelated-ref", "delegated-work", "liveness-unknown"] {
+                for key in [DIRECT, ORCH] {
+                    let liveness = if case == "liveness-unknown" {
+                        None // mirror not authoritative -> liveness_unknown
+                    } else {
+                        Some("active")
+                    };
+                    let s = Scenario::new(
+                        true,
+                        Ok(()),
+                        json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                        liveness,
+                    )
+                    .await;
+                    match case {
+                        "unrelated-ref" => {
+                            // A second active session bound to the same Fonso.
+                            s.f.store()
+                                .register_session(&entorhinal_core::SessionRegistration {
+                                    agent_id: &s.agent_id,
+                                    ref_kind: "pi-session",
+                                    session_ref: "other-chat-ref",
+                                    harness: HARNESS,
+                                    session_id: "other-native-session",
+                                    project_root: None,
+                                    registered_by: "host",
+                                    runner: Some(RUNNER),
+                                    role: None,
+                                    network: None,
+                                    now_ms: 701,
+                                })
+                                .unwrap();
+                            s.f.handler
+                                .liveness
+                                .lock()
+                                .unwrap()
+                                .bus
+                                .apply(put("live-key-2", HARNESS, "other-native-session", "active"))
+                                .unwrap();
+                        }
+                        "delegated-work" => {
+                            s.broca.set_busy(
+                                AgentRef::new(SESSION_REF_KIND, CHAT_REF),
+                                BusyEntry::new(BusyState::Busy)
+                                    .with_reason_code("delegated_work_open")
+                                    .with_reason("delegated work is still open"),
+                            );
+                        }
+                        "liveness-unknown" => {}
+                        _ => unreachable!(),
+                    }
+                    let outcome = drive_paused(s.move_to(key, "move-e")).await;
+                    s.assert_agent_busy(outcome);
+                    assert_eq!(s.end_wait_count(), 0, "{case}: end_account_wait called");
+                    assert!(
+                        s.events.lock().unwrap().is_empty(),
+                        "{case}: prompt shown before refusal"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_false_rechecks_idle_once_and_admits_or_refuses() {
+            // When the pause has already settled (liveness idle), ended: false
+            // leads to one move_idle re-check and admits.
+            let idle = Scenario::new(
+                true,
+                Ok(()),
+                json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                Some("idle"),
+            )
+            .await;
+            idle.prefrontal.set_end_account_wait(false);
+            idle.clear_pause_after_end();
+            let outcome = drive_paused(idle.move_to(DIRECT, "move-f1")).await;
+            assert_eq!(result(outcome)["step"], "preparing");
+            assert_eq!(idle.end_wait_count(), 1);
+
+            // When liveness is still active, ended: false's single move_idle
+            // re-check refuses agent_busy and does not call end_account_wait again.
+            let active = Scenario::new(
+                true,
+                Ok(()),
+                json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                Some("active"),
+            )
+            .await;
+            active.prefrontal.set_end_account_wait(false);
+            active.clear_pause_after_end();
+            let outcome = drive_paused(active.move_to(DIRECT, "move-f2")).await;
+            active.assert_agent_busy(outcome);
+            assert_eq!(active.end_wait_count(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_retryable_busy_refuses_agent_busy_with_retryable_detail() {
+            for (message, expected_message) in [
+                (
+                    Some("limit wait still cancelling"),
+                    "limit wait still cancelling",
+                ),
+                (None, "the runner has not ended the account wait"),
+            ] {
+                let s = Scenario::new(
+                    true,
+                    Ok(()),
+                    json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                    Some("active"),
+                )
+                .await;
+                s.prefrontal.script(
+                    crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                    Effect::Refuse(Refusal {
+                        code: "busy".into(),
+                        detail: Some(json!({"retryable": true})),
+                        message: message.map(str::to_owned),
+                    }),
+                );
+                let outcome = drive_paused(s.move_to(ORCH, "move-g")).await;
+                let HandlerOutcome::ErrorWithDetail {
+                    code: got,
+                    message: got_message,
+                    detail,
+                } = outcome
+                else {
+                    panic!("expected agent_busy with detail, got {outcome:?}");
+                };
+                assert_eq!(got, "agent_busy");
+
+                assert_eq!(got_message, expected_message);
+                assert!(s.f.store().list_agent_moves().unwrap().is_empty());
+                assert_eq!(detail["retryable"], true);
+                assert_eq!(detail["end_account_wait"], json!({"retryable": true}));
+                assert!(detail["refs"]
+                    .as_array()
+                    .is_some_and(|refs| !refs.is_empty()));
+                assert_eq!(s.end_wait_count(), 1);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_unknown_agent_caller_forbidden_and_other_failures_fail_closed() {
+            for code_str in ["unknown_agent", "caller_forbidden", "invalid_request"] {
+                let s = Scenario::new(
+                    true,
+                    Ok(()),
+                    json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                    Some("active"),
+                )
+                .await;
+                s.prefrontal.script(
+                    crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                    Effect::Refuse(Refusal {
+                        code: code_str.into(),
+                        detail: Some(json!({"why": code_str})),
+                        message: Some("refused by prefrontal".into()),
+                    }),
+                );
+                let outcome = drive_paused(s.move_to(DIRECT, "move-h")).await;
+                let HandlerOutcome::ErrorWithDetail {
+                    code: got, detail, ..
+                } = outcome
+                else {
+                    panic!("expected participant_unavailable error, got {outcome:?}");
+                };
+                assert_eq!(got, "participant_unavailable");
+
+                assert_eq!(detail["module_id"], PRE);
+                assert_eq!(detail["op"], "runner_head.end_account_wait");
+                assert_eq!(detail["refusal"]["code"], code_str);
+                assert_eq!(detail["refusal"]["detail"], json!({"why": code_str}));
+                assert_eq!(s.end_wait_count(), 1);
+                assert!(s.f.store().list_agent_moves().unwrap().is_empty());
+            }
+
+            // Non-retryable busy (retryable absent or false) also fails closed.
+            for refusal_detail in [None, Some(json!({"retryable": false}))] {
+                let s = Scenario::new(
+                    true,
+                    Ok(()),
+                    json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                    Some("active"),
+                )
+                .await;
+                s.prefrontal.script(
+                    crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                    Effect::Refuse(Refusal {
+                        code: "busy".into(),
+                        detail: refusal_detail.clone(),
+                        message: None,
+                    }),
+                );
+                let outcome = drive_paused(s.move_to(ORCH, "move-busy-other")).await;
+                let HandlerOutcome::ErrorWithDetail {
+                    code: got, detail, ..
+                } = outcome
+                else {
+                    panic!("expected participant_unavailable for non-retryable busy");
+                };
+                assert_eq!(got, "participant_unavailable");
+                assert_eq!(
+                    detail["refusal"]["detail"],
+                    refusal_detail.unwrap_or(Value::Null)
+                );
+            }
+
+            // OutcomeUnknown (lost reply) and InvalidReply fail closed.
+            for effect in [
+                Effect::LoseReply(TransportError::NoReply),
+                Effect::Reply(json!({"ended": "yes"})),
+                Effect::Reply(json!({"ended": true, "extra": 1})),
+            ] {
+                let s = Scenario::new(
+                    true,
+                    Ok(()),
+                    json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                    Some("active"),
+                )
+                .await;
+                s.prefrontal
+                    .script(crate::participant_client::END_ACCOUNT_WAIT_METHOD, effect);
+                let outcome = drive_paused(s.move_to(ORCH, "move-unknown")).await;
+                let HandlerOutcome::ErrorWithDetail {
+                    code: got, detail, ..
+                } = outcome
+                else {
+                    panic!("expected participant_unavailable");
+                };
+                assert_eq!(got, "participant_unavailable");
+
+                assert_eq!(detail["module_id"], PRE);
+                assert_eq!(detail["op"], "runner_head.end_account_wait");
+                assert_eq!(s.end_wait_count(), 1);
+            }
+        }
+
+        struct NeverAnswersTransport {
+            inner: Arc<FakeParticipant>,
+        }
+
+        #[async_trait]
+        impl LogTransport for NeverAnswersTransport {
+            async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+                if method == crate::participant_client::END_ACCOUNT_WAIT_METHOD {
+                    std::future::pending::<()>().await;
+                    unreachable!();
+                }
+                self.inner.call(method, params).await
+            }
+        }
+
+        struct HangingDiscovery {
+            inner: Arc<Discovery>,
+            prefrontal_transport: Arc<NeverAnswersTransport>,
+        }
+
+        #[async_trait]
+        impl ParticipantDiscovery for HangingDiscovery {
+            async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
+                self.inner.supervisor_list().await
+            }
+
+            async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+                self.inner.catalog_list().await
+            }
+
+            async fn open_participant(
+                &self,
+                module_id: &str,
+            ) -> Result<Arc<dyn LogTransport>, TransportError> {
+                if module_id == PRE {
+                    self.inner.daemon.open_participant(module_id).await?;
+                    return Ok(self.prefrontal_transport.clone());
+                }
+                self.inner.open_participant(module_id).await
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_timeout_fails_closed_on_paused_clock() {
+            let mut s = Scenario::new(true, Ok(()), json!({"ref": CHAT_REF}), Some("active")).await;
+            let prefrontal = s.prefrontal.clone();
+            let inner = s.f.discovery.clone();
+            Arc::get_mut(&mut s.f.handler)
+                .unwrap()
+                .participant_discovery = Arc::new(HangingDiscovery {
+                inner,
+                prefrontal_transport: Arc::new(NeverAnswersTransport { inner: prefrontal }),
+            });
+
+            let started = Instant::now();
+            let outcome = drive_paused(s.move_to(DIRECT, "move-timeout")).await;
+            let HandlerOutcome::ErrorWithDetail {
+                code: got, detail, ..
+            } = outcome
+            else {
+                panic!(
+                    "expected timeout to fail closed with participant_unavailable, got {outcome:?}"
+                );
+            };
+            assert_eq!(got, "participant_unavailable");
+
+            assert_eq!(detail["module_id"], PRE);
+            assert_eq!(detail["op"], "runner_head.end_account_wait");
+            assert_eq!(detail["error"], "timeout");
+            assert!(Instant::now().duration_since(started) >= Duration::from_secs(25));
+            assert!(s.f.store().list_agent_moves().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn end_account_wait_poll_window_expires_to_agent_busy_when_busy_persists() {
+            // ended: true, but the session liveness never settles: the 5s poll
+            // window expires and refuses agent_busy with the last busy entries.
+            let s = Scenario::new(
+                true,
+                Ok(()),
+                json!({"ref": CHAT_REF, "ref_kind": SESSION_REF_KIND}),
+                Some("active"),
+            )
+            .await;
+            s.prefrontal.set_end_account_wait(true);
+            let prefrontal = s.prefrontal.clone();
+            let agent_id = s.agent_id.clone();
+            s.prefrontal.after(
+                crate::participant_client::END_ACCOUNT_WAIT_METHOD,
+                move || {
+                    prefrontal.set_busy(
+                        AgentRef::new("agent", agent_id),
+                        BusyEntry::new(BusyState::Idle),
+                    );
+                },
+            );
+            let started = Instant::now();
+            let outcome = drive_paused(s.move_to(ORCH, "move-poll-timeout")).await;
+            let detail = s.assert_agent_busy(outcome);
+            assert_eq!(s.end_wait_count(), 1);
+            assert!(detail["refs"].as_array().is_some_and(|refs| {
+                refs.iter()
+                    .any(|entry| entry["reason_code"] == json!("session_active"))
+            }));
+            let elapsed = Instant::now().duration_since(started);
+            assert!(elapsed >= Duration::from_secs(5), "elapsed {elapsed:?}");
+            assert!(elapsed < Duration::from_secs(8), "elapsed {elapsed:?}");
+        }
     }
 }
