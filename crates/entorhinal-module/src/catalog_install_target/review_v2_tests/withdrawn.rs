@@ -13,19 +13,27 @@ const FRESH: &str = "@example/plugin-fresh";
 const NEVER_HELD: &str = "@example/plugin-never-held";
 
 /// The same release after its registry withdrew it.
-fn withdrawn(mut entry: Value) -> Value {
+fn withdrawn(entry: Value) -> Value {
+    with_state(entry, "withdrawn", "publisher withdrew this version")
+}
+
+/// The same release after its registry changed its status.
+fn with_state(mut entry: Value, state: &str, reason: &str) -> Value {
     let mut status = entry["status"]["record"].clone();
-    status["state"] = json!("withdrawn");
-    status["reason"] = json!("publisher withdrew this version");
+    status["state"] = json!(state);
+    status["reason"] = json!(reason);
     status["sequence"] = json!(2);
     entry["status"] = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
     entry
 }
 
-/// Publishes the withdrawal of an installed release in its listing and in the
-/// scope's status feed, which every review reads first.
 fn withdraw_installed(f: &Fixture, name: &str, entry: Value) {
-    let entry = withdrawn(entry);
+    publish_new_status(f, name, withdrawn(entry));
+}
+
+/// Publishes the changed status of an installed release in its listing and in
+/// the scope's status feed, which every review reads first.
+fn publish_new_status(f: &Fixture, name: &str, entry: Value) {
     let after = f.store().catalog_feed_seq("@example").unwrap().unwrap();
     let next = after + 1;
     let mut row = entry["status"].clone();
@@ -156,4 +164,34 @@ async fn catalog_install_target_update_keeps_its_withdrawn_dependency() {
     assert_eq!(version_of(&f, OTHER), "1.1.0");
     assert_eq!(version_of(&f, WITHDRAWN), "1.0.0");
     assert_withdrawn(&f, WITHDRAWN);
+}
+
+/// Unlike a withdrawn version, an installed version that its registry
+/// tombstoned blocks every change that would keep it.
+#[tokio::test]
+async fn catalog_install_target_tombstoned_root_refuses_changes_to_other_packages() {
+    let V2 { f, .. } = fixture().await;
+    let registry = &f.registry;
+    list(registry, WITHDRAWN, &[("1.0.0", &[])]);
+    list(registry, OTHER, &[("1.0.0", &[])]);
+    install(&f, WITHDRAWN, "install-tombstoned").await;
+    install(&f, OTHER, "install-other").await;
+
+    let entry = release(registry, WITHDRAWN, "1.0.0", &[]);
+    publish_new_status(
+        &f,
+        WITHDRAWN,
+        with_state(entry, "tombstoned", "registry removed this version"),
+    );
+    list(registry, OTHER, &[("1.0.0", &[]), ("1.1.0", &[])]);
+    list(registry, FRESH, &[("1.0.0", &[])]);
+    let before = installed(&f);
+    for (change, key) in [
+        (update(OTHER, "1.1.0"), "update-beside-tombstone"),
+        (add(FRESH), "install-beside-tombstone"),
+    ] {
+        let error = refused(&f, change, key).await;
+        assert_eq!(error["code"], "version_tombstoned", "{error}");
+        assert_eq!(installed(&f), before);
+    }
 }

@@ -281,14 +281,6 @@ pub struct PreparedPlan {
 }
 
 impl PreparedPlan {
-    pub fn agent_install_requires_card(&self) -> bool {
-        !self.card_modules().is_empty()
-            || self
-                .checks
-                .iter()
-                .any(|check| check.kinds.contains(&entorhinal_catalog::Kind::Flow))
-    }
-
     pub fn card_modules(&self) -> BTreeSet<&str> {
         self.checks
             .iter()
@@ -393,65 +385,6 @@ impl CatalogPin {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CatalogKindSlotConflict {
-    pub kind: Kind,
-    pub held: String,
-    pub requested: String,
-}
-/// An agent-role pin occupies the memory slot even when it arrived as a
-/// dependency, or its manifest is unavailable locally. Role-less pins retain
-/// the legacy root-only rule. Different versions of one name count once.
-pub fn kind_slot_conflict(pins: &[CatalogPin], requested: &str) -> Option<CatalogKindSlotConflict> {
-    for kind in [Kind::MemoryProfile, Kind::Persona] {
-        let occupies = |pin: &CatalogPin| {
-            pin.kind == kind
-                && match pin.role {
-                    Some(role) => role == MemoryRole::Agent,
-                    None => pin.root,
-                }
-        };
-        let requested_occupies_slot = pins
-            .iter()
-            .any(|pin| occupies(pin) && pin.name == requested);
-        if requested_occupies_slot {
-            if let Some(held) = pins
-                .iter()
-                .filter(|pin| occupies(pin) && pin.name != requested)
-                .map(|pin| pin.name.as_str())
-                .min()
-            {
-                return Some(CatalogKindSlotConflict {
-                    kind,
-                    held: held.into(),
-                    requested: requested.into(),
-                });
-            }
-        }
-
-        let mut roots: Vec<_> = pins
-            .iter()
-            .filter(|pin| occupies(pin))
-            .map(|pin| pin.name.as_str())
-            .collect();
-        roots.sort_unstable();
-        roots.dedup();
-        if roots.len() > 1 {
-            if let Some(held) = roots.iter().copied().find(|name| *name != requested) {
-                return Some(CatalogKindSlotConflict {
-                    kind,
-                    held: held.into(),
-                    requested: if roots.contains(&requested) {
-                        requested.into()
-                    } else {
-                        roots[1].into()
-                    },
-                });
-            }
-        }
-    }
-    None
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogPinSet {
@@ -473,10 +406,6 @@ fn invalid(message: &str) -> rusqlite::Error {
         std::io::ErrorKind::InvalidData,
         message.to_owned(),
     )))
-}
-
-fn agent_plan_kind_supported(pin: &CatalogPin) -> bool {
-    matches!(pin.kind, Kind::Skill | Kind::Flow | Kind::Persona)
 }
 
 /// Validate shared pins with one set of rules for local writes, remote apply,
@@ -687,25 +616,6 @@ impl RegistryStore {
                 tombstone = Some(status);
             }
             Ok(tombstone)
-        })
-    }
-    pub fn catalog_pins(&self, agent: &str) -> Result<Vec<CatalogPin>, RegistryError> {
-        self.read(|conn| read_pins(conn, agent))
-    }
-    pub fn catalog_pin_digest(&self, agent: &str) -> Result<String, RegistryError> {
-        self.read(|conn| current_digest(conn, agent))
-    }
-}
-impl JournalWriter<'_> {
-    pub fn catalog_set_pins(
-        &self,
-        req: PinWriteRequest,
-        now: i64,
-    ) -> Result<Vec<u8>, RegistryError> {
-        let mut req = req;
-        req.pins.sort_by(|a, b| a.name.cmp(&b.name));
-        self.mutation(PIN_OP, req.request_key.as_deref(), |tx| {
-            write_pins(tx, &req, now, self.principal)
         })
     }
 }
@@ -1143,42 +1053,6 @@ impl RegistryStore {
         })
     }
 
-    /// Replace the prepared plan for an app review after checking the registry
-    /// and consumers again. The shown proof is stored separately so refreshing
-    /// these inputs cannot change what an existing review id means.
-    pub fn catalog_refresh_review_plan(
-        &self,
-        id: &str,
-        caller: &str,
-        base: &str,
-        detail: &PreparedPlan,
-        now: i64,
-    ) -> Result<(), CatalogWriteError> {
-        self.catalog_transaction(|tx| {
-            let plan = read_plan(tx, id).map_err(store_error)?;
-            owner(&plan.agent_id, caller)?;
-            live(tx, caller)?;
-            if !id.starts_with("app-install:") || plan.state != "ready" || plan.operation != "install"
-                || current_digest(tx, caller).map_err(store_error)? != base
-            {
-                return Err(CatalogWriteError::Refused("plan_stale"));
-            }
-            let mut pins: Vec<_> = detail.packages.iter().map(|p| p.pin.clone()).collect();
-            pins.sort_by(|a, b| a.name.cmp(&b.name));
-            validate_pins(&pins).map_err(store_error)?;
-            if blocked_status(tx, &pins).map_err(store_error)?.is_some() {
-                return Err(CatalogWriteError::Refused("plan_stale"));
-            }
-            if pins.iter().any(|pin| !agent_plan_kind_supported(pin)) {
-                return Err(CatalogWriteError::Refused("plan_failed"));
-            }
-            tx.execute("UPDATE catalog_plan SET closure=?2,ready_at_ms=?3,base_pin_digest=?4,status_snapshot=?5 WHERE plan_id=?1",
-                params![id,json!(pins).to_string(),now,base,status_snapshot(tx,&pins).map_err(store_error)?.to_string()]).map_err(store_error)?;
-            tx.execute("UPDATE catalog_prepared SET detail=?2 WHERE plan_id=?1", params![id,json!(detail).to_string()]).map_err(store_error)?;
-            Ok(())
-        })
-    }
-
     pub fn catalog_app_trust_pins(
         &self,
         agent: &str,
@@ -1228,30 +1102,6 @@ impl RegistryStore {
             )?))
         })
     }
-    /// Omit superseded generations from protocol replies. Their closures remain
-    /// stored locally until consumers finish switching to the replacement.
-    pub fn catalog_agent_generations(
-        &self,
-        agent: &str,
-    ) -> Result<Vec<CatalogGeneration>, RegistryError> {
-        self.read(|conn| {
-            let ids = conn.prepare("SELECT generation_id FROM catalog_generation WHERE agent_id=?1 AND state!='superseded' ORDER BY created_at_ms,generation_id")?.query_map([agent], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            ids.iter().map(|id| read_generation(conn,id)).collect()
-        })
-    }
-    pub fn catalog_prefetch_error(
-        &self,
-        id: &str,
-        caller: &str,
-        error: Value,
-    ) -> Result<(), CatalogWriteError> {
-        self.catalog_transaction(|tx| {
-            let generation = read_generation(tx, id).map_err(store_error)?;
-            owner(&generation.agent_id, caller)?;
-            tx.execute("UPDATE catalog_generation SET error=?2 WHERE generation_id=?1 AND state IN ('approved','installed')", params![id,error.to_string()]).map_err(store_error)?;
-            Ok(())
-        })
-    }
     pub fn catalog_plan(&self, id: &str, caller: &str) -> Result<CatalogPlan, CatalogWriteError> {
         let plan = self
             .read(|conn| read_plan(conn, id))
@@ -1298,94 +1148,6 @@ impl RegistryStore {
             tx.execute("INSERT INTO catalog_plan VALUES(?1,?2,?3,?4,'pending',NULL,NULL,?5,NULL,?6,NULL)",params![id,agent,operation,serde_json::to_string(&spec).unwrap(),base,now]).map_err(store_error)?;
             read_plan(tx,id).map_err(store_error)
         }))
-    }
-    pub fn catalog_plan_ready(
-        &self,
-        id: &str,
-        caller: &str,
-        pins: Vec<CatalogPin>,
-        now: i64,
-    ) -> Result<CatalogPlan, CatalogWriteError> {
-        let mut pins = pins;
-        pins.sort_by(|a, b| a.name.cmp(&b.name));
-        self.catalog_transaction(|tx| {
-            let plan = read_plan(tx,id).map_err(store_error)?;
-            owner(&plan.agent_id,caller)?;
-            transition(tx,"plan",id,"ready",json!(pins),|| {
-                live(tx,&plan.agent_id)?;
-                if plan.state != "pending" { return Err(CatalogWriteError::Refused("invalid_transition")); }
-                validate_pins(&pins).map_err(store_error)?;
-                if let Some(pin) = pins.iter().find(|pin| !agent_plan_kind_supported(pin)) {
-                    tx.execute("UPDATE catalog_plan SET state='failed',refusal=?1 WHERE plan_id=?2",params![json!({"code":"kind_not_yet_supported","package":pin.name}).to_string(),id]).map_err(store_error)?;
-                } else {
-                    if current_digest(tx,&plan.agent_id).map_err(store_error)? != plan.base_pin_digest { return Err(CatalogWriteError::Refused("plan_stale")); }
-                    tx.execute("UPDATE catalog_plan SET state='ready',closure=?1,ready_at_ms=?2,status_snapshot=?3 WHERE plan_id=?4",params![serde_json::to_string(&pins).unwrap(),now,status_snapshot(tx,&pins).map_err(store_error)?.to_string(),id]).map_err(store_error)?;
-                }
-                read_plan(tx,id).map_err(store_error)
-            })
-        })
-    }
-    pub fn catalog_plan_failed(
-        &self,
-        id: &str,
-        caller: &str,
-        refusal: Value,
-    ) -> Result<CatalogPlan, CatalogWriteError> {
-        self.catalog_transaction(|tx| {
-            let plan = read_plan(tx, id).map_err(store_error)?;
-            owner(&plan.agent_id, caller)?;
-            transition(tx, "plan", id, "failed", refusal.clone(), || {
-                if plan.state != "pending" {
-                    return Err(CatalogWriteError::Refused("invalid_transition"));
-                }
-                tx.execute(
-                    "UPDATE catalog_plan SET state='failed',refusal=?1 WHERE plan_id=?2",
-                    params![refusal.to_string(), id],
-                )
-                .map_err(store_error)?;
-                read_plan(tx, id).map_err(store_error)
-            })
-        })
-    }
-    /// Approval creates execution state only on this machine. Shared pins must use
-    /// JournalWriter::catalog_set_pins and the module's log-append coordinator,
-    /// so other machines receive the same pin set; this local transaction cannot do that.
-    pub fn catalog_approve_plan(
-        &self,
-        plan_id: &str,
-        caller: &str,
-        generation_id: &str,
-        now: i64,
-    ) -> Result<CatalogGeneration, CatalogWriteError> {
-        self.catalog_transaction(|tx| {
-            let plan = read_plan(tx,plan_id).map_err(store_error)?;
-            owner(&plan.agent_id,caller)?;
-            transition(tx,"generation",generation_id,"approve",json!([plan_id,caller]),|| {
-                live(tx,&plan.agent_id)?;
-                if plan.state != "ready" { return Err(CatalogWriteError::Refused("invalid_transition")); }
-                let pins = plan.closure.as_ref().ok_or(CatalogWriteError::Refused("invalid_transition"))?;
-                let saved: String = tx.query_row("SELECT status_snapshot FROM catalog_plan WHERE plan_id=?1",[plan_id],|r|r.get(0)).map_err(store_error)?;
-                if current_digest(tx,&plan.agent_id).map_err(store_error)? != plan.base_pin_digest || decode::<Value>(saved).map_err(store_error)? != status_snapshot(tx,pins).map_err(store_error)? {
-                    return Err(CatalogWriteError::Refused("plan_stale"));
-                }
-                let existing: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_generation WHERE plan_id=?1)",[plan_id],|r|r.get(0)).map_err(store_error)?;
-                if existing || generation_id.is_empty() { return Err(CatalogWriteError::Refused("request_key_conflict")); }
-                let detail = tx
-                    .query_row(
-                        "SELECT detail FROM catalog_prepared WHERE plan_id=?1",
-                        [plan_id],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()
-                    .map_err(store_error)?
-                    .map(decode::<PreparedPlan>)
-                    .transpose()
-                    .map_err(store_error)?;
-                let facts = publisher_facts(pins, detail.as_ref());
-                tx.execute("INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts) VALUES(?1,?2,?3,'approved',?4,?5,?6,NULL,NULL,?7)",params![generation_id,plan.agent_id,plan_id,serde_json::to_string(pins).unwrap(),pin_digest(pins).map_err(store_error)?,now,serde_json::to_string(&facts).unwrap()]).map_err(store_error)?;
-                read_generation(tx,generation_id).map_err(store_error)
-            })
-        })
     }
     pub fn catalog_generation_ready(
         &self,
@@ -1566,251 +1328,6 @@ fn registry_error(error: CatalogWriteError) -> RegistryError {
     match error {
         CatalogWriteError::Store(e) => e,
         CatalogWriteError::Refused(code) => crate::mutations::domain(code, code),
-    }
-}
-impl JournalWriter<'_> {
-    /// Pin replacement, generation, publisher permissions and consent receipt
-    /// commit together. If identity sharing is enabled, the module confirms the
-    /// shared log append before allowing this transaction to commit.
-    pub fn catalog_install(&self, plan_id: &str, now: i64) -> Result<Vec<u8>, RegistryError> {
-        let commit = self.consent.as_ref().ok_or_else(|| {
-            crate::mutations::domain("caller_forbidden", "catalog install requires authorization")
-        })?;
-        let caller = &commit.request.identity.agent_id;
-        self.mutation(PIN_OP, None, |tx| {
-            // A plan may have been prepared before another install claimed the
-            // same kind slot. Check current pins and the proposed closure before
-            // the ordinary stale-plan refusal so the conflict remains explicit.
-            let candidate = read_plan(tx, plan_id)
-                .map_err(store_error)
-                .map_err(registry_error)?;
-            owner(&candidate.agent_id, caller).map_err(registry_error)?;
-            if candidate.operation == "remove" {
-                return Err(crate::mutations::domain(
-                    "operation_not_yet_supported",
-                    "removal requires Direct operator approval",
-                ));
-            }
-            live(tx, caller).map_err(registry_error)?;
-            if candidate.state == "ready" {
-                let mut proposed = candidate.closure.clone().unwrap_or_default();
-                proposed.extend(read_pins(tx, caller)?);
-                if let Some((pin, role)) = proposed.iter().find_map(|pin| {
-                    pin.role.filter(|role| pin.root && *role != MemoryRole::Agent).map(|role| (pin, role))
-                }) {
-                    return Err(RegistryError::Domain {
-                        code: "role_mismatch".into(),
-                        message: "A Fonso root requires a memory profile for a Fonso.".into(),
-                        detail: Some(json!({"package": pin.name, "role": role, "expected": MemoryRole::Agent})),
-                    });
-                }
-                if let Some(conflict) = kind_slot_conflict(&proposed, &candidate.spec.package) {
-                    return Err(RegistryError::Domain {
-                        code: "kind_slot_taken".into(),
-                        message: "A profile or persona swap isn't available yet.".into(),
-                        detail: Some(serde_json::to_value(conflict).unwrap()),
-                    });
-                }
-            }
-            let hire = commit.request.identity.tool == hire::HIRE_INSTALL;
-            // A hire checked its catalog status before writing the identity.
-            // Resuming its fixed closure must not strand that identity.
-            let plan = installable_with_status(tx, plan_id, caller, !hire).map_err(registry_error)?;
-            let detail = prepared(tx, plan_id)?;
-            let expected = install_target(&plan, &detail);
-            let app = commit.request.identity.tool == APP_INSTALL;
-            let action = if app { APP_INSTALL } else if hire { hire::HIRE_INSTALL } else { "catalog_install" };
-            if commit.action != action
-                || commit.target["target"] != expected {
-                return Err(crate::mutations::domain(
-                    "plan_stale",
-                    "approved closure changed",
-                ));
-            }
-            let packages: Vec<_> = detail
-                .packages
-                .iter()
-                .map(PreparedPackage::coverage)
-                .collect();
-            let operation = crate::catalog_grants::authorization_operation(
-                &plan.operation,
-                &read_pins(tx, caller)?,
-                plan.closure.as_deref().unwrap_or_default(),
-            );
-            let mut review_approval = None;
-            let (always, installed_by, card_id) = match &commit.authorization {
-                crate::agent::consent::Authorization::Operator if hire => {
-                    let install: CatalogHireInstall = serde_json::from_value(commit.target["hire"].clone())
-                        .map_err(|_| crate::mutations::domain("plan_stale", "hire approval is missing"))?;
-                    let active = crate::agent::consent::load_request(tx, &commit.request.identity)?
-                        .and_then(|row| row.elicitation_id)
-                        .ok_or_else(|| crate::mutations::domain("plan_stale", "checked hire is missing"))?;
-                    if plan_id != CatalogHireInstall::plan_id(&commit.request.identity.request_key) {
-                        return Err(crate::mutations::domain("plan_stale", "checked hire plan changed"));
-                    }
-                    review_approval = Some(review::prepare_approved_review(tx, &commit.request.identity, &active, &plan.spec.package, &detail, install.approval(), now)?);
-                    match install.ask_id()? {
-                        Some(id) => (false, "hire", Some(id.to_owned())),
-                        None => (false, "person", Some(active)),
-                    }
-                }
-                crate::agent::consent::Authorization::Operator if app => {
-                    if operation != crate::catalog_grants::Operation::Install
-                        || app_install_plan_id(&commit.request.identity.request_key) != plan_id
-                        || crate::catalog_grants::app_untrusted_package(
-                            &detail.packages, &crate::catalog_grants::read_grants(tx)?, caller, &plan.spec.package,
-                        ).is_some()
-                    {
-                        return Err(crate::mutations::domain("plan_stale", "app install prerequisites changed"));
-                    }
-                    let active = crate::agent::consent::load_request(tx, &commit.request.identity)?
-                        .and_then(|row| row.elicitation_id);
-                    if let Some(id) = &active {
-                        let approval: CatalogReviewApproval = serde_json::from_value(commit.target["review"].clone())
-                            .map_err(|_| crate::mutations::domain("plan_stale", "review approval is missing"))?;
-                        review_approval = Some(review::prepare_approved_review(tx, &commit.request.identity, id, &plan.spec.package, &detail, approval, now)?);
-                    } else if plan.app_install_expired(now) || !detail.card_modules().is_empty()
-                        || commit.target.get("review").is_some()
-                    {
-                        return Err(crate::mutations::domain("plan_stale", "app install prerequisites changed"));
-                    }
-                    (false, "person", active)
-                }
-                crate::agent::consent::Authorization::Card { id, answer } if !app && !hire => {
-                    let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
-                    let settlement = saved.and_then(|r| r.settlement).filter(|s| {
-                        s.elicitation_id == *id
-                            && s.state.as_ref() == "answered"
-                            && s.choice.as_ref() == Some(answer)
-                    });
-                    let Some(settlement) = settlement else {
-                        return Err(crate::mutations::domain(
-                            "consent_lost",
-                            "approval was not recorded",
-                        ));
-                    };
-                    if let Some((_, picks)) = detail.picks() {
-                        picks.verify(&settlement)?;
-                    }
-                    let always = match answer.as_str() {
-                        "approve_once" => false,
-                        "approve_always_publisher"
-                            if operation == crate::catalog_grants::Operation::Install
-                                && detail.packages.iter().all(|p| !p.root_certified) =>
-                        {
-                            true
-                        }
-                        _ => {
-                            return Err(crate::mutations::domain(
-                                "invalid_reply",
-                                "approval choice not offered",
-                            ))
-                        }
-                    };
-                    (always, "agent_request", Some(id.clone()))
-                }
-                crate::agent::consent::Authorization::PublisherGrants { .. }
-                | crate::agent::consent::Authorization::AgentRequestsNoQuestion if !app && !hire => {
-                    if detail.agent_install_requires_card() || crate::catalog_grants::coverage(
-                        &packages,
-                        &crate::catalog_grants::read_grants(tx)?,
-                        operation,
-                        caller,
-                        true,
-                    ) != crate::catalog_grants::Coverage::Covered
-                    {
-                        return Err(crate::mutations::domain(
-                            "plan_stale",
-                            "publisher coverage changed",
-                        ));
-                    }
-                    let installed_by = if matches!(commit.authorization, crate::agent::consent::Authorization::AgentRequestsNoQuestion) {
-                        "agent_request"
-                    } else {
-                        "grant"
-                    };
-                    (false, installed_by, None)
-                }
-                _ => {
-                    return Err(crate::mutations::domain(
-                        "caller_forbidden",
-                        "invalid catalog authorization",
-                    ))
-                }
-            };
-            let pins = plan
-                .closure
-                .ok_or_else(|| crate::mutations::domain("plan_not_ready", "no closure"))?;
-            if detail
-                .packages
-                .iter()
-                .map(|p| p.pin.clone())
-                .collect::<Vec<_>>()
-                != pins
-            {
-                return Err(crate::mutations::domain(
-                    "plan_stale",
-                    "checked closure changed",
-                ));
-            }
-            let installed_version = if app || hire {
-                Some(pins.iter().find(|pin| pin.name == plan.spec.package)
-                    .ok_or_else(|| crate::mutations::domain("plan_stale", "requested package missing from closure"))?
-                    .version.clone())
-            } else {
-                None
-            };
-            let publisher_approval = always.then(|| {
-                let mut ceilings = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
-                for p in &detail.packages {
-                    ceilings
-                        .entry(p.pin.source.catalog().expect("catalog grant package").publisher_fingerprint.clone())
-                        .or_default()
-                        .extend(p.capabilities.clone());
-                }
-                generation_write::PublisherApproval {
-                    authorization: commit.authorization.clone(),
-                    grants: ceilings.into_iter().map(|(fingerprint, ceiling)| crate::catalog_grants::PublisherGrant {
-                        id: format!("publisher:{plan_id}:{fingerprint}"),
-                        publisher_fingerprint: fingerprint,
-                        operation: crate::catalog_grants::Operation::Install,
-                        placement_agent_id: caller.clone(),
-                        ceiling: ceiling.into_iter().collect(),
-                        card_ref: commit.request.elicitation_id.clone().or_else(|| card_id.clone()),
-                        granted_at_ms: now,
-                        revoked_at_ms: None,
-                    }).collect(),
-                }
-            });
-            let generation_id = CatalogGenerationWrite {
-                plan_id: plan_id.into(),
-                agent_id: caller.clone(),
-                facts: publisher_facts(&pins, Some(&detail)),
-                pins: pins.clone(),
-                installed_by: installed_by.into(),
-                card_id,
-                fast_lane: CatalogGenerationWrite::fast_lane(&detail),
-                removal_plan: None,
-                publisher_approval,
-                review_approval,
-            }.commit(tx, now)?;
-            let mut action = write_pins(
-                tx,
-                &PinWriteRequest {
-                    agent_id: caller.clone(),
-                    pins,
-                    request_key: None,
-                },
-                now,
-                if app { "direct" } else if hire { "reserved:prefrontal" } else { self.principal },
-            )?;
-            action.value = json!({"generation_id":generation_id});
-            if let Some(version) = installed_version {
-                action.value["package"] = json!(plan.spec.package);
-                action.value["version"] = json!(version);
-            }
-            Ok(action)
-        })
     }
 }
 
