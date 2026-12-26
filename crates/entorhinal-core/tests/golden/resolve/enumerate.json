@@ -4,8 +4,8 @@
     "projects": [
       {
         "implicit": false,
-        "name": "pj-lone",
-        "projectId": "pj-lone",
+        "name": "pj-lone-2",
+        "projectId": "pj-lone-2",
         "refKind": "local",
         "rootRecords": [
           {

@@ -292,7 +292,7 @@ async fn project_pack_write_served_samples_and_context() {
     let summaries = confirmer.summaries.lock().unwrap();
     assert_eq!(summaries.len(), 2, "only the set and clear should prompt");
     assert!(summaries[0].contains("@example/project-memory 1.0.0 for project Served project"));
-    assert!(summaries[0].contains("Nightly upkeep skips"));
+    assert!(summaries[0].contains("New tasks replace old ones."));
     assert!(summaries[0].contains("Magic Context can't count affected memories right now"));
     assert!(summaries[1].contains("Magic Context can't count affected memories right now."));
     assert!(summaries[0].to_ascii_lowercase().contains("end dates stay"));

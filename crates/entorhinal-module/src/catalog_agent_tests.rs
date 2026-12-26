@@ -1066,6 +1066,10 @@ async fn catalog_install_tool_asks_again_after_a_final_refusal() {
             .unwrap();
         assert_eq!(unsuffixed_count, 0, "{code}");
 
+        if code == "consent_expired" {
+            // Keep FakeCingulate's clock aligned with the fixture's frozen handler clock.
+            f.cingulate.set_now(clock());
+        }
         f.cingulate
             .script("consent.await", Effect::AnswerWithPresence);
         let installed = tool_result(f.install_package(NAME).await);

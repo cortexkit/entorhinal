@@ -2160,8 +2160,17 @@ async fn rootless_projects_match_published_file() {
         .unwrap()
         .iter()
         .all(|row| row["projectId"] != garden_id));
-    f.seed(garden_id, "Existing rooted project", None, &[&root]);
-    let collision = f
+    // Seed the derived ID in a fresh store so the published vector tests a live
+    // collision without reusing a project ID that was already removed above.
+    let mut collision_f = Place::new("rootless-projects-collision").await;
+    let collision_root = collision_f.folder("existing-rooted", true);
+    collision_f.seed(
+        garden_id,
+        "Existing rooted project",
+        None,
+        &[&collision_root],
+    );
+    let collision = collision_f
         .record(
             "derived-id-occupied-by-another-project",
             DIRECT,
@@ -2173,6 +2182,8 @@ async fn rootless_projects_match_published_file() {
     let message = collision["message"].as_str().unwrap();
     assert!(message.contains(garden_id) && message.contains("Existing rooted project"));
     assert!(store.verify().unwrap().ok);
+    assert!(collision_f.store().verify().unwrap().ok);
+    f.records.extend(collision_f.records);
 
     f.publish("rootless-projects.json");
 }

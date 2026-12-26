@@ -25,6 +25,7 @@ fn fixture_before_revoke_drain(role: usize) -> (Fixture, FakeCingulate) {
     fake.set_now(100);
     f.handler.clock = clock;
     f.handler.consent_connector = Arc::new(fake.clone());
+    f.handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumers(&store(&f));
     f.admit(Some(&f.stamp(role)));
     (f, fake)
 }
