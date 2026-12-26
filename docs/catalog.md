@@ -623,9 +623,7 @@ not journal projections. `catalog_generation.publisher_facts` records the packag
 scope and the install-time first-party certificate result beside each generation;
 this is deliberately not copied with shared pins. Plan creation is self-targeted,
 live-agent-only, and accepts install/upgrade for the calling Fonso, not `hire` (creating another Fonso)
-or workspace/project-wide placement targets. Agent-tool and app plans can become
-ready for skill, flow and persona packages. An unsupported kind in the closure
-fails readiness with `kind_not_yet_supported` and the package name. Plugins and
+or workspace/project-wide placement targets. Agent-tool and app plans can become ready for skill, flow and persona packages. Plugins and
 standalone roles belong on the computer install target. Plans start pending and
 become ready or failed. Approval of a ready plan creates one approved generation;
 installed is reserved for consumer bookkeeping.

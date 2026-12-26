@@ -860,11 +860,9 @@ async fn catalog_poll_fast_lane_failures_do_not_delay_the_first_hourly_retry() {
     );
     let failed = || Err(Cow::Borrowed("registry_http_error"));
     // The fast lane fails alone 10, 11, 13, 17, 25, 35, 45 and 55 minutes in.
-    let mut number = 2;
-    for minutes in [10, 1, 2, 4, 8, 10, 10, 10] {
+    for (number, minutes) in (2..).zip([10, 1, 2, 4, 8, 10, 10, 10]) {
         tokio::time::advance(Duration::from_secs(minutes * 60)).await;
         completed_pass(&mut completions, number, failed()).await;
-        number += 1;
     }
     tokio::time::advance(Duration::from_secs(5 * 60)).await;
     let hourly = completed_pass(&mut completions, 10, failed()).await;
