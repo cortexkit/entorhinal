@@ -172,6 +172,8 @@ mod participant_client_prefrontal_archive_samples_tests;
 #[cfg(test)]
 mod participant_client_prefrontal_busy_detail_samples_tests;
 #[cfg(test)]
+mod participant_client_prefrontal_end_account_wait_samples_tests;
+#[cfg(test)]
 mod participant_client_prefrontal_samples_tests;
 #[cfg(test)]
 mod participant_client_thalamus_samples_tests;
@@ -7459,6 +7461,7 @@ mod tests {
             sessions::ORCHESTRATOR_CAPABILITY,
             sessions::HOST_CAPABILITY,
             cortexkit_role_agent_data::PROVIDES,
+            participant_discovery::END_ACCOUNT_WAIT_CAPABILITY,
             consent::CARD_PICKS_CAPABILITY,
             consent::CARD_APPLIES_TO_CAPABILITY,
             consent::CARD_CHECK_SETTING_CAPABILITY,

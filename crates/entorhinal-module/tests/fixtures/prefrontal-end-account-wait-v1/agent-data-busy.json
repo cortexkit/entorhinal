@@ -1,0 +1,1 @@
+{"frame":"result","request":{"method":"agent_data.busy","params":{"refs":[{"ref_kind":"agent","ref":"head"}]}},"reply":{"refs":[{"state":"busy","reason_code":"account_limit_pause","reason":"This Fonso's turn is waiting for its plan's usage limit to reset.","detail":{"ref_kind":"pi-session","ref":"session"}}]}}
