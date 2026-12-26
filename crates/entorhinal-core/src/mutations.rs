@@ -551,6 +551,7 @@ impl super::JournalWriter<'_> {
             }
             let seq = append(tx, "create_workspace", &payload, "module", request_key, now, self.principal)?;
             tx.execute("INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)", params![workspace_id,name,now])?;
+            revoke_workspace_grants(tx, &workspace_id, now)?;
             Ok(Action { changed:true, seq:Some(seq), value:json!({"workspaceId":workspace_id,"name":name}), payload })
         })
     }
@@ -1136,7 +1137,7 @@ impl super::JournalWriter<'_> {
             tx.execute("INSERT OR IGNORE INTO derived_root_parent(canonical_parent,project_id) VALUES(?1,?2)",[parent,&project_id])?;
         }
         if let Some(w) = &req.workspace_id {
-            tx.execute("INSERT OR IGNORE INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?1,?2,?2)",params![w,now])?;
+            ensure_workspace(tx, w, w, now)?;
             tx.execute(
                 "INSERT OR IGNORE INTO project_workspace(project_id,workspace_id) VALUES(?1,?2)",
                 [&project_id, w],
@@ -1250,7 +1251,12 @@ impl super::JournalWriter<'_> {
                     now,
                     self.principal,
                 )?;
-                tx.execute("INSERT OR IGNORE INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)",params![&req.workspace_id,req.workspace_name.clone().unwrap_or_else(||req.workspace_id.clone()),now])?;
+                ensure_workspace(
+                    tx,
+                    &req.workspace_id,
+                    req.workspace_name.as_deref().unwrap_or(&req.workspace_id),
+                    now,
+                )?;
                 // The old membership row is REMOVED, not merely superseded.
                 // workspace_member carries UNIQUE(ref_kind, device_fingerprint,
                 // project_id), so for a local ref exactly one row per project can
@@ -1460,7 +1466,7 @@ impl super::JournalWriter<'_> {
             super::root_keys::journal_assignments(tx, mappings, &actor, now, self.principal)?;
             tx.execute("INSERT OR REPLACE INTO project_alias(old_id,project_id,created_at) VALUES(?1,?2,?3)", params![&req.implicit_id,&id,now])?;
             if let Some(w) = &req.workspace_id {
-                tx.execute("INSERT OR IGNORE INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?1,?2,?2)", params![w,now])?;
+                ensure_workspace(tx, w, w, now)?;
                 tx.execute("INSERT OR IGNORE INTO project_workspace(project_id,workspace_id) VALUES(?1,?2)", [&id,w])?;
                 tx.execute("INSERT OR IGNORE INTO workspace_member(workspace_id,ref_kind,device_fingerprint,project_id) VALUES(?1,'local','',?2)", [w,&id])?;
             }
@@ -1580,13 +1586,15 @@ impl super::JournalWriter<'_> {
     }
 }
 
-/// Ends this computer's standing grants for a workspace that is being removed.
-/// Workspace ids are chosen names, so a later workspace can reuse the id, and a
-/// grant left live would then cover it without anyone approving that.
+/// Ends this computer's standing grants for a workspace that is being removed or
+/// created. Workspace ids are chosen names, so a later workspace can reuse the
+/// id, and a grant left live would then cover it without anyone approving that.
+/// Revoking on creation too covers grants left behind by a build that removed
+/// workspaces without revoking them.
 ///
-/// Call this only when the removal first happens here, never when the journal
-/// is replayed. Grants are not rebuilt from the journal, so replaying an old
-/// removal would revoke a grant approved for the workspace that reused the id.
+/// Call this only when the removal or creation first happens here, never when
+/// the journal is replayed. Grants are not rebuilt from the journal, so replaying
+/// an old change would revoke a grant approved later for the same id.
 pub(crate) fn revoke_workspace_grants(
     conn: &Connection,
     workspace_id: &str,
@@ -1596,6 +1604,25 @@ pub(crate) fn revoke_workspace_grants(
         "UPDATE consent_grant SET revoked_at_ms=?2 WHERE scope_id=?1 AND class='register_project' AND revoked_at_ms IS NULL",
         params![workspace_id, now],
     )?;
+    Ok(())
+}
+
+/// Creates the workspace a local write names, unless it already exists. Only a
+/// workspace created here loses grants saved earlier under its id. Replay must
+/// insert its rows without this function.
+fn ensure_workspace(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let created = tx.execute(
+        "INSERT OR IGNORE INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)",
+        params![workspace_id, name, now],
+    )? == 1;
+    if created {
+        revoke_workspace_grants(tx, workspace_id, now)?;
+    }
     Ok(())
 }
 
@@ -1801,7 +1828,7 @@ impl super::JournalWriter<'_> {
                 let old=tx.query_row("SELECT name FROM workspace WHERE workspace_id=?1",[&workspace.workspace_id],|r|r.get::<_,String>(0)).optional()?;
                 if old.as_deref()!=Some(&workspace.name) {
                     if old.is_some() { tx.execute("UPDATE workspace SET name=?1,updated_at=?2 WHERE workspace_id=?3",params![workspace.name,now,workspace.workspace_id])?; }
-                    else { tx.execute("INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)",params![workspace.workspace_id,workspace.name,now])?; }
+                    else { ensure_workspace(tx, &workspace.workspace_id, &workspace.name, now)?; }
                     changed=true;
                 }
             }
@@ -3108,6 +3135,108 @@ mod agent_lifecycle_tests {
         approve("W");
         assert!(f.store.rebuild().unwrap().replay.ok);
         assert!(covered("W"));
+    }
+
+    #[test]
+    fn creating_a_workspace_revokes_grants_left_under_its_id() {
+        use crate::agent::consent::{GrantClass, StandingGrant};
+        let f = fixture("orphaned-grants");
+        for project in ["pj-Assigned", "pj-Moved"] {
+            placed(&f, project, None);
+        }
+        let holder = create(&f, "assistant", None, None, "Holder");
+        let approve = |scope: &str| {
+            let grant = StandingGrant {
+                id: format!("grant-{scope}"),
+                holder_agent_id: holder.clone(),
+                class: GrantClass::RegisterProject,
+                scope_id: scope.into(),
+                granted_at_ms: 20,
+                card_ref: "card".into(),
+                revoked_at_ms: None,
+            };
+            f.store
+                .consent_transaction(|tx| tx.put_grant(&grant))
+                .unwrap();
+        };
+        let covered = |scope: &str| {
+            f.store
+                .covering_consent_grant(&holder, GrantClass::RegisterProject, scope)
+                .unwrap()
+                .is_some()
+        };
+        // An older build removed these workspaces and left the grants live.
+        let ids = ["Created", "Registered", "Assigned", "Upgraded", "Seeded"];
+        for id in ids {
+            approve(id);
+        }
+
+        let writer = f.store.with_principal("direct");
+        writer
+            .create_workspace_at(
+                CreateWorkspaceRequest {
+                    workspace_id: "Created".into(),
+                    name: "Team".into(),
+                },
+                60,
+            )
+            .unwrap();
+        placed(&f, "pj-Registered", Some("Registered"));
+        writer
+            .assign_workspace(AssignWorkspaceRequest {
+                project_id: "pj-Assigned".into(),
+                workspace_id: "Assigned".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        writer
+            .upgrade_implicit(UpgradeImplicitRequest {
+                implicit_id: "pj-old-id".into(),
+                project_id: Some("pj-New".into()),
+                name: "New".into(),
+                roots: vec![f.dir("upgraded")],
+                workspace_id: Some("Upgraded".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let seed = |name: &str| SeedImportRequest {
+            source: "mc".into(),
+            payload: SeedPayload {
+                workspaces: vec![SeedWorkspace {
+                    workspace_id: "Seeded".into(),
+                    name: name.into(),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        writer
+            .seed_import_at_against(seed("Team"), 60, SeedHomes::default())
+            .unwrap();
+        for id in ids {
+            assert!(!covered(id), "an old grant covered the new workspace {id}");
+        }
+
+        // Writes that name an existing workspace, and replaying its creation,
+        // keep a grant approved since then.
+        for id in ids {
+            approve(id);
+        }
+        placed(&f, "pj-Second", Some("Registered"));
+        writer
+            .assign_workspace(AssignWorkspaceRequest {
+                project_id: "pj-Moved".into(),
+                workspace_id: "Assigned".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        writer
+            .seed_import_at_against(seed("Renamed"), 70, SeedHomes::default())
+            .unwrap();
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        for id in ids {
+            assert!(covered(id), "the grant for {id} must stay live");
+        }
     }
 
     #[test]

@@ -579,6 +579,12 @@ fn sql_value(value: &Value) -> rusqlite::Result<rusqlite::types::Value> {
     }
 }
 
+fn workspace_key(row: &SharedRow) -> rusqlite::Result<&str> {
+    row.get("workspace_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("workspace key must be text"))
+}
+
 impl ProjectEntry {
     fn validate_unplace(&self, conn: &Connection) -> rusqlite::Result<()> {
         let project_id = self
@@ -790,18 +796,28 @@ impl ProjectEntry {
     }
 
     /// Applies an entry that has just arrived from the shared log. Replaying the
-    /// journal calls `restore` instead, so an old workspace removal cannot
-    /// revoke a grant approved after the workspace was created again.
+    /// journal calls `restore` instead, so an old workspace creation or removal
+    /// cannot revoke a grant approved for the workspace since then.
     pub fn apply(&self, tx: &Transaction<'_>, seq: i64) -> rusqlite::Result<()> {
-        self.restore(tx, seq, true)?;
+        let mut revoked = Vec::new();
         if let Some(changes) = self.tables.get("workspace") {
-            let now = crate::now_unix_millis();
-            for row in &changes.delete {
-                let id = row["workspace_id"]
-                    .as_str()
-                    .ok_or_else(|| invalid("workspace key must be text"))?;
-                crate::mutations::revoke_workspace_grants(tx, id, now)?;
+            // A grant saved before this computer first sees the workspace was
+            // approved for an earlier one with the same id.
+            let mut known = tx.prepare("SELECT 1 FROM workspace WHERE workspace_id=?1")?;
+            for row in &changes.upsert {
+                let id = workspace_key(row)?;
+                if !known.exists([id])? {
+                    revoked.push(id);
+                }
             }
+            for row in &changes.delete {
+                revoked.push(workspace_key(row)?);
+            }
+        }
+        self.restore(tx, seq, true)?;
+        let now = crate::now_unix_millis();
+        for id in revoked {
+            crate::mutations::revoke_workspace_grants(tx, id, now)?;
         }
         Ok(())
     }
@@ -1234,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_removed_on_another_computer_revokes_its_grants_here_once() {
+    fn workspace_changes_on_another_computer_revoke_its_grants_here_once() {
         use crate::agent::consent::{GrantClass, StandingGrant};
         let f = Fixture::new("remote-workspace-grants");
         let receive = |position: i64, changes: Value| {
@@ -1287,12 +1303,25 @@ mod tests {
 
         receive(2, json!({"upsert":[],"delete":[{"workspace_id":"W"}]}));
         assert_eq!(live(), ["Other"]);
-        receive(3, created);
+        receive(3, created.clone());
         assert_eq!(live(), ["Other"]);
 
         // A rebuild replays the removal, but must not revoke a grant that was
         // approved after the workspace was created again.
         approve("W");
+        f.store.rebuild().unwrap();
+        assert_eq!(live(), ["Other", "W"]);
+
+        // An older build removed this workspace and left its grant live. A later
+        // change to a workspace that exists here keeps a grant approved since.
+        let mut reused = created;
+        reused["upsert"][0]["workspace_id"] = json!("Other");
+        reused["upsert"][0]["name"] = json!("Other");
+        receive(4, reused.clone());
+        assert_eq!(live(), ["W"]);
+        approve("Other");
+        reused["upsert"][0]["name"] = json!("Renamed");
+        receive(5, reused);
         f.store.rebuild().unwrap();
         assert_eq!(live(), ["Other", "W"]);
     }
