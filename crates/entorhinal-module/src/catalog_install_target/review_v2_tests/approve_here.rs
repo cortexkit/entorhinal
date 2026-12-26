@@ -414,10 +414,9 @@ async fn catalog_review_v2_approval_here_leaves_out_a_dependency_without_a_consu
     assert!(review.get("incomplete").is_none(), "{review}");
     let persona = row(&review["packages"], CTO);
     assert_eq!(persona["approval_here"], "needed");
-    assert!(persona.get("here").is_none(), "{review}");
     let flow = row(&review["packages"], BOARD_TIDY);
-    assert_eq!(flow["here"], "skipped");
     assert!(flow.get("approval_here").is_none(), "{review}");
+    assert!(flow.get("here").is_none(), "{review}");
 
     let applied = result(app(&f, APPLY, apply(&review, "no-flow-consumer")).await);
     assert_eq!(applied["state"], "applied");

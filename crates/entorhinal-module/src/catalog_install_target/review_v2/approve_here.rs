@@ -147,8 +147,6 @@ impl Work {
                 let mut row = rows.row(pin, "present", None, summary);
                 if packages_to_approve.contains(pin) {
                     row["approval_here"] = json!("needed");
-                } else if leaves_out_skipped && skipped.contains_key(&pin.name) {
-                    row["here"] = json!("skipped");
                 }
                 row
             })
