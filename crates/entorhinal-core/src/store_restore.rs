@@ -2,8 +2,8 @@
 //!
 //! A restored backup belongs to a machine that may no longer exist. Shared
 //! entities (agents, projects, workspaces, catalog pins) keep their identities,
-//! while machine-local execution state, fleet membership caches and—on a new
-//! computer—local folder paths must not survive. The reset is journaled as
+//! while machine-local execution state, fleet membership caches, and (on a new
+//! computer) local folder paths must not survive. The reset is journaled as
 //! `store.adopt` so `verify` and `rebuild` replay it identically.
 
 use std::sync::atomic::Ordering;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RegistryError, RegistryStore};
 
-/// A non-retired, non-merged Fonso as reported to restore callers.
+/// A non-retired, non-merged Fonso (agent) as reported to restore callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFonso {
@@ -21,7 +21,7 @@ pub struct LiveFonso {
     pub name: String,
 }
 
-/// Read-only summary of the Fonsos and entities a store would bring back or
+/// Read-only summary of the Fonsos (agents) and entities a store would bring back or
 /// currently holds. Used by restore `--check` for both `comes_back` and
 /// `here_now` without mutating the database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
