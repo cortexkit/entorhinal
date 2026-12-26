@@ -895,6 +895,36 @@ async fn catalog_poll_update_check_reads_a_scopes_keys_once() {
 }
 
 #[tokio::test]
+async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
+    let f = Fixture::new().await;
+    crate::catalog_agent::tests::serve_script_free_skill(&f.fake, "@example/hello-skill", "2.0.0");
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let checks = || {
+        let calls = std::mem::take(&mut *f.fake.calls.lock().unwrap());
+        let listing = "/v1/packages/example/hello-skill";
+        calls.iter().filter(|path| *path == listing).count()
+    };
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 1);
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 0, "the last check is recent");
+
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    store
+        .apply_entry("fixture.clock-was-ahead", "{}", "test", None, |tx| {
+            tx.execute(
+                "UPDATE catalog_update_poll
+                 SET snapshot=json_set(snapshot,'$.status.checked_at_ms',?1)",
+                [clock() + 86_400_000],
+            )
+        })
+        .unwrap();
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 1, "a check dated tomorrow held up the next one");
+}
+
+#[tokio::test]
 async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
     let f = Fixture::new().await;
     assert_eq!(f.worker().offset().await.unwrap(), 600_000);

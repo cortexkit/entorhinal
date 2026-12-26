@@ -377,6 +377,8 @@ impl Worker {
             .filter(|pin| pin.source.catalog().is_some())
         {
             poll.checked_packages.insert(package.name.clone());
+            poll.checked_versions
+                .insert(package.name.clone(), package.version.clone());
             if expired {
                 report(&package.name, Some("catalog_timeout"));
                 continue;

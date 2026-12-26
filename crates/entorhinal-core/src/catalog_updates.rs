@@ -59,6 +59,10 @@ pub struct UpdatePoll {
     pub packages: BTreeMap<String, Vec<UpdateAttempt>>,
     #[serde(default, rename = "checked_roots")]
     pub checked_packages: BTreeSet<String>,
+    /// The version of each checked package that was installed at the time. Only
+    /// newer releases were looked at. Missing in polls of older builds.
+    #[serde(default)]
+    pub checked_versions: BTreeMap<String, String>,
     pub status: Option<UpdateCheckStatus>,
 }
 
@@ -79,11 +83,35 @@ pub enum UpdateFailure {
     NotMapped { scope: String },
 }
 
-fn has_unchecked_packages(selection: &InstallSelection, checked: &BTreeSet<String>) -> bool {
-    selection
-        .closure
-        .iter()
-        .any(|pin| pin.source.catalog().is_some() && !checked.contains(&pin.name))
+/// Whether an installed package has releases that the poll didn't look at,
+/// because the package is new here or went back to an older version since.
+fn has_unchecked_packages(
+    selection: &InstallSelection,
+    checked: &BTreeSet<String>,
+    versions: &BTreeMap<String, String>,
+) -> bool {
+    selection.closure.iter().any(|pin| {
+        pin.source.catalog().is_some()
+            && (!checked.contains(&pin.name)
+                || versions
+                    .get(&pin.name)
+                    .is_some_and(|checked| !covers_releases_after(checked, &pin.version)))
+    })
+}
+
+/// Whether a check made while `checked` was installed looked at every release
+/// that `newer_release` allows for `installed`.
+fn covers_releases_after(checked: &str, installed: &str) -> bool {
+    if checked == installed {
+        return true;
+    }
+    let (Ok(checked), Ok(installed)) = (checked.parse::<Version>(), installed.parse::<Version>())
+    else {
+        return false;
+    };
+    // An installed pre-release also allows newer pre-releases of its version,
+    // which a check from another version skipped.
+    checked < installed && installed.pre.is_empty()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -172,27 +200,48 @@ impl RegistryStore {
             Ok(updates.into_values().map(|offer| offer.offer).collect())
         })
     }
+
+    /// The offer for one package, without fitting the updates of the others.
+    pub fn catalog_auto_update_offer(&self, name: &str) -> Result<Option<Offer>, RegistryError> {
+        self.read(|conn| {
+            let selection = crate::catalog_install_target::read(conn)?;
+            let (mut updates, _) =
+                read_updates_of(conn, self.store_folder(), &selection, Some(name))?;
+            Ok(updates.remove(name).map(|update| update.offer))
+        })
+    }
+
     pub fn catalog_update_check_progress(
         &self,
         detect_new_packages: bool,
     ) -> Result<(Option<i64>, bool), RegistryError> {
         self.read(|conn| {
-            let (checked_at, checked_packages): (Option<i64>, Option<String>) = conn
+            type Checked = (Option<i64>, Option<String>, Option<String>);
+            let (checked_at, packages, versions): Checked = conn
                 .query_row(
                     "SELECT json_extract(snapshot, '$.status.checked_at_ms'),
-                            CASE WHEN ?1 THEN json_extract(snapshot, '$.checked_roots') END
+                            CASE WHEN ?1 THEN json_extract(snapshot, '$.checked_roots') END,
+                            CASE WHEN ?1 THEN json_extract(snapshot, '$.checked_versions') END
                      FROM catalog_update_poll WHERE id=1",
                     [detect_new_packages],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?
                 .unwrap_or_default();
             let unchecked = if detect_new_packages {
-                let checked = checked_packages
+                let checked = packages
                     .as_deref()
                     .and_then(|text| serde_json::from_str(text).ok())
                     .unwrap_or_default();
-                has_unchecked_packages(&crate::catalog_install_target::read(conn)?, &checked)
+                let versions = versions
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok())
+                    .unwrap_or_default();
+                has_unchecked_packages(
+                    &crate::catalog_install_target::read(conn)?,
+                    &checked,
+                    &versions,
+                )
             } else {
                 false
             };
@@ -432,7 +481,20 @@ pub(crate) fn read_updates(
     conn: &Connection,
     folder: &Path,
     selection: &InstallSelection,
-) -> rusqlite::Result<(BTreeMap<String, InstalledUpdate>, Option<UpdateCheckStatus>)> {
+) -> rusqlite::Result<Updates> {
+    read_updates_of(conn, folder, selection, None)
+}
+
+type Updates = (BTreeMap<String, InstalledUpdate>, Option<UpdateCheckStatus>);
+
+/// Reads the updates of every selected package, or only of `subject`. Fitting
+/// one update resolves the whole selection, so don't fit those nobody asked for.
+fn read_updates_of(
+    conn: &Connection,
+    folder: &Path,
+    selection: &InstallSelection,
+    subject: Option<&str>,
+) -> rusqlite::Result<Updates> {
     let text: Option<String> = conn
         .query_row(
             "SELECT snapshot FROM catalog_update_poll WHERE id=1",
@@ -448,7 +510,8 @@ pub(crate) fn read_updates(
         return Ok((updates, None));
     };
     if let Some(status) = &mut poll.status {
-        status.complete &= !has_unchecked_packages(selection, &poll.checked_packages);
+        status.complete &=
+            !has_unchecked_packages(selection, &poll.checked_packages, &poll.checked_versions);
     }
     if poll.packages.is_empty() || selection.pins.is_empty() {
         return Ok((updates, poll.status));
@@ -461,7 +524,11 @@ pub(crate) fn read_updates(
         .map(|candidate| ((&candidate.pin.name, &candidate.pin.version), candidate))
         .collect();
     let base = format!("{}:{}", selection.digest()?, selection.incarnation_digest());
-    for package in &selection.closure {
+    for package in selection
+        .closure
+        .iter()
+        .filter(|package| subject.is_none_or(|name| name == package.name))
+    {
         let Some(attempts) = poll.packages.get(&package.name) else {
             continue;
         };

@@ -400,10 +400,7 @@ impl Work {
             let name = offer.pin.name;
             let Some(offer) = work
                 .db_until(deadline, "recheck automatic update offer", move |store| {
-                    Ok(store
-                        .catalog_auto_update_offers()?
-                        .into_iter()
-                        .find(|offer| offer.pin.name == name))
+                    Ok(store.catalog_auto_update_offer(&name)?)
                 })
                 .await?
             else {
