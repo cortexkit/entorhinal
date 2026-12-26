@@ -755,20 +755,16 @@ impl Residence {
             .map(NodeHold::deserialize)
             .transpose()
             .map_err(crate::invalid_params)?;
-        if prior.as_ref().map_or_else(
-            || holds.is_empty(),
-            |prior| {
-                prior.holds.len() == holds.len()
-                    && holds.iter().all(|(cut, entry)| {
-                        prior.holds.get(cut).is_some_and(|last| {
-                            entry.same_hold(last)
-                                && last.fresh(now_ms)
-                                && now_ms.saturating_sub(last.updated_at)
-                                    < moves::NODE_HOLD_REFRESH_MS
-                        })
+        if prior.as_ref().map_or(holds.is_empty(), |prior| {
+            prior.holds.len() == holds.len()
+                && holds.iter().all(|(cut, entry)| {
+                    prior.holds.get(cut).is_some_and(|last| {
+                        entry.same_hold(last)
+                            && last.fresh(now_ms)
+                            && now_ms.saturating_sub(last.updated_at) < moves::NODE_HOLD_REFRESH_MS
                     })
-            },
-        ) {
+                })
+        }) {
             return Ok(());
         }
         let body = NodeHold {
