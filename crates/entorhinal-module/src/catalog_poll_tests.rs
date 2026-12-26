@@ -1064,6 +1064,44 @@ async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
 }
 
 #[tokio::test]
+async fn catalog_poll_retry_repeats_a_failed_update_check_within_ten_minutes() {
+    let f = Fixture::new().await;
+    let listing = "/v1/packages/example/hello-skill";
+    f.fake.serve(
+        listing,
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let checked = || {
+        let calls = std::mem::take(&mut *f.fake.calls.lock().unwrap());
+        calls.iter().any(|path| path == listing)
+    };
+    // The fixture's clock stands still, so every pass is within ten minutes of
+    // the first check.
+    for _ in 0..2 {
+        assert!(worker.pass().await.is_err());
+        assert!(checked(), "a failed pass must have asked the registry");
+    }
+
+    crate::catalog_agent::tests::serve_script_free_skill(&f.fake, "@example/hello-skill", "2.0.0");
+    worker.pass().await.unwrap();
+    assert!(checked(), "the retry reported success without checking");
+    let installed = json!(worker
+        .store()
+        .unwrap()
+        .catalog_installed(entorhinal_core::catalog_use::Membership::Local(None))
+        .unwrap());
+    assert_eq!(installed["packages"][0]["update"]["version"], "2.0.0");
+
+    worker.pass().await.unwrap();
+    assert!(!checked(), "a successful check is not repeated so soon");
+}
+
+#[tokio::test]
 async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
     let f = Fixture::new().await;
     assert_eq!(f.worker().offset().await.unwrap(), 600_000);
