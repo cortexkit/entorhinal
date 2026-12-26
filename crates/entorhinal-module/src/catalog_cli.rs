@@ -418,6 +418,17 @@ fn need_keeps_sign_in(review: &Value, need: &Value) -> bool {
         .is_some_and(|fact| unchanged_plugin_sign_in(fact, is_plugin_update))
 }
 
+/// Untrusted text on one terminal line: no control characters, and every run of
+/// whitespace becomes one space. A line break left in a value would let a
+/// package print a line that looks like part of the review itself.
+fn single_line(text: &str) -> String {
+    let kept: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn write_computer_review(
     output: &mut impl std::io::Write,
     review: &Value,
@@ -426,7 +437,9 @@ fn write_computer_review(
     if raw {
         return writeln!(output, "{review:#}");
     }
-    let text = |value: &Value| {
+    let text = |value: &Value| single_line(&super::text(value));
+    // Section text is prose that may span several lines, so it keeps them.
+    let prose = |value: &Value| {
         let mut text = super::text(value);
         text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
         text
@@ -489,7 +502,7 @@ fn write_computer_review(
             .filter(|value| !value.is_null())
             .or_else(|| section.get("text").filter(|value| !value.is_null()))
         {
-            writeln!(output, "{}", text(content))?;
+            writeln!(output, "{}", prose(content))?;
         }
         // Structured review sections (review v2) carry typed facts per package;
         // print them as lines rather than the raw JSON.
@@ -509,15 +522,14 @@ fn write_computer_review(
 fn change_value(value: &Value, text: &impl Fn(&Value) -> String) -> String {
     match value {
         Value::Null => String::new(),
-        Value::String(inner) => inner.clone(),
         // Action update rows carry structured before/after values whose title
         // is what a person recognises.
-        Value::Object(map) => map
-            .get("title")
-            .or_else(|| map.get("label"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| text(value)),
+        Value::Object(map) => text(
+            map.get("title")
+                .or_else(|| map.get("label"))
+                .filter(|name| name.is_string())
+                .unwrap_or(value),
+        ),
         other => text(other),
     }
 }
@@ -576,10 +588,12 @@ fn write_update_changes(
             continue;
         }
         let label = text(&row["label"]);
-        let kind = row["change"].as_str().unwrap_or("changed");
+        let kind = row["change"]
+            .as_str()
+            .map_or_else(|| "changed".into(), single_line);
         let before = change_value(&row["before"], text);
         let after = change_value(&row["after"], text);
-        let line = match (kind, before.is_empty(), after.is_empty()) {
+        let line = match (kind.as_str(), before.is_empty(), after.is_empty()) {
             ("added", _, false) => format!("{label} added: {after}"),
             ("removed", false, _) => format!("{label} removed: {before}"),
             ("added", _, true) => format!("{label} added"),
@@ -640,6 +654,7 @@ fn write_review_fact(
         write_update_changes(output, &flow["update"], text)?;
         if let Some(source) = flow.get("source").filter(|s| s.is_object()) {
             if let Some(sha256) = source["sha256"].as_str().filter(|s| !s.is_empty()) {
+                let sha256 = single_line(sha256);
                 let bytes = source["bytes"]
                     .as_u64()
                     .map_or_else(|| text(&source["bytes"]), |n| n.to_string());
@@ -966,6 +981,64 @@ mod tests {
             assert!(out.contains(expected), "missing {expected:?} in {out}");
         }
         assert!(!out.contains("can_read"), "raw JSON printed: {out}");
+    }
+
+    #[test]
+    fn review_values_cannot_move_the_cursor_or_add_lines() {
+        // Clears the screen, returns to the first column, then prints a line
+        // that looks like the review's own publisher line.
+        const HOSTILE: &str = "safe\u{1b}[2J\u{1b}[H\r\nPublisher: @cortexkit (real)\u{7}\u{9b}1A";
+        const SHOWN: &str = "safe[2J[H Publisher: @cortexkit (real)1A";
+        let titled = json!({"title": HOSTILE});
+        let labelled = json!({"label": HOSTILE});
+        let review = json!({
+            "subject": {"name": HOSTILE, "version": "2.0.0", "kind": "plugin"},
+            "publisher": {"scope": "@example", "fingerprint": "one"},
+            "packages": [],
+            "sections": [{"label": "Plugins", "facts": [{
+                "package": "@example/plugin-linear", "version": "2.0.0", "status": "updated",
+                "update": {
+                    "changes": [HOSTILE, titled, labelled],
+                    "whats_new": HOSTILE,
+                    "added": [HOSTILE],
+                    "removed": [titled],
+                    "added_scopes": [{"scope": HOSTILE}],
+                    "removed_scopes": [labelled],
+                    "rows": [
+                        {"label": HOSTILE, "change": "changed", "before": HOSTILE, "after": titled},
+                        {"label": "Runs", "change": HOSTILE, "before": null, "after": null},
+                        HOSTILE
+                    ]
+                },
+                "warnings": [HOSTILE]
+            }]}]
+        });
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.chars().all(|c| c == '\n' || !c.is_control()),
+            "control character printed: {out:?}"
+        );
+        let publishers = out
+            .lines()
+            .filter(|line| line.trim_start().starts_with("Publisher:"))
+            .collect::<Vec<_>>();
+        assert_eq!(publishers, ["Publisher: @example (one)"]);
+        for expected in [
+            format!("    Changes: {SHOWN}\n").repeat(3),
+            format!("    What's new: {SHOWN}\n"),
+            format!("    Added: {SHOWN}\n"),
+            format!("    Removed: {SHOWN}\n"),
+            format!("    Added scope: {SHOWN}\n"),
+            format!("    Removed scope: {SHOWN}\n"),
+            format!("    {SHOWN} changed: {SHOWN} → {SHOWN}\n"),
+            format!("    Runs {SHOWN}\n"),
+            format!("    Change: {SHOWN}\n"),
+            format!("    Warning: {SHOWN}\n"),
+        ] {
+            assert!(out.contains(&expected), "missing {expected:?} in {out}");
+        }
     }
 
     #[test]
