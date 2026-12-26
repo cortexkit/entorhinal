@@ -169,6 +169,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             old_fleet: saved.old_fleet_id.clone(),
         };
         if step == 0 {
+            // A Fonso may have been archived on this computer while the
+            // confirmed join waited here. Nothing has changed yet, so refuse
+            // before touching the vault or the registry.
+            let own_box = self.box_id.to_string();
+            sql.run(deadline, "hub_join_archived_agents", move |s| {
+                Ok(s.capture_hub_join(true)?
+                    .require_no_locally_archived_agents(&own_box)?)
+            })
+            .await?;
             // After a restart nothing in this process has named the vault's
             // current fleet; the saved plan knows it, so adoption can name it
             // if the vault answers `fleet_unnamed`.
@@ -250,7 +259,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 continue;
             }
             log.require_join_hub(&saved.hub_id)?;
-            Box::pin(log.claim_joined(agent, digest, deadline)).await?;
+            Box::pin(log.claim_joined(&plan, agent, digest, deadline)).await?;
             advance(sql, deadline, &mut step).await?;
         }
         if step == roots_step + plan.claims.len() as i64 + 1 {
@@ -423,9 +432,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     /// A new agent has no record there yet. An agent returning to a fleet it
     /// was carried out of has one: the claim then follows that record's
     /// revision with the next generation, taking it over from this computer's
-    /// own earlier episode or from a computer that is no longer a member.
+    /// own earlier episode or from a computer that is no longer a member. An
+    /// archive record is never followed: claiming over it would make the
+    /// archive unrestorable, so the join stops until the agent is restored.
     async fn claim_joined(
         &self,
+        plan: &JoinPlan,
         agent: &str,
         digest: &str,
         deadline: Instant,
@@ -484,8 +496,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                         // the record members accept over it.
                         (entry.revision, generation, true)
                     }
-                    // An archive is followed by an ordinary claim, as a restore.
-                    None => (entry.revision, generation, false),
+                    None if prior["holder"]["kind"] == "archive" => {
+                        return Err(plan.archived_in_fleet(&[agent.to_owned()]).into());
+                    }
+                    None => {
+                        return Err(HandlerError::new(
+                            "record_invalid",
+                            "invalid residence holder",
+                        ));
+                    }
                 }
             }
         };
@@ -528,29 +547,78 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let box_id = self.box_id.to_string();
         let scratch_slot = Arc::new(Mutex::new(Some(store.clone())));
         let sql = self.sql.for_scratch(&scratch_slot);
-        let replayed = self.replay_join(sql, target, deadline, true).await;
-        let fleet = replayed.and_then(|_| Ok(store.capture_hub_join(false)?));
+        let reviewed = async move {
+            let preview = Box::pin(self.replay_join(sql, target, deadline, true)).await?;
+            let fleet = store.capture_hub_join(false)?;
+            // Close this handle now; the slot keeps the copy open for the
+            // residence check below.
+            drop(store);
+            let plan = JoinPlan::build(
+                &target.hub.id,
+                own,
+                fleet,
+                &box_id,
+                name.as_deref().unwrap_or(&box_id),
+                now,
+            )?;
+            Box::pin(preview.require_claims_not_archived(&plan, deadline)).await?;
+            Ok(plan)
+        }
+        .await;
         // Close every handle to the copy before its folder is deleted.
         scratch_slot.lock().unwrap().take();
-        drop(store);
         drop(scratch);
-        Ok(JoinPlan::build(
-            &target.hub.id,
-            own,
-            fleet?,
-            &box_id,
-            name.as_deref().unwrap_or(&box_id),
-            now,
-        )?)
+        reviewed
     }
 
+    /// Refuse a reviewed plan that would claim an agent the selected fleet
+    /// holds in an archive. Called on the log that replayed the selected fleet
+    /// for the review: only that log knows the fleet's members and can open its
+    /// records, because this computer's own log still follows the old fleet.
+    async fn require_claims_not_archived(
+        &self,
+        plan: &JoinPlan,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let mut archived = Vec::new();
+        for agent in &plan.claims {
+            let key = format!("residence.{agent}");
+            let Some(bytes) = self
+                .kv_fence_entry(&key, deadline)
+                .await?
+                .and_then(|entry| entry.value)
+            else {
+                continue;
+            };
+            let prior = self
+                .verify_kv(
+                    &key,
+                    &bytes,
+                    crate::hub_membership::Sight::FirstOrAfterGap,
+                    deadline,
+                )
+                .await?
+                .body;
+            if prior["holder"]["kind"] == "archive" {
+                archived.push(agent.clone());
+            }
+        }
+        if archived.is_empty() {
+            Ok(())
+        } else {
+            Err(plan.archived_in_fleet(&archived).into())
+        }
+    }
+
+    /// Replay the selected fleet's log into `sql`. Returns the caught-up log
+    /// that did it, which a review uses to read that fleet's KV records.
     async fn replay_join(
         &self,
         sql: HubSql,
         target: &Target,
         deadline: Instant,
         review: bool,
-    ) -> Result<i64, HandlerError> {
+    ) -> Result<IdentityLog<T, U>, HandlerError> {
         let (hub, fleet) = (target.hub.id.as_str(), target.fleet.as_str());
         let head = self.log_head(deadline).await?;
         let first = self
@@ -689,6 +757,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         if tail.sequence() != head {
             return Err(hub_join::unavailable());
         }
+        // This log has applied everything through `head`, so its membership can
+        // judge records. Whether this computer may write yet does not matter
+        // here: the log's health is its own and its vault cannot seal.
+        tail.set_barrier(true);
         if !review {
             // The reset erased the old fleet's key provenance. Record what the
             // adopted fleet's vault scope holds before the new tail can write.
@@ -703,7 +775,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             Ok(store.finish_hub_join_replay(&hub)?)
         })
         .await?;
-        Ok(base)
+        Ok(IdentityLog {
+            link: isolated.link.clone(),
+            sql,
+            health: isolated.health.clone(),
+            writer: isolated.writer.clone(),
+            commits: isolated.commits.clone(),
+            box_id: isolated.box_id.clone(),
+            base,
+            membership: isolated.membership.clone(),
+            epoch: isolated.epoch.clone(),
+        })
     }
 }
 

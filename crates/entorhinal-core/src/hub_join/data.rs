@@ -47,8 +47,10 @@ struct CachedResidence {
 
 /// Where the old fleet's last verified residence places a live agent.
 enum Residence {
-    /// Held by this computer, or archived by it.
+    /// Held by this computer.
     Here,
+    /// Archived by this computer, which has released its local data.
+    ArchivedHere,
     /// Held by another computer, archived by one, or not claimed at all.
     Away(Option<String>),
     /// No verified record, or one that failed its integrity check.
@@ -326,6 +328,32 @@ fn plain(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Refuse a join because `agents` (name and id) are archived at `place`. The
+/// sentence tells the person to restore them first; `one` and `many` add
+/// where to do that for a single Fonso and for several.
+fn archived_refusal(
+    code: &str,
+    mut agents: Vec<(String, &str)>,
+    place: &str,
+    one: &str,
+    many: &str,
+) -> RegistryError {
+    agents.sort();
+    let names: Vec<&str> = agents.iter().map(|(name, _)| name.as_str()).collect();
+    let message = match names.as_slice() {
+        [name] => format!("{name} is archived on {place}. Restore {name}{one} first, then join."),
+        [a, b] => {
+            format!("{a} and {b} are archived on {place}. Restore them{many} first, then join.")
+        }
+        [more @ .., last] => format!(
+            "{}, and {last} are archived on {place}. Restore them{many} first, then join.",
+            more.join(", ")
+        ),
+        [] => format!("A Fonso is archived on {place}. Restore it{one} first, then join."),
+    };
+    domain(code, message)
+}
+
 fn prompt_label(value: &str) -> String {
     plain(&crate::prompt_text::escape_untrusted(value))
 }
@@ -366,7 +394,65 @@ fn placement<'a>(state: &'a SharedState, id: &str) -> Option<&'a str> {
         .as_str()
 }
 
+impl JoinImage {
+    /// Refuse a join while a live Fonso stands archived by this computer.
+    ///
+    /// This computer released that Fonso's local data when it archived it, and
+    /// the archive can be restored only while the Fonso's residence record
+    /// still names it. Joining would claim an empty Fonso in the selected fleet
+    /// and leave the archive unrestorable.
+    pub fn require_no_locally_archived_agents(&self, own_box: &str) -> Result<(), RegistryError> {
+        let archived: Vec<_> = self
+            .agents
+            .iter()
+            .filter(|entry| {
+                entry.row.status == "live"
+                    && matches!(
+                        residence(&self.residence, &entry.agent_id, own_box),
+                        Residence::ArchivedHere
+                    )
+            })
+            .map(|entry| (plain(&entry.row.name), entry.agent_id.as_str()))
+            .collect();
+        if archived.is_empty() {
+            return Ok(());
+        }
+        Err(archived_refusal(
+            "join_archived_agents_present",
+            archived,
+            "this computer",
+            "",
+            "",
+        ))
+    }
+}
+
 impl JoinPlan {
+    /// The refusal for planned residence claims whose Fonsos stand archived in
+    /// the selected fleet. Names come from the join report.
+    pub fn archived_in_fleet(&self, agents: &[String]) -> RegistryError {
+        let named = agents
+            .iter()
+            .map(|id| {
+                let name = self.report["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|agent| agent["agent_id"] == id.as_str())
+                    .and_then(|agent| agent["name"].as_str())
+                    .unwrap_or(id);
+                (plain(name), id.as_str())
+            })
+            .collect();
+        archived_refusal(
+            "join_agent_archived_in_fleet",
+            named,
+            "the computers you are joining",
+            " on one of them",
+            " on one of those computers",
+        )
+    }
+
     pub fn build(
         hub_id: &str,
         own: JoinImage,
@@ -375,6 +461,7 @@ impl JoinPlan {
         machine_name: &str,
         now: i64,
     ) -> Result<Self, RegistryError> {
+        own.require_no_locally_archived_agents(own_box)?;
         let mut summary = Vec::new();
         let mut workspaces = Vec::new();
         let mut projects = Vec::new();
@@ -916,12 +1003,14 @@ fn residence(cache: &BTreeMap<String, CachedResidence>, agent: &str, own_box: &s
         return Residence::Unknown;
     };
     let holder = &body["holder"];
-    let computer = if holder["kind"] == "archive" {
+    let archived = holder["kind"] == "archive";
+    let computer = if archived {
         body["writer"].as_str()
     } else {
         holder.as_str()
     };
     match computer {
+        Some(computer) if computer == own_box && archived => Residence::ArchivedHere,
         Some(computer) if computer == own_box => Residence::Here,
         other => Residence::Away(other.map(str::to_owned)),
     }
