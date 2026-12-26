@@ -217,6 +217,42 @@ async fn install_flow_with_daemon(f: &mut Fixture, daemon: &FakeDaemon, path: &P
     wire
 }
 
+/// Most commits have nothing to do with installed packages, and every pass asks
+/// the daemon for its whole catalog.
+#[tokio::test]
+async fn catalog_target_stays_idle_on_commits_that_change_no_install_input() {
+    let mut f = Fixture::flow().await;
+    let daemon = FakeDaemon::new(consumer_snapshot(1, vec![consumer_role()]));
+    let scratch = cortexkit_test_support::ScratchDir::new("catalog-target-idle");
+    let _wire = install_flow_with_daemon(&mut f, &daemon, &scratch.path().join("subc.json")).await;
+    f.tools.handler.provider_resolver = Arc::new(daemon.clone());
+    let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+    INSTALL_WORKER_EVENTS.sync_scope(observed, || f.tools.handler.start_catalog_install_target());
+    let idle = || InstallWorkerEvent::Waiting {
+        error: None,
+        missing_role: false,
+    };
+    // Preparing the generation wakes one more pass, which finds nothing to do.
+    assert_eq!(events.recv().await, Some(idle()));
+    assert_eq!(events.recv().await, Some(idle()));
+    let reads = catalog_reads(&daemon);
+
+    for _ in 0..3 {
+        f.store()
+            .apply_entry("fixture.unrelated", "{}", "test", None, |_| Ok(()))
+            .unwrap();
+        f.tools.handler.commits.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(events.try_recv().is_err(), "an unrelated commit ran a pass");
+    assert_eq!(catalog_reads(&daemon), reads);
+
+    daemon.catalog_notice(Some(2));
+    assert_eq!(events.recv().await, Some(idle()));
+    assert!(catalog_reads(&daemon) > reads);
+    f.tools.handler.stop_catalog_install_target().await;
+}
+
 #[tokio::test]
 async fn catalog_target_restarting_without_declarations_holds_until_catalog_change() {
     let mut f = Fixture::flow().await;

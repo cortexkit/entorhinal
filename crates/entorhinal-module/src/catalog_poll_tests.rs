@@ -1148,9 +1148,15 @@ async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
     until("a new signed list did not start a pass", || passes() == 2).await;
     advance_seconds(30).await;
     assert_eq!(passes(), 2, "the woken pass woke itself");
-    // The retry timer starts when the pass ends, some steps after it was seen.
-    advance_seconds(45).await;
-    until("the refused install was not retried", || passes() == 3).await;
+
+    // Only a person can approve the publisher, so neither the usual retry nor
+    // another write to the catalog asks the registry about it again.
+    worker.defaults_wake.notify_waiters();
+    advance_seconds(75).await;
+    assert_eq!(passes(), 2, "the refused install was retried for no reason");
+    // A new certificate shows only at the registry, so ask again in the end.
+    tokio::time::advance(REFUSED_PUBLISHER_RETRY).await;
+    until("the refused install was never retried", || passes() == 3).await;
 
     task.abort();
     task.await.unwrap_err();
