@@ -5,6 +5,7 @@ use crate::{
     unix_millis, MODULE_ID,
 };
 use entorhinal_core::RegistryStore;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
 use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
@@ -683,7 +684,7 @@ async fn tool_call_accepts_tp1_and_tp2_schema_pins() {
         .iter()
         .find(|tool| tool["name"] == name)
         .unwrap();
-    assert!(tool.get("version").is_none());
+    assert_eq!(tool["version"], "1.0.0");
     let digest = tool["schema_digest"].as_str().unwrap();
     let semantics = tool["semantics"].as_u64().unwrap();
     let tp1 = SchemaPin::new(name, digest, semantics).encode().unwrap();
@@ -705,6 +706,60 @@ async fn tool_call_accepts_tp1_and_tp2_schema_pins() {
         assert_eq!(error_code(outcome), expected, "{case}");
     }
     assert_eq!(f.counts(), before);
+}
+
+#[test]
+fn tool_provider_version_guards_description_and_schema() {
+    // Changing a tool's description or schema requires bumping its ToolVersion
+    // so running chats refresh the tool definition.
+    let expected = [
+        (
+            "projects_create_workspace",
+            "1.0.0",
+            "fdb5bd11af2cd0c44692966fb22be2fc4ae705ff1537a30fd25380b0af10618d",
+            "61c0a2094c3f0fb4c3a327460046cd62b1b2bf7ade604c0627d28075c8314531",
+        ),
+        (
+            "projects_register",
+            "1.0.0",
+            "78a649a4f3f27b41c8fcee276ee9d22d8839fd4448ac0074416a30ab6b17e648",
+            "9c72487c92fd52e36515b36e3fd3da89aad7fbda7eda9e2eb6c536a69296dc24",
+        ),
+        (
+            "catalog_install",
+            "1.0.0",
+            "5c244cd0c22f46f22d01c9d5f6d2c6d6d230dfa2e67f0bd509ba9b01dc5f9776",
+            "2bcbba41c8d957cc101715328f06001c667592e4054974903f0964c56b35c074",
+        ),
+    ];
+    let actual: Vec<_> = TOOLS
+        .iter()
+        .map(|tool| {
+            let catalog = tool.catalog();
+            (
+                tool.name.to_owned(),
+                serde_json::to_value(tool.version)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                format!("{:x}", Sha256::digest(tool.description.as_bytes())),
+                catalog.schema_digest,
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(name, version, description, schema)| {
+            (
+                name.to_owned(),
+                version.to_owned(),
+                description.to_owned(),
+                schema.to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected, "Changing a tool's description or schema requires bumping its ToolVersion so running chats refresh it; update the pinned tuple after the bump");
 }
 
 #[tokio::test]
@@ -842,6 +897,10 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         ["tool-catalog-tools/v1", "tool-catalog-direct/v1"]
     );
     let catalog_body = response_body(f.call("tool.catalog", json!({})).await);
+    let catalog_json: Value = serde_json::from_slice(&catalog_body).unwrap();
+    for tool in catalog_json["tools"].as_array().unwrap() {
+        assert_eq!(tool["version"], "1.0.0", "{}", tool["name"]);
+    }
     let catalog: CatalogAnswer = serde_json::from_slice(&catalog_body).unwrap();
     for (name, tag) in [
         ("projects_create_workspace", "entorhinal:agents.create/v1"),
