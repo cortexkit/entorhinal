@@ -8049,3 +8049,253 @@ fn served_vectors_placement_facts_checksums_and_field_order() {
     let wire = String::from_utf8(records).unwrap();
     assert!(wire.contains(r#"{"fact_id":"e:register-null:null-project","supersedes":null,"project_id":"null-project","workspace_id":null,"effective_from_ms":703,"recorded_at_ms":703}"#));
 }
+
+#[tokio::test]
+async fn catalog_available_vectors_match_published_bytes() {
+    use entorhinal_core::catalog_browse::{BrowsePackage, BrowsePage};
+    use sha2::{Digest, Sha256};
+
+    const DIRECTORY: &str = "catalog-available-v1";
+    const READ_AT_MS: i64 = 1_798_312_800_000;
+    fn clock() -> i64 {
+        READ_AT_MS
+    }
+    fn sample_pkg(
+        name: &str,
+        kind: &str,
+        version: &str,
+        title: Option<&str>,
+        summary: &str,
+    ) -> BrowsePackage {
+        BrowsePackage {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            version: version.to_owned(),
+            title: title.map(str::to_owned),
+            summary: summary.to_owned(),
+            publisher: name
+                .split_once('/')
+                .map(|(s, _)| s)
+                .unwrap_or("")
+                .to_owned(),
+            first_party: true,
+            published_at: None,
+            memory_role: None,
+            platforms_json: None,
+        }
+    }
+    fn record(case: &str, request: &Value, reply: &Value) -> String {
+        format!(
+            "  {{\"case\":{},\"op\":\"catalog.available\",\"request\":{request},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":\"prefrontal\"}},\"reply\":{reply}}}",
+            json!(case),
+        )
+    }
+
+    let (dir, descriptor) = crate::tests::scratch_descriptor("catalog-available-vectors");
+    let store = RegistryStore::open(&descriptor).unwrap();
+    let handler = ProjectsHandler::with_runtime(INCARNATION.into(), clock);
+    install_store(
+        &handler.store,
+        &handler.health,
+        &handler.catalog_sql,
+        Ok(store.clone()),
+    );
+    handler.catalog_sql.wait().await;
+    // Vector calls never fetch over the network, even when an on-demand trigger fires.
+    handler
+        .catalog_browse
+        .set_client_factory(|_url, _allowlist| {
+            Err(crate::catalog_blob::CatalogError::new(
+                "offline",
+                "vector generation never fetches",
+            ))
+        });
+    let pre_route: RouteKey = (904, 7);
+    handler.route_admissions().insert(
+        pre_route,
+        RouteAdmission::from_bind(Some(reserved("prefrontal")), None),
+    );
+    let call = |params: Value| {
+        let handler = &handler;
+        async move {
+            let body =
+                serde_json::to_vec(&json!({"method":"catalog.available","params":params})).unwrap();
+            match handler.handle_served_request(&body, pre_route).await {
+                HandlerOutcome::Response(bytes) => {
+                    let value: Value = serde_json::from_slice(&bytes).unwrap();
+                    (value.clone(), value["result"].clone())
+                }
+                outcome => panic!("catalog.available vector call failed: {outcome:?}"),
+            }
+        }
+    };
+
+    let mut records = Vec::new();
+
+    let not_ready_req = json!({});
+    let (full, _) = call(not_ready_req.clone()).await;
+    assert_eq!(full, json!({"result":{"ready":false,"packages":[]}}));
+    records.push(record("not_ready", &not_ready_req, &full));
+
+    let packages = vec![
+        sample_pkg(
+            "@cortexkit/flow-board-tidy",
+            "flow",
+            "9.0.4",
+            Some("Board reminders"),
+            "Collect board reminders into a digest.",
+        ),
+        sample_pkg(
+            "@cortexkit/skill-code-review",
+            "skill",
+            "2.1.0",
+            None,
+            "Review code changes for defects.",
+        ),
+        sample_pkg(
+            "@cortexkit/skill-release-notes",
+            "skill",
+            "1.4.2",
+            Some("Release notes"),
+            "Draft release notes from merged changes.",
+        ),
+        sample_pkg(
+            "@cortexkit/skill-triage",
+            "skill",
+            "0.9.1",
+            Some("Triage labels"),
+            "Label incoming issues by topic.",
+        ),
+        BrowsePackage {
+            name: "@example/skill-community".into(),
+            kind: "skill".into(),
+            version: "1.0.0".into(),
+            title: Some("Community skill".into()),
+            summary: "Third-party row excluded by Phase 1.".into(),
+            publisher: "@example".into(),
+            first_party: false,
+            published_at: None,
+            memory_role: None,
+            platforms_json: None,
+        },
+        BrowsePackage {
+            memory_role: Some("base".into()),
+            ..sample_pkg(
+                "@cortexkit/memory-base",
+                "memory",
+                "1.0.0",
+                None,
+                "Base memory profile excluded.",
+            )
+        },
+    ];
+    store
+        .replace_browse_snapshot(
+            "https://catalog.cortexkit.io",
+            READ_AT_MS,
+            &[BrowsePage {
+                cursor: String::new(),
+                etag: Some("\"vectors-v1\"".into()),
+                raw_json: "{\"schema\":\"ck-catalog-browse/v1\",\"packages\":[]}".into(),
+            }],
+            &packages,
+        )
+        .unwrap();
+    for pinned in [
+        ("@cortexkit/flow-board-tidy", "9.0.4"),
+        ("@cortexkit/skill-triage", "0.9.1"),
+    ] {
+        store
+            .apply_entry("test.vector_pin", "{}", "test", None, |tx| {
+                tx.execute(
+                    "INSERT INTO catalog_install_pin(
+                        name, version, kind, role, manifest_sha256, archive_sha256,
+                        publisher_fingerprint, installed_by, set_at_ms
+                     ) VALUES(?1, ?2, 'skill', NULL, 'm', 'a', 'p', 'person', 1)",
+                    params![pinned.0, pinned.1],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let page1_req = json!({"kinds":["skill","flow"],"limit":2});
+    let (page1_full, page1) = call(page1_req.clone()).await;
+    assert_eq!(page1["ready"], json!(true));
+    assert_eq!(page1["read_at_ms"], json!(READ_AT_MS));
+    let revision = page1["revision"].as_str().unwrap();
+    assert!(entorhinal_catalog::is_hex(revision, 64));
+    assert_eq!(
+        page1["packages"],
+        json!([
+            {
+                "name": "@cortexkit/flow-board-tidy",
+                "version": "9.0.4",
+                "kind": "flow",
+                "title": "Board reminders",
+                "summary": "Collect board reminders into a digest.",
+                "publisher": "@cortexkit",
+                "first_party": true,
+                "installed": true,
+            },
+            {
+                "name": "@cortexkit/skill-code-review",
+                "version": "2.1.0",
+                "kind": "skill",
+                "summary": "Review code changes for defects.",
+                "publisher": "@cortexkit",
+                "first_party": true,
+                "installed": false,
+            },
+        ])
+    );
+    assert_eq!(page1["next"], json!("@cortexkit/skill-code-review"));
+    records.push(record("ready_page_1", &page1_req, &page1_full));
+
+    let page2_req = json!({
+        "kinds": ["skill", "flow"],
+        "limit": 2,
+        "after": "@cortexkit/skill-code-review",
+    });
+    let (page2_full, page2) = call(page2_req.clone()).await;
+    assert_eq!(page2["revision"], json!(revision));
+    assert_eq!(page2["read_at_ms"], json!(READ_AT_MS));
+    assert_eq!(page2["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        page2["packages"][0]["name"],
+        json!("@cortexkit/skill-release-notes")
+    );
+    assert_eq!(page2["packages"][0]["installed"], json!(false));
+    assert_eq!(
+        page2["packages"][1]["name"],
+        json!("@cortexkit/skill-triage")
+    );
+    assert_eq!(page2["packages"][1]["installed"], json!(true));
+    assert!(page2.get("next").is_none());
+    records.push(record("ready_page_2", &page2_req, &page2_full));
+
+    published_file(DIRECTORY, "available.json", records);
+
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors")
+        .join(DIRECTORY);
+    let update = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
+    let sum_line = |name: &str| {
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        format!("{:x}  {name}\n", Sha256::digest(bytes))
+    };
+    let expected_sums = format!("{}{}", sum_line("README.md"), sum_line("available.json"));
+    if update {
+        std::fs::write(folder.join("SHA256SUMS"), &expected_sums).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(folder.join("SHA256SUMS")).unwrap(),
+        expected_sums,
+        "catalog-available-v1 SHA256SUMS is stale"
+    );
+
+    crate::tests::stop_store_tasks(&handler).await;
+    *handler.store.lock().unwrap() = None;
+    drop(handler);
+    std::fs::remove_dir_all(dir).unwrap();
+}

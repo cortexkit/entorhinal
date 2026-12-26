@@ -68,6 +68,7 @@ mod catalog_agent;
 mod catalog_app_install;
 mod catalog_auto_updates;
 mod catalog_blob;
+mod catalog_browse;
 mod catalog_builtin;
 mod catalog_card_status;
 mod catalog_consumer;
@@ -868,6 +869,8 @@ struct ProjectsHandler {
     /// retry.
     session_move_lock: Arc<tokio::sync::Mutex<()>>,
     catalog_poll_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    catalog_browse_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    catalog_browse: Arc<catalog_browse::BrowseRefresh>,
     catalog_poll_wake: Arc<tokio::sync::Notify>,
     catalog_update_checks: Arc<catalog_poll::UpdateChecks>,
     /// Counts the catalog's blocking jobs that hold a store handle: the poll
@@ -1368,6 +1371,12 @@ impl ProjectsHandler {
         let permission_connector = Arc::new(log_client::SubcConnector::from_args(
             std::env::args_os().skip(1),
         ));
+        let catalog_sql: Arc<move_driver::SqlOperations> = Arc::default();
+        let catalog_browse = Arc::new(catalog_browse::BrowseRefresh::new(
+            Arc::downgrade(&store),
+            catalog_sql.clone(),
+            clock,
+        ));
         Self {
             store,
             hello_refusal: Arc::new(HelloRefusal::default()),
@@ -1428,9 +1437,11 @@ impl ProjectsHandler {
             catalog_seeder: catalog_seed::Seeder::default(),
             session_move_lock: Arc::new(tokio::sync::Mutex::new(())),
             catalog_poll_task: Mutex::new(None),
+            catalog_browse_task: Mutex::new(None),
+            catalog_browse,
             catalog_poll_wake: Arc::default(),
             catalog_update_checks: Arc::default(),
-            catalog_sql: Arc::default(),
+            catalog_sql,
             root_maintenance_sql: Arc::default(),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
@@ -1521,6 +1532,9 @@ impl ProjectsHandler {
         }
         if matches!(method, user_profile::GET | user_profile::SET) {
             user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
+        }
+        if method == catalog_browse::AVAILABLE {
+            catalog_browse::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
         if method == catalog_card_status::METHOD {
             catalog_card_status::admit(admission.principal.as_ref())?;
@@ -1686,7 +1700,8 @@ impl ModuleHandler for ProjectsHandler {
             tokio::join!(
                 self.served_reads.wait(),
                 self.stop_hub_tasks(),
-                self.project_folders.stop()
+                self.project_folders.stop(),
+                self.stop_catalog_browse(),
             );
         })
         .await;
@@ -1866,6 +1881,7 @@ impl ModuleHandler for ProjectsHandler {
         }
         self.start_catch_up();
         self.start_catalog_poll();
+        self.start_catalog_browse();
         self.start_catalog_install_target();
         self.start_move_driver();
         self.move_wake.notify_one();
@@ -2569,6 +2585,7 @@ impl ProjectsHandler {
                 self.catalog_install_status(request.params, admission.principal.as_ref())
             }
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
+            catalog_browse::AVAILABLE => self.catalog_available(request.params),
             catalog_installed::METHOD => Err(HandlerError::new(
                 "served_path_required", "catalog inventory requires the asynchronous served path",
             )),
@@ -3489,6 +3506,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::REMOVE, ManagementOperationKind::Mutate, "Remove a registry, mappings and held state (Direct only, after Verify it's you)."),
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
+                management_operation(catalog_browse::AVAILABLE, ManagementOperationKind::Query, "Read cached first-party @cortexkit packages from the public catalog with live installed flags, without contacting the registry inline (Direct or reserved:prefrontal only)."),
                  management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List the computer install lock and each package's fleet users without contacting the registry."),
                  management_operation(catalog_poll::CHECK_UPDATES, ManagementOperationKind::Query, "Start or join a check for installable catalog updates on this computer without waiting for the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
@@ -4677,6 +4695,7 @@ mod tests {
         handler.stop_hub_residence().await;
         handler.stop_move_driver().await;
         handler.stop_catalog_poll().await;
+        handler.stop_catalog_browse().await;
         handler.stop_catalog_install_target().await;
         handler.stop_session_upkeep().await;
         handler.stop_bus_changes().await;

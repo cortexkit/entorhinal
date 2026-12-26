@@ -1332,6 +1332,46 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             Value::Null,
         ],
     ]);
+    // Migration 75 caches the unsigned public browse index locally.
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("catalog_browse_state"),
+            json!("catalog_browse_state"),
+            json!("CREATE TABLE catalog_browse_state (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    registry_url TEXT NOT NULL,\n    read_at_ms INTEGER NOT NULL,\n    content_digest TEXT NOT NULL\n)"),
+        ],
+        vec![
+            json!("table"),
+            json!("catalog_browse_page"),
+            json!("catalog_browse_page"),
+            json!("CREATE TABLE catalog_browse_page (\n    page_index INTEGER PRIMARY KEY CHECK (page_index >= 0),\n    cursor TEXT NOT NULL,\n    etag TEXT,\n    raw_json TEXT NOT NULL\n)"),
+        ],
+        vec![
+            json!("table"),
+            json!("catalog_browse_package"),
+            json!("catalog_browse_package"),
+            json!(concat!(
+                "CREATE TABLE catalog_browse_package (\n",
+                "    name TEXT PRIMARY KEY NOT NULL,\n",
+                "    kind TEXT NOT NULL,\n",
+                "    version TEXT NOT NULL,\n",
+                "    title TEXT,\n",
+                "    summary TEXT NOT NULL,\n",
+                "    publisher TEXT NOT NULL,\n",
+                "    first_party INTEGER NOT NULL CHECK (first_party IN (0, 1)),\n",
+                "    published_at TEXT,\n",
+                "    memory_role TEXT,\n",
+                "    platforms_json TEXT\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_catalog_browse_package_1"),
+            json!("catalog_browse_package"),
+            Value::Null,
+        ],
+    ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
         [
@@ -1380,6 +1420,9 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_genesis",
         "catalog_default_install_failure",
         "catalog_update_poll",
+        "catalog_browse_state",
+        "catalog_browse_page",
+        "catalog_browse_package",
         "agent_waiting",
         "agent_waiting_discard",
         "project_removal_receipt",

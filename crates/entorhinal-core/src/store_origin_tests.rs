@@ -105,6 +105,9 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO catalog_defaults VALUES('registry',1,'{}','sig',NULL);
         INSERT INTO catalog_status VALUES('pkg','1','registry',1,'then','then',0,'{}','sig');
         INSERT INTO catalog_update_poll VALUES(1,'{}');
+        INSERT INTO catalog_browse_state VALUES(1,'registry',7,'digest');
+        INSERT INTO catalog_browse_page VALUES(0,'','"e1"','{}');
+        INSERT INTO catalog_browse_package(name,kind,version,title,summary,publisher,first_party) VALUES('@cortexkit/skill-a','skill','1.0.0',NULL,'summary','@cortexkit',1);
         INSERT INTO catalog_publisher_revocation VALUES('@scope','publisher','then','test');
         INSERT INTO catalog_starter_proof VALUES('pkg','1','proof');
         INSERT INTO catalog_publisher_grant VALUES('grant','pub','install','agent','{}',1,NULL,NULL);
@@ -174,6 +177,9 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "catalog_starter_proof",
         "catalog_status",
         "catalog_update_poll",
+        "catalog_browse_state",
+        "catalog_browse_page",
+        "catalog_browse_package",
         "catalog_publisher_revocation",
         "catalog_feed",
         "catalog_defaults",

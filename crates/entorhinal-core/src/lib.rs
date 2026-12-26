@@ -28,6 +28,9 @@ pub mod catalog;
 pub mod catalog_agent;
 pub mod catalog_auto_updates;
 pub mod catalog_blob;
+pub mod catalog_browse;
+#[cfg(test)]
+mod catalog_browse_tests;
 pub mod catalog_cutover;
 pub mod catalog_default_install;
 pub mod catalog_defaults;
@@ -319,7 +322,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 74] = [
+const MIGRATIONS: [Migration; 75] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -615,6 +618,10 @@ const MIGRATIONS: [Migration; 74] = [
     Migration {
         version: 74,
         statements: hub_store::V74_HUB_READY,
+    },
+    Migration {
+        version: 75,
+        statements: catalog_browse::V75_CATALOG_BROWSE,
     },
 ];
 

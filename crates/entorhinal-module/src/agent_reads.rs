@@ -2000,6 +2000,7 @@ mod tests {
             "context.session",
             "catalog.registry_list",
             "catalog.defaults",
+            "catalog.available",
             "catalog.installed",
             "catalog.check_updates",
             "catalog.installed_watch",
