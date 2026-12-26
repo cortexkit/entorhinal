@@ -203,6 +203,40 @@ impl RegistryStore {
         })
     }
 
+    /// Up to `limit` unpublished facts with a position above `after`, in order.
+    /// Reading a backlog page by page doesn't walk the published facts before
+    /// it, or count the whole history, once for every fact.
+    pub fn placement_unpublished(
+        &self,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, PlacementFact)>, RegistryError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT pos,fact_id,supersedes,project_id,workspace_id,effective_from_ms,recorded_at_ms
+                 FROM placement_fact f WHERE pos>?1
+                   AND NOT EXISTS (SELECT 1 FROM placement_fact_published p WHERE p.fact_id=f.fact_id)
+                 ORDER BY pos LIMIT ?2",
+            )?;
+            let rows = statement
+                .query_map(params![after, crate::sql_integer::to_i64(limit)?], |r| {
+                    Ok((
+                        r.get(0)?,
+                        PlacementFact {
+                            fact_id: r.get(1)?,
+                            supersedes: r.get(2)?,
+                            project_id: r.get(3)?,
+                            workspace_id: r.get(4)?,
+                            effective_from_ms: r.get(5)?,
+                            recorded_at_ms: r.get(6)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Call only after the bus server acknowledges the fact's message id.
     pub fn placement_mark_published(&self, fact_id: &str, now: i64) -> Result<(), RegistryError> {
         self.db.with_conn_fenced(|tx| {
@@ -849,6 +883,38 @@ mod tests {
         assert_eq!(last.facts[0].fact_id, "fact-1025");
         assert_eq!(last.through, 1025);
         assert!(last.next.is_none());
+    }
+
+    #[test]
+    fn placement_unpublished_pages_skip_published_facts_in_order() {
+        let f = Fixture::new("placement-unpublished");
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                for pos in 1..=6 {
+                    tx.execute(
+                        "INSERT INTO placement_fact VALUES(?1,?2,'pj-P',NULL,10,10,NULL)",
+                        params![format!("fact-{pos}"), pos],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        for published in ["fact-1", "fact-4"] {
+            f.store.placement_mark_published(published, 1).unwrap();
+        }
+        let page = |after, limit| {
+            f.store
+                .placement_unpublished(after, limit)
+                .unwrap()
+                .into_iter()
+                .map(|(pos, fact)| (pos, fact.fact_id))
+                .collect::<Vec<_>>()
+        };
+        let row = |pos: i64| (pos, format!("fact-{pos}"));
+        assert_eq!(page(0, 2), [row(2), row(3)]);
+        assert_eq!(page(3, 2), [row(5), row(6)]);
+        assert!(page(6, 2).is_empty());
     }
 
     #[test]
