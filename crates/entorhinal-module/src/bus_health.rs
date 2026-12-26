@@ -1,11 +1,4 @@
-use std::{
-    future::Future,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{future::Future, sync::Mutex, time::Duration};
 
 use cortexkit_bus_client::{BusClient, ConnectionState};
 use tokio::{sync::watch, time::Instant};
@@ -13,30 +6,24 @@ use tokio::{sync::watch, time::Instant};
 const DEGRADE_AFTER: Duration = Duration::from_secs(60);
 
 /// Tracks failed connects and automatic reconnects of local account-bus clients.
+#[derive(Default)]
 pub(super) struct Tracker {
-    origin: Instant,
-    origin_unix_ms: i64,
-    // Zero means no failed attempt; otherwise this is nanoseconds since
-    // origin plus one. The grace period uses monotonic time even if the
-    // system clock changes.
-    first_failure: AtomicU64,
+    first_failure: Mutex<Option<FirstFailure>>,
     connections: Mutex<Vec<ConnectionWatch>>,
+}
+
+/// The first failed connect since the last successful one. The grace period
+/// uses `at` even if the system clock changes. That monotonic clock can stop
+/// while the computer sleeps, so the reported date is saved separately.
+#[derive(Clone, Copy)]
+struct FirstFailure {
+    at: Instant,
+    unix_ms: i64,
 }
 
 struct ConnectionWatch {
     state: watch::Receiver<ConnectionState>,
     maintenance: watch::Receiver<u64>,
-}
-
-impl Default for Tracker {
-    fn default() -> Self {
-        Self {
-            origin: Instant::now(),
-            origin_unix_ms: super::unix_millis(),
-            first_failure: AtomicU64::new(0),
-            connections: Mutex::default(),
-        }
-    }
 }
 
 pub(super) struct Outage {
@@ -70,26 +57,30 @@ impl Tracker {
     }
 
     fn record(&self, connected: bool) {
+        let mut first = self.first_failure.lock().unwrap();
         if connected {
-            self.first_failure.store(0, Ordering::Relaxed);
+            *first = None;
         } else {
-            let elapsed = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            let _ = self.first_failure.compare_exchange(
-                0,
-                elapsed.saturating_add(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            first.get_or_insert_with(|| FirstFailure {
+                at: Instant::now(),
+                unix_ms: super::unix_millis(),
+            });
         }
     }
 
     pub(super) fn outage(&self) -> Option<Outage> {
-        let elapsed = self.origin.elapsed();
         let mut connections = self.connections.lock().unwrap();
         // The maintenance watch closes when the BusClient is dropped; a last
         // state snapshot from a closed client is not an ongoing reconnect.
         connections.retain(|watch| watch.maintenance.has_changed().is_ok());
-        let reconnect = connections
+        // The bus client stamps a reconnect with the wall clock, so its age
+        // must be read from the wall clock too: the monotonic clock stops while
+        // the computer sleeps and falls behind it. A start clearly in the future
+        // means the clock was set back since, so the outage's age is unknown.
+        // It counts as old, or the warning would wait for the clock to catch up.
+        let grace = DEGRADE_AFTER.as_millis() as i64;
+        let now = super::unix_millis();
+        let reconnects = connections
             .iter()
             .filter_map(|watch| match *watch.state.borrow() {
                 ConnectionState::Reconnecting { since_unix_ms } => {
@@ -97,29 +88,20 @@ impl Tracker {
                 }
                 _ => None,
             })
-            .min();
-        let failed_connect = self
-            .first_failure
-            .load(Ordering::Relaxed)
-            .checked_sub(1)
-            .map(Duration::from_nanos)
-            .map(|since| Outage {
-                since_ms: self.origin_unix_ms + since.as_millis() as i64,
-                degraded: elapsed.saturating_sub(since) >= DEGRADE_AFTER,
+            .map(|since_ms| Outage {
+                since_ms,
+                degraded: !(-grace..grace).contains(&now.saturating_sub(since_ms)),
             });
-        // The bus client stamps a reconnect with the wall clock, so its age
-        // must be read from the wall clock too: the monotonic clock stops while
-        // the computer sleeps and falls behind it.
-        let reconnect = reconnect.map(|since_ms| Outage {
-            since_ms,
-            degraded: super::unix_millis().saturating_sub(since_ms)
-                >= DEGRADE_AFTER.as_millis() as i64,
+        let first_failure = *self.first_failure.lock().unwrap();
+        let failed_connect = first_failure.map(|first| Outage {
+            since_ms: first.unix_ms,
+            degraded: first.at.elapsed() >= DEGRADE_AFTER,
         });
-        // The start of a failed connect is an estimate that sleep makes too
-        // early, so the earliest outage alone can't decide whether to warn.
+        // A saved start can be wrong after a clock change, so the outage with
+        // the earliest one can't alone decide whether to warn.
         failed_connect
             .into_iter()
-            .chain(reconnect)
+            .chain(reconnects)
             .reduce(|a, b| Outage {
                 since_ms: a.since_ms.min(b.since_ms),
                 degraded: a.degraded || b.degraded,
@@ -129,7 +111,7 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
-    use std::future::ready;
+    use std::{future::ready, sync::atomic::Ordering};
 
     use subc_client_rs::{HealthStatus, ModuleHandler};
     use tokio::time::advance;
@@ -187,12 +169,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_outage_after_long_sleep_is_reported_after_60s() {
-        // Forty hours asleep: wall time moved on and the monotonic clock, which
-        // still reads as if the process had just started, did not.
-        let bus = Tracker {
-            origin_unix_ms: crate::unix_millis() - 40 * 3_600_000,
-            ..Default::default()
-        };
+        // The monotonic clock stands still here, as it does during sleep.
+        let bus = Tracker::default();
         let since_unix_ms = crate::unix_millis() as u64 - 61_000;
         let (_state, receiver) = watch::channel(ConnectionState::Reconnecting { since_unix_ms });
         let (_maintenance, changes) = watch::channel(0);
@@ -201,8 +179,49 @@ mod tests {
         assert!(outage.degraded);
         assert_eq!(outage.since_ms, since_unix_ms as i64);
 
-        // A new failed connect doesn't hide the older reconnect.
+        // A new failed connect doesn't hide or redate the older reconnect.
         bus.record(false);
+        let outage = bus.outage().unwrap();
+        assert!(outage.degraded);
+        assert_eq!(outage.since_ms, since_unix_ms as i64);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_connect_is_dated_by_the_wall_clock() {
+        // The two clocks drift apart by forty hours, as they do during sleep.
+        let bus = Tracker::default();
+        advance(Duration::from_secs(40 * 3_600)).await;
+        let before = crate::unix_millis();
+        bus.record(false);
+        let outage = bus.outage().unwrap();
+        assert!((before..=crate::unix_millis()).contains(&outage.since_ms));
+        assert!(!outage.degraded);
+
+        // Later failures of the same streak keep the first date.
+        advance(Duration::from_secs(60)).await;
+        bus.record(false);
+        let later = bus.outage().unwrap();
+        assert_eq!(later.since_ms, outage.since_ms);
+        assert!(later.degraded);
+    }
+
+    #[test]
+    fn a_reconnect_dated_in_the_future_is_degraded() {
+        let bus = Tracker::default();
+        let reconnecting = |ahead_ms: i64| ConnectionState::Reconnecting {
+            since_unix_ms: (crate::unix_millis() + ahead_ms) as u64,
+        };
+        let (state, receiver) = watch::channel(reconnecting(30_000));
+        let (_maintenance, changes) = watch::channel(0);
+        bus.watch(receiver, changes);
+        assert!(!bus.outage().unwrap().degraded, "a small clock correction");
+        state.send_replace(reconnecting(3_600_000));
+        assert!(bus.outage().unwrap().degraded, "the clock was set back");
+
+        // Another connection that dropped just now doesn't hide it.
+        let (_recent, receiver) = watch::channel(reconnecting(0));
+        let (_recent_maintenance, changes) = watch::channel(0);
+        bus.watch(receiver, changes);
         assert!(bus.outage().unwrap().degraded);
     }
 
@@ -224,7 +243,7 @@ mod tests {
 
         let failure = Err::<(), _>("connect refused");
         assert_eq!(bus.connect(ready(failure)).await, failure);
-        let since = bus.origin_unix_ms + 61_000;
+        let since = bus.outage().unwrap().since_ms;
         advance(Duration::from_secs(59)).await;
         assert_eq!(bus.connect(ready(failure)).await, failure);
         let report = handler.health().await;
@@ -290,6 +309,7 @@ mod tests {
             gauge.store(0, Ordering::Relaxed);
         }
 
+        let restarted = crate::unix_millis();
         assert_eq!(bus.connect(ready(failure)).await, failure);
         let report = handler.health().await;
         assert_eq!(
@@ -297,6 +317,7 @@ mod tests {
             HealthStatus::Ok,
             "a new streak starts at zero"
         );
-        assert_eq!(report.metrics.unwrap()[metric], since + 60_000);
+        let since = report.metrics.unwrap()[metric].as_i64().unwrap();
+        assert!((restarted..=crate::unix_millis()).contains(&since));
     }
 }
