@@ -8086,10 +8086,8 @@ async fn catalog_available_vectors_match_published_bytes() {
     }
     fn record(case: &str, request: &Value, reply: &Value) -> String {
         format!(
-            "  {{\"case\":{},\"op\":\"catalog.available\",\"request\":{},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":\"prefrontal\"}},\"reply\":{}}}",
+            "  {{\"case\":{},\"op\":\"catalog.available\",\"request\":{request},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":\"prefrontal\"}},\"reply\":{reply}}}",
             json!(case),
-            request.to_string(),
-            reply
         )
     }
 
