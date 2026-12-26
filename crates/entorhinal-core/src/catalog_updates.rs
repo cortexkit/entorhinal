@@ -201,7 +201,7 @@ impl RegistryStore {
         })
     }
 
-    /// The offer for one package, without fitting the updates of the others.
+    /// The offer for one package, without resolving updates for the others.
     pub fn catalog_auto_update_offer(&self, name: &str) -> Result<Option<Offer>, RegistryError> {
         self.read(|conn| {
             let selection = crate::catalog_install_target::read(conn)?;
@@ -487,8 +487,9 @@ pub(crate) fn read_updates(
 
 type Updates = (BTreeMap<String, InstalledUpdate>, Option<UpdateCheckStatus>);
 
-/// Reads the updates of every selected package, or only of `subject`. Fitting
-/// one update resolves the whole selection, so don't fit those nobody asked for.
+/// Reads the updates of every selected package, or only of `subject`. Checking
+/// whether one update can be installed resolves the whole selection again, so
+/// skip the packages nobody asked about.
 fn read_updates_of(
     conn: &Connection,
     folder: &Path,
