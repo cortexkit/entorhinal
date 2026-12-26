@@ -29,11 +29,20 @@ pub(super) struct ConnectionState {
     pub moving: bool,
 }
 
+/// A wall-clock sample and the monotonic clocks at that moment.
+#[derive(Clone, Copy)]
+struct ClockOrigin {
+    wall_ms: i64,
+    at: Instant,
+    /// `role_leases::monotonic_ms`, which keeps counting during sleep.
+    uptime_ms: u64,
+}
+
 #[derive(Default)]
 pub(super) struct MoveState {
     connection: Mutex<ConnectionState>,
     installed: Mutex<Option<String>>,
-    clock: Mutex<Option<(Instant, i64)>>,
+    clock: Mutex<Option<ClockOrigin>>,
     changed: tokio::sync::Notify,
     installs: AtomicU64,
     join_target: Mutex<Option<crate::hub_join::Target>>,
@@ -144,23 +153,44 @@ impl MoveState {
     }
 
     pub fn clock_ms(&self, store: &RegistryStore, sample_ms: i64) -> Result<i64, RegistryError> {
+        self.clock_ms_at(
+            store,
+            sample_ms,
+            Instant::now(),
+            crate::role_leases::monotonic_ms(),
+        )
+    }
+
+    fn clock_ms_at(
+        &self,
+        store: &RegistryStore,
+        sample_ms: i64,
+        now: Instant,
+        uptime_ms: u64,
+    ) -> Result<i64, RegistryError> {
         let mut clock = self.clock.lock().unwrap();
-        let now = Instant::now();
-        let (at, wall) = match *clock {
+        let origin = match *clock {
             Some(origin) => origin,
             None => {
                 // Pair a wall sample with monotonic time once. After restart,
                 // cap a restored hold at 30 minutes even if wall time went back.
-                let origin = (
-                    now,
-                    sample_ms.max(store.hub_move_clock_floor()?.unwrap_or(i64::MIN)),
-                );
-                *clock = Some(origin);
-                origin
+                *clock.insert(ClockOrigin {
+                    wall_ms: sample_ms.max(store.hub_move_clock_floor()?.unwrap_or(i64::MIN)),
+                    at: now,
+                    uptime_ms,
+                })
             }
         };
-        Ok(wall
-            .saturating_add(i64::try_from(now.duration_since(at).as_millis()).unwrap_or(i64::MAX)))
+        // `Instant` can stop while the computer sleeps, which would leave a new
+        // hold's deadline in the past. Uptime includes sleep, so it is the
+        // larger of the two; `Instant` stays so tests can move Tokio's clock.
+        let elapsed = now
+            .duration_since(origin.at)
+            .as_millis()
+            .max(u128::from(uptime_ms.saturating_sub(origin.uptime_ms)));
+        Ok(origin
+            .wall_ms
+            .saturating_add(i64::try_from(elapsed).unwrap_or(i64::MAX)))
     }
 }
 
@@ -305,5 +335,44 @@ impl ProjectsHandler {
 
     pub(super) fn hub_move_clock_ms(&self, store: &RegistryStore) -> Result<i64, RegistryError> {
         self.health.hub.movement.clock_ms(store, (self.clock)())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hold_admitted_after_sleep_ends_in_the_future_and_survives_a_restart() {
+        const HOUR_MS: i64 = 3_600_000;
+        let (dir, descriptor) = crate::tests::scratch_descriptor("hub-move-sleep");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let started_ms = 1_800_000_000_000;
+        let process = MoveState::default();
+        let at = Instant::now();
+        assert_eq!(
+            process.clock_ms_at(&store, started_ms, at, 5_000).unwrap(),
+            started_ms
+        );
+
+        // Eight hours of sleep: only the clock that counts sleep moves on.
+        let wall_ms = started_ms + 8 * HOUR_MS;
+        let uptime_ms = 5_000 + 8 * HOUR_MS as u64;
+        let now = process.clock_ms_at(&store, wall_ms, at, uptime_ms).unwrap();
+        assert_eq!(now, wall_ms);
+        let HubMoveAdmission::Admitted(until) =
+            store.admit_hub_move("after-sleep", now, None).unwrap()
+        else {
+            panic!("the hold was not admitted");
+        };
+        assert_eq!(until, wall_ms + HOUR_MS / 2);
+
+        let restarted = MoveState::default();
+        let now = restarted
+            .clock_ms_at(&store, wall_ms + 1_000, at, uptime_ms + 1_000)
+            .unwrap();
+        assert!(store.hub_move_held(now).unwrap());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
