@@ -203,12 +203,16 @@ impl ProjectsHandler {
         read: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
     ) -> Result<T, HandlerError> {
         let deadline = Instant::now() + SERVED_READ_DEADLINE;
+        // `read_until` checks the blocking reader pool against `std::time::Instant::now()`,
+        // so derive its deadline from that clock rather than `deadline.into_std()`, which
+        // can already be in the past on real wall time under paused Tokio clocks.
+        let read_deadline = std::time::Instant::now() + SERVED_READ_DEADLINE;
         let queued = method.to_owned();
         let mut job = tokio::task::spawn_blocking(self.served_reads.tracked(move || {
             if Instant::now() >= deadline {
                 return Err(read_timeout(&queued));
             }
-            read_until(&queued, deadline.into_std(), read)
+            read_until(&queued, read_deadline, read)
         }));
         match timeout_at(deadline, &mut job).await {
             Ok(Ok(result)) => result,

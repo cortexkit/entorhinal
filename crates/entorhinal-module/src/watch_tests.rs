@@ -264,6 +264,9 @@ async fn watch_size_guard_resyncs_instead_of_oversize_or_split() {
     tokio::pin!(watch);
     pending(watch.as_mut()).await;
     let source = f.snapshot();
+    // One transaction avoids 2,400 separate NTFS fsyncs on Windows CI while
+    // producing the exact same 1,200-agent import snapshot.
+    source.execute_batch("BEGIN").unwrap();
     for i in 1..=1200 {
         let id = format!("agent_{i:016x}");
         seed_agent(&source, &id, &format!("Agent {i}"), None, false, false);
@@ -274,6 +277,7 @@ async fn watch_size_guard_resyncs_instead_of_oversize_or_split() {
             )
             .unwrap();
     }
+    source.execute_batch("COMMIT").unwrap();
     drop(source);
     assert!(matches!(f.import().await, HandlerOutcome::Response(_)));
     debounce(watch.as_mut()).await;
