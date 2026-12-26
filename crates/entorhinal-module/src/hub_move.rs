@@ -329,13 +329,12 @@ impl ProjectsHandler {
         let saved =
             self.with_store(|store| store.hub_move_status(self.hub_move_clock_ms(store)?))?;
         let hub = &self.health.hub;
-        let state = if hub.bucket_was_reset() && !hub.movement.seeding()
-            || matches!(
-                self.health
-                    .log_state
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                4..=6
-            ) {
+        let bucket_reset = hub.bucket_was_reset() && !hub.movement.seeding();
+        let log_state = self
+            .health
+            .log_state
+            .load(std::sync::atomic::Ordering::Acquire);
+        let state = if bucket_reset || matches!(log_state, 4..=6) {
             "fenced"
         } else if hub.movement.join_target().is_some()
             || hub.movement.join_applying.load(Ordering::Acquire)
@@ -359,14 +358,10 @@ impl ProjectsHandler {
         if state == "fenced" {
             let cause = if hub.movement.breach.load(Ordering::Acquire) {
                 Some("lists_parted")
-            } else if hub.bucket_was_reset() && !hub.movement.seeding() {
+            } else if bucket_reset {
                 Some("bucket_reset")
             } else {
-                match self
-                    .health
-                    .log_state
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
+                match log_state {
                     4 => Some("log_gap"),
                     5 => Some("signature_invalid"),
                     6 => hub.movement.fence_cause(),

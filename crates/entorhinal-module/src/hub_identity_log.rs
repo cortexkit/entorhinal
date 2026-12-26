@@ -341,7 +341,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         };
         self.health.hub_membership.store(1, Ordering::Release);
         self.health.hub.movement.clear_fence_cause();
-        self.health.log_state.store(0, Ordering::Relaxed);
+        self.health.log_state.store(0, Ordering::Release);
         self.health
             .hub
             .movement
@@ -1859,7 +1859,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                     held = None;
                                     self.health.hub.set_log_hold(None);
                                     self.health.hub.movement.clear_fence_cause();
-                                    self.health.log_state.store(0, Ordering::Relaxed);
+                                    self.health.log_state.store(0, Ordering::Release);
                                 }
                             }
                             Err(error) if matches!(error.code.as_str(), "writer_unknown" | "vouch_conflict") => {
@@ -2042,7 +2042,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             // cause; clear any earlier one so `hub.move_status` omits `cause`.
             _ => movement.clear_fence_cause(),
         }
-        self.health.log_state.store(state, Ordering::Relaxed);
+        self.health.log_state.store(state, Ordering::Release);
         self.commits.notify_waiters();
         // Name the cause `cause`: a field named `message` replaces the event's
         // own message, which would hide that the tail stopped.
