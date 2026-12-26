@@ -1497,6 +1497,7 @@ async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
     let interruption = call(&restarted, JOB, json!({"job_id":job_id})).await;
     assert_eq!(interruption["result"]["reason"], "interrupted");
     assert!(final_path.join("payload").is_file());
+    std::fs::write(final_path.join("user-notes.txt"), "written by the user").unwrap();
     restarted.with_store(|store| {
         assert!(store.record_hub_attempt_outcome(&attempt, &HubAttemptOutcome {
             op_id: "fixture-hub-op".into(),
@@ -1510,8 +1511,13 @@ async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
         loop {
             let reply = call(&restarted, JOB, json!({"job_id":job_id})).await;
             if reply["result"]["reason"] == "root_key_conflict" {
+                let location = final_path.to_string_lossy();
                 assert_eq!(reply["result"]["state"], "failed");
-                assert!(!final_path.exists());
+                assert_eq!(reply["result"]["path"], *location);
+                assert_eq!(
+                    reply["result"]["message"],
+                    format!("repository key changed. The folder was left at {location}.")
+                );
                 break;
             }
             changes.changed().await.unwrap();
@@ -1519,6 +1525,63 @@ async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
     })
     .await
     .expect("hub refusal did not settle the folder job");
+    assert_published_files(&final_path);
+    crate::tests::stop_store_tasks(&restarted).await;
+}
+
+fn assert_published_files(folder: &Path) {
+    assert_eq!(
+        std::fs::read_to_string(folder.join("payload")).unwrap(),
+        "an already published checkout"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("user-notes.txt")).unwrap(),
+        "written by the user"
+    );
+}
+
+#[tokio::test]
+async fn project_folder_restart_keeps_a_published_checkout_without_a_hub_attempt() {
+    let f = Fixture::new("folder-published", false).await;
+    f.set_root().await;
+    let job_id = "fixture-published";
+    let final_path = f.root.join("Published");
+    std::fs::create_dir(&final_path).unwrap();
+    std::fs::write(final_path.join("payload"), "an already published checkout").unwrap();
+    std::fs::write(final_path.join("user-notes.txt"), "written by the user").unwrap();
+    f.handler
+        .with_store(|store| {
+            let key = entorhinal_core::project_folder::source_key(None, "Published");
+            let destination = store.project_folder_destination(Some("wk-folder"), None, &key)?;
+            store.insert_project_folder_job(NewJob {
+                id: job_id,
+                request_key: job_id,
+                digest: "fixture",
+                destination: &destination,
+                name: "Published",
+                project: None,
+                source_key: &key,
+                deadline: (Instant::now() + SQL_BUDGET).into_std(),
+            })?;
+            let mut status = Status::preparing(job_id.into());
+            status.state = State::Registering;
+            store.update_project_folder_job(&status, file_id(&final_path).as_deref())?;
+            Ok(())
+        })
+        .unwrap();
+    *f.handler.store.lock().unwrap() = None;
+    let restarted = handler(f.git.clone(), f.confirm.clone());
+    restarted.on_hello_ack(&hello_ack(&f.descriptor)).await;
+    let reply = call(&restarted, JOB, json!({"job_id":job_id})).await;
+    assert_published_files(&final_path);
+    let location = final_path.to_string_lossy();
+    assert_eq!(reply["result"]["state"], "failed", "{reply}");
+    assert_eq!(reply["result"]["reason"], "interrupted");
+    assert_eq!(reply["result"]["path"], *location);
+    assert_eq!(
+        reply["result"]["message"],
+        format!("folder creation was interrupted; the folder was left at {location}")
+    );
     crate::tests::stop_store_tasks(&restarted).await;
 }
 

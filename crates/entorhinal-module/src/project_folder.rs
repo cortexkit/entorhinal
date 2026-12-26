@@ -656,22 +656,33 @@ impl Work {
                         self.refused_pending(job, target, error).await?;
                         continue;
                     }
-                    disk(move || {
-                        if file_id(&parent).as_deref() == Some(job.parent_file_id.as_str()) {
-                            if let Some(id) = job.checkout_file_id {
-                                remove_owned(&stage, &id)?;
-                                if job.awaiting_hub || job.status.state == State::Registering {
-                                    remove_owned(&target, &id)?;
-                                }
-                            }
+                    let location = target.to_string_lossy().into_owned();
+                    let left_at_target = disk(move || {
+                        if file_id(&parent).as_deref() != Some(job.parent_file_id.as_str()) {
+                            return Ok(false);
                         }
-                        Ok(())
+                        let Some(id) = job.checkout_file_id else {
+                            return Ok(false);
+                        };
+                        remove_owned(&stage, &id)?;
+                        // The user can see the final folder and may have added
+                        // files to it, so report it instead of deleting it.
+                        Ok((job.awaiting_hub || job.status.state == State::Registering)
+                            && file_id(&target).as_deref() == Some(id.as_str()))
                     })
                     .await?;
                     job.status.state = State::Failed;
                     job.status.reason = Some("interrupted".into());
-                    job.status.message =
-                        Some("folder creation was interrupted; start a new job to retry".into());
+                    job.status.message = Some(if left_at_target {
+                        format!(
+                            "folder creation was interrupted; the folder was left at {location}"
+                        )
+                    } else {
+                        "folder creation was interrupted; start a new job to retry".into()
+                    });
+                    if left_at_target {
+                        job.status.path = Some(location);
+                    }
                     self.checkpoint(&job.status, None).await?;
                 }
                 let work = self.clone();
@@ -769,6 +780,8 @@ impl Work {
         Ok(pending)
     }
 
+    /// Settles a refused job without deleting its folder. The folder may have
+    /// been visible for a long time, so it can hold files the user added.
     async fn refused_pending(
         &self,
         job: Unfinished,
@@ -776,22 +789,14 @@ impl Work {
         error: HandlerError,
     ) -> Result<(), HandlerError> {
         let mut status = job.status;
-        if target_removed(&error) {
-            status.path = Some(path.to_string_lossy().into_owned());
-        } else {
-            disk(move || {
-                if file_id(Path::new(&job.parent)).as_deref() == Some(job.parent_file_id.as_str()) {
-                    if let Some(id) = job.checkout_file_id {
-                        remove_owned(&path, &id)?;
-                    }
-                }
-                Ok(())
-            })
-            .await?;
-        }
+        let location = path.to_string_lossy().into_owned();
         status.state = State::Failed;
         status.reason = Some(error.code);
-        status.message = Some(error.message);
+        status.message = Some(format!(
+            "{}. The folder was left at {location}.",
+            error.message.trim_end_matches('.')
+        ));
+        status.path = Some(location);
         self.checkpoint(&status, None).await
     }
 }
