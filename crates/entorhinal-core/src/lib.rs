@@ -92,6 +92,9 @@ pub mod session_residence;
 pub mod shared_entry;
 mod sql_integer;
 pub mod store_origin;
+pub mod store_restore;
+#[cfg(test)]
+mod store_restore_tests;
 pub mod user_profile;
 mod volume_uuid;
 mod where_notify;
