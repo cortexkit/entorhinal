@@ -871,6 +871,60 @@ async fn catalog_poll_update_appears_after_verified_new_release() {
 }
 
 #[tokio::test]
+async fn catalog_poll_update_check_reads_a_scopes_keys_once() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let mut pins = store.catalog_install_selection().unwrap().closure;
+    let mut other = pins[0].clone();
+    other.name = "@example/other-skill".into();
+    pins.push(other);
+    replace_pins(&store, pins.clone(), "two-skills");
+    for pin in &pins {
+        crate::catalog_agent::tests::serve_script_free_skill(&f.fake, &pin.name, "2.0.0");
+    }
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let _ = worker.maybe_updates(true).await;
+
+    let calls = f.fake.calls.lock().unwrap().clone();
+    // A release's manifest is requested only after its publisher was checked.
+    let checked = calls.iter().filter(|path| path.ends_with("/2.0.0/ck.json"));
+    assert_eq!(checked.count(), 2, "{calls:?}");
+    let keys = calls.iter().filter(|path| *path == SCOPE_KEYS);
+    assert_eq!(keys.count(), 1, "{calls:?}");
+}
+
+#[tokio::test]
+async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
+    let f = Fixture::new().await;
+    crate::catalog_agent::tests::serve_script_free_skill(&f.fake, "@example/hello-skill", "2.0.0");
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let checks = || {
+        let calls = std::mem::take(&mut *f.fake.calls.lock().unwrap());
+        let listing = "/v1/packages/example/hello-skill";
+        calls.iter().filter(|path| *path == listing).count()
+    };
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 1);
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 0, "the last check is recent");
+
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    store
+        .apply_entry("fixture.clock-was-ahead", "{}", "test", None, |tx| {
+            tx.execute(
+                "UPDATE catalog_update_poll
+                 SET snapshot=json_set(snapshot,'$.status.checked_at_ms',?1)",
+                [clock() + 86_400_000],
+            )
+        })
+        .unwrap();
+    worker.maybe_updates(true).await.unwrap();
+    assert_eq!(checks(), 1, "a check dated tomorrow held up the next one");
+}
+
+#[tokio::test]
 async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
     let f = Fixture::new().await;
     assert_eq!(f.worker().offset().await.unwrap(), 600_000);
@@ -1148,9 +1202,15 @@ async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
     until("a new signed list did not start a pass", || passes() == 2).await;
     advance_seconds(30).await;
     assert_eq!(passes(), 2, "the woken pass woke itself");
-    // The retry timer starts when the pass ends, some steps after it was seen.
-    advance_seconds(45).await;
-    until("the refused install was not retried", || passes() == 3).await;
+
+    // Only a person can approve the publisher, so neither the usual retry nor
+    // another write to the catalog asks the registry about it again.
+    worker.defaults_wake.notify_waiters();
+    advance_seconds(75).await;
+    assert_eq!(passes(), 2, "the refused install was retried for no reason");
+    // A new certificate shows only at the registry, so ask again in the end.
+    tokio::time::advance(REFUSED_PUBLISHER_RETRY).await;
+    until("the refused install was never retried", || passes() == 3).await;
 
     task.abort();
     task.await.unwrap_err();

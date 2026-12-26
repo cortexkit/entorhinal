@@ -73,16 +73,17 @@ async fn catalog_review_v2_prepare_fetches_only_the_updated_packages() {
     expected.sort();
     assert_eq!(package_calls(&calls), expected);
 
-    // Resolving the change and checking the two replaced releases each
-    // refresh the scope once, however many packages they verify.
+    // Resolving the change and checking the two replaced releases each ask for
+    // new statuses once, however many packages they verify. Nothing changed in
+    // between, so they share the registry and publisher keys.
     let mut refreshes: Vec<_> = calls
         .into_iter()
         .filter(|path| !path.starts_with("/v1/packages/") && !path.starts_with("/v1/archives/"))
         .collect();
     refreshes.sort();
     let status = format!("{FEED}1");
-    let refresh = ["/v1/registry/keys", "/v1/scopes/example", &status];
-    assert_eq!(refreshes, refresh.map(|path| [path; 2]).concat());
+    let refresh = ["/v1/registry/keys", "/v1/scopes/example", &status, &status];
+    assert_eq!(refreshes, refresh);
 }
 
 #[tokio::test]

@@ -25,9 +25,14 @@ enum Reply {
     Recent { checked_at_ms: i64 },
 }
 
+/// How much of the ten minutes between checks is left. A check dated in the
+/// future was saved before the clock was set back, so its age is unknown and it
+/// must not hold up the next one.
 fn floor_remaining(now: i64, checked_at_ms: i64) -> Option<Duration> {
-    let remaining = CHECK_FLOOR_MS - now.saturating_sub(checked_at_ms).max(0);
-    (remaining > 0).then(|| Duration::from_millis(remaining as u64))
+    let age = now.saturating_sub(checked_at_ms);
+    (0..CHECK_FLOOR_MS)
+        .contains(&age)
+        .then(|| Duration::from_millis((CHECK_FLOOR_MS - age) as u64))
 }
 
 async fn progress(
@@ -129,5 +134,26 @@ impl Worker {
             self.automatic_wake.notify_one();
         }
         result.map(|()| None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_dated_in_the_future_leaves_nothing_to_wait_for() {
+        let now = 1_000_000;
+        assert_eq!(
+            floor_remaining(now, now),
+            Some(Duration::from_millis(CHECK_FLOOR_MS as u64))
+        );
+        assert_eq!(
+            floor_remaining(now + CHECK_FLOOR_MS - 1, now),
+            Some(Duration::from_millis(1))
+        );
+        assert_eq!(floor_remaining(now + CHECK_FLOOR_MS, now), None);
+        assert_eq!(floor_remaining(now, now + 1), None);
+        assert_eq!(floor_remaining(i64::MIN, i64::MAX), None);
     }
 }

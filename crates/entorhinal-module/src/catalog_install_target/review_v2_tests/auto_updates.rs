@@ -740,6 +740,9 @@ async fn catalog_auto_updates_first_party_root_waits_for_unapproved_dependency()
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0].pin.name, name);
     assert!(offers[0].first_party);
+    let single = |name: &str| f.store().catalog_auto_update_offer(name).unwrap();
+    assert_eq!(single(name).as_ref(), Some(&offers[0]));
+    assert_eq!(single(OUTSIDE), None);
 
     assert_eq!(result(app(&f, SET, set(true, 0, "on")).await)["on"], true);
     f.tools
@@ -1083,8 +1086,35 @@ async fn catalog_auto_updates_regression_manual_rollback() {
     check(&f).await;
     manual_update(&f, PATCH, "manual-update").await;
     activate(&f, "manual-updated").await;
+    // Checks within ten minutes of the last one are skipped.
+    let age_last_check = || {
+        f.store()
+            .apply_entry("fixture.old-check", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE catalog_update_poll
+                     SET snapshot=json_set(snapshot,'$.status.checked_at_ms',-86400000)",
+                    [],
+                )
+            })
+            .unwrap()
+    };
+    age_last_check();
+    let _ = f.tools.handler.catalog_poll_once().await;
+    assert!(f.store().catalog_auto_update_offers().unwrap().is_empty());
+    let unchecked = || f.store().catalog_update_check_progress(true).unwrap().1;
+    assert!(!unchecked());
+
     manual_update(&f, "1.0.0", "manual-rollback").await;
     activate(&f, "rollback-active").await;
+    // That check looked only for releases after the one just left.
+    let rolled_back = inventory(&f).await;
+    assert!(package(&rolled_back, FIRST).get("update").is_none());
+    assert_eq!(
+        rolled_back["result"]["updates"]["complete"], false,
+        "{rolled_back}"
+    );
+    assert!(unchecked(), "the next check must not wait for the hour");
+    age_last_check();
     check(&f).await;
     assert_eq!(
         package(&inventory(&f).await, FIRST)["update"]["manual_reason"],

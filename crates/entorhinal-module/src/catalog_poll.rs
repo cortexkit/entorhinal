@@ -190,7 +190,7 @@ impl Gauges {
 pub(crate) fn health_default_install_failures(failures: &[Failure]) -> Vec<&Failure> {
     failures
         .iter()
-        .filter(|failure| failure.code != "publisher_trust_required")
+        .filter(|failure| failure.code != PUBLISHER_TRUST_REQUIRED)
         .collect()
 }
 
@@ -226,6 +226,13 @@ fn delay(now: i64, offset: u64, failures: u64) -> Duration {
 const DEFAULTS_SETTLE: Duration = Duration::from_secs(1);
 /// How often default installs are retried when nothing changed.
 const DEFAULTS_RETRY: Duration = Duration::from_secs(60);
+/// The code of a starter package that only a person can approve, because its
+/// publisher isn't certified by CortexKit.
+const PUBLISHER_TRUST_REQUIRED: &str = "publisher_trust_required";
+/// How often such a package is checked again when nothing changed here. Asking
+/// costs several registry requests and nearly always gets the same answer, but
+/// a new certificate is only visible at the registry.
+const REFUSED_PUBLISHER_RETRY: Duration = Duration::from_millis(HOUR_MS);
 
 /// What decides the outcome of a default-install pass. Statuses, fetched
 /// registry keys and recorded failures are left out because a pass writes them
@@ -485,20 +492,27 @@ impl Worker {
     }
 
     /// Waits until a default-install pass that started from `before` is worth
-    /// repeating. A pass writes to the catalog itself, and the notifications
-    /// from those writes don't say who made them. Listening only once the pass
-    /// has ended ignores them, and comparing the inputs finds a change that
-    /// arrived from elsewhere while the pass was running.
-    async fn wait_for_default_inputs(&self, before: Option<DefaultInputs>) {
-        let wake = self.defaults_wake.notified();
-        let after = self.default_inputs().await;
-        if after.is_none() || after == before {
-            tokio::select! {
-                _ = wake => (),
-                _ = tokio::time::sleep(DEFAULTS_RETRY) => return,
+    /// repeating, at the latest until `retry_at`. A pass writes to the catalog
+    /// itself, other catalog writes don't matter to it, and a notification
+    /// doesn't say what was written. Comparing the inputs ignores both, and
+    /// finds a change that arrived while the pass was running.
+    async fn wait_for_default_inputs(&self, before: &Option<DefaultInputs>, retry_at: Instant) {
+        let mut settled = false;
+        loop {
+            let wake = self.defaults_wake.notified();
+            let after = self.default_inputs().await;
+            if after.is_some() && after != *before {
+                if !settled {
+                    tokio::time::sleep(DEFAULTS_SETTLE).await;
+                }
+                return;
             }
+            tokio::select! {
+                _ = wake => tokio::time::sleep(DEFAULTS_SETTLE).await,
+                _ = tokio::time::sleep_until(retry_at) => return,
+            }
+            settled = true;
         }
-        tokio::time::sleep(DEFAULTS_SETTLE).await;
     }
 
     async fn run_defaults(&self) {
@@ -519,7 +533,8 @@ impl Worker {
                     }
                 }
             }
-            self.wait_for_default_inputs(before).await;
+            self.wait_for_default_inputs(&before, Instant::now() + DEFAULTS_RETRY)
+                .await;
         }
     }
 
@@ -527,14 +542,51 @@ impl Worker {
         let Some(defaults) = &self.defaults else {
             return;
         };
+        let mut previous = None;
+        // Packages of the last pass that need a person's approval. They are left
+        // alone until an input changes or `check_refused_at` comes.
+        let mut refused = Vec::<(String, String)>::new();
+        let mut check_refused_at = Instant::now();
         while self.store.upgrade().is_some() {
             let before = self.default_inputs().await;
+            let now = Instant::now();
+            if before.is_none() || before != previous || now >= check_refused_at {
+                refused.clear();
+                check_refused_at = now + REFUSED_PUBLISHER_RETRY;
+            }
+            let mut retry_at = now + DEFAULTS_RETRY;
             if self.store().is_some() {
-                if let Err(error) = Box::pin(defaults.reconcile_signed_installs()).await {
-                    tracing::warn!(code = %error.code, "signed default install reconciliation will retry");
+                let result = Box::pin(defaults.reconcile_signed_installs_except(&refused)).await;
+                match result {
+                    Ok(()) => {
+                        refused = self
+                            .health
+                            .catalog
+                            .default_install_failures()
+                            .into_iter()
+                            .filter(|failure| failure.code == PUBLISHER_TRUST_REQUIRED)
+                            .map(|failure| (failure.name, failure.version))
+                            .collect();
+                        let only_refused = before.as_ref().is_some_and(|inputs| {
+                            inputs.signed.iter().all(|entry| {
+                                refused.iter().any(|(name, version)| {
+                                    *name == entry.name && *version == entry.version
+                                })
+                            })
+                        });
+                        retry_at = if only_refused && !refused.is_empty() {
+                            check_refused_at
+                        } else {
+                            Instant::now() + DEFAULTS_RETRY
+                        };
+                    }
+                    Err(error) => {
+                        tracing::warn!(code = %error.code, "signed default install reconciliation will retry");
+                    }
                 }
             }
-            self.wait_for_default_inputs(before).await;
+            self.wait_for_default_inputs(&before, retry_at).await;
+            previous = before;
         }
     }
 

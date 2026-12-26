@@ -501,6 +501,9 @@ pub(super) struct Work {
     sql: Arc<crate::move_driver::SqlOperations>,
     sources: Arc<TrustFactory>,
     install_records: crate::catalog_trust::InstallRecords,
+    /// Set while one pass resolves packages, so it reads each registry's keys
+    /// once.
+    registry_pass: Option<crate::catalog_trust::RegistryPass>,
     read_only_trust: bool,
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
@@ -578,7 +581,60 @@ struct SelectionPlan {
     requires: BTreeMap<String, Vec<String>>,
 }
 
+/// What this store contributes to a build of the computer's install generation.
+/// Every commit in the registry wakes the install worker, but only a change
+/// here, or in the daemon's catalog, can lead to a different result.
+#[derive(PartialEq)]
+struct InstallInputs {
+    /// Also advances with a recorded failure, a new generation and an approval
+    /// of a publisher on this computer.
+    revision: i64,
+    card: Option<String>,
+    selection: InstallSelection,
+    /// Whether the newest generation was prepared for this selection.
+    prepared: bool,
+}
+
 impl Work {
+    /// `None` when the store is closed or could not be read.
+    async fn install_inputs(&self) -> Option<InstallInputs> {
+        self.db(|store| {
+            // Read the revision first: a write in between then looks like a
+            // later change instead of being missed.
+            let revision = store.catalog_install_revision()?;
+            let card = store.catalog_pending_install_card()?;
+            let selection = store.catalog_install_selection()?;
+            let digest = selection
+                .digest()
+                .map_err(entorhinal_core::RegistryError::from)?;
+            let incarnation = selection.incarnation_digest();
+            let generations = store.catalog_install_generations()?;
+            let prepared = generations
+                .iter()
+                .find(|(generation, _)| generation.state == "ready")
+                .or_else(|| generations.first())
+                .is_some_and(|(generation, facts)| {
+                    generation.pin_digest == digest
+                        && facts.incarnation_digest.as_deref() == Some(&incarnation)
+                });
+            Ok(InstallInputs {
+                revision,
+                card,
+                prepared,
+                selection,
+            })
+        })
+        .await
+        .ok()
+    }
+
+    /// Joins the pass this value already belongs to, or starts one.
+    fn for_pass(&self) -> Self {
+        let mut work = self.clone();
+        work.registry_pass.get_or_insert_with(Default::default);
+        work
+    }
+
     pub(crate) fn without_trust_writes(mut self) -> Self {
         self.read_only_trust = true;
         self
@@ -634,7 +690,10 @@ impl Work {
         scope: String,
     ) -> Result<crate::catalog_trust::CatalogTrust, HandlerError> {
         let mut trust = self.open_trust(scope).await?;
-        crate::catalog_agent::refresh(&mut trust).await?;
+        match &self.registry_pass {
+            Some(pass) => pass.refresh(&mut trust).await?,
+            None => crate::catalog_agent::refresh(&mut trust).await?,
+        }
         trust.use_install_records(self.install_records.clone());
         Ok(trust)
     }
@@ -1600,8 +1659,9 @@ impl Work {
         deadline: Instant,
         review_use: ReviewUse,
     ) -> Result<(Proposal, ProposeFacts), HandlerError> {
-        let resolved = self.resolve_change(&change, now, deadline).await?;
-        self.propose_resolved(change, resolved, now, connect_ref, deadline, review_use)
+        let work = self.for_pass();
+        let resolved = work.resolve_change(&change, now, deadline).await?;
+        work.propose_resolved(change, resolved, now, connect_ref, deadline, review_use)
             .await
     }
 
@@ -2959,6 +3019,7 @@ impl ProjectsHandler {
             sql: self.catalog_sql.clone(),
             sources: self.catalog_agent.sources.clone(),
             install_records: self.catalog_agent.install_records.clone(),
+            registry_pass: None,
             read_only_trust: false,
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
@@ -3016,6 +3077,7 @@ impl ProjectsHandler {
                 if work.slot.strong_count() == 0 {
                     return;
                 }
+                let inputs = work.install_inputs().await;
                 let result = work
                     .reconcile(
                         || {
@@ -3032,6 +3094,14 @@ impl ProjectsHandler {
                 let missing_role = error
                     .as_ref()
                     .is_some_and(catalog_consumer::is_missing_role);
+                // A pass that has nothing left to do, or that waits for a person
+                // to approve a publisher, repeats itself until something changes.
+                let settled = match &error {
+                    None => inputs
+                        .as_ref()
+                        .is_some_and(|inputs| inputs.prepared || inputs.selection.pins.is_empty()),
+                    Some(error) => missing_role || error.code == "publisher_trust_required",
+                };
                 let code = error
                     .as_ref()
                     .filter(|e| e.code != "source_hash_mismatch")
@@ -3054,17 +3124,29 @@ impl ProjectsHandler {
                             if work.slot.strong_count() == 0 {
                                 return;
                             }
-                            // A missing role cannot recover without a catalog change.
+                            // A settled pass cannot change without a new input or a
+                            // catalog change, for example one that adds a missing role.
                             // Keep periodic retries as a fallback if the watch goes down.
-                            let suppressed = missing_role && catalog_changes.is_some()
-                                && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live);
+                            let suppressed = settled
+                                && catalog_changes.is_some()
+                                && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live)
+                                && inputs.is_some()
+                                && work.install_inputs().await == inputs;
                             #[cfg(test)]
                             observe(InstallWorkerEvent::PeriodicTick { suppressed });
                             if suppressed {
                                 continue;
                             }
                         }
-                        _ = &mut wake => {},
+                        _ = &mut wake => {
+                            // Register again before the read, so that a commit
+                            // during it is checked too.
+                            wake.set(commits.notified());
+                            wake.as_mut().enable();
+                            if inputs.is_some() && work.install_inputs().await == inputs {
+                                continue;
+                            }
+                        }
                         _ = async {
                             match &mut catalog_changes {
                                 Some(changes) => { if changes.changed().await.is_err() { catalog_changes = None; } }

@@ -1,6 +1,7 @@
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use tokio::time::Instant;
 
 pub(crate) type InstallRecords = Arc<Mutex<VerifiedRecords>>;
 
@@ -34,27 +35,105 @@ impl Entry {
 
 type VerificationKeys = Result<Arc<[statements::ScopeKey]>, NetworkError>;
 
-#[derive(Clone)]
-pub(super) struct InstallVerification {
-    records: InstallRecords,
-    // Filled by one request, whose result every clone of the trust value uses.
-    keys: Arc<tokio::sync::OnceCell<VerificationKeys>>,
+// Filled by one request, whose result every trust value holding it uses.
+pub(super) type SharedScopeKeys = Arc<tokio::sync::OnceCell<VerificationKeys>>;
+
+/// The longest time one pass relies on the registry and publisher keys it read.
+/// Scope key lists carry publisher revocations, so a pass that takes longer
+/// reads them again.
+const PASS_KEYS_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// What one install, review or default-install pass has read from its
+/// registries. A pass refreshes a scope each time it resolves packages, often
+/// once per package. The later refreshes still ask for new statuses, but reuse
+/// the registry and publisher keys while the status feed hasn't moved. Never
+/// share a value between passes, or across a wait for a person's answer.
+#[derive(Clone, Default)]
+pub(crate) struct RegistryPass(Arc<Mutex<BTreeMap<String, ScopeSlot>>>);
+
+type ScopeSlot = Arc<tokio::sync::Mutex<Option<ScopeRead>>>;
+
+struct ScopeRead {
+    registry: CatalogRegistry,
+    read_only: bool,
+    feed_position: Option<u64>,
+    scope_keys: SharedScopeKeys,
+    at: Instant,
+}
+
+impl ScopeRead {
+    fn usable(&self, trust: &CatalogTrust) -> bool {
+        self.at.elapsed() < PASS_KEYS_MAX_AGE
+            && self.read_only == trust.review_statuses.is_some()
+            && self.feed_position.is_some()
+            && identity(&self.registry, &trust.registry).is_ok()
+            // A failed request must not refuse the rest of the pass.
+            && !matches!(self.scope_keys.get(), Some(Err(_)))
+    }
+}
+
+impl RegistryPass {
+    /// Like `catalog_agent::refresh`, and makes `trust` use the scope keys that
+    /// this pass has read or will read first.
+    pub(crate) async fn refresh(
+        &self,
+        trust: &mut CatalogTrust,
+    ) -> Result<(), crate::HandlerError> {
+        let slot = self
+            .0
+            .lock()
+            .unwrap()
+            .entry(trust.scope.clone())
+            .or_default()
+            .clone();
+        let mut held = slot.lock().await;
+        if let Some(read) = held.as_ref().filter(|read| read.usable(trust)) {
+            let opened = std::mem::replace(&mut trust.registry, read.registry.clone());
+            let unchanged = trust
+                .apply_status_feed()
+                .await
+                .is_ok_and(|applied| applied.is_clean())
+                && trust.feed_position == read.feed_position;
+            if unchanged {
+                trust.shared_scope_keys = Some(read.scope_keys.clone());
+                return Ok(());
+            }
+            // A new status, or one these keys can't verify, may come with new
+            // keys, so start over.
+            trust.registry = opened;
+        }
+        *held = None;
+        crate::catalog_agent::refresh(trust).await?;
+        let scope_keys = SharedScopeKeys::default();
+        trust.shared_scope_keys = Some(scope_keys.clone());
+        *held = Some(ScopeRead {
+            registry: trust.registry.clone(),
+            read_only: trust.review_statuses.is_some(),
+            feed_position: trust.feed_position,
+            scope_keys,
+            at: Instant::now(),
+        });
+        Ok(())
+    }
 }
 
 impl CatalogTrust {
     // Install resolution calls this only after successfully refreshing the scope feed.
     pub(crate) fn use_install_records(&mut self, records: InstallRecords) {
-        self.install = Some(InstallVerification {
-            records,
-            keys: Arc::default(),
-        });
+        self.install = Some(records);
+        self.share_scope_keys();
+    }
+
+    /// Request the scope's keys at most once for this value and its clones.
+    pub(crate) fn share_scope_keys(&mut self) {
+        self.shared_scope_keys.get_or_insert_with(Arc::default);
     }
 
     pub(super) async fn verification_keys(&self, root: Option<&str>) -> VerificationKeys {
         let fetch = || async { self.scope_keys(root).await.map(Arc::from) };
-        match &self.install {
-            Some(install) if self.cortexkit_root.as_deref() == root => {
-                install.keys.get_or_init(fetch).await.clone()
+        match &self.shared_scope_keys {
+            Some(keys) if self.cortexkit_root.as_deref() == root => {
+                keys.get_or_init(fetch).await.clone()
             }
             _ => fetch().await,
         }
@@ -65,7 +144,7 @@ impl CatalogTrust {
         if package.canonical_record.len() > 64 * 1024 {
             return;
         }
-        let mut records = install.records.lock().unwrap();
+        let mut records = install.lock().unwrap();
         records
             .0
             .retain(|entry| !entry.matches(self, &package.record.name, &package.record.version));
@@ -92,7 +171,6 @@ impl CatalogTrust {
     ) -> Option<Arc<SignedPackage>> {
         self.install
             .as_ref()?
-            .records
             .lock()
             .unwrap()
             .0

@@ -16,7 +16,18 @@ use tokio::time::{timeout_at, Instant};
 const SKIPPED: &str = "default_install_already_handled";
 
 impl DefaultWork {
+    #[cfg(test)]
     pub(crate) async fn reconcile_signed_installs(&self) -> Result<(), HandlerError> {
+        self.reconcile_signed_installs_except(&[]).await
+    }
+
+    /// Installs the pending signed defaults. The packages in `refused`, given
+    /// by name and version, aren't tried: they stay recorded as waiting for a
+    /// person to approve their publisher.
+    pub(crate) async fn reconcile_signed_installs_except(
+        &self,
+        refused: &[(String, String)],
+    ) -> Result<(), HandlerError> {
         let entries = self
             .sql
             .run(
@@ -25,10 +36,22 @@ impl DefaultWork {
                 |store| Ok(store.pending_default_installs()?),
             )
             .await?;
+        let pass = self.for_pass();
         let mut failures = Vec::new();
         for entry in entries {
+            if refused
+                .iter()
+                .any(|(name, version)| *name == entry.name && *version == entry.version)
+            {
+                failures.push(Failure {
+                    name: entry.name,
+                    version: entry.version,
+                    code: "publisher_trust_required".into(),
+                });
+                continue;
+            }
             let deadline = Instant::now() + Duration::from_secs(30);
-            let result = timeout_at(deadline, self.apply_signed_install(entry.clone(), deadline))
+            let result = timeout_at(deadline, pass.apply_signed_install(entry.clone(), deadline))
                 .await
                 .unwrap_or_else(|_| Err(catalog_sql::expired(SET)));
             match result {

@@ -63,6 +63,14 @@ struct TaskOwners {
 }
 
 impl TaskOwners {
+    /// The earliest deadline left after a pass that began at `pass`. Deadlines
+    /// from before it are dropped: their move either got a task in that pass or
+    /// no longer needs one, and keeping them would wake the driver at once.
+    fn next_retry(&mut self, pass: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.retry_at.retain(|_, at| *at > pass);
+        self.retry_at.values().min().copied()
+    }
+
     fn acquire(&mut self, owner: Owner) -> bool {
         if self
             .retry_at
@@ -393,6 +401,12 @@ pub(crate) struct MoveWake {
     pub(crate) waiting: tokio::sync::Notify,
     #[cfg(test)]
     passes: tokio::sync::watch::Sender<usize>,
+    /// How many move tasks the driver has started.
+    #[cfg(test)]
+    started: tokio::sync::watch::Sender<usize>,
+    /// Makes the first move task panic.
+    #[cfg(test)]
+    panic_first_task: std::sync::atomic::AtomicBool,
 }
 
 impl Default for MoveWake {
@@ -404,11 +418,23 @@ impl Default for MoveWake {
             waiting: tokio::sync::Notify::new(),
             #[cfg(test)]
             passes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            started: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            panic_first_task: Default::default(),
         }
     }
 }
 
 impl MoveWake {
+    #[cfg(test)]
+    fn task_started(&self) {
+        self.started.send_modify(|started| *started += 1);
+        if self.panic_first_task.swap(false, Ordering::Relaxed) {
+            panic!("scripted move task panic");
+        }
+    }
+
     pub(crate) fn attach_hub(&self, hub: Option<&Arc<crate::hub_residence::Residence>>) {
         *self.hub.lock().unwrap() = hub.map(Arc::downgrade);
         self.hub_changed();
@@ -627,22 +653,30 @@ impl ProjectsHandler {
             releaser.spawn(crate::cut_release::run(worker.clone()));
             releaser.spawn(crate::late_import::run(
                 worker.clone(),
-                catalog,
+                catalog.clone(),
                 commits.clone(),
             ));
-            releaser.spawn(advertise_nodes(worker.clone(), commits));
+            releaser.spawn(advertise_nodes(worker.clone(), commits, catalog));
             releaser.spawn(reap_moves(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
             let poll = async {
+                // When to poll again if nothing signals before then.
+                let mut retry: Option<tokio::time::Instant> = None;
+                let mut failed_polls = 0;
                 loop {
                     tokio::select! {
                         _ = signals.notified() => {},
                         Some(result) = tasks.join_next_with_id(), if !tasks.is_empty() => {
                             owners.joined(&worker, result).await;
                         }
+                        _ = tokio::time::sleep_until(
+                            retry.unwrap_or_else(tokio::time::Instant::now),
+                        ), if retry.is_some() => {},
                     }
+                    retry = None;
                     signals.handled();
+                    let pass = tokio::time::Instant::now();
                     if worker.store.upgrade().is_none() {
                         break;
                     }
@@ -654,10 +688,13 @@ impl ProjectsHandler {
                     {
                         continue;
                     }
+                    let mut failed = false;
                     if let Some(hub) = worker.hub() {
-                        let _ = crate::move_receiver::poll_hub(&worker, &hub).await;
+                        failed = crate::move_receiver::poll_hub(&worker, &hub).await.is_err();
                     }
                     let Ok(rows) = worker.sql(RegistryStore::list_open_agent_moves).await else {
+                        failed_polls += 1;
+                        retry = Some(tokio::time::Instant::now() + backoff(failed_polls));
                         continue;
                     };
                     let _ = worker.gauges().await;
@@ -667,6 +704,8 @@ impl ProjectsHandler {
                             let worker = worker.clone();
                             let liveness = liveness.clone();
                             let task = tasks.spawn(async move {
+                                #[cfg(test)]
+                                worker.wake.task_started();
                                 let cut = row.cut_id;
                                 match (row.kind, row.side) {
                                     (None, MoveSide::Source) => {
@@ -692,20 +731,29 @@ impl ProjectsHandler {
                             owners.track(task, owner);
                         }
                     }
-                    if let Ok(rows) = worker.sql(RegistryStore::list_pending_cut_accepts).await {
-                        for row in rows {
-                            let owner = (row.cut_id.clone(), true);
-                            if owners.acquire(owner.clone()) {
-                                let worker = worker.clone();
-                                let task = tasks.spawn(async move {
-                                    let cut = row.cut_id;
-                                    CutAccept::new(worker, cut.clone()).run().await;
-                                    (cut, true)
-                                });
-                                owners.track(task, owner);
+                    match worker.sql(RegistryStore::list_pending_cut_accepts).await {
+                        Ok(rows) => {
+                            for row in rows {
+                                let owner = (row.cut_id.clone(), true);
+                                if owners.acquire(owner.clone()) {
+                                    let worker = worker.clone();
+                                    let task = tasks.spawn(async move {
+                                        let cut = row.cut_id;
+                                        CutAccept::new(worker, cut.clone()).run().await;
+                                        (cut, true)
+                                    });
+                                    owners.track(task, owner);
+                                }
                             }
                         }
+                        Err(_) => failed = true,
                     }
+                    failed_polls = if failed { failed_polls + 1 } else { 0 };
+                    retry = owners
+                        .next_retry(pass)
+                        .into_iter()
+                        .chain(failed.then(|| tokio::time::Instant::now() + backoff(failed_polls)))
+                        .min();
                     #[cfg(test)]
                     signals.finished();
                 }
@@ -736,9 +784,51 @@ impl ProjectsHandler {
     }
 }
 
-async fn advertise_nodes(worker: Worker, commits: Arc<tokio::sync::Notify>) {
+/// How long the last verified declarations are advertised before they are read
+/// again although nothing reported a change, while the daemon announces catalog
+/// changes.
+const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(10 * 60);
+/// The same limit while the daemon's announcements aren't available.
+const DISCOVERY_WITHOUT_NOTICES: Duration = Duration::from_secs(60);
+
+/// Whether the daemon has announced a catalog generation, so that later changes
+/// will be announced too.
+fn catalog_announced(catalog: &Option<tokio::sync::watch::Receiver<Option<u64>>>) -> bool {
+    catalog
+        .as_ref()
+        .is_some_and(|changes| changes.borrow().is_some())
+}
+
+/// Completes when the daemon announces a different catalog generation.
+async fn catalog_changed(catalog: &mut Option<tokio::sync::watch::Receiver<Option<u64>>>) {
+    loop {
+        match catalog {
+            Some(changes) => {
+                if changes.changed().await.is_ok() {
+                    return;
+                }
+                *catalog = None;
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Keeps this computer's node record current. Commits and the short interval
+/// only publish the install readiness read from this store. Asking the daemon
+/// for its catalog and every participant for its description is far more
+/// expensive, so that happens only after a change in the daemon's catalog, a
+/// new hub connection or a newly opened move, or when a read failed or grew old.
+async fn advertise_nodes(
+    worker: Worker,
+    commits: Arc<tokio::sync::Notify>,
+    mut catalog: Option<tokio::sync::watch::Receiver<Option<u64>>>,
+) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut hub = worker.wake.reconnect.subscribe();
+    let mut announced = catalog_announced(&catalog);
+    let mut open_moves = 0;
     let mut advertisement = NodeAdvertisement::default();
     let changed = commits.notified();
     tokio::pin!(changed);
@@ -747,11 +837,49 @@ async fn advertise_nodes(worker: Worker, commits: Arc<tokio::sync::Notify>) {
         tokio::select! {
             _ = interval.tick() => {},
             _ = &mut changed => {},
+            _ = catalog_changed(&mut catalog) => advertisement.request_discovery(),
+            Ok(()) = hub.changed() => advertisement.request_discovery(),
         }
         changed.set(commits.notified());
         changed.as_mut().enable();
-        let _ = refresh_node(&worker, &mut advertisement).await;
+        // The daemon's first announcement isn't reported as a change, but the
+        // catalog may have changed between the last read and that announcement.
+        let now_announced = catalog_announced(&catalog);
+        if now_announced != std::mem::replace(&mut announced, now_announced) {
+            advertisement.request_discovery();
+        }
+        let open = worker.health.moves_open.load(Ordering::Relaxed);
+        if open > std::mem::replace(&mut open_moves, open) {
+            advertisement.request_discovery();
+        }
+        let _ = refresh_due_node(&worker, &mut advertisement, announced).await;
     }
+}
+
+/// Reads the participants again only when that is due; otherwise republishes the
+/// last verified declarations with the install readiness in this store.
+pub(crate) async fn refresh_due_node(
+    worker: &Worker,
+    advertisement: &mut NodeAdvertisement,
+    announced: bool,
+) -> Result<(), HandlerError> {
+    if advertisement.discovery_due(tokio::time::Instant::now()) {
+        if worker.hub().is_none() {
+            return Ok(());
+        }
+        let result = refresh_node(worker, advertisement).await;
+        advertisement.schedule_discovery(tokio::time::Instant::now(), announced);
+        return result;
+    }
+    let Some(hub) = worker.hub() else {
+        return Ok(());
+    };
+    let result = if advertisement.initialized {
+        advertisement.publish(&hub).await
+    } else {
+        hub.refresh_node_readiness().await
+    };
+    advertisement.report(result)
 }
 
 pub(crate) async fn refresh_node(
@@ -762,17 +890,7 @@ pub(crate) async fn refresh_node(
         return Ok(());
     };
     let result = refresh_node_inner(worker, advertisement, &hub).await;
-    let failure = result
-        .as_ref()
-        .err()
-        .map(|e| (e.code.clone(), e.message.clone()));
-    if advertisement.publish_failure != failure {
-        if let Some((code, message)) = &failure {
-            tracing::warn!(target: "move_driver", %code, %message, "could not publish node advertisement");
-        }
-        advertisement.publish_failure = failure;
-    }
-    result
+    advertisement.report(result)
 }
 
 async fn refresh_node_inner(
@@ -819,11 +937,7 @@ async fn refresh_node_inner(
         }
         advertisement.initialized = true;
     }
-    hub.advertise_node(
-        advertisement.participants.values().cloned().collect(),
-        advertisement.engram_hub_cuts,
-    )
-    .await
+    advertisement.publish(hub).await
 }
 
 /// Last verified declarations for the node record only. Live discovery must
@@ -837,6 +951,10 @@ pub(crate) struct NodeAdvertisement {
     skips: BTreeMap<String, DiscoveryIssue>,
     discovery_failure: Option<DiscoveryIssue>,
     publish_failure: Option<(String, String)>,
+    /// When to read the participants again. `None` means at the next pass.
+    discover_at: Option<tokio::time::Instant>,
+    /// Consecutive reads that some participant or the daemon left incomplete.
+    incomplete_reads: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -851,6 +969,14 @@ impl DiscoveryIssue {
             "catalog_missing_capability" | "missing_from_supervisor" => tracing::Level::DEBUG,
             _ => tracing::Level::WARN,
         }
+    }
+
+    /// Whether the module may become readable without the daemon announcing a
+    /// change in its catalog.
+    fn may_clear_unannounced(&self) -> bool {
+        matches!(self.reason, "catalog_not_ready" | "catalog_transitioning")
+            || self.reason.starts_with("route_open_")
+            || self.reason.starts_with("describe_")
     }
 
     fn new(reason: &'static str) -> Self {
@@ -907,6 +1033,62 @@ fn supervisor_skip(entry: Option<&SupervisorEntry>) -> Option<DiscoveryIssue> {
 }
 
 impl NodeAdvertisement {
+    pub(crate) fn request_discovery(&mut self) {
+        self.discover_at = None;
+    }
+
+    fn discovery_due(&self, now: tokio::time::Instant) -> bool {
+        self.discover_at.is_none_or(|at| at <= now)
+    }
+
+    /// Choose when to read the participants again. A module that was starting
+    /// or gave no usable answer is asked again soon, but less and less often,
+    /// so one that keeps failing doesn't bring back constant catalog reads.
+    fn schedule_discovery(&mut self, now: tokio::time::Instant, announced: bool) {
+        let complete = self.initialized
+            && self.discovery_failure.is_none()
+            && !self
+                .skips
+                .values()
+                .any(DiscoveryIssue::may_clear_unannounced);
+        let delay = if complete {
+            self.incomplete_reads = 0;
+            if announced {
+                DISCOVERY_HEARTBEAT
+            } else {
+                DISCOVERY_WITHOUT_NOTICES
+            }
+        } else {
+            self.incomplete_reads = self.incomplete_reads.saturating_add(1);
+            // 8 seconds at first, doubling up to five minutes.
+            backoff(self.incomplete_reads.saturating_add(3))
+        };
+        self.discover_at = Some(now + delay);
+    }
+
+    async fn publish(&self, hub: &crate::hub_residence::Residence) -> Result<(), HandlerError> {
+        hub.advertise_node(
+            self.participants.values().cloned().collect(),
+            self.engram_hub_cuts,
+        )
+        .await
+    }
+
+    /// Logs a publish failure once, when it first appears or changes.
+    fn report(&mut self, result: Result<(), HandlerError>) -> Result<(), HandlerError> {
+        let failure = result
+            .as_ref()
+            .err()
+            .map(|e| (e.code.clone(), e.message.clone()));
+        if self.publish_failure != failure {
+            if let Some((code, message)) = &failure {
+                tracing::warn!(target: "move_driver", %code, %message, "could not publish node advertisement");
+            }
+            self.publish_failure = failure;
+        }
+        result
+    }
+
     async fn discover(
         &mut self,
         daemon: &dyn ParticipantDiscovery,
@@ -1173,18 +1355,39 @@ impl HubReady {
     }
 }
 
+/// The longest delay `backoff` gives.
+const MAX_BACKOFF_SECS: u64 = 300;
+
 pub(crate) fn backoff(attempts: i64) -> Duration {
     Duration::from_secs(
         1u64.checked_shl(attempts.saturating_sub(1).clamp(0, 9) as u32)
-            .unwrap_or(300)
-            .min(300),
+            .unwrap_or(MAX_BACKOFF_SECS)
+            .min(MAX_BACKOFF_SECS),
     )
+}
+
+/// How long a move still waits for a saved wall-clock retry deadline, or `None`
+/// when it can run now. A deadline further away than any backoff was saved
+/// before the computer's clock was set back, so it no longer means anything.
+pub(crate) fn retry_wait(now: i64, retry_at_ms: i64) -> Option<Duration> {
+    let left = u64::try_from(retry_at_ms.saturating_sub(now)).ok()?;
+    (left > 0 && left <= MAX_BACKOFF_SECS * 1_000).then(|| Duration::from_millis(left))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{future::Future, task::Poll};
+
+    #[test]
+    fn a_retry_deadline_beyond_any_backoff_has_passed() {
+        assert_eq!(retry_wait(1_000, 0), None);
+        assert_eq!(retry_wait(1_000, 1_000), None);
+        assert_eq!(retry_wait(1_000, 1_001), Some(Duration::from_millis(1)));
+        assert_eq!(retry_wait(1_000, 301_000), Some(backoff(100)));
+        assert_eq!(retry_wait(1_000, 301_001), None);
+        assert_eq!(retry_wait(i64::MIN, i64::MAX), None);
+    }
 
     #[test]
     fn advertisement_skip_log_levels() {
@@ -1206,6 +1409,41 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn participants_are_read_again_only_on_change_failure_or_age() {
+        let start = tokio::time::Instant::now();
+        let mut advertisement = NodeAdvertisement::default();
+        assert!(advertisement.discovery_due(start), "nothing was read yet");
+
+        advertisement.initialized = true;
+        advertisement.schedule_discovery(start, true);
+        assert!(!advertisement.discovery_due(start + Duration::from_secs(9 * 60)));
+        assert!(advertisement.discovery_due(start + DISCOVERY_HEARTBEAT));
+        advertisement.request_discovery();
+        assert!(advertisement.discovery_due(start), "a change can't wait");
+        advertisement.schedule_discovery(start, false);
+        assert!(advertisement.discovery_due(start + DISCOVERY_WITHOUT_NOTICES));
+
+        // A module that can't be used by moves is a settled answer, but one
+        // that is starting is asked again, ever more rarely.
+        advertisement.skips.insert(
+            "settled".into(),
+            DiscoveryIssue::new("catalog_missing_capability"),
+        );
+        advertisement.schedule_discovery(start, true);
+        assert!(!advertisement.discovery_due(start + Duration::from_secs(300)));
+        advertisement
+            .skips
+            .insert("warming".into(), DiscoveryIssue::new("catalog_not_ready"));
+        advertisement.schedule_discovery(start, true);
+        assert!(advertisement.discovery_due(start + Duration::from_secs(8)));
+        for _ in 0..9 {
+            advertisement.schedule_discovery(start, true);
+        }
+        assert!(!advertisement.discovery_due(start + Duration::from_secs(299)));
+        assert!(advertisement.discovery_due(start + Duration::from_secs(300)));
     }
 
     #[tokio::test]
@@ -1430,6 +1668,62 @@ mod tests {
         assert_eq!(worker.health.move_errors.load(Ordering::Relaxed), 0);
         drop(slot);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn driver_retries_a_panicked_move_without_another_signal() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-driver-panic-retry");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store
+            .insert_agent_move(&AgentMove {
+                cut_id: "panics".into(),
+                agent_id: "agent-panics".into(),
+                side: MoveSide::Receiver,
+                peer: "peer".into(),
+                step: MoveStep::PickedUp,
+                plan: serde_json::json!({}),
+                request_body: None,
+                record_version: 1,
+                claim_version: None,
+                claim_take_body: None,
+                claim_take_version: None,
+                claim_landed_version: None,
+                seal_sent: false,
+                abort_requested: None,
+                hold: None,
+                cut_accept: None,
+                reason: None,
+                detail: None,
+                request_key: None,
+                attempts: 0,
+                activated_at_ms: None,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                kind: None,
+                archive_id: None,
+                protection_ticket: None,
+            })
+            .unwrap();
+        let handler = ProjectsHandler::with_runtime("panic-retry".into(), || 0);
+        *handler.store.lock().unwrap() = Some(store);
+        let wake = handler.move_wake.clone();
+        wake.panic_first_task.store(true, Ordering::Relaxed);
+        let mut started = wake.started.subscribe();
+        handler.start_move_driver();
+        // The only signal of this test: it starts the task that panics.
+        wake.notify_one();
+
+        let retried = tokio::time::timeout(
+            Duration::from_secs(60),
+            started.wait_for(|started| *started >= 2),
+        )
+        .await
+        .is_ok();
+        assert_eq!(handler.health.move_task_panics.load(Ordering::Relaxed), 1);
+        handler.stop_move_driver().await;
+        *handler.store.lock().unwrap() = None;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(retried, "the panicked move never ran again");
     }
 
     #[tokio::test]

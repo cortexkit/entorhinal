@@ -3,7 +3,7 @@ use crate::{
     fake_daemon::{DaemonCall, DaemonSnapshot, FakeDaemon, WireDaemon},
     fake_participant::FakeParticipant,
     log_client::{LogTransport, SubcConnector, TransportError},
-    move_driver::{refresh_node, Worker},
+    move_driver::{refresh_due_node, refresh_node, NodeAdvertisement, Worker},
     participant_discovery::{
         participant_target, provider_role, ParticipantDiscovery, SubcParticipantDiscovery,
     },
@@ -202,6 +202,35 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
         );
     }
     ArchiveMachine::close_all([a, b]).await;
+}
+
+#[tokio::test]
+async fn node_advertisement_reads_the_daemon_only_when_discovery_is_due() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    let scratch = ScratchDir::new("node-advertisement-due");
+    let (daemon, _wire, worker, _) = fake_daemon(&mut a, &scratch, "running").await;
+    let mut state = NodeAdvertisement::default();
+    refresh_due_node(&worker, &mut state, true).await.unwrap();
+    assert_advertisement(&a, &["runner", "steady"], true).await;
+
+    let settled = daemon.calls();
+    daemon.restart(snapshot(2, Some("stopped"), Some("running"), true));
+    for _ in 0..3 {
+        refresh_due_node(&worker, &mut state, true).await.unwrap();
+    }
+    assert_eq!(
+        daemon.calls(),
+        settled,
+        "a commit or timer pass must not read the catalog or describe modules"
+    );
+    assert_advertisement(&a, &["runner", "steady"], true).await;
+
+    state.request_discovery();
+    refresh_due_node(&worker, &mut state, true).await.unwrap();
+    assert!(daemon.calls().len() > settled.len());
+    assert_advertisement(&a, &["steady"], true).await;
+    ArchiveMachine::close_all([a]).await;
 }
 
 #[tokio::test]
