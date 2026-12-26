@@ -2341,19 +2341,7 @@ fn call(
             let body = serde_json::to_vec(&json!({"method":method,"params":params}))
                 .map_err(|error| (EXIT_TRANSPORT, format!("serialize request: {error}")))?;
             let options = placement_call_options(method);
-            if matches!(
-                method,
-                "assign_workspace"
-                    | "register"
-                    | "project.set_domain"
-                    | "project.set_pack"
-                    | "project.clear_pack"
-                    | "placement.backfill"
-            ) || super::requires_folder_confirmation(method, &params)
-                || super::catalog_ops::WRITES.contains(&method)
-                || method == super::catalog_publish::PUBLISH
-                || super::catalog_publish::STATUS_WRITES.contains(&method)
-            {
+            if may_ask_operator(method, &params) {
                 eprintln!("{AGENT_WRITE_NOTICE}");
             }
             let bytes = consumer
@@ -2415,7 +2403,46 @@ pub(super) fn log_status_against(
     (exit, String::from_utf8(stderr).unwrap())
 }
 
+/// Whether a call sent straight to the module can open a presence prompt, so
+/// the command tells the person first. Every such method also needs a timeout
+/// in `placement_call_options` that outlasts the prompt.
+fn may_ask_operator(method: &str, params: &Value) -> bool {
+    matches!(
+        method,
+        "assign_workspace"
+            | "register"
+            | "project.set_domain"
+            | "project.set_pack"
+            | "project.clear_pack"
+            | "placement.backfill"
+            | "identity_log.enable"
+            | super::store_origin::ADOPT
+            | super::catalog_publish::PUBLISH
+    ) || super::requires_folder_confirmation(method, params)
+        || super::catalog_ops::WRITES.contains(&method)
+        || super::catalog_publish::STATUS_WRITES.contains(&method)
+}
+
 fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
+    // How long the module itself may take, prompt included. The margin on top
+    // lets its own refusal arrive before this command gives up.
+    let module_bound = match method {
+        super::catalog_publish::PUBLISH => Some(
+            super::catalog_publish::APPROVAL_BUDGET
+                + super::catalog_network::Limits::MODULE.archive_timeout,
+        ),
+        super::store_origin::ADOPT => Some(super::shared_write::OPERATOR_BOUND),
+        "identity_log.enable" => {
+            Some(super::shared_write::OPERATOR_BOUND + super::catch_up::READ_DEADLINE)
+        }
+        _ => None,
+    };
+    if let Some(bound) = module_bound {
+        return subc_client_rs::CallOptions {
+            timeout: bound + Duration::from_secs(30),
+            ..subc_client_rs::CallOptions::default()
+        };
+    }
     if method == super::catalog_seed::SEED {
         return subc_client_rs::CallOptions {
             timeout: Duration::from_secs(120),
@@ -3213,6 +3240,49 @@ mod tests {
             panic!()
         };
         assert!(build(&command).is_err());
+    }
+
+    #[test]
+    fn every_prompting_call_outlasts_the_prompt_and_announces_it() {
+        let default = subc_client_rs::CallOptions::default().timeout;
+        assert_eq!(default, Duration::from_secs(30));
+        let set_root = json!({"root": "/folder"});
+        for method in [
+            "assign_workspace",
+            "project.set_domain",
+            "project.set_pack",
+            "project.clear_pack",
+            "placement.backfill",
+            "set_workspace_root",
+            "identity_log.enable",
+            "store.adopt",
+            "catalog.publish",
+        ]
+        .iter()
+        .chain(crate::FOLDER_CONFIRM_OPERATIONS)
+        .chain(crate::ALWAYS_PROMPT_FOLDER_WRITES)
+        .chain(crate::catalog_ops::WRITES)
+        .chain(crate::catalog_publish::STATUS_WRITES)
+        {
+            assert!(may_ask_operator(method, &set_root), "{method}: no notice");
+            assert!(
+                placement_call_options(method).timeout > default,
+                "{method}: gives up while the prompt is open"
+            );
+        }
+        assert!(!may_ask_operator("identity_log.status", &json!({})));
+        // The prompt alone may take 270 s, or 60 s for a publish. Enabling then
+        // has 25 s of hub work, and a publish up to 120 s of upload.
+        for (method, module_seconds) in [
+            ("store.adopt", 270),
+            ("identity_log.enable", 270 + 25),
+            ("catalog.publish", 60 + 120),
+        ] {
+            assert!(
+                placement_call_options(method).timeout > Duration::from_secs(module_seconds),
+                "{method}: gives up before the module does"
+            );
+        }
     }
 
     /// argv[0]'s file stem selects the face; anything unrecognised (including
