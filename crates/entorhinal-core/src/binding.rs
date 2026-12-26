@@ -2977,9 +2977,10 @@ impl super::JournalWriter<'_> {
         super::mutations::wire_value(json!({"projectId": reply.project_id, "roots": roots}))
     }
 
-    /// Withdraw the approval of every root of the project a path belongs to. The
-    /// reply lists all of them. A root that was never bound has no approval to
-    /// withdraw; it is listed as unchanged, without an epoch.
+    /// Withdraw the approval of every bound root of the project a path belongs
+    /// to, including one that is away or replaced now. A root that was never
+    /// bound has no approval to withdraw and no registration epoch, which every
+    /// entry of the reply must carry, so the reply leaves it out.
     fn unapprove_project(&self, raw_path: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
         let path = read_root(raw_path, super::ResolvePath::read_path)
             .unwrap_or_else(|failure| Err(failure.refusal(raw_path)));
@@ -2987,12 +2988,11 @@ impl super::JournalWriter<'_> {
             self.read(|conn| Ok(project_to_unapprove(conn, raw_path, path)))??;
         let mut replies = Vec::with_capacity(roots.len());
         for (root, bound) in roots {
-            let outcome: Value = if bound {
-                serde_json::from_slice(&self.withdraw_approval(&root, actor)?)
-                    .map_err(|error| domain("encode_failed", error.to_string()))?
-            } else {
-                json!({"result": {"registrationEpoch": null, "noop": true}})
-            };
+            if !bound {
+                continue;
+            }
+            let outcome: Value = serde_json::from_slice(&self.withdraw_approval(&root, actor)?)
+                .map_err(|error| domain("encode_failed", error.to_string()))?;
             replies.push(json!({
                 "root": root,
                 "registrationEpoch": outcome["result"]["registrationEpoch"],
@@ -4602,7 +4602,6 @@ mod root_membership_tests {
                         json!({"projectId": "pj-home", "roots": [
                             {"root": home, "registrationEpoch": epoch_of(&f, &home), "noop": false},
                             {"root": second, "registrationEpoch": epoch_of(&f, &second), "noop": false},
-                            {"root": unbound, "registrationEpoch": null, "noop": true},
                         ]})
                     );
                 });
