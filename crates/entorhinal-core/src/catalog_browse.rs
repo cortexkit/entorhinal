@@ -222,9 +222,10 @@ impl RegistryStore {
     }
 
     /// Serve `catalog.available` from the read-only connection without any
-    /// network I/O. Only first-party `@cortexkit` rows are returned; `memory`
-    /// packs must have the `project` role and `ability` packages must support
-    /// `platform` when they declare a `platforms` array.
+    /// network I/O. Only first-party `@cortexkit` root-installable rows are
+    /// returned: `role` packages are excluded, `memory-profile` packs must have
+    /// the `project` role, and `ability` packages must support `platform` when
+    /// they declare a `platforms` array.
     pub fn query_catalog_available(
         &self,
         kinds: Option<&[String]>,
@@ -257,7 +258,8 @@ impl RegistryStore {
                         EXISTS(SELECT 1 FROM catalog_install_pin pin WHERE pin.name = p.name)
                  FROM catalog_browse_package p
                  WHERE p.first_party = 1 AND p.publisher = '@cortexkit'
-                   AND (p.kind <> 'memory' OR p.memory_role = 'project')
+                   AND p.kind IN ('skill', 'flow', 'persona', 'plugin', 'ability', 'memory-profile')
+                   AND (p.kind <> 'memory-profile' OR p.memory_role = 'project')
                    AND (p.kind <> 'ability' OR p.platforms_json IS NULL OR CASE
                         WHEN json_valid(p.platforms_json) AND json_type(p.platforms_json) = 'array'
                         THEN EXISTS (

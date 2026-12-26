@@ -182,13 +182,15 @@ fn catalog_available_filters_first_party_memory_role_and_ability_platform() {
     let mut wrong_flag = pkg("@cortexkit/skill-flag", "skill", "1.0.0");
     wrong_flag.first_party = false;
 
-    let mut base = pkg("@cortexkit/memory-base", "memory", "1.0.0");
+    let mut base = pkg("@cortexkit/memory-base", "memory-profile", "1.0.0");
     base.memory_role = Some("base".into());
-    let mut agent = pkg("@cortexkit/memory-agent", "memory", "1.0.0");
+    let mut agent = pkg("@cortexkit/memory-agent", "memory-profile", "1.0.0");
     agent.memory_role = Some("agent".into());
-    let mut project = pkg("@cortexkit/memory-project", "memory", "1.0.0");
+    let mut project = pkg("@cortexkit/memory-project", "memory-profile", "1.0.0");
     project.memory_role = Some("project".into());
-    let no_role = pkg("@cortexkit/memory-none", "memory", "1.0.0");
+    let no_role = pkg("@cortexkit/memory-none", "memory-profile", "1.0.0");
+    // Role packages are never root-installable and stay excluded from discovery.
+    let role_pkg = pkg("@cortexkit/role-reviewer", "role", "1.0.0");
 
     let mut ability_linux = pkg("@cortexkit/ability-linux", "ability", "1.0.0");
     ability_linux.platforms_json = Some(r#"["linux"]"#.into());
@@ -208,6 +210,7 @@ fn catalog_available_filters_first_party_memory_role_and_ability_platform() {
         agent,
         project,
         no_role,
+        role_pkg,
         ability_linux,
         ability_any,
         ability_none,
@@ -237,7 +240,7 @@ fn catalog_available_filters_first_party_memory_role_and_ability_platform() {
         ]
     );
 
-    let only_memory = ["memory".to_owned()];
+    let only_memory = ["memory-profile".to_owned()];
     let memory = s
         .query_catalog_available(Some(&only_memory), None, 100, "linux")
         .unwrap();
@@ -250,7 +253,7 @@ fn catalog_available_filters_first_party_memory_role_and_ability_platform() {
     assert_eq!(names(&skills), vec!["@cortexkit/skill-ok"]);
 
     // Even explicit kind selection never re-admits base/agent memory roles.
-    let memory_skill = ["memory".to_owned(), "skill".to_owned()];
+    let memory_skill = ["memory-profile".to_owned(), "skill".to_owned()];
     let mixed = s
         .query_catalog_available(Some(&memory_skill), None, 100, "linux")
         .unwrap();

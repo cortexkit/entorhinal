@@ -40,14 +40,13 @@ pub(crate) const ON_DEMAND_COOLDOWN: Duration = Duration::from_secs(60);
 
 const DEFAULT_LIMIT: u64 = 100;
 const MAX_LIMIT: u64 = 200;
-const KNOWN_KINDS: [&str; 7] = [
+const KNOWN_KINDS: [&str; 6] = [
     "skill",
     "flow",
     "persona",
-    "memory",
+    "memory-profile",
     "plugin",
     "ability",
-    "agent-plugin",
 ];
 
 pub(super) fn admit(principal: Option<&Principal>, flow: Option<&str>) -> Result<(), HandlerError> {
@@ -553,9 +552,11 @@ fn parse_page(bytes: &[u8]) -> Result<(Vec<BrowsePackage>, Option<String>), Cata
         let kind = field("kind")
             .filter(|kind| !kind.is_empty())
             .ok_or_else(|| invalid_reply(format!("browse package {name} is missing a kind")))?;
-        let version = field("version")
+        let version = field("latest_version")
             .filter(|version| !version.is_empty())
-            .ok_or_else(|| invalid_reply(format!("browse package {name} is missing a version")))?;
+            .ok_or_else(|| {
+                invalid_reply(format!("browse package {name} is missing a latest_version"))
+            })?;
         let publisher = name
             .split_once('/')
             .map(|(scope, _)| scope)

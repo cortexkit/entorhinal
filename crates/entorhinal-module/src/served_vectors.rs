@@ -8182,7 +8182,7 @@ async fn catalog_available_vectors_match_published_bytes() {
             memory_role: Some("base".into()),
             ..sample_pkg(
                 "@cortexkit/memory-base",
-                "memory",
+                "memory-profile",
                 "1.0.0",
                 None,
                 "Base memory profile excluded.",

@@ -2048,11 +2048,12 @@ shortly after startup and then once per hour. Each page is cached with its
 cursor and strong `ETag` and refreshed with `If-None-Match`; a `304` reuses the
 stored page JSON (and its next cursor) only when its cursor matches the page's
 position. Refreshes refuse unknown `schema` (`ck-catalog-browse/v1` expected),
-malformed JSON, empty or duplicate cursors, and pagination past 64 pages. After
-the final page, all three tables are replaced in **one SQLite transaction** —
-never merged — and stamped with `read_at_ms`. Any page failure keeps the
-previous cached copy untouched and waits until the next hourly tick (no quick
-retries). `publisher` is derived as the `@scope` prefix of `name` before `/`.
+malformed JSON, empty or duplicate cursors, and pagination past 64 pages. After the final page, all three tables are replaced in **one SQLite
+transaction** (never merged) and stamped with `read_at_ms`. Any page failure
+keeps the previous cached copy untouched and waits until the next hourly tick
+(no quick retries). Upstream rows carry `latest_version` (stored and served as
+`version`), and `publisher` is derived as the `@scope` prefix of `name` before
+`/`.
 
 `catalog.available` (`reserved:prefrontal` and `Direct` unscoped routes only,
 others and flow-scoped routes get `caller_forbidden`) reads only from the
@@ -2062,17 +2063,17 @@ read-only SQLite connection and answers immediately:
 - Once cached: `{ready: true, revision, read_at_ms, packages, next?}`. Each
   package row is `{name, version, kind, title?, summary, publisher, first_party,
   installed}`, sorted by `name`.
-  - Only `first_party == 1 AND publisher == "@cortexkit"` rows are admitted
-    (first-party discovery only); `memory` rows are admitted only when
-    `memory_role == "project"` (base, agent, and missing roles are always
-    excluded), and `ability` rows only when `platforms_json` (when present as
-    a JSON array of strings) contains this computer's platform
-    (`std::env::consts::OS`, as in install).
-  - `kinds` (optional non-empty array of `skill`, `flow`, `persona`, `memory`,
-    `plugin`, `ability`, `agent-plugin`), `after` (optional non-empty exclusive
-    `name` cursor), and `limit` (`1..=200`, default `100`) filter and page the
-    result with `LIMIT limit + 1`. Unknown fields or invalid values refuse
-    `invalid_request`.
+  - Only root-installable `first_party == 1 AND publisher == "@cortexkit"` rows
+    are admitted (first-party discovery only; `role` packages are excluded);
+    `memory-profile` rows are admitted only when `memory_role == "project"`
+    (base, agent, and missing roles are always excluded), and `ability` rows
+    only when `platforms_json` (when present as a JSON array of strings)
+    contains this computer's platform (`std::env::consts::OS`, as in install).
+  - `kinds` (optional non-empty array of `skill`, `flow`, `persona`,
+    `memory-profile`, `plugin`, `ability`), `after` (optional non-empty
+    exclusive `name` cursor), and `limit` (`1..=200`, default `100`) filter and
+    page the result with `LIMIT limit + 1`. Unknown fields or invalid values
+    refuse `invalid_request`.
   - `title` is omitted when absent (`skip_serializing_if`), so callers fall back
     to `name`. `installed` is computed live from `catalog_install_pin` by
     package `name`. `next` is the last returned package's `name` when another

@@ -33,13 +33,15 @@ The fixture store uses a fixed clock (`1798312800000` ms). Case order:
 - Admission: unscoped `reserved:prefrontal` and `Direct` only. Other principals
   and flow-scoped routes refuse `caller_forbidden`.
 - Request: optional `kinds` (non-empty array of `skill`, `flow`, `persona`,
-  `memory`, `plugin`, `ability`, `agent-plugin`), optional non-empty `after`,
+  `memory-profile`, `plugin`, `ability`), optional non-empty `after`,
   optional `limit` (`1..=200`, default `100`). Unknown fields or invalid values
   refuse `invalid_request`.
-- `catalog.available` serves only rows with `first_party == true` and `publisher ==
-  "@cortexkit"`, only `memory` rows with `memory_role == "project"`, and `ability`
-  rows whose `platforms` (when present) include this computer's platform.
-  `installed` is computed live from `catalog_install_pin` by package `name`.
+- `catalog.available` serves only root-installable rows with `first_party ==
+  true` and `publisher == "@cortexkit"`, excluding `role` packages, admitting
+  `memory-profile` rows only with `memory_role == "project"`, and admitting
+  `ability` rows whose `platforms` (when present) include this computer's
+  platform. `installed` is computed live from `catalog_install_pin` by package
+  `name`.
 - `revision` is deterministic SHA-256 over the snapshot `content_digest` plus
   `"\n"` and the sorted `(name, version)` pairs of `catalog_install_pin`. An
   unchanged hourly `304 Not Modified` refresh keeps `revision` identical; any

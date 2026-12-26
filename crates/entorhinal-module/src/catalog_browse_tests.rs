@@ -24,7 +24,7 @@ fn wire_row(name: &str, kind: &str, version: &str) -> Value {
     json!({
         "name": name,
         "kind": kind,
-        "version": version,
+        "latest_version": version,
         "summary": format!("Summary of {name}"),
         "first_party": true,
     })
@@ -212,7 +212,8 @@ async fn catalog_available_admission_and_validation_over_served_routes() {
         json!({"kinds": []}),
         json!({"kinds": ["unknown"]}),
         json!({"kinds": ["role"]}),
-        json!({"kinds": ["memory-profile"]}),
+        json!({"kinds": ["memory"]}),
+        json!({"kinds": ["agent-plugin"]}),
         json!({"kinds": ["memory_profile"]}),
         json!({"kinds": "skill"}),
         json!({"kinds": [1]}),
@@ -236,7 +237,7 @@ async fn catalog_available_admission_and_validation_over_served_routes() {
         json!({}),
         json!({"limit": 1}),
         json!({"limit": 200}),
-        json!({"kinds": ["skill", "flow", "persona", "memory", "plugin", "ability", "agent-plugin"]}),
+        json!({"kinds": ["skill", "flow", "persona", "memory-profile", "plugin", "ability"]}),
         json!({"after": "@cortexkit/skill-a"}),
     ] {
         assert!(
@@ -1075,4 +1076,110 @@ fn catalog_browse_cache_is_never_referenced_by_trust_or_install_code() {
             "{name} must never read or reference the unsigned catalog_browse_* cache"
         );
     }
+}
+
+#[tokio::test]
+async fn catalog_browse_parses_live_v1_browse_shape_and_excludes_base_memory_and_roles() {
+    let f = fixture("catalog-browse-live-shape").await;
+    // Matches the exact field names served by https://catalog.cortexkit.io/v1/browse.
+    let live_page = json!({
+        "schema": "ck-catalog-browse/v1",
+        "packages": [
+            {
+                "name": "@cortexkit/flow-board-tidy",
+                "kind": "flow",
+                "latest_version": "9.0.4",
+                "summary": "Reminds this Fonso about overdue and inactive work.",
+                "title": "Board reminders",
+                "first_party": true,
+                "published_at": "2026-12-25T10:05:30Z"
+            },
+            {
+                "name": "@cortexkit/memory-base",
+                "kind": "memory-profile",
+                "latest_version": "1.2.2",
+                "summary": "Base memory profile.",
+                "first_party": true,
+                "published_at": "2026-12-18T21:13:45Z",
+                "memory": { "role": "base", "serves": [] }
+            },
+            {
+                "name": "@cortexkit/memory-swe",
+                "kind": "memory-profile",
+                "latest_version": "1.2.1",
+                "summary": "Software engineering memory profile.",
+                "first_party": true,
+                "published_at": "2026-12-18T21:13:45Z",
+                "memory": { "role": "project", "serves": ["@cortexkit/domain-software"] }
+            },
+            {
+                "name": "@cortexkit/plugin-airtable",
+                "kind": "plugin",
+                "latest_version": "1.0.1",
+                "summary": "Find and update records in Airtable.",
+                "title": "Airtable",
+                "icon": { "sha256": "d2509a0d", "url": "https://catalog.cortexkit.io/v1/connectors/icons/d2509a0d" },
+                "first_party": true,
+                "published_at": "2026-12-22T12:10:27Z",
+                "plugin": { "tools": "from_server" }
+            },
+            {
+                "name": "@cortexkit/role-reviewer",
+                "kind": "role",
+                "latest_version": "1.0.0",
+                "summary": "Non-root role package.",
+                "first_party": true
+            }
+        ]
+    });
+    f.fake.serve(
+        "/v1/browse?limit=50",
+        raw_reply(live_page.to_string(), "\"live-etag\""),
+    );
+    f.handler.catalog_browse.pass_once().await.unwrap();
+
+    let all = f.call(PRE_ROUTE, json!({})).await.unwrap();
+    let names: Vec<&str> = all["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "@cortexkit/flow-board-tidy",
+            "@cortexkit/memory-swe",
+            "@cortexkit/plugin-airtable",
+        ]
+    );
+    assert_eq!(all["packages"][0]["version"], json!("9.0.4"));
+    assert_eq!(all["packages"][1]["kind"], json!("memory-profile"));
+    assert_eq!(all["packages"][1]["version"], json!("1.2.1"));
+
+    // Non-root or non-canonical kind spellings are refused as invalid_request.
+    for bad_kind in ["role", "memory", "agent-plugin"] {
+        assert_eq!(
+            f.call(PRE_ROUTE, json!({"kinds": [bad_kind]}))
+                .await
+                .unwrap_err(),
+            "invalid_request",
+            "kind {bad_kind} must be refused"
+        );
+    }
+
+    // A row missing latest_version (even if it sends version) is rejected before replacing the cache.
+    let bad_page = json!({
+        "schema": "ck-catalog-browse/v1",
+        "packages": [{
+            "name": "@cortexkit/skill-bad",
+            "kind": "skill",
+            "version": "1.0.0",
+            "summary": "Uses wrong upstream version field.",
+            "first_party": true
+        }]
+    });
+    assert!(parse_page(bad_page.to_string().as_bytes()).is_err());
+
+    f.finish().await;
 }
