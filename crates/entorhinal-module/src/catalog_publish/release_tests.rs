@@ -1713,3 +1713,124 @@ async fn publish_single_defers_prefix_rule_when_versions_read_is_unavailable() {
     );
     assert_eq!(registry.uploads.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn publish_release_after_key_replacement_prompts_and_resigns() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let key_not_valid =
+        r#"{"error":{"code":"key_not_valid","message":"publisher key is no longer active"}}"#;
+    let registry = f
+        .registry(vec![
+            Response::Success,
+            Response::Refused(key_not_valid.to_string()),
+            Response::Unavailable,
+            Response::Success,
+        ])
+        .await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+
+    let first = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(statuses(&first), ["published", "refused"]);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 2);
+
+    // Rotate the publisher key in the vault and retry the identical release.
+    let mut replaced = FakeVault::new();
+    replaced.key = SigningKey::from_bytes(&[9; 32]);
+    let replaced = Arc::new(replaced);
+    f.handler.catalog_publish = Publisher {
+        vault: Some(replaced.resolver()),
+        client: f.handler.catalog_publish.client.clone(),
+        ..Default::default()
+    };
+
+    // Uncompleted package must prompt fresh and re-sign with the new key,
+    // leaving the already-published package untouched.
+    let second = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(statuses(&second), ["published", "refused"]);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 2);
+    assert_eq!(replaced.attempts.load(Ordering::SeqCst), 1);
+
+    // Repeating again after the new signature was saved reuses it without
+    // prompting or signing a second time.
+    let third = served(&f, PUBLISH_RELEASE, params).await.unwrap();
+    assert_eq!(statuses(&third), ["published", "published"]);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 2);
+    assert_eq!(replaced.attempts.load(Ordering::SeqCst), 1);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 4);
+    assert_eq!(uploads[1].body, uploads[2].body);
+    assert_ne!(uploads[1].signature, uploads[2].signature);
+    assert_eq!(uploads[2], uploads[3]);
+}
+
+#[tokio::test]
+async fn publish_release_after_key_replacement_still_refuses_tampered_record() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let key_not_valid =
+        r#"{"error":{"code":"key_not_valid","message":"publisher key is no longer active"}}"#;
+    let registry = f
+        .registry(vec![
+            Response::Refused(key_not_valid.to_string()),
+            Response::Success,
+        ])
+        .await;
+    let path = release(&f);
+    let pkg = add_package(&path, "01", "@example/skill-hello");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+
+    let first = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(statuses(&first), ["refused"]);
+    let sha = catalog::sha256_hex(pack::pack(&pkg).unwrap());
+    let releases_dir = f
+        .handler
+        .with_store(|s| Ok(s.store_folder().join("catalog").join("publish-releases")))
+        .unwrap();
+    let suffix = format!(".{sha}.json");
+    let record_path = std::fs::read_dir(&releases_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix))
+        })
+        .expect("saved signed record for refused release package");
+    let saved: Signed = storage::load(&record_path).unwrap().unwrap();
+
+    let mut replaced = FakeVault::new();
+    replaced.key = SigningKey::from_bytes(&[9; 32]);
+    let replaced = Arc::new(replaced);
+    f.handler.catalog_publish = Publisher {
+        vault: Some(replaced.resolver()),
+        client: f.handler.catalog_publish.client.clone(),
+        ..Default::default()
+    };
+
+    let tampers: [fn(&mut Signed); 3] = [
+        |signed| signed.signature = "00".repeat(64),
+        |signed| signed.record.archive_sha256 = "00".repeat(32),
+        |signed| signed.record.public_key = "00".repeat(32),
+    ];
+    for tamper in tampers {
+        let mut signed = saved.clone();
+        tamper(&mut signed);
+        storage::save(&record_path, &signed).unwrap();
+        let retry = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+        assert_eq!(statuses(&retry), ["refused"]);
+        assert_eq!(retry["result"]["packages"][0]["code"], "signature_invalid");
+    }
+    // Tampered records never re-prompt, never re-sign, and never upload.
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(replaced.attempts.load(Ordering::SeqCst), 0);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+}

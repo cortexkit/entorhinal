@@ -437,6 +437,15 @@ impl Publisher {
         })
     }
 
+    async fn signing_vault_with_public_key<'a>(
+        &self,
+        credential: &'a SigningCredential<'a>,
+    ) -> Result<SigningVault<'a>, HandlerError> {
+        let mut vault = self.signing_vault(credential).await?;
+        vault.public = Some(vault.read_public_key().await?);
+        Ok(vault)
+    }
+
     async fn scoped_signing_vault<'a>(
         &self,
         credential: &'a SigningCredential<'a>,
@@ -444,9 +453,9 @@ impl Publisher {
         if matches!(credential, SigningCredential::CortexKit) {
             return Ok(None);
         }
-        let mut vault = self.signing_vault(credential).await?;
-        vault.public = Some(vault.read_public_key().await?);
-        Ok(Some(vault))
+        self.signing_vault_with_public_key(credential)
+            .await
+            .map(Some)
     }
 
     fn destination(

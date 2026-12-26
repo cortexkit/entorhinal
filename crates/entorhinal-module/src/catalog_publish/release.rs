@@ -581,7 +581,7 @@ impl ProjectsHandler {
                 })
             })
             .collect();
-        let signing_inputs = authorization_step(
+        let mut signing_inputs = authorization_step(
             &mut guard,
             deadline,
             crate::catalog_sql::run(self.catalog_sql.tracked(move || {
@@ -599,6 +599,45 @@ impl ProjectsHandler {
             })),
         )
         .await??;
+
+        let has_cached = signing_inputs
+            .iter()
+            .flatten()
+            .any(|input| matches!(input.cached, Ok(Some(_))));
+        // A saved record signed before the publisher key was replaced must be
+        // signed again under a fresh presence prompt; check before needs_prompt
+        // so retrying a release after rotating the key prompts and re-signs
+        // rather than failing with signature_invalid, while tampered records
+        // stay cached and are refused by verify().
+        let mut vault = if has_cached {
+            match authorization_step(
+                &mut guard,
+                deadline,
+                self.catalog_publish
+                    .signing_vault_with_public_key(&credential),
+            )
+            .await?
+            {
+                Ok(vault) => Some(Ok(vault)),
+                Err(error) if error.code == PUBLISHER_KEY_MISSING => return Err(error),
+                Err(error) => Some(Err(error)),
+            }
+        } else {
+            None
+        };
+        if let Some(Ok(loaded)) = &vault {
+            if let Some(public) = loaded.public.as_ref() {
+                for (package, input) in staged.iter().zip(&mut signing_inputs) {
+                    if let Some(input) = input.as_mut() {
+                        if let Ok(Some(signed)) = &input.cached {
+                            if signed_with_replaced_key(signed, &package.checked, public) {
+                                input.cached = Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // A local checkpoint only records the request and its upload outcomes.
         // It cannot authorize a new vault signature: only already signed packages
@@ -630,12 +669,13 @@ impl ProjectsHandler {
             .await??;
         }
 
-        let mut vault = if signing_inputs
-            .iter()
-            .flatten()
-            .any(|input| input.cached.is_ok())
+        if vault.is_none()
+            && signing_inputs
+                .iter()
+                .flatten()
+                .any(|input| input.cached.is_ok())
         {
-            match authorization_step(
+            vault = match authorization_step(
                 &mut guard,
                 deadline,
                 self.catalog_publish.scoped_signing_vault(&credential),
@@ -645,10 +685,8 @@ impl ProjectsHandler {
                 Ok(vault) => vault.map(Ok),
                 Err(error) if error.code == PUBLISHER_KEY_MISSING => return Err(error),
                 Err(error) => Some(Err(error)),
-            }
-        } else {
-            None
-        };
+            };
+        }
 
         if needs_prompt {
             let suffix = self
