@@ -8,6 +8,7 @@ use crate::{
     move_source::Source,
     participant_client::{ClientError, ParticipantClient},
     participant_discovery::{Participant, ParticipantDiscovery},
+    sessions::ProviderResolver,
     HandlerError, HealthGauges, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
@@ -644,6 +645,7 @@ impl ProjectsHandler {
         let liveness = self.liveness.clone();
         let commits = self.commits.clone();
         let catalog = self.provider_resolver.catalog_changes();
+        let providers = Arc::downgrade(&self.provider_resolver);
         let mut signals = self.move_wake.subscribe();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let driver = tokio::spawn(async move {
@@ -656,7 +658,7 @@ impl ProjectsHandler {
                 catalog.clone(),
                 commits.clone(),
             ));
-            releaser.spawn(advertise_nodes(worker.clone(), commits, catalog));
+            releaser.spawn(advertise_nodes(worker.clone(), commits, catalog, providers));
             releaser.spawn(reap_moves(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
@@ -791,12 +793,19 @@ const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(10 * 60);
 /// The same limit while the daemon's announcements aren't available.
 const DISCOVERY_WITHOUT_NOTICES: Duration = Duration::from_secs(60);
 
-/// Whether the daemon has announced a catalog generation, so that later changes
-/// will be announced too.
-fn catalog_announced(catalog: &Option<tokio::sync::watch::Receiver<Option<u64>>>) -> bool {
+/// Whether the daemon has announced a catalog generation and the watch that
+/// delivers its announcements is live, so that later changes will be announced
+/// too. The last generation stays readable after the watch is lost.
+fn catalog_announced(
+    catalog: &Option<tokio::sync::watch::Receiver<Option<u64>>>,
+    providers: &Weak<dyn ProviderResolver>,
+) -> bool {
     catalog
         .as_ref()
         .is_some_and(|changes| changes.borrow().is_some())
+        && providers
+            .upgrade()
+            .is_some_and(|providers| providers.cache_health().watch_live)
 }
 
 /// Completes when the daemon announces a different catalog generation.
@@ -823,11 +832,12 @@ async fn advertise_nodes(
     worker: Worker,
     commits: Arc<tokio::sync::Notify>,
     mut catalog: Option<tokio::sync::watch::Receiver<Option<u64>>>,
+    providers: Weak<dyn ProviderResolver>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut hub = worker.wake.reconnect.subscribe();
-    let mut announced = catalog_announced(&catalog);
+    let mut announced = catalog_announced(&catalog, &providers);
     let mut open_moves = 0;
     let mut advertisement = NodeAdvertisement::default();
     let changed = commits.notified();
@@ -842,9 +852,10 @@ async fn advertise_nodes(
         }
         changed.set(commits.notified());
         changed.as_mut().enable();
-        // The daemon's first announcement isn't reported as a change, but the
-        // catalog may have changed between the last read and that announcement.
-        let now_announced = catalog_announced(&catalog);
+        // Neither the daemon's first announcement nor losing or regaining the
+        // watch is reported as a change, but the catalog may have changed
+        // unannounced around each of them.
+        let now_announced = catalog_announced(&catalog, &providers);
         if now_announced != std::mem::replace(&mut announced, now_announced) {
             advertisement.request_discovery();
         }
@@ -1222,8 +1233,7 @@ impl NodeAdvertisement {
 }
 
 /// The last out-of-limits `formats` declaration each module made, kept so its
-/// warning is logged once per declaration rather than on every advertisement
-/// tick.
+/// warning is logged once per declaration rather than on every discovery.
 pub(crate) type InvalidFormats = HashMap<String, crate::hub_moves::Formats>;
 
 /// Builds one participant's entry in this computer's `node.<box>` hub record
@@ -1231,12 +1241,12 @@ pub(crate) type InvalidFormats = HashMap<String, crate::hub_moves::Formats>;
 ///
 /// Every reader refuses a whole node record when any participant's `formats`
 /// break the record's limits, so a participant whose declared formats would
-/// break them is advertised without formats. The record is rebuilt every 15
-/// seconds, so the warning naming the module is logged only when its bad
-/// declaration first appears or changes; `invalid_formats` remembers the last
-/// one. A valid or absent declaration forgets the module, so a later bad one
-/// warns again. The rest of the record, and every other participant's
-/// formats, still publish.
+/// break them is advertised without formats. A participant is described again
+/// each time discovery is due, so the warning naming the module is logged only
+/// when its bad declaration first appears or changes; `invalid_formats`
+/// remembers the last one. A valid or absent declaration forgets the module, so
+/// a later bad one warns again. The rest of the record, and every other
+/// participant's formats, still publish.
 pub(crate) fn advertised_participant(
     module: String,
     description: DescribeReply,
@@ -1444,6 +1454,57 @@ mod tests {
         }
         assert!(!advertisement.discovery_due(start + Duration::from_secs(299)));
         assert!(advertisement.discovery_due(start + Duration::from_secs(300)));
+    }
+
+    /// The last announced generation stays readable after the watch is lost, so
+    /// it alone doesn't show that changes are still announced.
+    #[test]
+    fn announcements_count_only_while_the_catalog_watch_is_live() {
+        use crate::sessions::{ProviderCacheHealth, ProviderResolution};
+        use std::sync::atomic::AtomicBool;
+
+        struct Providers(AtomicBool);
+        #[async_trait::async_trait]
+        impl ProviderResolver for Providers {
+            async fn resolve_provider(&self, _: &str) -> ProviderResolution {
+                ProviderResolution::Unprovided
+            }
+
+            fn cache_health(&self) -> ProviderCacheHealth {
+                ProviderCacheHealth {
+                    watch_live: self.0.load(Ordering::Relaxed),
+                    ..Default::default()
+                }
+            }
+        }
+
+        let source = Arc::new(Providers(AtomicBool::new(true)));
+        let shared: Arc<dyn ProviderResolver> = source.clone();
+        let providers = Arc::downgrade(&shared);
+        let (generation, changes) = tokio::sync::watch::channel(None);
+        let catalog = Some(changes);
+        assert!(
+            !catalog_announced(&catalog, &providers),
+            "nothing announced"
+        );
+        generation.send_replace(Some(1));
+        assert!(catalog_announced(&catalog, &providers));
+        assert!(!catalog_announced(&None, &providers));
+
+        source.0.store(false, Ordering::Relaxed);
+        assert!(!catalog_announced(&catalog, &providers), "watch lost");
+        let start = tokio::time::Instant::now();
+        let mut advertisement = NodeAdvertisement {
+            initialized: true,
+            ..Default::default()
+        };
+        advertisement.schedule_discovery(start, catalog_announced(&catalog, &providers));
+        assert!(advertisement.discovery_due(start + DISCOVERY_WITHOUT_NOTICES));
+
+        source.0.store(true, Ordering::Relaxed);
+        assert!(catalog_announced(&catalog, &providers), "watch regained");
+        advertisement.schedule_discovery(start, catalog_announced(&catalog, &providers));
+        assert!(!advertisement.discovery_due(start + DISCOVERY_WITHOUT_NOTICES));
     }
 
     #[tokio::test]
