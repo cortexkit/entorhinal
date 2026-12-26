@@ -616,14 +616,9 @@ async fn real_time_bounded<T: Send + 'static>(
     }
 }
 
-async fn advance_until(
-    what: &str,
-    step: Duration,
-    max_steps: usize,
-    mut cond: impl FnMut() -> bool,
-) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    for _ in 0..max_steps {
+async fn advance_seconds_until(what: &str, max_seconds: u64, mut cond: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    for _ in 0..max_seconds {
         if cond() {
             return;
         }
@@ -631,10 +626,18 @@ async fn advance_until(
             std::time::Instant::now() < deadline,
             "timed out waiting for {what}"
         );
-        tokio::time::advance(step).await;
-        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // Give real socket I/O and blocking SQL jobs time to run at each second,
+        // mirroring catalog_poll_tests::advance_seconds.
+        let until = std::time::Instant::now() + Duration::from_millis(20);
+        while std::time::Instant::now() < until {
+            tokio::task::yield_now().await;
+        }
     }
-    assert!(cond(), "{what} did not happen within the step budget");
+    assert!(
+        cond(),
+        "{what} did not happen within {max_seconds}s of virtual time"
+    );
 }
 
 #[tokio::test]
@@ -829,14 +832,10 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
             ..Reply::bytes(Vec::new())
         },
     );
-    let start = tokio::time::Instant::now();
     let browse = f.handler.catalog_browse.clone();
     let task = tokio::spawn(browse.clone().run_loop(Duration::from_millis(10), HOUR));
 
-    advance_until("startup browse pass", Duration::from_millis(5), 200, || {
-        browse.finished() >= 1
-    })
-    .await;
+    advance_seconds_until("startup browse pass", 30, || browse.finished() >= 1).await;
     assert_eq!(f.browse_calls().len(), 1);
     assert!(
         !f.store()
@@ -854,28 +853,31 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
             None,
         ),
     );
-    for _ in 0..20 {
+    // Let run_loop register its hourly sleep timer while the clock stands still.
+    let settle = std::time::Instant::now() + Duration::from_millis(20);
+    while std::time::Instant::now() < settle {
         tokio::task::yield_now().await;
     }
-    tokio::time::advance(Duration::from_secs(600)).await;
-    for _ in 0..10 {
+    let due = tokio::time::Instant::now() + HOUR;
+    let quiet_end = due - Duration::from_secs(15);
+    while tokio::time::Instant::now() < quiet_end {
+        let remaining = quiet_end - tokio::time::Instant::now();
+        let step = remaining.min(Duration::from_secs(30));
+        tokio::time::advance(step).await;
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..20 {
         tokio::task::yield_now().await;
     }
     assert_eq!(
         f.browse_calls().len(),
         1,
-        "no retry before one hour elapsed"
+        "no retry in the hour before the next tick"
     );
+    assert_eq!(browse.finished(), 1);
 
-    advance_until("hourly browse pass", Duration::from_secs(1), 3_700, || {
-        browse.finished() >= 2
-    })
-    .await;
-    let elapsed = tokio::time::Instant::now().saturating_duration_since(start);
-    assert!(
-        elapsed >= HOUR && elapsed < HOUR + Duration::from_secs(5),
-        "second pass should run at the hourly tick, got {elapsed:?}"
-    );
+    advance_seconds_until("hourly browse pass", 20, || browse.finished() >= 2).await;
+    assert!(tokio::time::Instant::now() >= due, "tick never fired early");
     assert_eq!(f.browse_calls().len(), 2);
     assert!(
         f.store()
@@ -964,12 +966,9 @@ async fn catalog_browse_on_hello_ack_starts_poller_and_skips_foreign_stores() {
             .await;
         assert!(handler.catalog_browse_task.lock().unwrap().is_some());
 
-        advance_until(
-            "hello_ack startup browse pass",
-            Duration::from_millis(50),
-            300,
-            || handler.catalog_browse.finished() >= 1,
-        )
+        advance_seconds_until("hello_ack startup browse pass", 30, || {
+            handler.catalog_browse.finished() >= 1
+        })
         .await;
         assert!(handler
             .with_store(|s| Ok(s.query_catalog_available(None, None, 10, "linux")?.ready))
