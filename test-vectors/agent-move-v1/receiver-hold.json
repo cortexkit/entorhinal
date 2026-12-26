@@ -1,0 +1,72 @@
+[
+  {
+    "case": "move-for-receiver-hold",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-receiver-hold\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "where-receiver-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"hold\":{\"code\":\"receiver_disk_full\",\"module_id\":\"entorhinal\",\"op\":\"cut.takeover\"},\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"waiting_ms\":0,\"waiting_since_ms\":4080700},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "where-many-receiver-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"agents\":[{\"agent_id\":\"agent_0000000000000042\",\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"hold\":{\"code\":\"receiver_disk_full\",\"module_id\":\"entorhinal\",\"op\":\"cut.takeover\"},\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"waiting_ms\":0,\"waiting_since_ms\":4080700},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}]}}",
+    "request_bytes": "{\"method\":\"agent.where_many\",\"params\":{\"agentIds\":[\"agent_0000000000000042\"]}}"
+  },
+  {
+    "case": "status-receiver-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":{\"code\":\"receiver_disk_full\",\"module_id\":\"entorhinal\",\"op\":\"cut.takeover\"},\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-for-receiver-hold\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":4080700,\"waiting_ms\":0,\"waiting_since_ms\":4080700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-receiver-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":{\"code\":\"receiver_disk_full\",\"module_id\":\"entorhinal\",\"op\":\"cut.takeover\"},\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-for-receiver-hold\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":4080700,\"waiting_ms\":0,\"waiting_since_ms\":4080700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "where-receiver-cleared",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"waiting_ms\":0,\"waiting_since_ms\":4080700},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "moves-receiver-cleared",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-for-receiver-hold\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":4080700,\"waiting_ms\":0,\"waiting_since_ms\":4080700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

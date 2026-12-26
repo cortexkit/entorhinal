@@ -17,6 +17,7 @@ mod floor_unsupported;
 mod paired_phone;
 mod participant_refused;
 mod progress;
+mod receiver_hold;
 mod waiting;
 
 const MOVE: &str = "agent.move";
@@ -303,6 +304,7 @@ async fn served_agent_move_v1_records_match_published_files() {
     let moves_list = Box::pin(paired_phone::moves_list()).await;
     let targets = Box::pin(paired_phone::targets()).await;
     let folder_missing = Box::pin(paired_phone::folder_missing()).await;
+    let receiver_hold = Box::pin(receiver_hold::run()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = ["UPDATE_VECTORS", "ENTO_WRITE_SERVED_VECTORS"]
         .iter()
@@ -310,8 +312,11 @@ async fn served_agent_move_v1_records_match_published_files() {
     let check = |file, bytes: Vec<u8>| {
         let path = root.join(file);
         if refresh {
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::write(&path, bytes).unwrap();
+            if !std::fs::read(&path).is_ok_and(|current| current == bytes) {
+                std::fs::create_dir_all(&root).unwrap();
+                std::fs::write(&path, bytes)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            }
         } else {
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
@@ -332,6 +337,7 @@ async fn served_agent_move_v1_records_match_published_files() {
         ("outcomes.json", outcomes),
         ("participant-refused.json", participant_refused),
         ("progress.json", progress),
+        ("receiver-hold.json", receiver_hold),
         ("targets.json", targets),
     ] {
         let (sum, bytes) = records.publish(file);
