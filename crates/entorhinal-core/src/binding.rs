@@ -1945,36 +1945,12 @@ impl super::JournalWriter<'_> {
         canonical_root: &str,
         actor: &str,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.set_approval(canonical_root, actor, true)
-    }
-
-    /// Withdraw a root's approval.
-    pub fn unapprove_root(
-        &self,
-        canonical_root: &str,
-        actor: &str,
-    ) -> Result<Vec<u8>, RegistryError> {
-        self.set_approval(canonical_root, actor, false)
-    }
-
-    fn set_approval(
-        &self,
-        canonical_root: &str,
-        actor: &str,
-        approve: bool,
-    ) -> Result<Vec<u8>, RegistryError> {
-        let op = if approve {
-            "approve_root"
-        } else {
-            "unapprove_root"
-        };
         let root_key = canonical_query_path(Path::new(canonical_root))?.0;
-        let actor = actor.to_string();
-        self.mutation(op, None, move |tx| {
+        self.mutation("approve_root", None, |tx| {
             let checkouts = Checkouts::of(&root_key);
             let record = root_record(tx, &root_key, &checkouts)?;
             let Some(epoch) = record.registration_epoch.clone() else {
-                if approve && record.identity == "unverifiable" {
+                if record.identity == "unverifiable" {
                     match checkouts.identity(&root_key) {
                         DiskIdentity::Unverifiable(failure) => {
                             return Err(failure.approval_refusal(&root_key))
@@ -1996,39 +1972,164 @@ impl super::JournalWriter<'_> {
                     format!("{root_key} is {}", record.identity),
                 ));
             };
-            let approved = record.approval.state == "approved";
+            let approved = approve_in(
+                tx,
+                &root_key,
+                &epoch,
+                actor,
+                self.principal,
+                super::now_unix_millis(),
+            )?;
             let value = json!({"canonicalRoot": root_key, "registrationEpoch": epoch});
-            if approved == approve {
-                return Ok(Action {
+            Ok(match approved {
+                Some((seq, payload)) => Action {
+                    changed: true,
+                    seq: Some(seq),
+                    value,
+                    payload,
+                },
+                None => Action {
                     changed: false,
                     seq: None,
                     value: value.clone(),
                     payload: value,
-                });
-            }
-            let payload = serde_json::to_value(ApprovalPayload {
-                canonical_root: root_key.clone(),
-                registration_epoch: epoch.clone(),
+                },
             })
-            .map_err(|error| domain("encode_failed", error.to_string()))?;
-            let seq = super::mutations::append(
-                tx,
-                op,
-                &payload,
-                &actor,
-                None,
-                super::now_unix_millis(),
-                self.principal,
-            )?;
-            replay_binding_op(tx, seq, op, &payload)?;
+        })
+    }
+
+    /// Withdraw a root's approval, whatever is on disk at its path now.
+    pub fn unapprove_root(
+        &self,
+        canonical_root: &str,
+        actor: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let resolved = canonical_query_path(Path::new(canonical_root)).map(|(root, _)| root);
+        let root = self.read(|conn| Ok(root_to_unapprove(conn, canonical_root, resolved)))??;
+        self.withdraw_approval(&root, actor)
+    }
+
+    /// Withdraw the approval of the binding on record. The folder isn't read: an
+    /// approval skipped because the folder is unmounted or replaced would apply
+    /// again as soon as the bound checkout returned.
+    fn withdraw_approval(&self, root: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
+        self.mutation("unapprove_root", None, |tx| {
+            let Some(binding) = active_binding(tx, root)? else {
+                return Err(domain("root_not_bound", format!("{root} is unbound")));
+            };
+            let approved = approval_for(tx, &binding.epoch)?.journal_seq.is_some();
+            let payload = json!(ApprovalPayload {
+                canonical_root: root.to_owned(),
+                registration_epoch: binding.epoch,
+            });
+            let seq = if approved {
+                let seq = super::mutations::append(
+                    tx,
+                    "unapprove_root",
+                    &payload,
+                    actor,
+                    None,
+                    super::now_unix_millis(),
+                    self.principal,
+                )?;
+                replay_binding_op(tx, seq, "unapprove_root", &payload)?;
+                Some(seq)
+            } else {
+                None
+            };
             Ok(Action {
-                changed: true,
-                seq: Some(seq),
-                value,
+                changed: approved,
+                seq,
+                value: payload.clone(),
                 payload,
             })
         })
     }
+}
+
+fn is_registered_root(conn: &Connection, root: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_root WHERE canonical_root = ?1)",
+        [root],
+        |row| row.get(0),
+    )
+}
+
+/// The registered root to unapprove: `resolved`, where the path leads now, or
+/// the path as typed when `resolved` isn't a registered root or couldn't be
+/// read. By the time an approval is withdrawn, the folder may be unreadable or
+/// a link to somewhere else.
+fn root_to_unapprove(
+    conn: &Connection,
+    typed: &str,
+    resolved: Result<String, RegistryError>,
+) -> Result<String, RegistryError> {
+    if let Ok(root) = &resolved {
+        if is_registered_root(conn, root)? {
+            return resolved;
+        }
+    }
+    let typed = super::lexical_path(Path::new(typed))
+        .to_string_lossy()
+        .into_owned();
+    if is_registered_root(conn, &typed)? {
+        return Ok(typed);
+    }
+    resolved
+}
+
+/// The nearest registered root at or above a path. Like resolving, it stops at
+/// a separate checkout inside a project.
+fn enclosing_root(
+    conn: &Connection,
+    path: &super::ResolvePath,
+) -> rusqlite::Result<Option<String>> {
+    for (folder, git) in path.ancestors() {
+        let root = folder.to_string_lossy().into_owned();
+        if is_registered_root(conn, &root)? {
+            return Ok(Some(root));
+        }
+        if git.is_some() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The project a path belongs to, and each of its roots with whether it has a
+/// binding. Only `path` itself was read from disk, never the project's roots.
+fn project_to_unapprove(
+    conn: &Connection,
+    raw_path: &str,
+    path: Result<super::ResolvePath, RegistryError>,
+) -> Result<(String, Vec<(String, bool)>), RegistryError> {
+    let resolved = match path {
+        Ok(path) => Ok(enclosing_root(conn, &path)?.unwrap_or(path.canonical_path)),
+        Err(error) => Err(error),
+    };
+    let root = root_to_unapprove(conn, raw_path, resolved)?;
+    let project_id = conn
+        .query_row(
+            "SELECT project_id FROM project_root WHERE canonical_root = ?1",
+            [&root],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            domain(
+                "not_found",
+                format!("{raw_path} is not inside a registered root"),
+            )
+        })?;
+    let mut statement = conn.prepare(
+        "SELECT pr.canonical_root, rb.canonical_root IS NOT NULL FROM project_root pr
+         LEFT JOIN root_binding rb ON rb.canonical_root = pr.canonical_root
+         WHERE pr.project_id = ?1 ORDER BY pr.canonical_root",
+    )?;
+    let roots = statement
+        .query_map([&project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((project_id, roots))
 }
 
 impl RegistryStore {
@@ -2814,12 +2915,16 @@ impl super::JournalWriter<'_> {
     /// operator approves a project, seeing all of its roots, so approval is
     /// refused unless every root's checkout is identified: approving a project
     /// with a root nobody can identify would approve whatever lands there.
+    /// Withdrawing covers every root, including one that can't be read now.
     pub fn set_project_approval(
         &self,
         raw_path: &str,
         actor: &str,
         approve: bool,
     ) -> Result<Vec<u8>, RegistryError> {
+        if !approve {
+            return self.unapprove_project(raw_path, actor);
+        }
         let reply = self.resolve_walk(raw_path, None)?;
         let fields = reply.root_fields.clone().unwrap_or(RootFields {
             matched_root: None,
@@ -2833,42 +2938,36 @@ impl super::JournalWriter<'_> {
                 format!("{raw_path} is not inside a registered root"),
             ));
         }
-        if approve {
-            if let Some(record) = fields.root_records.iter().find(|r| r.identity != "bound") {
-                if record.identity == "unverifiable" {
-                    match disk_identity(&record.root) {
-                        DiskIdentity::Unverifiable(failure) => {
-                            return Err(failure.approval_refusal(&record.root))
-                        }
-                        DiskIdentity::Folder(_)
-                            if self
-                                .read(|conn| active_binding(conn, &record.root))?
-                                .is_some_and(|bound| bound.folder.is_none()) =>
-                        {
-                            return Err(
-                                IdentityFailure::git_became_plain().approval_refusal(&record.root)
-                            );
-                        }
-                        _ => {}
+        if let Some(record) = fields.root_records.iter().find(|r| r.identity != "bound") {
+            if record.identity == "unverifiable" {
+                match disk_identity(&record.root) {
+                    DiskIdentity::Unverifiable(failure) => {
+                        return Err(failure.approval_refusal(&record.root))
                     }
+                    DiskIdentity::Folder(_)
+                        if self
+                            .read(|conn| active_binding(conn, &record.root))?
+                            .is_some_and(|bound| bound.folder.is_none()) =>
+                    {
+                        return Err(
+                            IdentityFailure::git_became_plain().approval_refusal(&record.root)
+                        );
+                    }
+                    _ => {}
                 }
-                return Err(domain(
-                    "root_not_bound",
-                    format!(
-                        "{} is {}; nothing is approved",
-                        record.root, record.identity
-                    ),
-                ));
             }
+            return Err(domain(
+                "root_not_bound",
+                format!(
+                    "{} is {}; nothing is approved",
+                    record.root, record.identity
+                ),
+            ));
         }
         let mut roots = Vec::new();
         for record in &fields.root_records {
-            if record.identity != "bound" {
-                continue;
-            }
-            let outcome: Value =
-                serde_json::from_slice(&self.set_approval(&record.root, actor, approve)?)
-                    .map_err(|error| domain("encode_failed", error.to_string()))?;
+            let outcome: Value = serde_json::from_slice(&self.approve_root(&record.root, actor)?)
+                .map_err(|error| domain("encode_failed", error.to_string()))?;
             roots.push(json!({
                 "root": record.root,
                 "registrationEpoch": outcome["result"]["registrationEpoch"],
@@ -2876,6 +2975,31 @@ impl super::JournalWriter<'_> {
             }));
         }
         super::mutations::wire_value(json!({"projectId": reply.project_id, "roots": roots}))
+    }
+
+    /// Withdraw the approval of every root of the project a path belongs to. The
+    /// reply lists all of them. A root that was never bound has no approval to
+    /// withdraw; it is listed as unchanged, without an epoch.
+    fn unapprove_project(&self, raw_path: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
+        let path = read_root(raw_path, super::ResolvePath::read_path)
+            .unwrap_or_else(|failure| Err(failure.refusal(raw_path)));
+        let (project_id, roots) =
+            self.read(|conn| Ok(project_to_unapprove(conn, raw_path, path)))??;
+        let mut replies = Vec::with_capacity(roots.len());
+        for (root, bound) in roots {
+            let outcome: Value = if bound {
+                serde_json::from_slice(&self.withdraw_approval(&root, actor)?)
+                    .map_err(|error| domain("encode_failed", error.to_string()))?
+            } else {
+                json!({"result": {"registrationEpoch": null, "noop": true}})
+            };
+            replies.push(json!({
+                "root": root,
+                "registrationEpoch": outcome["result"]["registrationEpoch"],
+                "noop": outcome["result"]["noop"],
+            }));
+        }
+        super::mutations::wire_value(json!({"projectId": project_id, "roots": replies}))
     }
 }
 
@@ -4427,6 +4551,119 @@ mod root_membership_tests {
                 .set_project_approval(&f.dir("elsewhere"), "test", true),
             "not_found",
         );
+    }
+
+    /// Run `check` while the checkout at `root` is somewhere else, optionally
+    /// with a different checkout in its place, then put the original back.
+    fn while_away(f: &Fixture, root: &str, replaced: bool, check: impl FnOnce()) {
+        let away = child_path(&f.dir("away"), &["checkout"]);
+        fs::rename(root, &away).unwrap();
+        if replaced {
+            fs::create_dir_all(Path::new(root).join(".git")).unwrap();
+        }
+        check();
+        if replaced {
+            fs::remove_dir_all(root).unwrap();
+        }
+        fs::rename(&away, root).unwrap();
+    }
+
+    fn root_states(f: &Fixture, path: &str) -> Vec<(String, &'static str, &'static str)> {
+        f.store
+            .trust(path)
+            .unwrap()
+            .root_fields
+            .unwrap()
+            .root_records
+            .into_iter()
+            .map(|record| (record.root, record.identity, record.approval.state))
+            .collect()
+    }
+
+    #[test]
+    fn unapproving_a_project_covers_a_root_that_is_away_or_replaced() {
+        for replaced in [false, true] {
+            for from_missing_root in [false, true] {
+                let f = store("unapprove-project-away");
+                let home = repo(&f, "home", None);
+                let second = repo(&f, "second", None);
+                let unbound = repo(&f, "unbound", None);
+                register(&f, "pj-home", home.clone());
+                add(&f, "pj-home", &second).unwrap();
+                f.store.bind_unbound_roots("test").unwrap();
+                f.store.set_project_approval(&home, "test", true).unwrap();
+                add(&f, "pj-home", &unbound).unwrap();
+
+                while_away(&f, &second, replaced, || {
+                    let path = if from_missing_root { &second } else { &home };
+                    let reply = f.store.set_project_approval(path, "test", false).unwrap();
+                    assert_eq!(
+                        result(&reply),
+                        json!({"projectId": "pj-home", "roots": [
+                            {"root": home, "registrationEpoch": epoch_of(&f, &home), "noop": false},
+                            {"root": second, "registrationEpoch": epoch_of(&f, &second), "noop": false},
+                            {"root": unbound, "registrationEpoch": null, "noop": true},
+                        ]})
+                    );
+                });
+                assert_eq!(
+                    root_states(&f, &home),
+                    [
+                        (home, "bound", "unapproved"),
+                        (second, "bound", "unapproved"),
+                        (unbound, "unbound", "unapproved"),
+                    ]
+                );
+                assert!(f.store.verify().unwrap().replay.ok);
+            }
+        }
+    }
+
+    #[test]
+    fn unapproving_a_root_works_while_it_is_away_or_replaced() {
+        for replaced in [false, true] {
+            let f = store("unapprove-root-away");
+            let home = repo(&f, "home", None);
+            register(&f, "pj-home", home.clone());
+            f.store.bind_unbound_roots("test").unwrap();
+            f.store.approve_root(&home, "test").unwrap();
+            while_away(&f, &home, replaced, || {
+                for noop in [false, true] {
+                    let reply = result(&f.store.unapprove_root(&home, "test").unwrap());
+                    assert_eq!(reply["registrationEpoch"], epoch_of(&f, &home));
+                    assert_eq!(reply["noop"], noop);
+                }
+            });
+            assert_eq!(
+                root_states(&f, &home),
+                [(home.clone(), "bound", "unapproved")]
+            );
+            assert!(f.store.verify().unwrap().replay.ok);
+        }
+    }
+
+    #[test]
+    fn unapproving_works_while_the_folder_cannot_be_read() {
+        for whole_project in [false, true] {
+            let f = store("unapprove-stalled");
+            let home = repo(&f, "home", None);
+            register(&f, "pj-home", home.clone());
+            f.store.bind_unbound_roots("test").unwrap();
+            f.store.approve_root(&home, "test").unwrap();
+            let epoch = epoch_of(&f, &home);
+            let (release, stalled) = std::sync::mpsc::channel::<()>();
+            RegistryStore::before_root_read(home.clone(), move || {
+                let _ = stalled.recv();
+            });
+            if whole_project {
+                f.store.set_project_approval(&home, "test", false).unwrap();
+            } else {
+                f.store.unapprove_root(&home, "test").unwrap();
+            }
+            let approval = f.store.read(|conn| approval_for(conn, &epoch)).unwrap();
+            assert_eq!(approval, unapproved());
+            drop(release);
+        }
     }
 
     /// Pins the attach contract that callers decode: the request, the success
