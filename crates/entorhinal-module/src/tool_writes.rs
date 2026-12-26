@@ -24,7 +24,7 @@ fn consent_lost(message: impl Into<String>) -> HandlerError {
 /// The card's id and answer for the audit. When nobody chose an option, the
 /// answer says why instead: `expired`, `lost`, or `none`. It is never `deny`,
 /// which would claim that a person refused.
-fn card_evidence(saved: Option<&ConsentRequest>, refusal: &str) -> Authorization {
+pub(crate) fn card_evidence(saved: Option<&ConsentRequest>, refusal: &str) -> Authorization {
     let choice = saved
         .and_then(|row| row.settlement.as_ref())
         .and_then(|settlement| settlement.choice.clone());
@@ -73,6 +73,17 @@ fn load_request(
     store
         .consent_request(identity)
         .map_err(|error| consent_lost(format!("stored consent request could not be read: {error}")))
+}
+
+/// Like `card_evidence`, but reads the request again. The call that failed may
+/// itself have filed the card or saved its answer.
+fn latest_card_evidence(
+    store: &RegistryStore,
+    identity: &RequestIdentity,
+    refusal: &str,
+) -> Result<Authorization, HandlerError> {
+    let saved = load_request(store, identity)?;
+    Ok(card_evidence(saved.as_ref(), refusal))
 }
 
 fn terminal_outcome(row: &ConsentRequest) -> Result<Value, HandlerError> {
@@ -337,7 +348,7 @@ impl ProjectsHandler {
                             &row,
                             tool.name,
                             &plan.target,
-                            card_evidence(saved.as_ref(), &error.code),
+                            latest_card_evidence(&store, &row.identity, &error.code)?,
                             error,
                         );
                     }

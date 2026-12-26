@@ -234,6 +234,18 @@ sections 2 and 3 come before any consent and leave no row.
 Writes allowed without a card by `no_question` record
 `authorization: {"kind":"agent_requests_no_question"}`.
 
+A write that asked for a card records
+`authorization: {"kind":"card","id":...,"answer":...}`. `id` is the card's id,
+or empty when no card id is known. `answer` is the option the person chose
+(section 4), so `deny` always means that a person refused. When no choice was
+recorded, `answer` says why:
+
+| Answer | Meaning |
+|---|---|
+| `expired` | The card expired before anyone answered it (`consent_expired`). |
+| `lost` | The answer can no longer be trusted or found (`consent_lost`). |
+| `none` | The request was refused for another reason, such as a malformed reply. The error code in `outcome` names it. |
+
 `agent.audit_list {since_ms?, limit?, cursor?}` pages the audit newest first,
 ordered by time then row id, both descending. `since_ms` is inclusive.
 `limit` defaults to 200 and must be 1–200. `next_cursor` is opaque and present
@@ -242,6 +254,9 @@ rows with the same timestamp. A malformed cursor refuses `invalid_request`.
 Only `Direct` and `reserved:callosum` may read it; others get
 `audit_operator_required`. The audit is machine-local.
 
-Tests: `audit_pages_visit_tied_timestamps_once_and_since_is_inclusive`,
+Tests: `audit_says_deny_only_when_a_person_denied`,
+`latest_card_evidence_names_a_card_filed_by_the_failed_call`,
+`catalog_install_tool_asks_again_after_a_final_refusal`,
+`audit_pages_visit_tied_timestamps_once_and_since_is_inclusive`,
 `audit_wire_pages_tied_timestamps_once_with_inclusive_since`,
 `audit_admission_is_operator_or_callosum_only_before_decode`.

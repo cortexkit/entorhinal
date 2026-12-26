@@ -1343,6 +1343,43 @@ async fn audit_says_deny_only_when_a_person_denied() {
     assert_eq!(latest(), "lost");
 }
 
+#[tokio::test]
+async fn latest_card_evidence_names_a_card_filed_by_the_failed_call() {
+    let (f, _) = fixture(0);
+    let tool = "projects_create_workspace";
+    assert_eq!(
+        error_code(f.call(tool, workspace("filed", "Filed")).await),
+        "consent_pending"
+    );
+    let row = request(&f, tool, "filed", 0);
+    let evidence = |refusal: &str| latest_card_evidence(&store(&f), &row.identity, refusal);
+    let card = |answer: &str| Authorization::Card {
+        id: "el_1".into(),
+        answer: answer.into(),
+    };
+    assert_eq!(evidence("consent_lost").unwrap(), card("lost"));
+    assert_eq!(evidence("invalid_reply").unwrap(), card("none"));
+
+    let answer = entorhinal_core::agent::consent::RecordedSettlement {
+        state: "answered".into(),
+        choice: Some("approve_once".into()),
+        elicitation_id: "el_1".into(),
+        settled_at_ms: 100,
+        picks: None,
+        grant_containers: vec![],
+    };
+    assert!(store(&f)
+        .consent_transaction(|tx| tx.record_settlement(
+            &row.identity,
+            &row.args_digest,
+            &row.scope_ref,
+            row.scope_epoch,
+            &answer,
+        ))
+        .unwrap());
+    assert_eq!(evidence("consent_lost").unwrap(), card("approve_once"));
+}
+
 #[test]
 fn malformed_core_reply_envelopes_are_invalid_reply() {
     for body in [

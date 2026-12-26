@@ -135,13 +135,7 @@ impl ProjectsHandler {
                 let authorization = if no_question {
                     Authorization::AgentRequestsNoQuestion
                 } else {
-                    Authorization::Card {
-                        id: saved.elicitation_id.unwrap_or_default(),
-                        answer: saved
-                            .settlement
-                            .and_then(|settlement| settlement.choice)
-                            .unwrap_or_else(|| "deny".into()),
-                    }
+                    writes::card_evidence(Some(&saved), &refusal.code)
                 };
                 writes::refuse_write(&store, &row, TOOL, &target, authorization, refusal, now)?;
                 Ok(())
