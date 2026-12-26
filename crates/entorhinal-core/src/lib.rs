@@ -794,7 +794,7 @@ impl RegistryStore {
         // migration 74 just ran. Backfill its journal-derived table once here so
         // stores upgrading from V73 immediately match verify() and rebuild().
         if outcome.applied > 0 && outcome.recorded == 74 {
-            db.with_conn_fenced(|tx| project_removed::backfill_from_journal(tx))
+            db.with_conn_fenced(project_removed::backfill_from_journal)
                 .map_err(RegistryError::Store)?;
         }
         if chain_max >= 38 {
