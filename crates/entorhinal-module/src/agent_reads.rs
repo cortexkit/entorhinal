@@ -109,6 +109,23 @@ fn read_timeout(method: &str) -> HandlerError {
     )
 }
 
+/// Run a read that must get a store reader before `deadline`. The store reports
+/// the expired wait as a failed query, which can reach the caller before its own
+/// timer fires, so it is turned into the same refusal here.
+fn read_until<T>(
+    method: &str,
+    deadline: std::time::Instant,
+    read: impl FnOnce() -> Result<T, HandlerError>,
+) -> Result<T, HandlerError> {
+    RegistryStore::with_read_deadline(deadline, read).map_err(|error| {
+        if error.code == "storage_error" && std::time::Instant::now() >= deadline {
+            read_timeout(method)
+        } else {
+            error
+        }
+    })
+}
+
 fn decode<T: DeserializeOwned>(params: Value) -> Result<T, HandlerError> {
     serde_json::from_value(params)
         .map_err(|error| HandlerError::new("invalid_request", error.to_string()))
@@ -191,7 +208,7 @@ impl ProjectsHandler {
             if Instant::now() >= deadline {
                 return Err(read_timeout(&queued));
             }
-            RegistryStore::with_read_deadline(deadline.into_std(), read)
+            read_until(&queued, deadline.into_std(), read)
         }));
         match timeout_at(deadline, &mut job).await {
             Ok(Ok(result)) => result,
@@ -1721,6 +1738,55 @@ mod tests {
         drained.await;
         store.set_read_hook(None);
         handler.store.lock().unwrap().take();
+    }
+
+    /// With every reader busy, a read that already has its thread waits for one
+    /// until its deadline. Its caller must hear that the read timed out, not
+    /// that the store failed.
+    #[test]
+    fn a_read_still_waiting_for_a_reader_at_its_deadline_reports_a_timeout() {
+        const READERS: usize = 4;
+        let f = Fixture::new(false);
+        let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+        let read = |limit: Duration| {
+            read_until("enumerate", std::time::Instant::now() + limit, || {
+                f.handler.with_store(RegistryStore::generation)
+            })
+        };
+
+        // Park every read that enters a snapshot until `release` is dropped.
+        let (parked, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        store.set_read_hook(Some(Arc::new(move || {
+            parked.send(()).unwrap();
+            let _ = released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        })));
+        let error = std::thread::scope(|scope| {
+            for _ in 0..READERS {
+                scope.spawn(|| store.generation().unwrap());
+            }
+            for _ in 0..READERS {
+                entered.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            let error = read(Duration::from_millis(50)).unwrap_err();
+            drop(release);
+            error
+        });
+        store.set_read_hook(None);
+        assert_eq!(error.code, "read_timeout", "{}", error.message);
+        assert_eq!(read(Duration::from_secs(10)).unwrap(), f.head());
+
+        // A store failure before the deadline keeps its own code.
+        let failed = read_until(
+            "enumerate",
+            std::time::Instant::now() + Duration::from_secs(10),
+            || Err::<(), _>(HandlerError::new("storage_error", "disk")),
+        );
+        assert_eq!(failed.unwrap_err().code, "storage_error");
     }
 
     /// With every blocking thread busy, a read stays queued. If its deadline
