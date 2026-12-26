@@ -349,6 +349,7 @@ async fn catalog_use_wire_and_disjoint_reports_replan() {
 
         reply(&a, OWNER, CLEAR, set("a-detach", "initial", agent())).await;
         reply(&b, OWNER, CLEAR, set("b-detach", "initial", second)).await;
+        a.catch_up_catalog_log().await;
         world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
         a.refresh_catalog_roster().await;
         assert!(a.move_member(B).await.is_none());

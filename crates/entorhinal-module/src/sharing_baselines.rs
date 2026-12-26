@@ -1433,6 +1433,24 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 ),
                 vec![vec![Value::Null, Value::Null]]
             );
+            // V74 marks already-settled hub-enabled stores (with hub_log_base set
+            // and no pending join) as hub_ready = 1 so catalog.install_generation
+            // continues serving offline after upgrade.
+            let state_col = columns.iter().position(|col| col[1] == "state").unwrap();
+            let base_col = columns
+                .iter()
+                .position(|col| col[1] == "hub_log_base")
+                .unwrap();
+            let ready_col = columns
+                .iter()
+                .position(|col| col[1] == "hub_ready")
+                .unwrap();
+            let pending_join = !rows(&conn, "SELECT 1 FROM pending_join").is_empty();
+            for row in &mut data {
+                if row[state_col] == "enabled" && !row[base_col].is_null() && !pending_join {
+                    row[ready_col] = json!(1);
+                }
+            }
         }
         if table == "project" {
             assert_eq!(
