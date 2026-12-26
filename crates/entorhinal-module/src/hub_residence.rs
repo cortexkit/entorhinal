@@ -2141,7 +2141,7 @@ impl Residence {
         if self.backend.current_member(holder, applied) == Some(body.holder_ep) {
             return Err(HandlerError::new(
                 "holder_is_member",
-                "move the Fonso from its current member instead",
+                "move the Fonso from its current computer instead; if that computer is gone, remove it from your account and paired devices first",
             ));
         }
         let next = body
