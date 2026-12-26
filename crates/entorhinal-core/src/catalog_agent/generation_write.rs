@@ -1,6 +1,4 @@
-use super::{
-    params, pin_digest, CatalogPin, CatalogPublisherFact, Kind, PreparedPlan, RegistryError,
-};
+use super::{params, pin_digest, CatalogPin, CatalogPublisherFact, PreparedPlan, RegistryError};
 use crate::agent::consent::Authorization;
 use crate::catalog_grants::PublisherGrant;
 use rusqlite::Transaction;
@@ -43,15 +41,6 @@ pub(super) struct PublisherApproval {
 }
 
 impl CatalogGenerationWrite {
-    pub(super) fn fast_lane(detail: &PreparedPlan) -> Vec<(String, String)> {
-        detail
-            .packages
-            .iter()
-            .filter(|p| p.pin.kind == Kind::Flow && !p.capabilities.is_empty())
-            .map(|p| (p.pin.name.clone(), p.pin.version.clone()))
-            .collect()
-    }
-
     pub(super) fn id(&self) -> String {
         format!("generation:{}", self.plan_id)
     }

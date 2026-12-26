@@ -639,6 +639,65 @@ async fn catalog_install_tool_no_question_places_certified_persona_without_card(
     );
 }
 
+/// An install planned while the setting needed no question, but not yet
+/// written, asks once the person has changed the setting.
+#[tokio::test]
+async fn catalog_install_tool_unfinished_no_question_install_asks_after_the_setting_tightens() {
+    use entorhinal_core::agent::consent::Authorization;
+    let f = fixture().await;
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"no_question"}),
+    )
+    .await;
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_install BEFORE INSERT ON catalog_install_pin BEGIN SELECT RAISE(ABORT,'test install write failure'); END").unwrap();
+    assert_eq!(
+        error_code(f.install_package(PERSONA).await),
+        "storage_error"
+    );
+    assert_eq!(f.cingulate.card_count(), 0);
+    db.execute_batch("DROP TRIGGER fail_install").unwrap();
+
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"ask_with_check"}),
+    )
+    .await;
+    assert_eq!(
+        tool_result(f.install_package(PERSONA).await),
+        json!({"state":"waiting_for_approval","card_id":"el_1"})
+    );
+    assert_eq!(agent_requests_install_card(&f)["require_presence"], true);
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .is_empty());
+
+    f.cingulate.script(
+        "consent.await",
+        crate::fake_cingulate::Effect::AnswerWithPresence,
+    );
+    assert_eq!(
+        tool_result(f.install_package(PERSONA).await)["state"],
+        "installed"
+    );
+    assert_eq!(f.cingulate.card_count(), 1);
+    let selection = f.store().catalog_install_selection().unwrap();
+    assert_eq!(selection.pins[0].card_id.as_deref(), Some("el_1"));
+    let audit = install_audit(&f);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0].authorization,
+        Authorization::Card {
+            id: "el_1".into(),
+            answer: "approve_once".into(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn catalog_install_target_reviews_admit_skill_flow_and_persona_roots() {
     let skill = Fixture::new().await;

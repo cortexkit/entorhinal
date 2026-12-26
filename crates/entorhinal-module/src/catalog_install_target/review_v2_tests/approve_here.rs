@@ -380,6 +380,78 @@ async fn catalog_review_v2_approval_here_refuses_a_moved_dependency_before_fetch
     assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
 }
 
+/// This computer can use the persona but has no module for the flow it needs.
+/// The generation leaves the flow out, so approving the persona is enough.
+#[tokio::test]
+async fn catalog_review_v2_approval_here_leaves_out_a_dependency_without_a_consumer() {
+    let V2 { f, modules, .. } = approval_fixture().await;
+    serve_persona_with_flows(&f.registry, CTO, &[BOARD_TIDY]);
+    select_on_phone(&f, CTO).await;
+    modules
+        .no_automations
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let store = f.store();
+    let selection = store.catalog_install_selection().unwrap();
+    let approved = |name: &str| {
+        let pin = selection
+            .closure
+            .iter()
+            .find(|pin| pin.name == name)
+            .unwrap();
+        store.catalog_install_has_local_approval(pin).unwrap()
+    };
+    let refused = f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("unapproved".into()), clock())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "publisher_trust_required");
+
+    let review = result(app(&f, PREPARE, approve_here(CTO, "1.0.0")).await);
+    assert_eq!(review["complete"], true, "{review}");
+    assert!(review.get("incomplete").is_none(), "{review}");
+    let persona = row(&review["packages"], CTO);
+    assert_eq!(persona["approval_here"], "needed");
+    assert!(persona.get("here").is_none(), "{review}");
+    let flow = row(&review["packages"], BOARD_TIDY);
+    assert_eq!(flow["here"], "skipped");
+    assert!(flow.get("approval_here").is_none(), "{review}");
+
+    let applied = result(app(&f, APPLY, apply(&review, "no-flow-consumer")).await);
+    assert_eq!(applied["state"], "applied");
+    assert!(approved(CTO));
+    // Nobody checked the flow here, so it still needs an approval of its own.
+    assert!(!approved(BOARD_TIDY));
+    prepare_generation(&f, "approved-persona").await;
+    let (generation, facts) = store.catalog_install_generations().unwrap().remove(0);
+    let closure: Vec<_> = generation.closure.iter().map(|pin| &pin.name).collect();
+    assert_eq!(closure, [CTO]);
+    assert_eq!(facts.skipped[BOARD_TIDY].reason.code(), "no_consumer");
+}
+
+/// The flow is the only package left to approve, and no module here can check
+/// it, so the review stays incomplete.
+#[tokio::test]
+async fn catalog_review_v2_approval_here_refuses_an_unchecked_unapproved_package() {
+    let V2 { f, modules, .. } = approval_fixture().await;
+    serve_persona_with_flows(&f.registry, CTO, &[BOARD_TIDY]);
+    select_on_phone(&f, CTO).await;
+    seed_approved(&f, &[CTO]);
+    modules
+        .no_automations
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let review = result(app(&f, PREPARE, approve_here(CTO, "1.0.0")).await);
+    assert_eq!(review["complete"], false, "{review}");
+    assert_eq!(
+        review["incomplete"],
+        json!([{"package":BOARD_TIDY,"version":"1.0.0","code":"no_consumer"}])
+    );
+    let refused = refusal(app(&f, APPLY, apply(&review, "unchecked-flow")).await);
+    assert_eq!(refused["code"], "review_incomplete", "{refused}");
+}
+
 struct InventoryWatch {
     notices: tokio::sync::mpsc::UnboundedSender<Value>,
     stop: tokio::sync::Notify,

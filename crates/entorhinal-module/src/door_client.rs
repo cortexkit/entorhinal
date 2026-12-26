@@ -14,7 +14,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use subc_protocol::RouteTarget;
 
-use crate::log_client::{encode_hex, LogConnector, LogTransport, SubcConnector, TransportError};
+use crate::log_client::{LogConnector, LogTransport, SubcConnector, TransportError};
 
 pub(crate) const SERVICE_ID: &str = "session-door";
 pub(crate) const ARCHIVE_PROTECTION: &str = "archive.protection";
@@ -44,12 +44,6 @@ pub(crate) fn route_target() -> RouteTarget {
         module_id: "engram".into(),
         service_id: SERVICE_ID.into(),
     }
-}
-
-pub(crate) fn mint_cut_id() -> Result<String, getrandom::Error> {
-    let mut bytes = [0; 16];
-    getrandom::getrandom(&mut bytes)?;
-    Ok(encode_hex(&bytes))
 }
 
 pub(crate) fn valid_cut_id(id: &str) -> bool {
@@ -914,10 +908,8 @@ mod tests {
     }
 
     #[test]
-    fn cut_ids_are_16_random_bytes_in_lowercase_hex() {
-        let ids: BTreeSet<_> = (0..128).map(|_| mint_cut_id().unwrap()).collect();
-        assert_eq!(ids.len(), 128);
-        assert!(ids.iter().all(|id| valid_cut_id(id)));
+    fn cut_ids_are_16_bytes_in_lowercase_hex() {
+        assert!(valid_cut_id("00112233445566778899aabbccddeeff"));
         for invalid in [
             "",
             "a",

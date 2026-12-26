@@ -71,7 +71,7 @@ pub(crate) struct SubcConnector {
     connection_file: Option<PathBuf>,
     #[cfg(test)]
     test_name: String,
-    consumer: tokio::sync::Mutex<Option<Arc<SubcTransport>>>,
+    consumer: tokio::sync::Mutex<Option<Arc<SubcConsumer>>>,
     read_cwd: super::current_directory::CwdReader,
 }
 
@@ -148,7 +148,7 @@ pub(crate) async fn connect_consumer(
 }
 
 impl SubcConnector {
-    async fn transport(&self) -> Result<Arc<SubcTransport>, TransportError> {
+    pub(crate) async fn consumer(&self) -> Result<Arc<SubcConsumer>, TransportError> {
         super::current_directory::read_current_directory(self.read_cwd).map_err(|error| {
             TransportError::Refusal {
                 code: error.code.into(),
@@ -157,8 +157,8 @@ impl SubcConnector {
             }
         })?;
         let mut slot = self.consumer.lock().await;
-        if let Some(transport) = slot.as_ref() {
-            return Ok(transport.clone());
+        if let Some(consumer) = slot.as_ref() {
+            return Ok(consumer.clone());
         }
         let consumer = connect_consumer(
             self.connection_file.as_deref(),
@@ -167,15 +167,9 @@ impl SubcConnector {
         )
         .await
         .map_err(|_| TransportError::Unavailable)?;
-        let transport = Arc::new(SubcTransport {
-            consumer: Arc::new(consumer),
-        });
-        *slot = Some(transport.clone());
-        Ok(transport)
-    }
-
-    pub(crate) async fn consumer(&self) -> Result<Arc<SubcConsumer>, TransportError> {
-        Ok(self.transport().await?.consumer.clone())
+        let consumer = Arc::new(consumer);
+        *slot = Some(consumer.clone());
+        Ok(consumer)
     }
 
     /// Keep discovery based on running registrations, even when the daemon includes stopped modules.
@@ -201,14 +195,13 @@ impl SubcConnector {
         target: RouteTarget,
         activity: &'static str,
     ) -> Result<Arc<dyn LogTransport>, TransportError> {
-        let transport = self.transport().await?;
+        let consumer = self.consumer().await?;
         let identity = BindIdentity::new("ck-entorhinal", activity);
         // With the default CallOptions the SDK fills the omitted consumer identity
         // from SUBC_MODULE_ID and the supervisor's cached launch secret. The daemon
         // therefore authenticates reserved:entorhinal, the principal participants
         // admit, without an operator identity or a session/flow scope.
-        transport
-            .consumer
+        consumer
             .open_route(target.clone(), identity.clone(), CallOptions::default())
             .await
             .map_err(|error| {
@@ -216,15 +209,11 @@ impl SubcConnector {
                 service_call_error(error)
             })?;
         Ok(Arc::new(ServiceTransport {
-            consumer: transport.consumer.clone(),
+            consumer,
             target,
             identity,
         }))
     }
-}
-
-struct SubcTransport {
-    consumer: Arc<SubcConsumer>,
 }
 
 struct ServiceTransport {

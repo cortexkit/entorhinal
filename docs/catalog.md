@@ -187,7 +187,10 @@ SHA-256; it is not a new HTTP field or CLI flag. Every retry re-packs the direct
 and checks the cached record/signature against its current bytes and vault public
 key. Identical bytes reuse the signature after a lost upload reply, including a
 module restart. Changed package bytes get a different request digest and require
-fresh signing. Publish calls are serialized within the module.
+fresh signing. If the publisher key in the vault was replaced after the record was
+saved, and the record still verifies under the key that signed it, `catalog.publish`
+signs the approved archive again and overwrites the record. A saved record that was
+altered refuses `signature_invalid`. Publish calls are serialized within the module.
 
 Upload uses the existing allowlisted registry client, sending `PUT` archive bytes,
 `application/x-tar`, base64url-unpadded JCS in `CK-Record`, and lowercase hex in
@@ -685,15 +688,19 @@ otherwise `pin_conflict` names the excluding range and dependent (`requested_by`
 For example, a persona with a `^1.0.0` requirement can keep its own version
 while its flow moves from `1.0.0` to `1.0.1`, but will not accept `2.0.0`.
 
-On a single update, the other selected roots keep their exact versions, and
-dependencies keep their held versions while those still fit. When the new release needs a
-different version of a dependency that is not a selected root, that dependency
-moves to the highest available version that every package depending on it in
-the new closure accepts, under the same trust and status rules as any install.
-Other dependencies do not move. If no version fits every dependent, the update
+On a single update, the other selected roots keep their exact versions, and so do
+dependencies that those roots also use, while their held versions still fit. A
+dependency that only the updated package uses is not held: it moves to the highest
+available version that the new release accepts, even if its held version would still
+fit. A dependency shared with another selected root moves only when the new release
+needs a different version of it. It then takes the highest available version that every
+package depending on it in the new closure accepts. Every version chosen this way
+follows the same trust and status rules as any install. A dependency that nothing in
+the new closure needs is removed. If no version fits every dependent, the update
 refuses `pin_conflict` with the dependency, its held version, and the range and
 dependent that the held version does not satisfy. Adding a package (including
-hiring or importing a persona) follows the same rule, except that an add refuses
+hiring or importing a persona) keeps every installed dependency at its held version
+while that still fits and otherwise follows the same rule, except that an add refuses
 with the original `pin_conflict` rather than downgrading a held dependency.
 Neither an add nor a single update changes another selected root. If interlocked
 roots cannot move one at a time, their single updates refuse with
@@ -1256,6 +1263,11 @@ the rows that need approval get `approval_here: "needed"`. The review shows
 consumer sections as for other present packages, with no `update`, `picks`,
 or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
+A package that this computer leaves out of its install generation, for example a
+flow with no consumer here (`no_consumer`), needs no approval on it. Its row gets
+`here: "skipped"`, apply records no approval for it, and it doesn't make the review
+incomplete. If every package still to approve is left out, nothing could be checked
+for approval and the review is incomplete.
 
 Apply with `catalog.review_apply_checked`; local operator and paired Desktop
 routes can also use `catalog.review_apply`. The app shows the target computer.
@@ -1459,6 +1471,11 @@ no authority.
   The caller, package and version (or its absence) identify one plan. Call again
   with identical arguments to resume preparation or an unanswered card without
   starting a second plan or raising a second card.
+  A final refusal ends the plan and adds an audit row: the card was declined, expired
+  or lost, or what it approved had changed by the time of the install. The next call
+  with the same arguments then makes a new plan with a new card. A plan stays open
+  while the outcome of its install is unknown. A plan that needed no question asks
+  after all if `/agent_requests` is no longer `no_question` when it is resumed.
 - The background job refreshes every involved scope's authenticated status feed,
   enumerates bounded candidates, verifies records/manifests/archives through
   `verify_version`, publishes verified archives to the blob store, and runs the

@@ -1,20 +1,159 @@
 use super::{pin_conflict, Change, InstallApprovalWrite, InstalledBy, Proposal};
 use crate::agent_requests::Mode;
 use crate::consent::{CardContext, ConsentCall, ConsentDecision};
-use crate::tool_provider::encode_tool_reply;
+use crate::tool_provider::{encode_tool_reply, writes};
 use crate::{invalid_params, HandlerError, ProjectsHandler, RouteAdmission};
 use entorhinal_core::agent::consent::{
-    CardPolicy, ConsentRequest, ConsentWrite, RequestIdentity, RequestState,
+    Authorization, CardPolicy, ConsentRequest, ConsentWrite, RequestIdentity, RequestState,
 };
 use entorhinal_core::catalog_agent::{mint_connect_ref, PreparedPlan};
 use entorhinal_core::catalog_install_target::InstallApprovalSource;
+use entorhinal_core::RegistryStore;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::time::{timeout_at, Instant};
 
 const TOOL: &str = "catalog_install";
 
+/// The identity for a new proposal, whose `key` is made from the tool arguments
+/// and a counter that rises when the computer's install set changes. A refused
+/// proposal keeps its key together with its recorded outcome, so asking again
+/// before the next change takes the next free suffix.
+fn unused_identity(
+    store: &RegistryStore,
+    caller: &str,
+    key: String,
+) -> Result<RequestIdentity, HandlerError> {
+    let mut identity = RequestIdentity {
+        agent_id: caller.into(),
+        tool: TOOL.into(),
+        request_key: key.clone(),
+    };
+    let mut refused = 0_u32;
+    while store
+        .consent_request(&identity)?
+        .is_some_and(|request| request.state == RequestState::Refused)
+    {
+        refused += 1;
+        identity.request_key = format!("{key}:{refused:010}");
+    }
+    Ok(identity)
+}
+
+/// Refusals raised before the install is written, which repeating the same
+/// request can only meet again. Any other failure may pass, or may leave the
+/// write's outcome unknown, so its request stays open for a retry.
+fn refused_for_good(code: &str) -> bool {
+    matches!(
+        code,
+        "card_changed"
+            | "consent_declined"
+            | "consent_expired"
+            | "consent_lost"
+            | "gone"
+            | "invalid_reply"
+            | "operator_approval_stale"
+            | "pack_in_use"
+            | "pick_invalid"
+            | "pin_conflict"
+            | "presence_required"
+            | "review_changed"
+            | "review_expired"
+            | "review_replaced"
+            | "review_unknown"
+    )
+}
+
+fn ends_request(
+    store: &RegistryStore,
+    install_key: &str,
+    code: &str,
+) -> Result<bool, HandlerError> {
+    let Some(sent) = store.hub_attempt(install_key)? else {
+        return Ok(refused_for_good(code));
+    };
+    let outcome = sent
+        .outcome
+        .as_ref()
+        .and_then(|outcome| outcome.value["status"].as_str());
+    Ok(match outcome {
+        // The shared log may still accept this write, and applying it then
+        // needs the open request. A person's "no" ends the request regardless.
+        None | Some("unsettled") => matches!(code, "consent_declined" | "consent_expired"),
+        // The log's answer is final: a retry only reads it again.
+        Some("refused" | "head_moved" | "superseded") => true,
+        Some(_) => refused_for_good(code),
+    })
+}
+
+fn refused_reply(error: HandlerError) -> Result<Vec<u8>, HandlerError> {
+    if error.code == "consent_declined" {
+        return encode_tool_reply(json!({"state":"declined"}));
+    }
+    Err(error)
+}
+
+/// A saved or just proposed install request, with what its audit row records.
+struct OpenRequest {
+    row: ConsentRequest,
+    target: Value,
+    /// The key the install is written under, in the journal and the shared log.
+    install_key: String,
+    no_question: bool,
+}
+
 impl ProjectsHandler {
+    /// Records a final refusal with its audit row and ends the request, so that
+    /// the Fonso's next call makes a new proposal. Returns the error to report.
+    async fn refuse_install(
+        &self,
+        request: &OpenRequest,
+        deadline: Instant,
+        error: HandlerError,
+    ) -> HandlerError {
+        let OpenRequest {
+            row,
+            target,
+            install_key,
+            no_question,
+        } = request;
+        let (row, target, install_key) = (row.clone(), target.clone(), install_key.clone());
+        let (no_question, refusal) = (*no_question, error.clone());
+        let now = (self.clock)();
+        let recorded = self
+            .install_work()
+            .db_until(deadline, "record refused install", move |store| {
+                let Some(saved) = store.consent_request(&row.identity)? else {
+                    // The card was never filed, so there is no request to end.
+                    return Ok(());
+                };
+                if saved.state != RequestState::Awaiting
+                    || !ends_request(&store, &install_key, &refusal.code)?
+                {
+                    return Ok(());
+                }
+                let authorization = if no_question {
+                    Authorization::AgentRequestsNoQuestion
+                } else {
+                    Authorization::Card {
+                        id: saved.elicitation_id.unwrap_or_default(),
+                        answer: saved
+                            .settlement
+                            .and_then(|settlement| settlement.choice)
+                            .unwrap_or_else(|| "deny".into()),
+                    }
+                };
+                writes::refuse_write(&store, &row, TOOL, &target, authorization, refusal, now)?;
+                Ok(())
+            })
+            .await;
+        match recorded {
+            // `refuse_write` returns the refusal it recorded as an error.
+            Err(recorded) if recorded.code != "catalog_timeout" => recorded,
+            _ => error,
+        }
+    }
+
     pub(crate) async fn execute_catalog_install(
         &self,
         arguments: &Map<String, Value>,
@@ -74,10 +213,18 @@ impl ProjectsHandler {
                 let caller = caller.clone();
                 let base_key = base_key.clone();
                 move |store| {
+                    let revision = store.catalog_install_revision()?;
+                    let saved = store.catalog_pending_proposal(&caller, &base_key)?;
+                    let identity = match &saved {
+                        Some((row, _)) => row.identity.clone(),
+                        None => {
+                            unused_identity(&store, &caller, format!("{base_key}{revision:020}"))?
+                        }
+                    };
                     Ok((
                         store.catalog_install_selection()?,
-                        store.catalog_install_revision()?,
-                        store.catalog_pending_proposal(&caller, &base_key)?,
+                        identity,
+                        saved,
                         store
                             .agent_row(&caller)?
                             .ok_or_else(|| HandlerError::new("gone", "Fonso disappeared"))?
@@ -87,7 +234,7 @@ impl ProjectsHandler {
             }),
         )
         .await;
-        let (before, rev, saved, label) = match fetched {
+        let (before, identity, saved, label) = match fetched {
             Ok(result) => result?,
             Err(_) => return preparing(),
         };
@@ -114,14 +261,6 @@ impl ProjectsHandler {
             }
             return encode_tool_reply(json!({"installed":true,"already":true}));
         }
-        let identity = saved
-            .as_ref()
-            .map(|(row, _)| row.identity.clone())
-            .unwrap_or_else(|| RequestIdentity {
-                agent_id: caller.clone(),
-                tool: TOOL.into(),
-                request_key: format!("{base_key}{rev:020}"),
-            });
         let target_key = format!(
             "{}:{}",
             if self.legacy_review_retired {
@@ -133,6 +272,7 @@ impl ProjectsHandler {
                 json!([identity.agent_id, identity.request_key]).to_string()
             )
         );
+        let install_key = target_key.clone();
         let change = if github.is_some() {
             Change::decode(
                 json!({"request_key":target_key,"add":[{"name":name,"commit":commit,"content_sha256":hash}]}),
@@ -144,12 +284,20 @@ impl ProjectsHandler {
             .consent_coordinator
             .try_lease(&identity)
             .ok_or_else(|| {
-                crate::tool_provider::writes::pending(
+                writes::pending(
                     saved
                         .as_ref()
                         .and_then(|(row, _)| row.elicitation_id.clone()),
                 )
             })?;
+        // A plan saved while no question was needed was never shown to anyone. If
+        // the setting asks now, propose again under the same identity, and with
+        // it the same install key, so that the install can't be written twice.
+        let asks_now = self.agent_requests.get() != Mode::NoQuestion
+            && saved
+                .as_ref()
+                .is_some_and(|(_, write)| write.target["no_question"] == true);
+        let saved = saved.filter(|_| !asks_now);
         let now = (self.clock)();
         let (row, write, mut proposal, mut detail) = if let Some((row, write)) = saved {
             if row.args_digest != digest {
@@ -291,6 +439,19 @@ impl ProjectsHandler {
             (row, write, proposal, detail)
         };
         let no_question = write.target["no_question"] == true;
+        let request = OpenRequest {
+            row: row.clone(),
+            target: json!({
+                "package":name,
+                "version":detail
+                    .packages
+                    .iter()
+                    .find(|package| package.pin.name == name)
+                    .map(|package| &package.pin.version),
+            }),
+            install_key,
+            no_question,
+        };
         let card;
         let manual_lease;
         let (source, card_id) = if no_question {
@@ -374,7 +535,15 @@ impl ProjectsHandler {
                 applies_to_every_computer,
                 policy: write.card_policy,
             };
-            card = self
+            if asks_now {
+                // `obtain_leased` files a card only for a request it saves itself.
+                work.db_until(deadline, "replace computer install proposal", {
+                    let identity = row.identity.clone();
+                    move |store| Ok(store.consent_transaction(|tx| tx.delete_awaiting(&identity))?)
+                })
+                .await?;
+            }
+            let obtained = self
                 .consent_coordinator
                 .obtain_leased(
                     ConsentCall {
@@ -389,32 +558,47 @@ impl ProjectsHandler {
                     Some(&write),
                     lease,
                 )
-                .await?;
+                .await
+                .map_err(HandlerError::from);
+            card = match obtained {
+                Ok(card) => card,
+                Err(error) if matches!(error.code.as_str(), "invalid_reply" | "consent_lost") => {
+                    return Err(self.refuse_install(&request, deadline, error).await)
+                }
+                Err(error) => return Err(error),
+            };
             let answer = match &card.decision {
                 ConsentDecision::Pending(id) => {
                     return encode_tool_reply(json!({"state":"waiting_for_approval","card_id":id}))
                 }
+                // Another call with these arguments ended the request meanwhile.
+                ConsentDecision::Replay(outcome) if outcome.get("error").is_some() => {
+                    return writes::replay(outcome.clone()).or_else(refused_reply)
+                }
                 ConsentDecision::Replay(_) => {
                     return encode_tool_reply(json!({"installed":true,"already":true}))
                 }
-                ConsentDecision::Refused("consent_declined") => {
-                    return encode_tool_reply(json!({"state":"declined"}))
-                }
                 ConsentDecision::Refused(code) => {
-                    return Err(HandlerError::new(
-                        code,
-                        "consent did not authorize installation",
-                    ))
+                    let error = HandlerError::new(code, "consent did not authorize installation");
+                    return refused_reply(self.refuse_install(&request, deadline, error).await);
                 }
                 ConsentDecision::Approved(answer) => answer,
             };
             if let Some(id) = write.target["review_id"].as_str() {
-                proposal =
-                    Box::pin(self.recheck_tool_review(id, caller, &change, deadline)).await?;
+                proposal = match Box::pin(self.recheck_tool_review(id, caller, &change, deadline))
+                    .await
+                {
+                    Ok(proposal) => proposal,
+                    Err(error) => return Err(self.refuse_install(&request, deadline, error).await),
+                };
             }
             let checked_detail = proposal.review_detail.as_deref().unwrap_or(&detail);
-            if let Some((_, picks)) = checked_detail.picks() {
-                picks.verify(answer)?;
+            let picks = checked_detail
+                .picks()
+                .map_or(Ok(()), |(_, picks)| picks.verify(answer).map(|_| ()))
+                .map_err(HandlerError::from);
+            if let Err(error) = picks {
+                return Err(self.refuse_install(&request, deadline, error).await);
             }
             let checked = answer
                 .picks
@@ -431,8 +615,12 @@ impl ProjectsHandler {
         };
         if no_question {
             if let Some(id) = write.target["review_id"].as_str() {
-                proposal =
-                    Box::pin(self.recheck_tool_review(id, caller, &change, deadline)).await?;
+                proposal = match Box::pin(self.recheck_tool_review(id, caller, &change, deadline))
+                    .await
+                {
+                    Ok(proposal) => proposal,
+                    Err(error) => return Err(self.refuse_install(&request, deadline, error).await),
+                };
             }
         }
         let root = proposal
@@ -462,10 +650,19 @@ impl ProjectsHandler {
             Err(error) if error.code == "install_review_pending" && !no_question => {
                 return encode_tool_reply(json!({"state":"waiting_for_approval","card_id":card_id}))
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(self.refuse_install(&request, deadline, error).await),
         };
-        drop(manual_lease);
         let reply: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
+        if reply.get("error").is_some() {
+            // The shared log accepted the install, but this computer refused its
+            // own part of it, so the request has no applied outcome.
+            let error = match writes::replay(reply) {
+                Err(error) => error,
+                Ok(bytes) => return Ok(bytes),
+            };
+            return Err(self.refuse_install(&request, deadline, error).await);
+        }
+        drop(manual_lease);
         encode_tool_reply(
             json!({"state":"installed","package":name,"version":version,"generation":reply["result"]["generation"]}),
         )
