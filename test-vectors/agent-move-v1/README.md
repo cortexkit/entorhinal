@@ -79,6 +79,14 @@ separate `agent.where` and `agent.move_status` replies.
   `phone-move-declined` shows a refusal when the operator declines the prompt.
   The `phone-*` cases use a daemon-stamped federated `phone` scope on the
   recorded `reserved:callosum` principal.
+- `receiver-hold.json`: while A is still at `published`, B reports a
+  `receiver_disk_full` hold at `cut.takeover`. B publishes its current holds,
+  keyed by cut ID, in the signed hub KV record `nodehold.<box_id>`. A's
+  `agent.where`, `agent.where_many`, `agent.move_status`, and `agent.moves`
+  replies show the hold with `module_id: "entorhinal"` and no `message`. After
+  B's retry succeeds, B publishes an empty `holds` map. `agent.where` then omits
+  `moving.hold` and `agent.moves` returns `moves[0].hold: null`, even though A is
+  still at `published`.
 - `targets.json`: paired-phone `agent.archive_targets` reads for a live Fonso.
   The first reply shows a compatible member (`can_take: true`), an untested
   format pair (`version_pair_untested`), and a member with no cached record
