@@ -556,7 +556,8 @@ impl Worker {
             }
             let mut retry_at = now + DEFAULTS_RETRY;
             if self.store().is_some() {
-                match Box::pin(defaults.reconcile_signed_installs_except(&refused)).await {
+                let result = Box::pin(defaults.reconcile_signed_installs_except(&refused)).await;
+                match result {
                     Ok(()) => {
                         refused = self
                             .health
