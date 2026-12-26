@@ -1,7 +1,10 @@
 //! Move coordination on the same watched, authenticated KV as residence.
 
 use super::*;
-use crate::hub_moves::{self as moves, Move, Node, Participant, SeenMove, State};
+use crate::hub_moves::{
+    self as moves, Move, Node, NodeHold, NodeHoldEntry, Participant, SeenMove, State,
+};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Position {
@@ -227,6 +230,11 @@ impl Residence {
                 serde_json::from_value(accepted.body.clone()).map_err(crate::invalid_params)?;
             if header.writer != box_id || !body.valid_advertisement(box_id) {
                 return Err(bad_record("invalid participant advertisement"));
+            }
+        } else if let Some(box_id) = key.strip_prefix("nodehold.") {
+            let body = NodeHold::deserialize(&accepted.body).map_err(crate::invalid_params)?;
+            if header.writer != box_id || !body.valid_for(box_id) {
+                return Err(bad_record("invalid receiver holds"));
             }
         }
         Ok(accepted)
@@ -732,6 +740,84 @@ impl Residence {
             .await?;
         // A settled delete may have no useful new position.
         Ok(result.position.unwrap_or_default())
+    }
+
+    pub(crate) async fn publish_node_holds(
+        &self,
+        holds: BTreeMap<String, NodeHoldEntry>,
+        now_ms: i64,
+    ) -> Result<(), HandlerError> {
+        let key = moves::node_hold_key(&self.box_id);
+        let previous = self.move_cached(&key).await?;
+        let prior = previous
+            .as_ref()
+            .and_then(|row| row.body.as_ref())
+            .map(NodeHold::deserialize)
+            .transpose()
+            .map_err(crate::invalid_params)?;
+        if prior.as_ref().map_or_else(
+            || holds.is_empty(),
+            |prior| {
+                prior.holds.len() == holds.len()
+                    && holds.iter().all(|(cut, entry)| {
+                        prior.holds.get(cut).is_some_and(|last| {
+                            entry.same_hold(last)
+                                && last.fresh(now_ms)
+                                && now_ms.saturating_sub(last.updated_at)
+                                    < moves::NODE_HOLD_REFRESH_MS
+                        })
+                    })
+            },
+        ) {
+            return Ok(());
+        }
+        let body = NodeHold {
+            v: 1,
+            box_id: self.box_id.clone(),
+            holds,
+        };
+        if !body.valid_for(&self.box_id) {
+            return Err(bad_record("invalid receiver holds"));
+        }
+
+        // Reuse an attempt for the same facts during one refresh window. A
+        // changed map or a later window can replace it at the same predecessor
+        // without retrying an obsolete hold or indefinitely reusing its timestamp.
+        let facts: BTreeMap<_, _> = body
+            .holds
+            .iter()
+            .map(|(cut, entry)| (cut, (&entry.op, &entry.code, &entry.message)))
+            .collect();
+        let name = "nodehold.publish";
+        let digest = hub_write::params_digest(name, &json!(facts))?;
+        let expected = previous.map_or(0, |row| row.revision);
+        let deadline = Instant::now() + BUDGET;
+        let episode = self.backend.writer_episode(deadline).await?;
+        let hub = self.health.hub.movement.installed_id().unwrap_or_default();
+        let window = now_ms / moves::NODE_HOLD_REFRESH_MS;
+        let request_key = format!("{name}:{hub}:{key}:{episode}:{expected}:{window}:{digest}");
+        let request = hub_write::Request {
+            request_key: &request_key,
+            params_digest: &digest,
+            writer: &self.box_id,
+            writer_ep: episode,
+        };
+        // Older readers ignore unknown Puts but reject unknown Deletes. Clearing
+        // the last hold always puts an empty map, even during a rolling upgrade.
+        let step = Step {
+            name: name.into(),
+            key,
+            expected,
+            payload: Payload::Record {
+                kind: "nodehold".into(),
+                body: json!(body),
+                snapshot_id: None,
+            },
+        };
+        self.backend
+            .write(&request, &step, None, None, deadline)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn advertise_node(

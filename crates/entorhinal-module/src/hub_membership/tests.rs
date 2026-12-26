@@ -799,7 +799,6 @@ async fn hub_membership_vouched_key_reads_only_shared_op_support_and_is_never_sa
         Sight::ReconfirmsCached,
         Sight::SharedOpSupport,
     ];
-    let node = format!("node.{B}");
     let records = [
         ("wrapreq", format!("wrapreq.{B}")),
         ("wrap", format!("wrap.1.{B}.{C}")),
@@ -810,8 +809,9 @@ async fn hub_membership_vouched_key_reads_only_shared_op_support_and_is_never_sa
         ("roleprefer", "roleprefer.studio".into()),
         ("rolehandback", "rolehandback.studio".into()),
         ("move", "move.cut".into()),
-        // Another computer's capability list.
+        // A vouch does not let a writer publish another computer's signals.
         ("node", format!("node.{A}")),
+        ("nodehold", format!("nodehold.{A}")),
     ];
     for (kind, at) in &records {
         let bytes = record(at, (B, 0), &b, kind).await;
@@ -820,11 +820,15 @@ async fn hub_membership_vouched_key_reads_only_shared_op_support_and_is_never_sa
             assert_eq!(key.unwrap(), None, "{at}");
         }
     }
-    let support = record(&node, (B, 0), &b, "node").await;
-    for sight in sights {
-        let key = reader.membership.kv_key(&support, vouched_at, sight);
-        let read_only = matches!(sight, Sight::SharedOpSupport);
-        assert_eq!(key.unwrap(), read_only.then(|| b.public_hex()));
+    let mut signals = Vec::new();
+    for kind in ["node", "nodehold"] {
+        let support = record(&format!("{kind}.{B}"), (B, 0), &b, kind).await;
+        for sight in sights {
+            let key = reader.membership.kv_key(&support, vouched_at, sight);
+            let read_only = matches!(sight, Sight::SharedOpSupport);
+            assert_eq!(key.unwrap(), read_only.then(|| b.public_hex()), "{kind}");
+        }
+        signals.push(support);
     }
 
     // A shared operation waits for the vouched computer. Nothing else counts it.
@@ -846,8 +850,10 @@ async fn hub_membership_vouched_key_reads_only_shared_op_support_and_is_never_sa
         .append((A, 0), &a, "member.removed", removal(A, &a))
         .await;
     reader.discover().await;
-    let key = membership.kv_key(&support, removed, Sight::SharedOpSupport);
-    assert_eq!(key.unwrap(), None);
+    for signal in &signals {
+        let key = membership.kv_key(signal, removed, Sight::SharedOpSupport);
+        assert_eq!(key.unwrap(), None);
+    }
     assert_eq!(ids(membership.shared_op_members(removed)), [C]);
 }
 

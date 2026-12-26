@@ -3,7 +3,7 @@
 
 use super::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use super::shared_write::OPERATOR_BOUND;
-use super::{encode_result, HandlerError, ProjectsHandler, RouteKey};
+use super::{encode_result, hub_moves, HandlerError, ProjectsHandler, RouteKey};
 use cortexkit_role_agent_data::refs::CutId;
 use entorhinal_core::{
     move_record::MoveParticipant,
@@ -129,10 +129,11 @@ impl ProjectsHandler {
     pub(super) fn move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let request: StatusRequest = parse(params)?;
         let (view, row) = self.with_store(|s| {
-            Ok((
-                s.move_status_view(&request.cut_id)?,
-                s.agent_move_snapshot(&request.cut_id)?,
-            ))
+            let mut view = s.move_status_view(&request.cut_id)?;
+            if let Some(view) = &mut view {
+                show_receiver_hold(s, view, (self.clock)());
+            }
+            Ok((view, s.agent_move_snapshot(&request.cut_id)?))
         })?;
         let mut view = view.ok_or_else(unknown_move)?;
         if let Some(row) = &row {
@@ -145,8 +146,14 @@ impl ProjectsHandler {
 
     pub(super) fn moves(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let _: EmptyRequest = parse(params)?;
-        let (mut views, rows) =
-            self.with_store(|s| Ok((s.moves_view()?, s.list_agent_moves()?)))?;
+        let now_ms = (self.clock)();
+        let (mut views, rows) = self.with_store(|s| {
+            let mut views = s.moves_view()?;
+            for view in &mut views {
+                show_receiver_hold(s, view, now_ms);
+            }
+            Ok((views, s.list_agent_moves()?))
+        })?;
         for view in &mut views {
             if let Some(row) = rows.iter().find(|r| view["cut_id"] == r.cut_id.as_str()) {
                 show_skipped(view, row);
@@ -321,6 +328,37 @@ impl ProjectsHandler {
         encode_result(setting)
     }
 }
+/// Supplement a published source checkpoint from the authenticated local KV cache.
+pub(super) fn show_receiver_hold(store: &RegistryStore, view: &mut Value, now_ms: i64) {
+    if view["side"] != "source" || view["step"] != "published" || !view["hold"].is_null() {
+        return;
+    }
+    let (Some(peer), Some(cut)) = (view["peer"].as_str(), view["cut_id"].as_str()) else {
+        return;
+    };
+    // The hub watcher authenticates the record before caching it. A held or
+    // refused revision must not surface an older accepted hold.
+    let Ok(Some(row)) = store.hub_kv_cached(&hub_moves::node_hold_key(peer)) else {
+        return;
+    };
+    if row.integrity_failed || row.accepted_revision != Some(row.revision) {
+        return;
+    }
+    let Some(body) = row.body else { return };
+    let Ok(node) = serde_json::from_value::<hub_moves::NodeHold>(body) else {
+        return;
+    };
+    let Some(entry) = node.holds.get(cut).filter(|entry| entry.fresh(now_ms)) else {
+        return;
+    };
+    // Desktop uses module_id to distinguish a receiver hold from an unreachable peer.
+    let mut hold = json!({"module_id":"entorhinal","op":entry.op,"code":entry.code});
+    if let Some(message) = &entry.message {
+        hold["message"] = json!(message);
+    }
+    view["hold"] = hold;
+}
+
 /// The public move view leaves out the private plan, so copy out the one plan
 /// fact an operator needs: which participants this receiver skipped because
 /// they are not installed here.

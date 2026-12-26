@@ -279,8 +279,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Backend for IdentityLog<
     ) -> Result<AcceptedKv, HandlerError> {
         // The generation is inside the sealed body. After opening it, the
         // residence rule checks whether a closed episode has a predecessor.
-        self.verify_kv(key, bytes, Sight::FirstOrAfterGap, deadline)
-            .await
+        let sight = if key.starts_with("nodehold.") {
+            // A current member can vouch for the receiving computer's own signal.
+            Sight::SharedOpSupport
+        } else {
+            Sight::FirstOrAfterGap
+        };
+        self.verify_kv(key, bytes, sight, deadline).await
     }
     async fn record_applied(
         &self,
@@ -836,7 +841,7 @@ impl Residence {
                             pending.clear();
                             self.watched.write().unwrap().role_seen.clear();
                         } else {
-                            pending.retain(|key, _| role_key_name(key).is_none() && !key.starts_with("move.") && !key.starts_with("node."));
+                            pending.retain(|key, _| role_key_name(key).is_none() && !key.starts_with("move.") && !is_node_signal(key));
                         }
                         self.reset_role_watch();
                         self.forget_dropped(&pending);
@@ -900,6 +905,7 @@ impl Residence {
                 // woke then found the hub not ready, so wake it again now.
                 if let Some(wake) = self.move_wake.upgrade() {
                     wake.hub_changed();
+                    wake.receiver_holds_changed();
                 }
             }
             ready = next_ready;
@@ -922,7 +928,7 @@ impl Residence {
         let residence = key
             .strip_prefix("residence.")
             .is_some_and(entorhinal_core::agent::valid_agent_id);
-        let before = residence.then(|| {
+        let before = (residence || key.starts_with("nodehold.")).then(|| {
             let watched = self.watched.read().unwrap();
             (
                 watched.revisions.get(&key).copied(),
@@ -1014,10 +1020,15 @@ impl Residence {
         // Wake readers after the held state clears, not just at KV catch-up.
         if key.starts_with("move.")
             || key.starts_with("residence.")
-            || (settled && key.starts_with("node."))
+            || (settled && is_node_signal(&key))
         {
             if let Some(wake) = self.move_wake.upgrade() {
                 wake.hub_changed();
+                // A checkpoint can clear the hold while its first Put is still
+                // in flight. Reconcile again once our own record is visible.
+                if settled && key.strip_prefix("nodehold.") == Some(self.box_id.as_str()) {
+                    wake.receiver_holds_changed();
+                }
             }
         }
         where_changed
@@ -1077,7 +1088,7 @@ impl Residence {
             }
             return Ok(());
         }
-        if key.starts_with("move.") || key.starts_with("node.") {
+        if key.starts_with("move.") || is_node_signal(key) {
             match self
                 .judge_move_signal(key, value, old.as_ref(), deadline)
                 .await
@@ -1752,6 +1763,10 @@ pub(super) fn committed_mint(epoch: &Value) -> Option<&str> {
         "pending" => epoch["base_mint_id"].as_str(),
         _ => None,
     }
+}
+
+fn is_node_signal(key: &str) -> bool {
+    key.starts_with("node.") || key.starts_with("nodehold.")
 }
 
 pub(super) fn delete_allowed_without_epoch(key: &str, last: Option<&Value>) -> bool {

@@ -233,7 +233,7 @@ impl Proof {
             .map(|key| key.public.as_str())
     }
 
-    /// The key for a vouched computer's capability list. KV records have no log
+    /// The key for a vouched computer's capability list or receiver holds. KV records have no log
     /// position to compare with a voucher's removal, so a voucher must still be
     /// a member.
     pub(super) fn vouched_node_key(&self, record: &UnverifiedRecord, applied: u64) -> Option<&str> {
@@ -242,8 +242,12 @@ impl Proof {
             .timeline
             .before(&header.writer, applied.saturating_add(1));
         let episode = (header.writer.clone(), header.writer_ep);
-        if header.kind != "node"
-            || header.key.strip_prefix("node.") != Some(&header.writer)
+        let own_node = match header.kind.as_str() {
+            "node" => header.key.strip_prefix("node."),
+            "nodehold" => header.key.strip_prefix("nodehold."),
+            _ => None,
+        } == Some(header.writer.as_str());
+        if !own_node
             || state.closed.is_some()
             || state.episode != header.writer_ep
             || (episode.1 != 0

@@ -342,6 +342,18 @@ async fn fleet_record_control_kinds_are_signed_without_an_epoch() {
 }
 
 #[test]
+fn fleet_record_nodehold_header_requires_sealing_and_matching_kind() {
+    let vectors = cases();
+    let mut header = header(&vectors["log"]);
+    header.kind = "nodehold".into();
+    header.key = format!("nodehold.{}", header.writer);
+    assert!(header.sealed().unwrap());
+
+    header.key = format!("node.{}", header.writer);
+    assert_eq!(header.sealed().unwrap_err().code, "record_invalid");
+}
+
+#[test]
 fn fleet_record_refuses_ambiguous_or_noncanonical_envelopes() {
     let vectors = cases();
     let good = text(&vectors["residence"], "envelope_utf8");

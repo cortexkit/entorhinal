@@ -42,6 +42,80 @@ pub(super) fn node_key(box_id: &str) -> String {
     format!("node.{box_id}")
 }
 
+pub(super) fn node_hold_key(box_id: &str) -> String {
+    format!("nodehold.{box_id}")
+}
+
+pub(super) const NODE_HOLD_TTL_MS: i64 = 10 * 60 * 1000;
+pub(super) const NODE_HOLD_REFRESH_MS: i64 = 2 * 60 * 1000;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NodeHold {
+    pub v: u32,
+    #[serde(rename = "box")]
+    pub box_id: String,
+    pub holds: BTreeMap<String, NodeHoldEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NodeHoldEntry {
+    pub op: String,
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub updated_at: i64,
+}
+
+impl NodeHold {
+    pub(super) fn valid_for(&self, box_id: &str) -> bool {
+        self.v == 1
+            && self.box_id == box_id
+            && crate::hub_membership::box_id(box_id)
+            && self.holds.len() <= 16
+            && self
+                .holds
+                .iter()
+                .all(|(cut, entry)| crate::door_client::valid_cut_id(cut) && entry.valid())
+    }
+}
+
+impl NodeHoldEntry {
+    fn valid(&self) -> bool {
+        !self.op.is_empty()
+            && self.op.len() <= 64
+            && !self.code.is_empty()
+            && self.code.len() <= 64
+            && self
+                .message
+                .as_ref()
+                .is_none_or(|message| message.len() <= 256)
+            && self.updated_at >= 0
+    }
+
+    pub(super) fn from_checkpoint(hold: &Value, now_ms: i64) -> Option<Self> {
+        let entry = Self {
+            op: hold["op"].as_str()?.into(),
+            code: hold["code"].as_str()?.into(),
+            message: hold["message"]
+                .as_str()
+                .map(|message| message[..message.floor_char_boundary(256)].to_owned()),
+            updated_at: now_ms,
+        };
+        entry.valid().then_some(entry)
+    }
+
+    pub(super) fn same_hold(&self, other: &Self) -> bool {
+        self.op == other.op && self.code == other.code && self.message == other.message
+    }
+
+    pub(super) fn fresh(&self, now_ms: i64) -> bool {
+        now_ms.saturating_sub(self.updated_at) <= NODE_HOLD_TTL_MS
+            && self.updated_at <= now_ms.saturating_add(NODE_HOLD_TTL_MS)
+    }
+}
+
 pub(super) fn conflict() -> HandlerError {
     HandlerError::new("move_state_conflict", "the move and residence do not agree")
 }
