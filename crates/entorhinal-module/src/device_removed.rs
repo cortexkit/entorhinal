@@ -1,6 +1,10 @@
 //! Account-local durable reader of Callosum's device removals. Each removal is
 //! acknowledged only after the shared hub has stored everything it calls for:
 //! the epoch without the removed computer, and its `member.removed` entry.
+//!
+//! Several computers removed at once leave Callosum's roster together. The hub
+//! refuses to drop only one of them, because it can't tell why the others are
+//! missing, so the reader hands it the queued removals together.
 
 use std::{future::Future, sync::Weak, time::Duration};
 
@@ -10,9 +14,9 @@ use cortexkit_bus_client::{BusClient, BusClientOptions, EventDelivery, EventItem
 use cortexkit_bus_naming::EventSubject;
 use tokio::{sync::Notify, time::Instant};
 
+use super::{hub_epoch::MEMBERS_INCOMPLETE, HandlerError, ProjectsHandler};
 #[cfg(not(test))]
 use super::{log_client::SubcConnector, MODULE_ID};
-use super::{HandlerError, ProjectsHandler};
 
 #[cfg(not(test))]
 const DURABLE: &str = "m_entorhinal";
@@ -20,6 +24,10 @@ const CALLOSUM: &str = "callosum";
 const DELIVERY_BOUND: Duration = Duration::from_secs(60);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How many further deliveries one refused removal may read, and how long to
+/// wait for each. Only removals already queued matter, so the wait is short.
+const MAX_QUEUED: usize = 16;
+const QUEUED_WAIT: Duration = Duration::from_millis(150);
 
 #[async_trait]
 trait Delivery: Send {
@@ -40,7 +48,9 @@ trait Intake: Send + Sync {
     /// Whether the shared hub's epoch controller is running. Nothing may be
     /// pulled before that, because no one could store the removal.
     fn ready(&self) -> bool;
-    async fn remove(&self, body: &[u8], deadline: Instant) -> Result<(), HandlerError>;
+    /// Store these removals together. `Ok` means all of them can be
+    /// acknowledged.
+    async fn remove_batch(&self, bodies: &[&[u8]], deadline: Instant) -> Result<(), HandlerError>;
 }
 
 #[async_trait]
@@ -50,11 +60,11 @@ impl Intake for Weak<ProjectsHandler> {
             .is_some_and(|handler| handler.has_device_removal_intake())
     }
 
-    async fn remove(&self, body: &[u8], deadline: Instant) -> Result<(), HandlerError> {
+    async fn remove_batch(&self, bodies: &[&[u8]], deadline: Instant) -> Result<(), HandlerError> {
         let handler = self
             .upgrade()
             .ok_or_else(|| HandlerError::new("hub_not_ready", "the module is stopping"))?;
-        handler.hub_device_removed(body, deadline).await
+        handler.hub_device_removed_batch(bodies, deadline).await
     }
 }
 
@@ -174,24 +184,17 @@ impl<I: Intake> Worker<I> {
             return Ok(());
         };
         if !is_device_removal(item.subject()) {
-            tracing::warn!(subject = ?item.subject(), "discarding an unexpected device removal subject");
-            return item.term().await;
+            return discard_subject(item).await;
         }
-        let Err(error) = self
-            .intake
-            .remove(item.body(), Instant::now() + DELIVERY_BOUND)
-            .await
-        else {
+        let deadline = Instant::now() + DELIVERY_BOUND;
+        let Err(error) = self.intake.remove_batch(&[item.body()], deadline).await else {
             return item.ack().await;
         };
+        if error.code == MEMBERS_INCOMPLETE {
+            return self.remove_with_queued(item, error, inbox, deadline).await;
+        }
         match error.code.as_str() {
-            "record_invalid" => {
-                tracing::warn!(
-                    message = error.message,
-                    "discarding an invalid device removal"
-                );
-                item.term().await
-            }
+            "record_invalid" => discard_invalid(item, &error).await,
             // A phone was removed, or this computer itself was. Neither
             // changes the hub from here.
             "removal_box_unknown" | "member_episode_invalid" => {
@@ -202,9 +205,74 @@ impl<I: Intake> Worker<I> {
                 );
                 item.ack().await
             }
-            _ => Err(format!("{}: {}", error.code, error.message)),
+            _ => Err(retry_later(&error)),
         }
     }
+
+    /// `first` was refused because other computers are missing from the roster.
+    /// Read the removals queued behind it, which may name those computers, and
+    /// try them together. An error leaves every valid one unacknowledged.
+    async fn remove_with_queued<B: Inbox>(
+        &self,
+        first: B::Delivery,
+        mut refusal: HandlerError,
+        inbox: &mut B,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let mut batch = vec![first];
+        for _ in 0..MAX_QUEUED {
+            let Ok(next) = tokio::time::timeout(QUEUED_WAIT, inbox.next()).await else {
+                break;
+            };
+            let Some(item) = next? else {
+                break;
+            };
+            if !is_device_removal(item.subject()) {
+                discard_subject(item).await?;
+                continue;
+            }
+            batch.push(item);
+            let bodies: Vec<&[u8]> = batch.iter().map(Delivery::body).collect();
+            let result = self.intake.remove_batch(&bodies, deadline).await;
+            let Err(error) = result else {
+                for item in batch {
+                    item.ack().await?;
+                }
+                return Ok(());
+            };
+            if error.code == "record_invalid" {
+                // The intake already decoded every earlier body, so the newest
+                // one is malformed.
+                if let Some(item) = batch.pop() {
+                    discard_invalid(item, &error).await?;
+                }
+                continue;
+            }
+            let incomplete = error.code == MEMBERS_INCOMPLETE;
+            refusal = error;
+            if !incomplete {
+                break;
+            }
+        }
+        Err(retry_later(&refusal))
+    }
+}
+
+async fn discard_subject(item: impl Delivery) -> Result<(), String> {
+    tracing::warn!(subject = ?item.subject(), "discarding an unexpected device removal subject");
+    item.term().await
+}
+
+async fn discard_invalid(item: impl Delivery, error: &HandlerError) -> Result<(), String> {
+    tracing::warn!(
+        message = error.message,
+        "discarding an invalid device removal"
+    );
+    item.term().await
+}
+
+fn retry_later(error: &HandlerError) -> String {
+    format!("{}: {}", error.code, error.message)
 }
 
 impl ProjectsHandler {
@@ -310,6 +378,21 @@ mod tests {
         }
     }
 
+    /// Keeps waiting once its events are read, as a connected bus does.
+    struct IdleInbox(FakeInbox);
+
+    #[async_trait]
+    impl Inbox for IdleInbox {
+        type Delivery = FakeDelivery;
+
+        async fn next(&mut self) -> Result<Option<FakeDelivery>, String> {
+            match self.0 .0.pop_front() {
+                Some(item) => Ok(Some(item)),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
     struct FakeIntake {
         ready: AtomicBool,
         replies: Mutex<VecDeque<Result<(), HandlerError>>>,
@@ -322,13 +405,14 @@ mod tests {
             self.ready.load(Ordering::SeqCst)
         }
 
-        async fn remove(&self, body: &[u8], _: Instant) -> Result<(), HandlerError> {
-            self.log.lock().unwrap().push(Call::Remove(body.to_vec()));
+        async fn remove_batch(&self, bodies: &[&[u8]], _: Instant) -> Result<(), HandlerError> {
+            self.log.lock().unwrap().push(Call::Remove(bodies.concat()));
             self.replies.lock().unwrap().pop_front().unwrap()
         }
     }
 
-    /// One event per reply, with the body naming its place in the queue.
+    /// Replies answer the intake calls in order. Each body is one byte, the
+    /// event's place in the queue, so a batch logs one byte per event.
     fn fixture(
         events: &[&str],
         replies: impl IntoIterator<Item = Result<(), HandlerError>>,
@@ -411,6 +495,68 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn device_removed_hands_over_simultaneous_removals_together() {
+        let replies = [refused(MEMBERS_INCOMPLETE), Ok(())];
+        let (worker, mut inbox, log) = fixture(&[REMOVED, REMOVED], replies);
+        worker.step(&mut inbox).await.unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                Call::Remove(vec![0]),
+                Call::Remove(vec![0, 1]),
+                Call::Ack,
+                Call::Ack
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device_removed_leaves_a_lone_incomplete_removal_for_redelivery() {
+        let (worker, inbox, log) = fixture(&[REMOVED], [refused(MEMBERS_INCOMPLETE)]);
+        let mut inbox = IdleInbox(inbox);
+        let error = worker.step(&mut inbox).await.unwrap_err();
+        assert!(error.contains(MEMBERS_INCOMPLETE), "{error}");
+        assert_eq!(*log.lock().unwrap(), [Call::Remove(vec![0])]);
+    }
+
+    #[tokio::test]
+    async fn device_removed_discards_only_the_bad_deliveries_queued_behind_a_removal() {
+        let (worker, mut inbox, log) = fixture(
+            &[REMOVED, "callosum.device_added.v1", REMOVED, REMOVED],
+            [
+                refused(MEMBERS_INCOMPLETE),
+                refused("record_invalid"),
+                Ok(()),
+            ],
+        );
+        worker.step(&mut inbox).await.unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                Call::Remove(vec![0]),
+                Call::Term,
+                Call::Remove(vec![0, 2]),
+                Call::Term,
+                Call::Remove(vec![0, 3]),
+                Call::Ack,
+                Call::Ack
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn device_removed_stops_reading_the_queue_after_any_other_failure() {
+        let replies = [refused(MEMBERS_INCOMPLETE), refused("hub_unavailable")];
+        let (worker, mut inbox, log) = fixture(&[REMOVED, REMOVED, REMOVED], replies);
+        let error = worker.step(&mut inbox).await.unwrap_err();
+        assert!(error.contains("hub_unavailable"), "{error}");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [Call::Remove(vec![0]), Call::Remove(vec![0, 1])]
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn device_removed_connects_only_once_the_hub_takes_removals() {
         let (worker, inbox, log) = fixture(&[REMOVED], [Ok(())]);
@@ -450,7 +596,11 @@ mod tests {
         let handler = Arc::new(ProjectsHandler::new().unwrap());
         let intake = Arc::downgrade(&handler);
         assert!(!intake.ready());
-        let error = intake.remove(b"{}", Instant::now()).await.unwrap_err();
+        let body: &[u8] = b"{}";
+        let error = intake
+            .remove_batch(&[body], Instant::now())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "hub_not_ready");
     }
 }

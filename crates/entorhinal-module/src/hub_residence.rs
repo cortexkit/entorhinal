@@ -427,7 +427,8 @@ impl Runtime {
             .zip(log.epoch_watch())
             .map(|(controller, feed)| {
                 let watcher = controller.clone();
-                let task = tokio::spawn(async move { watcher.watch(feed).await });
+                let removal_wake = self.removal_wake.clone();
+                let task = tokio::spawn(async move { watcher.watch(feed, removal_wake).await });
                 (controller as Arc<dyn crate::hub_epoch::RemovalIntake>, task)
             });
         let service = Arc::new(Residence {
@@ -511,14 +512,14 @@ impl ProjectsHandler {
         self.device_removal_intake().is_some()
     }
 
-    pub(super) async fn hub_device_removed(
+    pub(super) async fn hub_device_removed_batch(
         &self,
-        bytes: &[u8],
+        items: &[&[u8]],
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.device_removal_intake()
             .ok_or_else(not_ready)?
-            .deliver(bytes, deadline)
+            .deliver_batch(items, deadline)
             .await
     }
 

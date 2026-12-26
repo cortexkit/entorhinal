@@ -33,6 +33,10 @@ use crate::{
 const KEY: &str = "epoch";
 const RECOVERY: Duration = Duration::from_secs(60);
 const BUDGET: Duration = Duration::from_secs(25);
+/// A rotation was put off because Callosum's roster left out a computer that no
+/// removal names. The roster can omit a live computer, for example one that is
+/// not paired with this one or while Callosum starts, so nothing was written.
+pub(super) const MEMBERS_INCOMPLETE: &str = "fleet_members_incomplete";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -183,7 +187,14 @@ impl RemovalEvent {
         }
         Ok(event)
     }
+
+    fn decode_all(items: &[&[u8]]) -> Result<Vec<Self>, HandlerError> {
+        items.iter().map(|bytes| Self::decode(bytes)).collect()
+    }
 }
+
+/// A removal that needs a new epoch, with the removed device's fingerprint.
+type PendingRemoval = (DropBox, String);
 
 /// What a well-formed removal event asked of this hub.
 enum Removal {
@@ -212,7 +223,7 @@ impl Removal {
 }
 
 /// `device_removed` reads the bus controller's `m_entorhinal` durable for
-/// `ck.{acct}.event.callosum.device_removed.v1` into `RemovalIntake::deliver`.
+/// `ck.{acct}.event.callosum.device_removed.v1` into `RemovalIntake::deliver_batch`.
 pub(super) struct Controller<T, U> {
     log: Arc<IdentityLog<T, U>>,
     reader: Arc<EpochReader<T>>,
@@ -225,14 +236,22 @@ pub(super) trait RemovalIntake: Send + Sync {
     /// `record_invalid` means the event itself is malformed;
     /// `removal_box_unknown` and `member_episode_invalid` mean this hub has
     /// nothing to do for it. Any other error leaves the event for a retry.
-    async fn deliver(&self, bytes: &[u8], deadline: Instant) -> Result<(), HandlerError>;
+    async fn deliver(&self, bytes: &[u8], deadline: Instant) -> Result<(), HandlerError> {
+        self.deliver_batch(&[bytes], deadline).await
+    }
+
+    /// Store several removals together, in one new epoch if any of them needs
+    /// one. `Ok` means every event can be acknowledged. Events this hub has
+    /// nothing to do for are skipped, unless one was delivered alone. After an
+    /// error, no event may be acknowledged.
+    async fn deliver_batch(&self, items: &[&[u8]], deadline: Instant) -> Result<(), HandlerError>;
 }
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> RemovalIntake for Controller<T, U> {
-    async fn deliver(&self, bytes: &[u8], deadline: Instant) -> Result<(), HandlerError> {
-        let event = RemovalEvent::decode(bytes)?;
-        self.remove(event, deadline)
+    async fn deliver_batch(&self, items: &[&[u8]], deadline: Instant) -> Result<(), HandlerError> {
+        let events = RemovalEvent::decode_all(items)?;
+        self.remove_batch(&events, deadline)
             .await
             .map_err(retryable)?
             .into_result()
@@ -270,20 +289,42 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         bytes: &[u8],
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        self.remove(RemovalEvent::decode(bytes)?, deadline)
+        // Boxed so the rotation's large state doesn't grow the caller's future.
+        Box::pin(self.deliver_batch(&[bytes], deadline)).await
+    }
+
+    pub(super) async fn deliver_batch(
+        &self,
+        items: &[&[u8]],
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.remove_batch(&RemovalEvent::decode_all(items)?, deadline)
             .await?
             .into_result()
     }
 
-    async fn remove(
+    /// Apply every removal in `events`. Computers removed at the same time leave
+    /// Callosum's roster together, and a rotation for only one of them is
+    /// refused because the others are missing, so they must share one rotation.
+    async fn remove_batch(
         &self,
-        event: RemovalEvent,
+        events: &[RemovalEvent],
         deadline: Instant,
     ) -> Result<Removal, HandlerError> {
+        // Only an event delivered alone reports why it needs no hub change.
+        let alone = events.len() == 1;
         // A removed computer can lose its hub access, so recognize its own
         // removal before reading the hub.
-        if event.box_id.as_ref() == Some(&self.reader.own_box) {
-            return Ok(Removal::OwnBox);
+        let others: Vec<_> = events
+            .iter()
+            .filter(|event| event.box_id.as_ref() != Some(&self.reader.own_box))
+            .collect();
+        if others.is_empty() {
+            return Ok(if alone {
+                Removal::OwnBox
+            } else {
+                Removal::Settled
+            });
         }
         let _guard = timeout_at(deadline, self.changing.lock())
             .await
@@ -292,89 +333,120 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         // after the previous mint's removals have been appended.
         let observed = self.reader.read(deadline).await?.ok_or_else(unavailable)?;
         let applied = self.caught_up(deadline).await?;
-        let listed = observed.epoch.contains_removal(&event.removal_id);
-        if listed && observed.epoch.state == State::Pending {
-            return Err(rotation_pending());
-        }
-        if self
-            .reader
-            .membership
-            .removal_applied("", 0, Some(&event.removal_id), applied)
-        {
-            return Ok(Removal::Settled);
-        }
-        if listed {
-            // The epoch was committed, but its minter may have stopped before
-            // it appended the removal.
-            self.reader.ensure(&observed, deadline).await?;
-            self.append_missing(&observed, deadline).await?;
-            return Ok(Removal::Settled);
-        }
-        let box_id = match event.box_id {
-            Some(id) => id,
-            None => {
-                let peers = timeout_at(deadline, self.log.peer_keys().fleet_peers())
-                    .await
-                    .unwrap_or_else(|_| Err(busy()));
-                let paired = peers.as_ref().ok().and_then(|peers| {
-                    peers
-                        .iter()
-                        .find_map(|(id, fp)| (*fp == event.fingerprint).then(|| id.clone()))
-                });
-                match paired.or_else(|| {
-                    self.reader
-                        .membership
-                        .box_for_fingerprint(&event.fingerprint, applied)
-                }) {
-                    Some(id) => id,
-                    None => {
-                        // Without the roster this could still be a computer.
-                        peers?;
-                        return Ok(Removal::UnknownBox);
-                    }
-                }
+        let mut pending: Vec<PendingRemoval> = Vec::new();
+        for event in others {
+            let listed = observed.epoch.contains_removal(&event.removal_id);
+            if listed && observed.epoch.state == State::Pending {
+                return Err(rotation_pending());
             }
-        };
-        if box_id == self.reader.own_box {
-            return Ok(Removal::OwnBox);
+            if self
+                .reader
+                .membership
+                .removal_applied("", 0, Some(&event.removal_id), applied)
+            {
+                continue;
+            }
+            if listed {
+                // The epoch was committed, but its minter may have stopped before
+                // it appended the removal.
+                self.reader.ensure(&observed, deadline).await?;
+                self.append_missing(&observed, deadline).await?;
+                continue;
+            }
+            let Some(box_id) = self.removed_box(event, applied, deadline).await? else {
+                if alone {
+                    return Ok(Removal::UnknownBox);
+                }
+                continue;
+            };
+            if box_id == self.reader.own_box {
+                if alone {
+                    return Ok(Removal::OwnBox);
+                }
+                continue;
+            }
+            let removal = DropBox {
+                box_id,
+                removal_id: Some(event.removal_id.clone()),
+            };
+            pending.push((removal, event.fingerprint.clone()));
         }
-        let removal = DropBox {
-            box_id,
-            removal_id: Some(event.removal_id),
-        };
-        self.rotate_for_removal(&observed, &removal, &event.fingerprint, applied, deadline)
+        self.rotate_for_removals(&observed, &pending, applied, deadline)
             .await?;
         Ok(Removal::Settled)
     }
 
-    async fn rotate_for_removal(
+    /// The computer a removal names. `None` when nothing links the device to
+    /// a computer.
+    async fn removed_box(
+        &self,
+        event: &RemovalEvent,
+        applied: u64,
+        deadline: Instant,
+    ) -> Result<Option<String>, HandlerError> {
+        if let Some(id) = &event.box_id {
+            return Ok(Some(id.clone()));
+        }
+        let peers = timeout_at(deadline, self.log.peer_keys().fleet_peers())
+            .await
+            .unwrap_or_else(|_| Err(busy()));
+        let paired = peers.as_ref().ok().and_then(|peers| {
+            peers
+                .iter()
+                .find_map(|(id, fp)| (*fp == event.fingerprint).then(|| id.clone()))
+        });
+        let known = paired.or_else(|| {
+            self.reader
+                .membership
+                .box_for_fingerprint(&event.fingerprint, applied)
+        });
+        if known.is_none() {
+            // Without the roster this could still be a computer.
+            peers?;
+        }
+        Ok(known)
+    }
+
+    /// Store removals the register does not list yet, with at most one rotation.
+    async fn rotate_for_removals(
         &self,
         observed: &Observed,
-        removal: &DropBox,
-        fingerprint: &str,
+        removals: &[PendingRemoval],
         applied: u64,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        if let Some((_, epoch, None)) = self.reader.membership.removed_at(&removal.box_id, applied)
-        {
-            return self.append_removal(removal, epoch, deadline).await;
+        let mut open = Vec::new();
+        for (removal, fingerprint) in removals {
+            if let Some((_, epoch, None)) =
+                self.reader.membership.removed_at(&removal.box_id, applied)
+            {
+                self.append_removal(removal, epoch, deadline).await?;
+            } else {
+                open.push((removal, fingerprint));
+            }
+        }
+        if open.is_empty() {
+            return Ok(());
         }
         if observed.epoch.state == State::Pending {
             return Err(rotation_pending());
         }
         self.reconcile(Some(observed), deadline).await?;
         self.append_missing(observed, deadline).await?;
-        if !observed.epoch.recipients.contains(&removal.box_id) {
-            if self.never_joined(&removal.box_id, applied) {
-                return Ok(());
+        let mut rotating: Vec<PendingRemoval> = Vec::new();
+        for (removal, fingerprint) in open {
+            if observed.epoch.recipients.contains(&removal.box_id) {
+                rotating.push((removal.clone(), fingerprint.clone()));
+            } else if !self.never_joined(&removal.box_id, applied) {
+                self.append_removal(removal, observed.epoch.e, deadline)
+                    .await?;
             }
-            return self
-                .append_removal(removal, observed.epoch.e, deadline)
-                .await;
+        }
+        if rotating.is_empty() {
+            return Ok(());
         }
         self.reader.ensure(observed, deadline).await?;
-        self.rotate(Some(observed), Some((removal, fingerprint)), deadline)
-            .await
+        self.rotate(Some(observed), &rotating, deadline).await
     }
 
     /// Whether this hub knows the box is absent and has no record of it: no
@@ -401,11 +473,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         let _guard = timeout_at(deadline, self.changing.lock())
             .await
             .map_err(|_| busy())?;
-        for queued in removals {
+        let observed = self.reader.read(deadline).await?.ok_or_else(unavailable)?;
+        let applied = self.caught_up(deadline).await?;
+        let mut pending: Vec<PendingRemoval> = Vec::new();
+        for queued in &removals {
             let removal: DropBox = serde_json::from_value(queued.clone())
                 .map_err(|_| invalid("invalid requeued removal"))?;
-            let observed = self.reader.read(deadline).await?.ok_or_else(unavailable)?;
-            let applied = self.caught_up(deadline).await?;
             if !(observed.epoch.state == State::Committed
                 && observed.epoch.removed.contains(&removal))
                 && !self.reader.membership.removal_applied(
@@ -420,9 +493,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     .membership
                     .current_anchor(&removal.box_id)
                     .map_or_else(|| removal.box_id.clone(), |peer| peer.fingerprint);
-                self.rotate_for_removal(&observed, &removal, &fingerprint, applied, deadline)
-                    .await?;
+                pending.push((removal, fingerprint));
             }
+        }
+        // One lost mint can requeue several computers. Rotate for them together,
+        // because the roster omits all of them.
+        self.rotate_for_removals(&observed, &pending, applied, deadline)
+            .await?;
+        for queued in removals {
             self.reader
                 .sql
                 .run(deadline, "finish_requeued_hub_removal", move |store| {
@@ -443,7 +521,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         let observed = self.reader.read(deadline).await?;
         self.reconcile(observed.as_ref(), deadline).await?;
         match observed {
-            None => self.rotate(None, None, deadline).await,
+            None => self.rotate(None, &[], deadline).await,
             Some(observed) if observed.epoch.state == State::Committed => {
                 self.reader.ensure(&observed, deadline).await
             }
@@ -591,7 +669,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
     async fn rotate(
         &self,
         previous: Option<&Observed>,
-        event: Option<(&DropBox, &str)>,
+        events: &[PendingRemoval],
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         let installed = self.reader.health.hub.movement.installed_id();
@@ -638,7 +716,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         }
         peers.insert(own_box.clone(), fingerprint.clone());
         let counted = peers.clone();
-        if let Some((removal, fingerprint)) = event {
+        for (removal, fingerprint) in events {
             peers.retain(|id, peer| {
                 *id == *own_box || (id != &removal.box_id && peer != fingerprint)
             });
@@ -646,13 +724,30 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                 removed.push(removal.clone());
             }
         }
-        for id in &base_recipients {
-            if !peers.contains_key(id) && !removed.iter().any(|removal| &removal.box_id == id) {
-                removed.push(DropBox {
-                    box_id: id.clone(),
-                    removal_id: None,
-                });
-            }
+        // Absence from the roster does not prove a removal: Callosum also omits
+        // live computers. Wait instead of expelling one.
+        let missing: Vec<String> = base_recipients
+            .iter()
+            .filter(|id| {
+                !peers.contains_key(*id)
+                    && !removed.iter().any(|removal| &removal.box_id == *id)
+                    && self.reader.membership.removed_at(id, applied).is_none()
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            tracing::warn!(
+                missing = ?missing,
+                epoch = e,
+                "fleet key rotation is deferred: this computer's peer roster is missing fleet members that were not removed"
+            );
+            return Err(HandlerError::new(
+                MEMBERS_INCOMPLETE,
+                format!(
+                    "open fleet members missing from local peer roster: {}",
+                    missing.join(", ")
+                ),
+            ));
         }
         // A box's return to the roster does not authorize a wrap while its
         // membership removal is still in effect.
@@ -682,6 +777,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             .filter(|(id, _)| !peers.contains_key(*id))
             .map(|(_, fp)| format!("fed-computer:{fp}"))
             .collect();
+        // Until this point the old mint is still usable, so drop it only once
+        // nothing but the vault can refuse the new one.
+        let superseded = previous
+            .filter(|old| old.epoch.state == State::Pending && old.epoch.minter == *own_box);
+        if let Some(old) = superseded {
+            self.discard(&old.epoch.mint(), deadline).await?;
+        }
         let vault = self.reader.control();
         let result = timeout_at(deadline, async {
             match vault.mint(&members, &excluded).await {
@@ -768,9 +870,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                 deadline,
             )
             .await?;
-        if let Some(old) =
-            previous.filter(|old| old.epoch.state == State::Pending && old.epoch.minter == *own_box)
-        {
+        if let Some(old) = superseded {
             self.reader.read(deadline).await?;
             self.delete_wraps(&old.epoch.mint(), deadline).await?;
         }
@@ -1039,7 +1139,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         Ok(current)
     }
 
-    async fn recover(&self, revision: u64, deadline: Instant) -> Result<(), HandlerError> {
+    pub(super) async fn recover(
+        &self,
+        revision: u64,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
         let _guard = timeout_at(deadline, self.changing.lock())
             .await
             .map_err(|_| busy())?;
@@ -1054,20 +1158,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         self.log.writer_episode(deadline).await?;
         self.reconcile(Some(&current), deadline).await?;
         match current.epoch.state {
-            State::Pending => {
-                if current.epoch.minter == self.reader.own_box {
-                    self.discard(&current.epoch.mint(), deadline).await?;
-                }
-                self.rotate(Some(&current), None, deadline).await
-            }
+            State::Pending => self.rotate(Some(&current), &[], deadline).await,
             State::Committed => self.append_missing(&current, deadline).await,
         }
     }
 
-    pub(super) async fn watch(&self, feed: Feed<KvDelivery>) {
+    /// `removal_wake` retries a device removal that is waiting for the roster.
+    pub(super) async fn watch(&self, feed: Feed<KvDelivery>, removal_wake: Arc<Notify>) {
         self.watch_for(
             feed,
             RECOVERY,
+            &removal_wake,
             #[cfg(test)]
             None,
         )
@@ -1078,6 +1179,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         &self,
         mut feed: Feed<KvDelivery>,
         recovery_delay: Duration,
+        removal_wake: &Notify,
         #[cfg(test)] mut startup_settled: Option<tokio::sync::oneshot::Sender<()>>,
     ) {
         let mut live = false;
@@ -1149,6 +1251,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     }
                 },
                 _ = self.reader.membership_changed.notified(), if live => {
+                    removal_wake.notify_one();
                     joins.wake_all();
                     if retry_on_membership {
                         retry_on_membership = false;
@@ -1162,8 +1265,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     watch.recovered = true;
                     if let Err(error) = self.recover(watch.revision, Instant::now() + BUDGET).await {
                         tracing::debug!(code = error.code, "fleet epoch recovery deferred");
-                        if error.code == "fleet_members_mismatch" { retry_on_membership = true; }
-                        else { watch.retry(Instant::now() + Duration::from_secs(5)); }
+                        let mismatch = error.code == "fleet_members_mismatch";
+                        retry_on_membership |= mismatch || error.code == MEMBERS_INCOMPLETE;
+                        // Callosum can answer with an empty roster after a failed
+                        // read and send no update once it recovers, so a missing
+                        // member also needs the timer.
+                        if !mismatch { watch.retry(Instant::now() + Duration::from_secs(5)); }
                     }
                     false
                 },
@@ -2681,6 +2788,90 @@ mod tests {
         a.stop().await;
     }
 
+    #[tokio::test]
+    async fn hub_epoch_two_removals_at_once_commit_in_one_epoch() {
+        let (hub, paired, a) = shared_hub().await;
+        let before = hub.register();
+        pair(&paired, &[A]);
+        for (id, removal_id) in [(B, "100:permanent:7"), (C, "101:permanent:7")] {
+            let error = a.deliver(id, removal_id).await.unwrap_err();
+            assert_eq!(error.code, MEMBERS_INCOMPLETE);
+        }
+        assert_eq!(hub.register(), before);
+        assert!(hub.removals().is_empty());
+
+        // A phone and this computer itself need no rotation and don't stop one.
+        let (first, second) = (removal(B, "100:permanent:7"), removal(C, "101:permanent:7"));
+        let phone =
+            json!({"fingerprint":"72cd6e8422c407fb6d098690f1130b7d","removal_id":"200:9:8"})
+                .to_string();
+        let own = removal(A, "102:permanent:7");
+        let batch = [first.as_slice(), phone.as_bytes(), &own, &second];
+        for _ in 0..2 {
+            a.controller.deliver_batch(&batch, within()).await.unwrap();
+            let epoch = hub.register().1;
+            assert_eq!((epoch.e, epoch.state), (2, State::Committed));
+            assert_eq!(epoch.recipients, BTreeSet::from([A.to_owned()]));
+            let both = [(B, "100:permanent:7"), (C, "101:permanent:7")]
+                .map(|(id, removal_id)| (id.to_owned(), removal_id.to_owned()));
+            assert_eq!(hub.removals(), both);
+        }
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_recovery_keeps_its_own_mint_while_the_roster_is_incomplete() {
+        let (hub, paired, a) = shared_hub().await;
+        pair(&paired, &[A, B]);
+        *a.link.refuse.lock().unwrap() = Some("epoch.commit:");
+        a.deliver(C, "100:permanent:7").await.unwrap_err();
+        *a.link.refuse.lock().unwrap() = None;
+        let pending = hub.register();
+        assert_eq!(pending.1.state, State::Pending);
+        let held = || {
+            let keys = a.vault.keys.lock().unwrap();
+            keys.1.as_ref().map(|mint| mint.mint_id.clone())
+        };
+        assert_eq!(held().as_ref(), Some(&pending.1.mint_id));
+
+        pair(&paired, &[]);
+        let error = a.controller.recover(pending.0, within()).await.unwrap_err();
+        assert_eq!(error.code, MEMBERS_INCOMPLETE);
+        assert_eq!(hub.register(), pending);
+        assert_eq!(held().as_ref(), Some(&pending.1.mint_id));
+
+        pair(&paired, &[A, B]);
+        a.controller.recover(pending.0, within()).await.unwrap();
+        let recovered = hub.register().1;
+        assert_eq!((recovered.e, recovered.state), (2, State::Committed));
+        assert!(recovered.recipients.contains(B));
+        assert_eq!(hub.removals(), one(C, "100:permanent:7"));
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_watch_wakes_the_removal_reader_when_the_roster_changes() {
+        use futures_util::StreamExt;
+
+        let (_hub, _paired, a) = shared_hub().await;
+        let feed = crate::hub_transport::test_kv_feed(a.handler.health.clone(), || {
+            futures_util::stream::iter([(0, KvDelivery::CaughtUp)])
+                .chain(futures_util::stream::pending())
+        });
+        let wake = Arc::new(Notify::new());
+        let watch = tokio::spawn({
+            let (controller, wake) = (a.controller.clone(), wake.clone());
+            async move { controller.watch_for(feed, RECOVERY, &wake, None).await }
+        });
+        a.controller.reader.membership_changed.notify_one();
+        timeout_at(within(), wake.notified())
+            .await
+            .expect("the roster change wakes the removal reader");
+        watch.abort();
+        assert!(watch.await.unwrap_err().is_cancelled());
+        a.stop().await;
+    }
+
     const REJOIN: &str = "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f";
 
     /// Store a bucket record signed by another computer.
@@ -2783,7 +2974,11 @@ mod tests {
                 .chain(futures_util::stream::pending())
         });
         let controller = a.controller.clone();
-        let watch = tokio::spawn(async move { controller.watch_for(feed, RECOVERY, None).await });
+        let watch = tokio::spawn(async move {
+            controller
+                .watch_for(feed, RECOVERY, &Notify::new(), None)
+                .await
+        });
         let asked = || a.vault.wraps_asked.lock().unwrap().len();
         timeout_at(within(), async {
             while asked() == 0 {
