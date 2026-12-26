@@ -361,7 +361,12 @@ impl EpochNode {
         let controller = self.controller.clone();
         WatchTask(tokio::spawn(async move {
             controller
-                .watch_for(feed, Duration::from_millis(750), settled)
+                .watch_for(
+                    feed,
+                    Duration::from_millis(750),
+                    &tokio::sync::Notify::new(),
+                    settled,
+                )
                 .await;
         }))
     }
@@ -633,9 +638,16 @@ fn stop_after(leaf: &Leaf, key: &str) -> (oneshot::Receiver<()>, oneshot::Sender
 }
 
 async fn kill_minter_at(node: &EpochNode, key: &str, removal: Vec<u8>) {
+    kill_minter_of(node, key, vec![removal]).await;
+}
+
+async fn kill_minter_of(node: &EpochNode, key: &str, removals: Vec<Vec<u8>>) {
     let (reached, _release) = stop_after(&node.node.leaf, key);
     let controller = node.controller.clone();
-    let worker = tokio::spawn(async move { controller.deliver(&removal, deadline()).await });
+    let worker = tokio::spawn(async move {
+        let batch: Vec<&[u8]> = removals.iter().map(Vec::as_slice).collect();
+        controller.deliver_batch(&batch, deadline()).await
+    });
     within(reached).await.unwrap();
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
@@ -740,29 +752,42 @@ async fn hub_epoch_survivor_repairs_both_absorbed_removals_and_cold_rebuild_open
     before.plan(&a.node).append().await.unwrap();
     within(through(&a.node.handler, 1)).await;
     roster(&fleet, &rig, &[A, B]);
-    kill_minter_at(&a, "epoch.commit:", event(C, "300:permanent:9")).await;
-    assert_eq!(register(&rig).await["state"], "committed");
+    let before_removal = register(&rig).await;
+    let (first, second) = (event(C, "300:permanent:9"), event(D, "301:permanent:9"));
+    // Neither event alone explains why the other computer is missing.
+    for alone in [&first, &second] {
+        assert_eq!(refusal(&a, alone).await, "fleet_members_incomplete");
+    }
+    assert_eq!(register(&rig).await, before_removal);
+    kill_minter_of(&a, "epoch.commit:", vec![first, second]).await;
+    let committed = register(&rig).await;
+    assert_eq!(committed["e"], 2);
+    assert_eq!(committed["state"], "committed");
+    assert_eq!(
+        committed["removed"],
+        json!([
+            {"box":C,"removal_id":"300:permanent:9"},
+            {"box":D,"removal_id":"301:permanent:9"}
+        ])
+    );
     assert!(history(&rig).await.is_empty());
     let _watch = b.watch();
     within(through(&b.node.handler, 3)).await;
     let removals = history(&rig).await;
     assert_eq!(removals.len(), 2);
     assert_eq!(removals[0]["box_id"], C);
+    assert_eq!(removals[0]["removal_id"], "300:permanent:9");
     assert_eq!(removals[1]["box_id"], D);
-    assert!(removals[1]["removal_id"].is_null());
+    assert_eq!(removals[1]["removal_id"], "301:permanent:9");
     b.controller
         .deliver(&event(D, "301:permanent:9"), deadline())
         .await
         .unwrap();
-    b.controller
-        .deliver(&event(D, "301:permanent:9"), deadline())
-        .await
-        .unwrap();
-    assert_eq!(history(&rig).await.len(), 3);
+    assert_eq!(history(&rig).await.len(), 2);
     assert_eq!(register(&rig).await["e"], 2);
     let after = AgentOperation::create(21, "after rotation".into());
     after.plan(&b.node).append().await.unwrap();
-    within(through(&b.node.handler, 5)).await;
+    within(through(&b.node.handler, 4)).await;
     let cold = EpochNode::new(
         &rig,
         "cold-rebuild",
@@ -771,8 +796,155 @@ async fn hub_epoch_survivor_repairs_both_absorbed_removals_and_cold_rebuild_open
         Some(b.vault.clone()),
     )
     .await;
-    assert_eq!(cold.node.log.applied_sequence(deadline()).await.unwrap(), 5);
+    assert_eq!(cold.node.log.applied_sequence(deadline()).await.unwrap(), 4);
     assert_eq!(cold.fence().await, 2);
+}
+
+async fn refusal(node: &EpochNode, removal: &[u8]) -> String {
+    let result = node.controller.deliver(removal, deadline()).await;
+    result.unwrap_err().code
+}
+
+async fn assert_removed(rig: &IdentityRig, expected: &[(&str, &str)]) {
+    let removals: Vec<_> = history(rig)
+        .await
+        .iter()
+        .map(|body| (body["box_id"].clone(), body["removal_id"].clone()))
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(id, removal)| (json!(id), json!(removal)))
+        .collect();
+    assert_eq!(removals, expected);
+}
+
+/// `box_id` stays in the fleet: it is a recipient and has a wrap of the key.
+async fn assert_keeps_key(rig: &IdentityRig, epoch: &Value, box_id: &str) {
+    assert!(epoch["recipients"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(box_id)));
+    let mint = epoch["mint_id"].as_str().unwrap();
+    let key = format!("wrap.{}.{mint}.{box_id}", epoch["e"]);
+    assert!(rig.kv.get(key).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn hub_epoch_live_computer_missing_from_the_roster_is_not_removed() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, a, b) = devices(&rig).await;
+    let before = register(&rig).await;
+    // A's pairing with B is suspended, and C is really removed.
+    roster(&fleet, &rig, &[A, D]);
+    let removal = event(C, "310:permanent:9");
+    assert_eq!(refusal(&a, &removal).await, "fleet_members_incomplete");
+    assert_eq!(register(&rig).await, before);
+    assert_eq!(before["e"], 1);
+    assert_removed(&rig, &[]).await;
+
+    roster(&fleet, &rig, &[A, B, D]);
+    a.controller.deliver(&removal, deadline()).await.unwrap();
+    let rotated = register(&rig).await;
+    assert_eq!(rotated["e"], 2);
+    assert_eq!(rotated["state"], "committed");
+    assert_removed(&rig, &[(C, "310:permanent:9")]).await;
+    assert_keeps_key(&rig, &rotated, B).await;
+    assert_eq!(b.fence().await, 2);
+}
+
+#[tokio::test]
+async fn hub_epoch_empty_roster_answer_removes_nobody() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, a, b) = devices(&rig).await;
+    let before = register(&rig).await;
+    let removal = event(C, "320:permanent:9");
+    // Callosum answers `[]` when it can't read its store. The stand-in vault
+    // checks members against the same roster, so also try one it would accept.
+    let answers: [&[&str]; 2] = [&[A], &[]];
+    for answer in answers {
+        roster(&fleet, &rig, answer);
+        assert_eq!(refusal(&a, &removal).await, "fleet_members_incomplete");
+        assert_eq!(register(&rig).await, before);
+        assert_removed(&rig, &[]).await;
+    }
+    assert_eq!(before["e"], 1);
+
+    roster(&fleet, &rig, &[A, B, D]);
+    a.controller.deliver(&removal, deadline()).await.unwrap();
+    assert_eq!(register(&rig).await["e"], 2);
+    assert_removed(&rig, &[(C, "320:permanent:9")]).await;
+    assert_eq!(b.fence().await, 2);
+}
+
+#[tokio::test]
+async fn hub_epoch_recovery_waits_for_a_live_computer_missing_from_the_roster() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, a, b) = devices(&rig).await;
+    roster(&fleet, &rig, &[A, B, D]);
+    kill_minter_at(&a, "wrap.2.", event(C, "330:permanent:9")).await;
+    let pending = register(&rig).await;
+    assert_eq!(pending["state"], "pending");
+    let revision = rig.kv.entry("epoch").await.unwrap().unwrap().revision;
+    let answers: [&[&str]; 2] = [&[B, D], &[]];
+    for answer in answers {
+        roster(&fleet, &rig, answer);
+        let error = b.controller.recover(revision, deadline()).await;
+        assert_eq!(error.unwrap_err().code, "fleet_members_incomplete");
+        assert_eq!(register(&rig).await, pending);
+        assert_removed(&rig, &[]).await;
+        assert!(b.vault.state.lock().unwrap().mint_exclusions.is_empty());
+    }
+
+    // The watch meets the same refusal when its recovery timer fires, and
+    // retries once the roster is whole again.
+    let _watch = b.watch();
+    sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(register(&rig).await, pending);
+    roster(&fleet, &rig, &[A, B, D]);
+    within(through(&b.node.handler, 1)).await;
+    let recovered = register(&rig).await;
+    assert_eq!(recovered["e"], 2);
+    assert_eq!(recovered["state"], "committed");
+    assert_eq!(recovered["minter"], B);
+    assert_removed(&rig, &[(C, "330:permanent:9")]).await;
+    assert_keeps_key(&rig, &recovered, A).await;
+    let _watch = a.watch();
+    within(async {
+        while a.epoch_view() != json!({"current":2,"highest_held":2}) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn hub_epoch_single_removals_still_rotate_one_epoch_each() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, a, b) = devices(&rig).await;
+    let removals = [(C, "340:permanent:9"), (D, "341:permanent:9")];
+    let left: [&[&str]; 2] = [&[A, B, D], &[A, B]];
+    for (index, (id, removal)) in removals.into_iter().enumerate() {
+        roster(&fleet, &rig, left[index]);
+        a.controller
+            .deliver(&event(id, removal), deadline())
+            .await
+            .unwrap();
+        let rotated = register(&rig).await;
+        assert_eq!(rotated["e"], index + 2);
+        assert_eq!(rotated["state"], "committed");
+        assert_eq!(rotated["removed"], json!([{"box":id,"removal_id":removal}]));
+        assert_removed(&rig, &removals[..=index]).await;
+        assert_keeps_key(&rig, &rotated, B).await;
+        assert_eq!(b.fence().await, index as u64 + 2);
+    }
 }
 
 #[tokio::test]
