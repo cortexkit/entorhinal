@@ -349,17 +349,31 @@ pub(crate) struct HubStatusReply {
 }
 
 impl HubStatusReply {
-    /// The failed upload's code, detail and message for the person.
+    /// The failed upload's code, detail and message for the person. Older
+    /// Backup and Restore builds put these under top-level `failure` instead of
+    /// `upload`, so fall back there when `upload` leaves them out.
     pub(crate) fn upload_failure(&self) -> Option<(&str, Option<&Value>, Option<&str>)> {
         let upload = self
             .upload
             .as_ref()
             .filter(|upload| upload.state == "failed")?;
-        Some((
-            upload.code.as_deref().unwrap_or("failed"),
-            upload.detail.as_ref(),
-            upload.message.as_deref(),
-        ))
+        let fallback = self.status.failure.as_ref();
+        let code = upload
+            .code
+            .as_deref()
+            .or_else(|| fallback.and_then(|f| f.get("code")).and_then(Value::as_str))
+            .unwrap_or("failed");
+        let detail = upload.detail.as_ref().or_else(|| {
+            fallback
+                .and_then(|f| f.get("detail"))
+                .filter(|v| !v.is_null())
+        });
+        let message = upload.message.as_deref().or_else(|| {
+            fallback
+                .and_then(|f| f.get("message"))
+                .and_then(Value::as_str)
+        });
+        Some((code, detail, message))
     }
 }
 
@@ -939,6 +953,60 @@ mod tests {
             Ok(AbortResponse::Hub(_))
         ));
         assert!(serde_json::from_value::<ReleaseReply>(body).is_err());
+    }
+
+    #[test]
+    fn hub_status_upload_failure_falls_back_to_top_level_failure() {
+        let fallback_only: HubStatusReply = serde_json::from_value(json!({
+            "state": "failed",
+            "upload": { "state": "failed" },
+            "failure": {
+                "code": "cut_store_full",
+                "detail": { "limit": 100 },
+                "message": "The hub store is full."
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            fallback_only.upload_failure(),
+            Some((
+                "cut_store_full",
+                Some(&json!({ "limit": 100 })),
+                Some("The hub store is full."),
+            ))
+        );
+
+        let upload_wins: HubStatusReply = serde_json::from_value(json!({
+            "state": "failed",
+            "upload": {
+                "state": "failed",
+                "code": "not_granted",
+                "detail": { "scope": "hub" },
+                "message": "Upload permission was removed."
+            },
+            "failure": {
+                "code": "ignored",
+                "detail": { "scope": "old" },
+                "message": "Ignored fallback."
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            upload_wins.upload_failure(),
+            Some((
+                "not_granted",
+                Some(&json!({ "scope": "hub" })),
+                Some("Upload permission was removed."),
+            ))
+        );
+
+        let not_failed: HubStatusReply = serde_json::from_value(json!({
+            "state": "sealed",
+            "upload": { "state": "in_progress" },
+            "failure": { "code": "ignored" }
+        }))
+        .unwrap();
+        assert_eq!(not_failed.upload_failure(), None);
     }
 
     #[tokio::test(start_paused = true)]

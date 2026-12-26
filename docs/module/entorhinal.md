@@ -151,7 +151,9 @@ Verify it's you. The move then runs in the background on both computers.
 `ck agents moves` lists open moves and the last 32 finished ones. To cancel a
 move before the Fonso starts arriving on the other computer, run
 `ck agents move-abort <cut_id>` with the id that `ck agents moves` shows.
-When the move is done, `ck agents where Ada` names the new computer.
+When the move is done, `ck agents where Ada` names the new computer. Until
+shared permissions are turned on, the Fonso's plugins (and what you allowed or
+forbade there) have to be turned on again on the new computer.
 
 ### Archive and bring back a Fonso
 
@@ -205,9 +207,10 @@ To join another hub, run `ck hub join <computer>` on the computer that gives up
 its own hub, naming a computer of the group you join (its name or fingerprint).
 When that hub already belongs to a different group of computers, Fonsos and
 Projects prepares a review first. The review shows how projects and Fonsos will
-merge. Only the Fonsos this computer holds, or has archived, come along; every
-other Fonso stays with the old group. Nothing changes until you approve the
-review at Verify it's you. Declining keeps your current records as they were. After you approve,
+merge. Only the Fonsos this computer holds come along; every other Fonso stays
+with the old group. If this computer has archived Fonsos, or a carried Fonso is
+archived on the computers you are joining, restore them first before joining.
+Nothing changes until you approve the review at Verify it's you. Declining keeps your current records as they were. After you approve,
 and until any key changes, `ck hub join --cancel` stops the join and leaves your
 records as they were.
 
@@ -229,7 +232,9 @@ records as they were.
   shows you an approval card and creates the hiree only after you approve.
 - **Moves that carry the Fonso's data.** Each module that keeps data for the
   Fonso hands it over, and the Fonso only becomes active on the new computer
-  once its data has arrived.
+  once its data has arrived. Until shared permissions are turned on, the
+  Fonso's plugins and what you allowed or forbade there have to be set up again
+  on the new computer.
 - **Lid-close moves.** Backup and Restore can move an idle Fonso off a computer
   when its lid closes, only if you turn this on for that computer with
   `ck agents lid-close-moves on`. It is off by default.

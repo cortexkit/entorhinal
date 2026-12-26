@@ -3,7 +3,15 @@
 use super::*;
 use crate::door_client::{DoorError, TakeoverState};
 
-const RECEIVER_DISK_FULL: &str = "receiver_disk_full";
+/// Per Backup and Restore (`SESSION_WRITER_CONTRACT.md`, "Cut job outcomes"),
+/// only these three `cut.takeover` failure codes are retryable; every other
+/// code, including unknown ones, is final.
+const RETRYABLE_TAKEOVER_FAILURES: &[&str] =
+    &["hub_unavailable", "receiver_disk_full", "unavailable"];
+
+fn retryable_takeover_code(code: &str) -> bool {
+    RETRYABLE_TAKEOVER_FAILURES.contains(&code)
+}
 /// The longest wait between checks of a cut that engram is still taking over.
 /// Nothing wakes the move when the takeover finishes.
 const TAKEOVER_POLL: Duration = Duration::from_secs(5);
@@ -113,7 +121,7 @@ impl Receiver {
                     .takeover_hub(&self.cut, &published.writer, &published.body.cut)
                     .await
                     .map_err(|error| {
-                        if matches!(&error, DoorError::Refused { code, .. } if code == RECEIVER_DISK_FULL)
+                        if matches!(&error, DoorError::Refused { code, .. } if retryable_takeover_code(code))
                         {
                             progress.takeover_sent = false;
                             cut_hold("cut.takeover", &error)
@@ -149,7 +157,7 @@ impl Receiver {
                         &json!({"op":"cut.takeover","code":code,"detail":takeover.detail}),
                     ),
                 );
-                if code == RECEIVER_DISK_FULL {
+                if retryable_takeover_code(&code) {
                     progress.takeover_sent = false;
                 } else {
                     failure.reason = Some(MoveReason::from(code));
@@ -472,4 +480,32 @@ struct AbortContext {
     position: Option<MovePosition>,
     source_current: bool,
     source_episode: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retryable_takeover_code;
+
+    #[test]
+    fn retryable_takeover_code_matches_engram_cut_job_outcomes() {
+        for retryable in ["hub_unavailable", "receiver_disk_full", "unavailable"] {
+            assert!(
+                retryable_takeover_code(retryable),
+                "{retryable} must retry cut.takeover"
+            );
+        }
+        for final_code in [
+            "cut_history_lost",
+            "cut_history_untrusted",
+            "key_unavailable",
+            "not_granted",
+            "failed",
+            "unknown_future_code",
+        ] {
+            assert!(
+                !retryable_takeover_code(final_code),
+                "{final_code} must be final on cut.takeover"
+            );
+        }
+    }
 }

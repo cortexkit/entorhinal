@@ -369,10 +369,8 @@ impl Failure {
     }
     fn hub_seal(op: &str, error: DoorError) -> Self {
         let mut failure = Self::door(op, error);
-        failure.terminal_hub_seal = matches!(
-            failure.code.as_str(),
-            "cut_store_full" | "hub_unavailable" | "key_unavailable"
-        );
+        failure.terminal_hub_seal =
+            matches!(failure.code.as_str(), "cut_store_full" | "key_unavailable");
         failure
     }
     fn refuse(&mut self, message: Option<String>) {
@@ -2271,6 +2269,33 @@ mod tests {
     use entorhinal_core::{move_store::MoveSide, RegistryStore};
     use std::sync::{Arc, Mutex};
     use subc_client_rs::{CatalogList, SupervisorListResponse};
+
+    #[test]
+    fn hub_seal_treats_hub_unavailable_as_retryable() {
+        let unavailable = Failure::hub_seal(
+            "cut.seal",
+            DoorError::Refused {
+                code: "hub_unavailable".into(),
+                detail: None,
+                message: None,
+            },
+        );
+        assert!(!unavailable.terminal_hub_seal);
+        assert!(unavailable.retryable());
+
+        for terminal in ["cut_store_full", "key_unavailable"] {
+            let failure = Failure::hub_seal(
+                "cut.seal",
+                DoorError::Refused {
+                    code: terminal.into(),
+                    detail: None,
+                    message: None,
+                },
+            );
+            assert!(failure.terminal_hub_seal, "{terminal} must be terminal");
+            assert!(!failure.retryable(), "{terminal} must not retry");
+        }
+    }
 
     thread_local! { static ARCHIVE_TIME: std::cell::Cell<i64> = const { std::cell::Cell::new(1_000) }; }
 

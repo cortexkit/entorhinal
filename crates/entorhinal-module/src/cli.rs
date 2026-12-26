@@ -3046,10 +3046,17 @@ fn format_agent_moves(value: &Value) -> String {
                     .into(),
                 );
                 for loss in losses {
+                    let reason = match loss["reason"].as_str() {
+                        Some("catalog_copy") => {
+                            "automations whose package isn't installed there".to_owned()
+                        }
+                        Some("queued_event") => "events that were still waiting".to_owned(),
+                        _ => text(&loss["reason"]),
+                    };
                     lines.push(format!(
                         "    {}: {} {} (stream {})",
                         text(&loss["participant"]),
-                        text(&loss["reason"]),
+                        reason,
                         loss["count"],
                         text(&loss["session_ref"])
                     ));
@@ -5520,6 +5527,18 @@ mod agent_tests {
         assert_eq!(
             format_agent_moves(&clean),
             "move cut-1  receiver done  Fonso agent-1  peer Desk"
+        );
+        let basal = json!({"moves":[{
+            "cut_id":"cut-2","side":"receiver","step":"done",
+            "agent_id":"agent-1","peer_name":"Desk",
+            "losses":[
+                {"participant":"basal","session_ref":"agent-1","reason":"catalog_copy","count":2},
+                {"participant":"basal","session_ref":"agent-1","reason":"queued_event","count":1}
+            ]
+        }]});
+        assert_eq!(
+            format_agent_moves(&basal),
+            "move cut-2  receiver done  Fonso agent-1  peer Desk\n  completed with losses:\n    basal: automations whose package isn't installed there 2 (stream agent-1)\n    basal: events that were still waiting 1 (stream agent-1)"
         );
     }
 
