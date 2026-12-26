@@ -346,8 +346,10 @@ fn set_user_profile_and_expertise(store: &RegistryStore, now: i64) {
 }
 
 struct Populated {
-    _fixture: Fixture,
+    // Drop the cloned store handle before `_fixture` removes the scratch directory
+    // on Windows, where open SQLite file handles fail directory deletion (error 32).
     store: RegistryStore,
+    _fixture: Fixture,
     live_fonsos: Vec<LiveFonso>,
     retired_id: String,
     merged_id: String,
