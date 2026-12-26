@@ -814,3 +814,114 @@ async fn catalog_install_generation_consumers_served_vectors() {
     }
     crate::served_vectors::published_file("catalog-install-target-v1", "consumers.json", records);
 }
+
+/// A provider resolver whose catalog watch stays live and announces nothing.
+struct QuietCatalog(tokio::sync::watch::Sender<Option<u64>>);
+
+#[async_trait]
+impl crate::sessions::ProviderResolver for QuietCatalog {
+    async fn resolve_provider(&self, _: &str) -> crate::sessions::ProviderResolution {
+        crate::sessions::ProviderResolution::Unprovided
+    }
+
+    fn catalog_changes(&self) -> Option<tokio::sync::watch::Receiver<Option<u64>>> {
+        Some(self.0.subscribe())
+    }
+
+    fn cache_health(&self) -> crate::sessions::ProviderCacheHealth {
+        crate::sessions::ProviderCacheHealth {
+            watch_live: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// A certificate issued for the publisher later is visible only at the registry,
+/// so the worker must ask again although nothing changed on this computer.
+#[tokio::test(start_paused = true)]
+async fn catalog_install_worker_rechecks_an_untrusted_publisher_every_hour() {
+    use crate::catalog_install_target::{
+        InstallWorkerEvent, INSTALL_WORKER_EVENTS, REFUSED_PUBLISHER_RETRY,
+    };
+    use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
+    use std::time::Duration;
+
+    // Registry replies arrive over loopback sockets, whose readiness does not
+    // follow virtual time. Holding a blocking task stops Tokio from advancing
+    // the paused clock by itself while those sockets are idle.
+    let (clock_guard, hold_clock) = tokio::sync::oneshot::channel::<()>();
+    let clock_task = tokio::task::spawn_blocking(|| hold_clock.blocking_recv());
+
+    let mut source = Fixture::new().await;
+    serve_plugin(&source.registry);
+    plugin_consumers(&source);
+    source.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    result(
+        source
+            .op(
+                Principal::Direct,
+                SET,
+                json!({"request_key":"add-plugin","add":[{"name":PLUGIN,"version":"1.0.0"}],"remove":[]}),
+            )
+            .await,
+    );
+
+    let mut f = Fixture::new().await;
+    serve_plugin(&f.registry);
+    plugin_consumers(&f);
+    let store = f.store();
+    replace(
+        &store,
+        source.store().catalog_install_selection().unwrap(),
+        "receive-lock",
+    );
+    f.tools.handler.provider_resolver =
+        Arc::new(QuietCatalog(tokio::sync::watch::channel(Some(1)).0));
+    let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+    INSTALL_WORKER_EVENTS.sync_scope(observed, || f.tools.handler.start_catalog_install_target());
+    let refused = || InstallWorkerEvent::Waiting {
+        error: Some("publisher_trust_required".into()),
+        missing_role: false,
+    };
+    let tick = |suppressed| InstallWorkerEvent::PeriodicTick { suppressed };
+    // Recording the refusal wakes one more pass.
+    assert_eq!(events.recv().await, Some(refused()));
+    assert_eq!(events.recv().await, Some(refused()));
+
+    tokio::time::advance(REFUSED_PUBLISHER_RETRY - Duration::from_secs(20)).await;
+    assert_eq!(events.recv().await, Some(tick(true)));
+    tokio::time::advance(Duration::from_secs(40)).await;
+    assert_eq!(events.recv().await, Some(tick(false)));
+    assert_eq!(events.recv().await, Some(refused()));
+    // The next hour starts with that check.
+    tokio::time::advance(Duration::from_secs(16)).await;
+    assert_eq!(events.recv().await, Some(tick(true)));
+
+    // An approval on this computer doesn't wait for the hour to pass.
+    let selection = store.catalog_install_selection().unwrap();
+    store
+        .catalog_record_local_install_approval(
+            &InstallApprovalWrite {
+                source: InstallApprovalSource::ComputerPrompt,
+                packages: selection.closure.clone(),
+                review: None,
+                tool_request: None,
+            },
+            &selection.digest().unwrap(),
+            &Value::Null,
+            110,
+        )
+        .unwrap();
+    f.tools.handler.commits.notify_waiters();
+    assert_eq!(
+        events.recv().await,
+        Some(InstallWorkerEvent::Waiting {
+            error: None,
+            missing_role: false,
+        })
+    );
+
+    f.tools.handler.stop_catalog_install_target().await;
+    clock_guard.send(()).unwrap();
+    clock_task.await.unwrap().unwrap();
+}
