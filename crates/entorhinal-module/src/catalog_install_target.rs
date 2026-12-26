@@ -501,6 +501,9 @@ pub(super) struct Work {
     sql: Arc<crate::move_driver::SqlOperations>,
     sources: Arc<TrustFactory>,
     install_records: crate::catalog_trust::InstallRecords,
+    /// Set while one pass resolves packages, so it reads each registry's keys
+    /// once.
+    registry_pass: Option<crate::catalog_trust::RegistryPass>,
     read_only_trust: bool,
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
@@ -625,6 +628,13 @@ impl Work {
         .ok()
     }
 
+    /// Joins the pass this value already belongs to, or starts one.
+    fn for_pass(&self) -> Self {
+        let mut work = self.clone();
+        work.registry_pass.get_or_insert_with(Default::default);
+        work
+    }
+
     pub(crate) fn without_trust_writes(mut self) -> Self {
         self.read_only_trust = true;
         self
@@ -680,7 +690,10 @@ impl Work {
         scope: String,
     ) -> Result<crate::catalog_trust::CatalogTrust, HandlerError> {
         let mut trust = self.open_trust(scope).await?;
-        crate::catalog_agent::refresh(&mut trust).await?;
+        match &self.registry_pass {
+            Some(pass) => pass.refresh(&mut trust).await?,
+            None => crate::catalog_agent::refresh(&mut trust).await?,
+        }
         trust.use_install_records(self.install_records.clone());
         Ok(trust)
     }
@@ -1646,8 +1659,9 @@ impl Work {
         deadline: Instant,
         review_use: ReviewUse,
     ) -> Result<(Proposal, ProposeFacts), HandlerError> {
-        let resolved = self.resolve_change(&change, now, deadline).await?;
-        self.propose_resolved(change, resolved, now, connect_ref, deadline, review_use)
+        let work = self.for_pass();
+        let resolved = work.resolve_change(&change, now, deadline).await?;
+        work.propose_resolved(change, resolved, now, connect_ref, deadline, review_use)
             .await
     }
 
@@ -3005,6 +3019,7 @@ impl ProjectsHandler {
             sql: self.catalog_sql.clone(),
             sources: self.catalog_agent.sources.clone(),
             install_records: self.catalog_agent.install_records.clone(),
+            registry_pass: None,
             read_only_trust: false,
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),

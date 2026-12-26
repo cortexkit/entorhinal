@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 mod install_cache;
-pub(crate) use install_cache::InstallRecords;
+pub(crate) use install_cache::{InstallRecords, RegistryPass};
 
 pub(super) const REVOCATION_SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -275,8 +275,8 @@ fn scope_path(scope: &str) -> Result<&str, CatalogError> {
     }
     Ok(part)
 }
-/// Clones share the HTTP client, the statuses a review observed, and the
-/// install cache with its scope keys. Package checks can therefore run
+/// Clones share the HTTP client, the statuses a review observed, the install
+/// cache and the scope keys. Package checks can therefore run
 /// concurrently on clones of one refreshed value without refreshing it again.
 #[derive(Clone)]
 pub struct CatalogTrust {
@@ -286,7 +286,10 @@ pub struct CatalogTrust {
     cortexkit_root: Option<String>,
     registry: CatalogRegistry,
     refused_statements: std::collections::BTreeSet<String>,
-    install: Option<install_cache::InstallVerification>,
+    install: Option<InstallRecords>,
+    shared_scope_keys: Option<install_cache::SharedScopeKeys>,
+    /// The status feed's position in the last reply that was applied cleanly.
+    feed_position: Option<u64>,
     review_statuses: Option<std::sync::Arc<Vec<CatalogStatus>>>,
     pub(crate) clock: fn() -> i64,
     pub(crate) sql: std::sync::Arc<crate::move_driver::SqlOperations>,
@@ -354,6 +357,8 @@ impl CatalogTrust {
             registry,
             refused_statements: Default::default(),
             install: None,
+            shared_scope_keys: None,
+            feed_position: None,
             review_statuses: None,
             clock: crate::unix_millis,
             sql: Default::default(),
@@ -384,6 +389,8 @@ impl CatalogTrust {
             registry,
             refused_statements: Default::default(),
             install: None,
+            shared_scope_keys: None,
+            feed_position: None,
             review_statuses: None,
             clock: crate::unix_millis,
             sql: Default::default(),
@@ -973,6 +980,12 @@ impl CatalogTrust {
     pub async fn apply_scope_feed(&mut self) -> Result<FeedApply, NetworkError> {
         // A refused key list may be missing a valid compromise statement.
         self.refresh_registry_keys().await?;
+        self.apply_status_feed().await
+    }
+
+    /// Applies the scope's status changes with the registry keys already held.
+    async fn apply_status_feed(&mut self) -> Result<FeedApply, NetworkError> {
+        self.feed_position = None;
         let read_only = self.review_statuses.is_some();
         let store = self.store()?;
         let scope = self.scope.clone();
@@ -1039,6 +1052,7 @@ impl CatalogTrust {
                     })
                 })
                 .await?;
+                self.feed_position = after;
                 return Ok(FeedApply {
                     results: vec![],
                     refusal: None,
@@ -1211,6 +1225,9 @@ impl CatalogTrust {
             if let Some(observed) = observed {
                 self.review_statuses = Some(observed);
             }
+            if outcome.is_clean() {
+                self.feed_position = Some(seq);
+            }
             return Ok(outcome);
         }
     }
@@ -1221,6 +1238,11 @@ pub struct FeedApply {
     pub refusal: Option<CatalogError>,
     pub fetch_full: bool,
     pub cursor_advanced: bool,
+}
+impl FeedApply {
+    fn is_clean(&self) -> bool {
+        self.refusal.is_none() && self.results.iter().all(|(_, result)| result.is_ok())
+    }
 }
 #[derive(Clone, Deserialize)]
 struct ScopeEntry {

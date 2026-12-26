@@ -103,7 +103,7 @@ impl ProjectsHandler {
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_store_method(SET_DEFAULT)?;
-        let worker = self.default_work(self.served_hub_sql());
+        let worker = self.default_work(self.served_hub_sql()).for_pass();
         let body = timeout_at(
             deadline,
             worker.run(Some(request), expected, principal, deadline),
@@ -239,9 +239,19 @@ impl Operation {
 }
 
 impl DefaultWork {
+    /// For one pass over the default packages, which reads the registry's keys
+    /// once however many packages it resolves.
+    fn for_pass(&self) -> Self {
+        Self {
+            work: self.work.for_pass(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) async fn reconcile(&self, deadline: Instant) -> Result<(), HandlerError> {
-        let cutover = self.cutover(deadline).await;
-        let defaults = self
+        let pass = self.for_pass();
+        let cutover = pass.cutover(deadline).await;
+        let defaults = pass
             .run(None, None, "entorhinal".into(), deadline)
             .await
             .map(|_| ());

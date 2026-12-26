@@ -171,6 +171,95 @@ async fn online_verification_publishes_manifest_and_archive_together() {
 }
 
 #[tokio::test]
+async fn one_pass_reads_a_scopes_keys_again_only_after_a_change_or_failure() {
+    const FEED: &str = "/v1/scopes/example/status";
+    const SCOPE: &str = "/v1/scopes/example";
+    let f = Fixture::new(0).await;
+    serve_feed(&f.fake, 1, vec![status_doc()], FEED);
+    serve_feed(&f.fake, 1, vec![], &format!("{FEED}?after=1"));
+    let resolve = |pass: RegistryPass| {
+        let mut trust = f.trust();
+        async move {
+            pass.refresh(&mut trust).await.unwrap();
+            let verified = trust.verify_version(NAME, VERSION).await;
+            // Another package of the scope, resolved from the same refresh.
+            let again = trust.clone().verify_version(NAME, VERSION).await;
+            assert_eq!(verified.is_ok(), again.is_ok());
+            verified.map(drop)
+        }
+    };
+    // The requests for registry keys, scope keys and statuses since last asked.
+    let requests = || {
+        let calls = std::mem::take(&mut *f.fake.calls.lock().unwrap());
+        let count = |wanted: &dyn Fn(&str) -> bool| calls.iter().filter(|c| wanted(c)).count();
+        [
+            count(&|path: &str| path == "/v1/registry/keys"),
+            count(&|path: &str| path == SCOPE),
+            count(&|path: &str| path.starts_with(FEED)),
+        ]
+    };
+
+    let pass = RegistryPass::default();
+    resolve(pass.clone()).await.unwrap();
+    assert_eq!(requests(), [1, 1, 1]);
+    for _ in 0..2 {
+        resolve(pass.clone()).await.unwrap();
+        assert_eq!(requests(), [0, 0, 1], "statuses are still checked");
+    }
+
+    // A new status may come with new keys. Asking for it moved the cursor.
+    serve_feed(&f.fake, 2, vec![], &format!("{FEED}?after=1"));
+    serve_feed(&f.fake, 2, vec![], &format!("{FEED}?after=2"));
+    resolve(pass.clone()).await.unwrap();
+    assert_eq!(requests(), [1, 1, 2]);
+
+    // Another pass trusts nothing that this one read.
+    let next = RegistryPass::default();
+    let keys = f.fake.replies.lock().unwrap()[SCOPE].clone();
+    f.fake.serve(
+        SCOPE,
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    resolve(next.clone()).await.unwrap_err();
+    assert_eq!(requests(), [1, 1, 1]);
+    f.fake.serve(SCOPE, keys);
+    resolve(next).await.unwrap();
+    assert_eq!(requests(), [1, 1, 1], "a failed read was kept");
+}
+
+#[tokio::test]
+async fn one_pass_refuses_a_version_revoked_after_its_first_refresh() {
+    const FEED: &str = "/v1/scopes/example/status";
+    let f = Fixture::new(0).await;
+    serve_feed(&f.fake, 1, vec![], FEED);
+    let pass = RegistryPass::default();
+    let mut trust = f.trust();
+    pass.refresh(&mut trust).await.unwrap();
+    trust.verify_version(NAME, VERSION).await.unwrap();
+    drop(trust);
+
+    let mut tombstone = status_doc()["record"].clone();
+    tombstone["sequence"] = 3.into();
+    tombstone["state"] = "tombstoned".into();
+    tombstone["registry_key_id"] = "root-1".into();
+    tombstone["reason"] = "removed".into();
+    let tombstone = signed(tombstone, &vectors("status")["registry_keys"]["root-1"]);
+    serve_feed(&f.fake, 2, vec![tombstone], &format!("{FEED}?after=1"));
+    serve_feed(&f.fake, 2, vec![], &format!("{FEED}?after=2"));
+    let mut trust = f.trust();
+    pass.refresh(&mut trust).await.unwrap();
+    // The listing still says the version is available.
+    error(
+        trust.verify_version(NAME, VERSION).await.unwrap_err(),
+        "feed_rollback",
+        None,
+    );
+}
+
+#[tokio::test]
 async fn online_verification_refuses_an_archive_with_another_digest() {
     let f = Fixture::new(0).await;
     let mut trust = f.trust();

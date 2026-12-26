@@ -871,6 +871,30 @@ async fn catalog_poll_update_appears_after_verified_new_release() {
 }
 
 #[tokio::test]
+async fn catalog_poll_update_check_reads_a_scopes_keys_once() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let mut pins = store.catalog_install_selection().unwrap().closure;
+    let mut other = pins[0].clone();
+    other.name = "@example/other-skill".into();
+    pins.push(other);
+    replace_pins(&store, pins.clone(), "two-skills");
+    for pin in &pins {
+        crate::catalog_agent::tests::serve_script_free_skill(&f.fake, &pin.name, "2.0.0");
+    }
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let _ = worker.maybe_updates(true).await;
+
+    let calls = f.fake.calls.lock().unwrap().clone();
+    // A release's manifest is requested only after its publisher was checked.
+    let checked = calls.iter().filter(|path| path.ends_with("/2.0.0/ck.json"));
+    assert_eq!(checked.count(), 2, "{calls:?}");
+    let keys = calls.iter().filter(|path| *path == SCOPE_KEYS);
+    assert_eq!(keys.count(), 1, "{calls:?}");
+}
+
+#[tokio::test]
 async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
     let f = Fixture::new().await;
     assert_eq!(f.worker().offset().await.unwrap(), 600_000);

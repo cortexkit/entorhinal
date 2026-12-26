@@ -100,6 +100,7 @@ impl Fetch<'_> {
                     .map_err(|error| error.code)?;
             trust.sql = self.worker.sql.clone();
             trust.clock = self.worker.clock;
+            trust.share_scope_keys();
             self.trusts.insert(scope.clone(), trust);
         }
         let (versions, document) = self.trusts[&scope]

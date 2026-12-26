@@ -36,6 +36,7 @@ impl DefaultWork {
                 |store| Ok(store.pending_default_installs()?),
             )
             .await?;
+        let pass = self.for_pass();
         let mut failures = Vec::new();
         for entry in entries {
             if refused
@@ -50,7 +51,7 @@ impl DefaultWork {
                 continue;
             }
             let deadline = Instant::now() + Duration::from_secs(30);
-            let result = timeout_at(deadline, self.apply_signed_install(entry.clone(), deadline))
+            let result = timeout_at(deadline, pass.apply_signed_install(entry.clone(), deadline))
                 .await
                 .unwrap_or_else(|_| Err(catalog_sql::expired(SET)));
             match result {
