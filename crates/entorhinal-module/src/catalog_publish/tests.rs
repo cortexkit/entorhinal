@@ -26,7 +26,6 @@ use tokio::{
 };
 
 const ROUTE: RouteKey = (1801, 1);
-const KEY_ID: &str = "e59aba440dbdcfea";
 const REGISTRY: &str = "https://registry.example";
 const EXAMPLE_CREDENTIAL_ID: &str = "signing:catalog-publisher:example";
 fn vectors() -> Value {
@@ -136,6 +135,10 @@ impl FakeVault {
             bad_id: false,
         }
     }
+    /// The resolver refuses a public key whose id isn't derived from it.
+    fn key_id(&self) -> String {
+        catalog::sha256_hex(self.key.verifying_key().as_bytes())[..16].to_owned()
+    }
     fn not_found() -> CredentialResolverError {
         CredentialResolverError::new(CredentialErrorClass::CredentialAbsent, "not_found")
     }
@@ -206,7 +209,7 @@ impl CredentialGetTarget for FakeVault {
                 return Err(Self::not_found());
             }
             Ok(
-                json!({"algorithm":"ed25519", "key_id":KEY_ID, "public_key_hex":catalog::hex(self.key.verifying_key().as_bytes())}),
+                json!({"algorithm":"ed25519", "key_id":self.key_id(), "public_key_hex":catalog::hex(self.key.verifying_key().as_bytes())}),
             )
         })
     }
@@ -249,9 +252,12 @@ impl CredentialGetTarget for FakeVault {
             } else {
                 self.key.sign(payload).to_bytes()
             };
-            Ok(
-                json!({"signature_b64": STANDARD.encode(signature), "key_id": if self.bad_id { "fedcba9876543210" } else { KEY_ID }}),
-            )
+            let key_id = if self.bad_id {
+                "fedcba9876543210".to_owned()
+            } else {
+                self.key_id()
+            };
+            Ok(json!({"signature_b64": STANDARD.encode(signature), "key_id": key_id}))
         })
     }
 }
@@ -1179,6 +1185,72 @@ async fn publish_cached_tamper_refused() {
     assert_eq!(f.call().await.unwrap_err().code, "signature_invalid");
     assert_eq!(registry.uploads.lock().unwrap().len(), 1);
     assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
+}
+#[tokio::test]
+async fn publish_after_key_replacement_signs_the_same_package_again() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f
+        .registry(vec![
+            Response::Unavailable,
+            Response::Unavailable,
+            Response::Success,
+        ])
+        .await;
+    assert_eq!(f.call().await.unwrap_err().code, "publish_unavailable");
+    let mut replaced = FakeVault::new();
+    replaced.key = SigningKey::from_bytes(&[9; 32]);
+    let replaced = Arc::new(replaced);
+    f.handler.catalog_publish.vault = Some(replaced.resolver());
+    assert_eq!(f.call().await.unwrap_err().code, "publish_unavailable");
+    let reply = f.call().await.unwrap();
+    let public_key = catalog::hex(replaced.key.verifying_key().as_bytes());
+    assert_eq!(reply["record"]["public_key"], public_key);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 3);
+    assert_eq!(uploads[0].body, uploads[1].body);
+    assert_ne!(uploads[0].signature, uploads[1].signature);
+    // The new signature replaced the saved one, so the last retry reused it.
+    assert_eq!(uploads[1], uploads[2]);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(replaced.attempts.load(Ordering::SeqCst), 1);
+    // The person approved each publish, including the one that signed again.
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 3);
+}
+#[tokio::test]
+async fn publish_after_key_replacement_still_refuses_a_tampered_record() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f
+        .registry(vec![Response::Unavailable, Response::Success])
+        .await;
+    assert_eq!(f.call().await.unwrap_err().code, "publish_unavailable");
+    let folder = f
+        .handler
+        .with_store(|s| Ok(s.store_folder().to_path_buf()))
+        .unwrap();
+    let path = storage::path(
+        &folder,
+        REGISTRY,
+        "@example",
+        &catalog::sha256_hex(pack::pack(&f.package).unwrap()),
+    );
+    let saved: Signed = storage::load(&path).unwrap().unwrap();
+    let mut replaced = FakeVault::new();
+    replaced.key = SigningKey::from_bytes(&[9; 32]);
+    let replaced = Arc::new(replaced);
+    f.handler.catalog_publish.vault = Some(replaced.resolver());
+    let tampers: [fn(&mut Signed); 3] = [
+        |signed| signed.signature = "00".repeat(64),
+        |signed| signed.record.archive_sha256 = "00".repeat(32),
+        |signed| signed.record.public_key = "00".repeat(32),
+    ];
+    for tamper in tampers {
+        let mut signed = saved.clone();
+        tamper(&mut signed);
+        storage::save(&path, &signed).unwrap();
+        assert_eq!(f.call().await.unwrap_err().code, "signature_invalid");
+    }
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+    assert_eq!(replaced.attempts.load(Ordering::SeqCst), 0);
 }
 #[test]
 fn publish_cli_and_manifest_contract() {

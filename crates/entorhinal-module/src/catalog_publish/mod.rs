@@ -242,6 +242,22 @@ fn verify(
     Ok(())
 }
 
+/// Whether a saved record is untouched but was signed with a publisher key that
+/// the vault has since replaced. A record that no longer matches the checked
+/// archive, or fails verification under its own key, was tampered with.
+fn signed_with_replaced_key(
+    signed: &Signed,
+    checked: &catalog::publish::CheckedArchive,
+    current: &CredentialPublicKey,
+) -> bool {
+    let own = CredentialPublicKey {
+        public_key_hex: signed.record.public_key.clone(),
+        key_id: signed.key_id.clone(),
+        algorithm: cortexkit_claustrum_client::PublicKeyAlgorithm::Ed25519,
+    };
+    own.public_key_hex != current.public_key_hex && verify(signed, checked, &own).is_ok()
+}
+
 fn absolute_directory(path: &str, field: &str) -> Result<(), HandlerError> {
     if !Path::new(path).is_absolute() {
         return Err(error(
@@ -395,7 +411,7 @@ impl ProjectsHandler {
         let signed = authorization_step(
             &mut guard,
             deadline,
-            prepare(&vault, path, cached, &checked, &self.catalog_sql),
+            prepare_approved(vault, path, cached, &checked, &self.catalog_sql),
         )
         .await??;
         let (reply, _) = destination.upload(&signed, &archive).await?;
@@ -586,6 +602,25 @@ fn check_public_key(public: &CredentialPublicKey) -> Result<(), HandlerError> {
         ));
     }
     Ok(())
+}
+/// `prepare` for a publish the person has just approved. That approval covers
+/// this archive, so a record saved before the publisher key was replaced is
+/// signed again and overwritten. A release retry that skips the approval must
+/// call `prepare` instead, which refuses such a record.
+async fn prepare_approved(
+    mut vault: SigningVault<'_>,
+    path: PathBuf,
+    cached: Option<Signed>,
+    checked: &catalog::publish::CheckedArchive,
+    sql: &Arc<crate::move_driver::SqlOperations>,
+) -> Result<Signed, HandlerError> {
+    let public = match vault.public.take() {
+        Some(public) => public,
+        None => vault.read_public_key().await?,
+    };
+    let cached = cached.filter(|signed| !signed_with_replaced_key(signed, checked, &public));
+    vault.public = Some(public);
+    prepare(&vault, path, cached, checked, sql).await
 }
 async fn prepare(
     vault: &SigningVault<'_>,

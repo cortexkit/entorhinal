@@ -187,7 +187,10 @@ SHA-256; it is not a new HTTP field or CLI flag. Every retry re-packs the direct
 and checks the cached record/signature against its current bytes and vault public
 key. Identical bytes reuse the signature after a lost upload reply, including a
 module restart. Changed package bytes get a different request digest and require
-fresh signing. Publish calls are serialized within the module.
+fresh signing. If the publisher key in the vault was replaced after the record was
+saved, and the record still verifies under the key that signed it, `catalog.publish`
+signs the approved archive again and overwrites the record. A saved record that was
+altered refuses `signature_invalid`. Publish calls are serialized within the module.
 
 Upload uses the existing allowlisted registry client, sending `PUT` archive bytes,
 `application/x-tar`, base64url-unpadded JCS in `CK-Record`, and lowercase hex in
