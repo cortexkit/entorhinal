@@ -4,7 +4,7 @@ mod git;
 mod tests;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU8, Ordering},
@@ -43,6 +43,14 @@ pub(super) const WATCH: &str = "project.folder_jobs_watch";
 pub(super) const CANCEL: &str = "project.folder_cancel";
 
 const SQL_BUDGET: Duration = Duration::from_secs(8);
+/// Waits between attempts to delete an unfinished checkout. A process that is
+/// just exiting can still hold a file in it; later than this, the folder is
+/// left for the person instead of keeping the job unfinished.
+const CLEANUP_RETRIES: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(300),
+    Duration::from_millis(1000),
+];
 const PREPARING: u8 = 0;
 const CANCELLING: u8 = 1;
 const REGISTERING: u8 = 2;
@@ -340,6 +348,9 @@ pub(super) struct Folders {
     registration_gate: OnceCell<tests::RegistrationGate>,
     #[cfg(test)]
     recovery_sql_gate: Mutex<Option<tests::RecoverySqlGate>>,
+    /// How many more times deleting an unfinished checkout fails.
+    #[cfg(test)]
+    cleanup_failures: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Folders {
@@ -363,6 +374,8 @@ impl Default for Folders {
             registration_gate: OnceCell::new(),
             #[cfg(test)]
             recovery_sql_gate: Mutex::default(),
+            #[cfg(test)]
+            cleanup_failures: Default::default(),
         }
     }
 }
@@ -597,101 +610,117 @@ impl Work {
                         Ok(store.unfinished_project_folders()?)
                     })
                     .await?;
-                for mut job in jobs {
-                    let parent = PathBuf::from(&job.parent);
-                    let stage = staging(&parent, &job.status.job_id);
-                    let target = parent.join(&job.name);
-                    let published = if job.awaiting_hub || job.status.state == State::Registering {
-                        Some(
-                            self.registration_outcome(&job.status.job_id, &target)
-                                .await?,
-                        )
-                    } else {
-                        None
-                    };
-                    if matches!(&published, Some(RegistrationOutcome::Missing)) {
-                        if let Some(workspace) = job.target_workspace_id.clone() {
-                            let project = job.target_project_id.clone();
-                            let check = self
-                                .sql(Instant::now() + SQL_BUDGET, move |store| {
-                                    Ok(store.check_project_folder_target(
-                                        &workspace,
-                                        project.as_deref(),
-                                    )?)
-                                })
-                                .await;
-                            match check {
-                                Ok(()) => {}
-                                Err(error) if target_removed(&error) => {
-                                    self.refused_pending(
-                                        job,
-                                        if target.exists() { target } else { stage },
-                                        error,
-                                    )
-                                    .await?;
-                                    continue;
-                                }
-                                Err(error) => return Err(error),
-                            }
-                        }
+                let mut unrecovered = HashSet::new();
+                for job in jobs {
+                    let id = job.status.job_id.clone();
+                    if let Err(error) = self.recover_job(job).await {
+                        tracing::warn!(target: "store", job = %id, code = %error.code, "could not recover an interrupted project folder job yet");
+                        unrecovered.insert(id);
                     }
-                    if matches!(&published, Some(RegistrationOutcome::Pending))
-                        || (job.awaiting_hub
-                            && matches!(&published, Some(RegistrationOutcome::Missing)))
-                    {
-                        job.status.state = State::Failed;
-                        job.status.reason = Some("interrupted".into());
-                        job.status.message = Some(
-                            "folder creation was interrupted while the hub was registering it"
-                                .into(),
-                        );
-                        self.save(&job.status, None, true).await?;
-                        continue;
-                    }
-                    if let Some(RegistrationOutcome::Done(project)) = published {
-                        self.done(job.status, project, &target).await?;
-                        continue;
-                    }
-                    if let Some(RegistrationOutcome::Refused(error)) = published {
-                        self.refused_pending(job, target, error).await?;
-                        continue;
-                    }
-                    let location = target.to_string_lossy().into_owned();
-                    let left_at_target = disk(move || {
-                        if file_id(&parent).as_deref() != Some(job.parent_file_id.as_str()) {
-                            return Ok(false);
-                        }
-                        let Some(id) = job.checkout_file_id else {
-                            return Ok(false);
-                        };
-                        remove_owned(&stage, &id)?;
-                        // The user can see the final folder and may have added
-                        // files to it, so report it instead of deleting it.
-                        Ok((job.awaiting_hub || job.status.state == State::Registering)
-                            && file_id(&target).as_deref() == Some(id.as_str()))
-                    })
-                    .await?;
-                    job.status.state = State::Failed;
-                    job.status.reason = Some("interrupted".into());
-                    job.status.message = Some(if left_at_target {
-                        format!(
-                            "folder creation was interrupted; the folder was left at {location}"
-                        )
-                    } else {
-                        "folder creation was interrupted; start a new job to retry".into()
-                    });
-                    if left_at_target {
-                        job.status.path = Some(location);
-                    }
-                    self.checkpoint(&job.status, None).await?;
+                }
+                if !unrecovered.is_empty() {
+                    self.folders.pending_hub.notify_one();
                 }
                 let work = self.clone();
                 *self.folders.settlement_task.lock().unwrap() =
-                    Some(tokio::spawn(work.follow_hub()));
+                    Some(tokio::spawn(work.follow_hub(unrecovered)));
                 Ok::<_, HandlerError>(())
             })
             .await?;
         Ok(())
+    }
+
+    /// Settle one job a previous process left unfinished, or save it as
+    /// waiting for the hub when its registration may still land.
+    async fn recover_job(&self, mut job: Unfinished) -> Result<(), HandlerError> {
+        let parent = PathBuf::from(&job.parent);
+        let stage = staging(&parent, &job.status.job_id);
+        let target = parent.join(&job.name);
+        let registering = job.awaiting_hub || job.status.state == State::Registering;
+        let published = if registering {
+            Some(
+                self.registration_outcome(&job.status.job_id, &target)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        if matches!(&published, Some(RegistrationOutcome::Missing)) {
+            if let Some(workspace) = job.target_workspace_id.clone() {
+                let project = job.target_project_id.clone();
+                let check = self
+                    .sql(Instant::now() + SQL_BUDGET, move |store| {
+                        Ok(store.check_project_folder_target(&workspace, project.as_deref())?)
+                    })
+                    .await;
+                match check {
+                    Ok(()) => {}
+                    Err(error) if target_removed(&error) => {
+                        let left = if target.exists() { target } else { stage };
+                        return self.refused_pending(job, left, error).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        match published {
+            Some(RegistrationOutcome::Done(project)) => {
+                return self.done(job.status, project, &target).await;
+            }
+            Some(RegistrationOutcome::Refused(error)) => {
+                return self.refused_pending(job, target, error).await;
+            }
+            Some(RegistrationOutcome::Pending) => {
+                return self.interrupted_at_hub(job).await;
+            }
+            Some(RegistrationOutcome::Missing) if job.awaiting_hub => {
+                return self.interrupted_at_hub(job).await;
+            }
+            Some(RegistrationOutcome::Missing) | None => {}
+        }
+        let mut left = None;
+        if let Some(id) = job.checkout_file_id.clone() {
+            let same_parent =
+                disk(move || Ok(file_id(&parent).as_deref() == Some(job.parent_file_id.as_str())))
+                    .await?;
+            if same_parent {
+                if let Err(error) = self.remove_checkout(&stage, &id).await {
+                    tracing::warn!(target: "store", code = %error.code, "could not clean up project folder job");
+                    left = Some((
+                        stage,
+                        "its unfinished folder could not be deleted and was left at",
+                    ));
+                } else if registering {
+                    // The user can see the final folder and may have added
+                    // files to it, so report it instead of deleting it.
+                    let published = target.clone();
+                    if disk(move || Ok(file_id(&published).as_deref() == Some(id.as_str()))).await?
+                    {
+                        left = Some((target, "the folder was left at"));
+                    }
+                }
+            }
+        }
+        job.status.state = State::Failed;
+        job.status.reason = Some("interrupted".into());
+        job.status.message = Some(match left {
+            Some((path, note)) => {
+                let location = path.to_string_lossy().into_owned();
+                let message = format!("folder creation was interrupted; {note} {location}");
+                job.status.path = Some(location);
+                message
+            }
+            None => "folder creation was interrupted; start a new job to retry".into(),
+        });
+        self.checkpoint(&job.status, None).await
+    }
+
+    async fn interrupted_at_hub(&self, mut job: Unfinished) -> Result<(), HandlerError> {
+        job.status.state = State::Failed;
+        job.status.reason = Some("interrupted".into());
+        job.status.message =
+            Some("folder creation was interrupted while the hub was registering it".into());
+        self.save(&job.status, None, true).await
     }
 
     async fn done(
@@ -716,10 +745,20 @@ impl Work {
         let lookup = path.to_string_lossy().into_owned();
         let key = registration_key(job);
         self.sql(Instant::now() + SQL_BUDGET, move |store| {
+            let attempt = store.hub_attempt(&key)?;
+            // One transaction applies the registration here and saves its
+            // reply. So once the reply is there, a later read that finds no
+            // owner for the path means the project has been removed since.
+            let applied = applied_registration(store, &key, attempt.as_ref())?;
             if let Some(project) = store.project_folder_registered_path(&lookup)? {
                 return Ok(RegistrationOutcome::Done(project));
             }
-            let Some(attempt) = store.hub_attempt(&key)? else {
+            if let Some(result) = applied {
+                return Ok(RegistrationOutcome::Refused(
+                    result.err().unwrap_or_else(removed_after_registration),
+                ));
+            }
+            let Some(attempt) = attempt else {
                 return Ok(RegistrationOutcome::Missing);
             };
             Ok(match attempt.outcome.map(crate::hub_write::reply) {
@@ -734,7 +773,10 @@ impl Work {
         .await
     }
 
-    async fn follow_hub(self) {
+    /// Settle the jobs waiting for the hub, and retry the `unrecovered` ones
+    /// that startup could not settle.
+    async fn follow_hub(self, mut unrecovered: HashSet<String>) {
+        let mut failing = HashSet::new();
         loop {
             tokio::select! {
                 biased;
@@ -745,7 +787,10 @@ impl Work {
                 if self.store.strong_count() == 0 {
                     return;
                 }
-                match self.refresh_pending_hub().await {
+                match self
+                    .refresh_pending_hub(&mut unrecovered, &mut failing)
+                    .await
+                {
                     Ok(false) => break,
                     Ok(true) => {}
                     Err(error) => {
@@ -760,24 +805,59 @@ impl Work {
         }
     }
 
-    async fn refresh_pending_hub(&self) -> Result<bool, HandlerError> {
+    /// Look once at every unsettled job and return whether any is left. One
+    /// that fails stays pending and never holds up the others; `failing`
+    /// remembers it, so a lasting failure is logged once.
+    async fn refresh_pending_hub(
+        &self,
+        unrecovered: &mut HashSet<String>,
+        failing: &mut HashSet<String>,
+    ) -> Result<bool, HandlerError> {
         let jobs = self
             .sql(Instant::now() + SQL_BUDGET, |store| {
                 Ok(store.unfinished_project_folders()?)
             })
             .await?;
         let mut pending = false;
-        for job in jobs.into_iter().filter(|job| job.awaiting_hub) {
-            let path = Path::new(&job.parent).join(&job.name);
-            match self.registration_outcome(&job.status.job_id, &path).await? {
-                RegistrationOutcome::Done(project) => self.done(job.status, project, &path).await?,
-                RegistrationOutcome::Refused(error) => {
-                    self.refused_pending(job, path, error).await?
+        for job in jobs {
+            let id = job.status.job_id.clone();
+            let settled = if unrecovered.contains(&id) {
+                // Recovery can hand the job to the hub instead of finishing
+                // it. Saving that wakes this task for another pass.
+                self.recover_job(job).await.map(|()| {
+                    unrecovered.remove(&id);
+                    true
+                })
+            } else if job.awaiting_hub {
+                self.settle_awaiting(job).await
+            } else {
+                continue;
+            };
+            match settled {
+                Ok(settled) => {
+                    failing.remove(&id);
+                    pending |= !settled;
                 }
-                RegistrationOutcome::Pending | RegistrationOutcome::Missing => pending = true,
+                Err(error) => {
+                    pending = true;
+                    if failing.insert(id.clone()) {
+                        tracing::warn!(target: "store", job = %id, code = %error.code, "could not settle a project folder job; retrying");
+                    }
+                }
             }
         }
         Ok(pending)
+    }
+
+    /// Whether the job's registration has an outcome, which is then saved.
+    async fn settle_awaiting(&self, job: Unfinished) -> Result<bool, HandlerError> {
+        let path = Path::new(&job.parent).join(&job.name);
+        match self.registration_outcome(&job.status.job_id, &path).await? {
+            RegistrationOutcome::Done(project) => self.done(job.status, project, &path).await?,
+            RegistrationOutcome::Refused(error) => self.refused_pending(job, path, error).await?,
+            RegistrationOutcome::Pending | RegistrationOutcome::Missing => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// Settles a refused job without deleting its folder. The folder may have
@@ -806,6 +886,45 @@ enum RegistrationOutcome {
     Pending,
     Done(String),
     Refused(HandlerError),
+}
+
+/// What applying a job's hub registration on this computer gave, or `None`
+/// while it hasn't been applied. The reply outlives the attempt, whose
+/// parameter digest is needed to read it: without the attempt, the refusal of
+/// another digest still proves that a reply exists.
+fn applied_registration(
+    store: &RegistryStore,
+    key: &str,
+    attempt: Option<&entorhinal_core::hub_store::HubAttempt>,
+) -> Result<Option<Result<(), HandlerError>>, HandlerError> {
+    let digest = attempt.map_or("", |attempt| attempt.write.params_digest.as_str());
+    let reply = match store.hub_local_reply(key, digest) {
+        Ok(Some(reply)) => reply,
+        Ok(None) => return Ok(None),
+        Err(entorhinal_core::RegistryError::Domain { code, .. })
+            if code == "request_key_conflict" =>
+        {
+            return Ok(Some(Ok(())))
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let reply: Value = serde_json::from_slice(&reply)
+        .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
+    let refused = &reply["error"];
+    Ok(Some(match refused["code"].as_str() {
+        Some(code) => {
+            let message = refused["message"].as_str().unwrap_or(code);
+            Err(HandlerError::new(code, message))
+        }
+        None => Ok(()),
+    }))
+}
+
+fn removed_after_registration() -> HandlerError {
+    HandlerError::new(
+        "project_not_found",
+        "the project was removed after its folder was registered",
+    )
 }
 
 pub(super) fn registration_key(id: &str) -> String {
@@ -1248,11 +1367,24 @@ impl Work {
                 .to_string_lossy()
                 .into_owned(),
             );
-        } else if let Err(cleanup) = self.cleanup(paths).await {
-            // Leave the durable checkpoint unfinished so startup can
-            // retry cleanup rather than forgetting this checkout.
-            tracing::warn!(target: "store", code = %cleanup.code, "could not clean up project folder job");
-            return;
+        } else {
+            let left = if paths.published {
+                paths.final_path.to_string_lossy().into_owned()
+            } else {
+                paths.stage.to_string_lossy().into_owned()
+            };
+            if let Err(cleanup) = self.cleanup(paths).await {
+                // Nothing owns this job once it returns, so an unfinished one
+                // would keep its state and block removing its project until a
+                // restart. Settle it and say where the folder is.
+                tracing::warn!(target: "store", code = %cleanup.code, "could not clean up project folder job");
+                let note = format!("The folder could not be deleted and was left at {left}.");
+                status.message = Some(match status.message.take() {
+                    Some(message) => format!("{}. {note}", message.trim_end_matches('.')),
+                    None => note,
+                });
+                status.path = Some(left);
+            }
         }
         if let Err(error) = self.checkpoint(&status, None).await {
             tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
@@ -1282,7 +1414,35 @@ impl Work {
         } else {
             paths.stage
         };
-        disk(move || remove_owned(&path, &file)).await
+        self.remove_checkout(&path, &file).await
+    }
+
+    /// Delete an unfinished checkout, retrying for a moment.
+    async fn remove_checkout(&self, path: &Path, file: &str) -> Result<(), HandlerError> {
+        let mut retries = CLEANUP_RETRIES.into_iter();
+        loop {
+            let (path, file) = (path.to_owned(), file.to_owned());
+            #[cfg(test)]
+            let refused = self
+                .folders
+                .cleanup_failures
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            let removed = disk(move || {
+                #[cfg(test)]
+                if refused {
+                    return Err(HandlerError::new("clone_failed", "injected failure"));
+                }
+                remove_owned(&path, &file)
+            })
+            .await;
+            match (removed, retries.next()) {
+                (Err(_), Some(delay)) => tokio::time::sleep(delay).await,
+                (removed, _) => return removed,
+            }
+        }
     }
 
     async fn create_checkout(

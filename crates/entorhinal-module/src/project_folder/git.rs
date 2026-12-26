@@ -355,7 +355,47 @@ impl Output {
 
 #[cfg(not(windows))]
 async fn spawn(mut command: Command) -> io::Result<Child> {
-    command.spawn()
+    // Git's helpers, such as `git-remote-https` and `index-pack`, join its
+    // process group, so ending the group ends all of them.
+    command.process_group(0).spawn()
+}
+
+/// How long to wait for killed helpers to exit. They do so at once unless one
+/// is stuck in the kernel, and then the cleanup of its folder retries anyway.
+#[cfg(not(windows))]
+const GROUP_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Kill an unfinished Git with every helper in its group, and wait until they
+/// are gone, so nothing writes into the staging folder while it is deleted.
+#[cfg(not(windows))]
+async fn stop_group(child: &mut Child) {
+    // The group's number is Git's process id. It can't be reused while Git is
+    // unreaped, and `id` is `None` afterwards, so the signal must come before
+    // the wait and can never reach an unrelated group.
+    let Some(group) = child.id() else { return };
+    if let Some(leader) = i32::try_from(group)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill().await;
+    let deadline = tokio::time::Instant::now() + GROUP_EXIT_WAIT;
+    while group_running(group) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether a process of the group still runs. One that has exited but was not
+/// reaped yet no longer writes anything, so it doesn't count.
+#[cfg(not(windows))]
+fn group_running(group: u32) -> bool {
+    use subc_os::process_group::{inspect, members};
+    members(group).is_ok_and(|members| {
+        members.into_iter().any(|pid| {
+            matches!(inspect(pid), Ok(Some(process)) if process.pgid == group && !process.exited)
+        })
+    })
 }
 
 async fn run(
@@ -372,11 +412,12 @@ async fn run(
     let (stdout, stderr) = child.take_output();
     let wait = async {
         let mut output = Output::default();
-        let (status, err, submodules) = tokio::try_join!(
-            child.wait(),
-            stderr_output(stderr, progress),
-            submodules_in(stdout),
-        )?;
+        // Read both pipes to their end before waiting for Git: a helper can
+        // hold them open after Git exits, and until Git is waited for, its
+        // process id still names its group, which a cancellation must kill.
+        let (err, submodules) =
+            tokio::try_join!(stderr_output(stderr, progress), submodules_in(stdout),)?;
+        let status = child.wait().await?;
         output.code = status.code();
         let (last, auth, full) = err;
         output.last = last;
@@ -394,8 +435,7 @@ async fn run(
     child.stop().await.map_err(io_error)?;
     #[cfg(not(windows))]
     if result.is_err() {
-        // Git's helpers may still own copies of the pipes; don't wait for EOF.
-        let _ = child.kill().await;
+        stop_group(&mut child).await;
     }
     result
 }

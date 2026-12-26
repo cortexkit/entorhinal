@@ -134,6 +134,21 @@ impl GitFixture {
                 return Some(b"");
             }
         }
+        #[cfg(unix)]
+        if url.ends_with("/hold-with-helpers") {
+            *command = git::git_command(&program);
+            // Two helpers outlive a Git that is killed alone: one keeps writing
+            // into the staging folder, and one just stays around. The second
+            // one's process id goes where the cleanup doesn't delete it.
+            command
+                .args([
+                    "-c",
+                    "alias.fixture-helpers=!sleep 30 & echo $! >../helper.pid; while echo x >>written; do :; done & printf 'Receiving objects:  60%% (6/10), 1.50 MiB | 200 KiB/s\\r' >&2; read -r line",
+                    "fixture-helpers",
+                ])
+                .stdin(Stdio::piped());
+            return Some(b"");
+        }
         if url.ends_with("/hold") {
             self.started.notify_one();
             #[cfg(windows)]
@@ -1654,4 +1669,283 @@ async fn project_folder_refuses_claims_flows_and_phones_and_confirms_paired_desk
         prompts[0].1, None,
         "paired desktop cannot use the trusted-local shortcut"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_folder_cancel_ends_git_helpers_before_deleting_the_staging_folder() {
+    let running = |pid: u32| {
+        subc_os::process_group::inspect(pid)
+            .unwrap()
+            .is_some_and(|process| !process.exited)
+    };
+    let f = Fixture::new("folder-helpers", false).await;
+    f.set_root().await;
+    let request = add(
+        "Helpers",
+        json!({"kind":"url","url":"https://fixtures.invalid/hold-with-helpers"}),
+    );
+    let accepted = call(&f.handler, ADD, request).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    f.wait_for_job(id, |result| result.get("received_bytes").is_some())
+        .await;
+    let helper = std::fs::read_to_string(f.root.join("helper.pid")).unwrap();
+    let helper: u32 = helper.trim().parse().unwrap();
+    assert!(running(helper));
+    let cancelled = call(&f.handler, CANCEL, json!({"job_id":id})).await;
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+    assert!(!running(helper), "a Git helper outlived the cancelled job");
+    f.no_staging();
+}
+
+#[tokio::test]
+async fn project_folder_job_settles_when_its_unfinished_folder_cannot_be_deleted() {
+    let f = Fixture::new("folder-undeletable", false).await;
+    f.set_root().await;
+    let folders = f.handler.project_folders.clone();
+    // Every attempt fails: the first one and one after each wait.
+    let every = CLEANUP_RETRIES.len() + 1;
+    for (name, failures) in [("Once", 1), ("Always", every)] {
+        let request = add(
+            name,
+            json!({"kind":"url","url":"https://fixtures.invalid/hold"}),
+        );
+        let accepted = call(&f.handler, ADD, request).await;
+        let id = accepted["result"]["job_id"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), f.git.started.notified())
+            .await
+            .unwrap();
+        folders.cleanup_failures.store(failures, Ordering::Release);
+        let cancelled = call(&f.handler, CANCEL, json!({"job_id":id})).await;
+        assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+        assert_eq!(folders.cleanup_failures.load(Ordering::Acquire), 0);
+        let stage = staging(&f.root, id);
+        if failures == 1 {
+            f.no_staging();
+            assert!(cancelled["result"].get("message").is_none());
+        } else {
+            assert!(stage.is_dir());
+            assert_eq!(cancelled["result"]["path"], json!(stage));
+            assert_eq!(
+                cancelled["result"]["message"],
+                format!(
+                    "The folder could not be deleted and was left at {}.",
+                    stage.display()
+                )
+            );
+        }
+    }
+    folders.stop().await;
+}
+
+/// Record a job whose published checkout waits for the hub to register it,
+/// with its request sent and not yet answered.
+fn seed_registering(
+    f: &Fixture,
+    job_id: &str,
+    name: &str,
+) -> entorhinal_core::hub_store::HubAttemptWrite {
+    use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
+    let final_path = f.root.join(name);
+    std::fs::create_dir(&final_path).unwrap();
+    let attempt = HubAttemptWrite {
+        request_key: registration_key(job_id),
+        params_digest: "fixture".into(),
+        key: format!("hub-key-{job_id}"),
+        expected: 0,
+        value: vec![],
+        step: "entry".into(),
+    };
+    f.handler
+        .with_store(|store| {
+            let key = entorhinal_core::project_folder::source_key(None, name);
+            let destination = store.project_folder_destination(Some("wk-folder"), None, &key)?;
+            store.insert_project_folder_job(NewJob {
+                id: job_id,
+                request_key: job_id,
+                digest: "fixture",
+                destination: &destination,
+                name,
+                project: None,
+                source_key: &key,
+                deadline: (Instant::now() + SQL_BUDGET).into_std(),
+            })?;
+            let mut status = Status::preparing(job_id.into());
+            status.state = State::Registering;
+            store.update_project_folder_job(&status, file_id(&final_path).as_deref())?;
+            assert!(store.persist_hub_attempt(
+                &attempt,
+                &HubAttemptSend {
+                    op_id: format!("op-{job_id}"),
+                    sent_at_ms: 0,
+                    process: "prior-process".into(),
+                },
+                None
+            )?);
+            Ok(())
+        })
+        .unwrap();
+    attempt
+}
+
+/// Save what the hub answered to a seeded job's request.
+fn answer(
+    handler: &ProjectsHandler,
+    job_id: &str,
+    attempt: &entorhinal_core::hub_store::HubAttemptWrite,
+    value: Value,
+) {
+    handler
+        .with_store(|store| {
+            assert!(store.record_hub_attempt_outcome(
+                attempt,
+                &entorhinal_core::hub_store::HubAttemptOutcome {
+                    op_id: format!("op-{job_id}"),
+                    value,
+                    recorded_at_ms: crate::unix_millis(),
+                },
+            )?);
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn refused() -> Value {
+    json!({"status":"refused","code":"root_key_conflict","message":"repository key changed","detail":null})
+}
+
+fn run_sql(handler: &ProjectsHandler, sql: &str) {
+    handler
+        .with_store(|store| {
+            store.apply_entry("fixture.folder", "{}", "fixture", None, |tx| {
+                tx.execute_batch(sql)
+            })
+        })
+        .unwrap();
+}
+
+/// Make every later write of this job's checkpoint fail.
+fn refuse_checkpoints(handler: &ProjectsHandler, job_id: &str) {
+    run_sql(
+        handler,
+        &format!(
+            "CREATE TRIGGER refuse_checkpoint BEFORE UPDATE ON project_folder_job
+             WHEN NEW.job_id='{job_id}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+        ),
+    );
+}
+
+async fn restart(f: &Fixture) -> Arc<ProjectsHandler> {
+    *f.handler.store.lock().unwrap() = None;
+    let restarted = handler(f.git.clone(), f.confirm.clone());
+    restarted.on_hello_ack(&hello_ack(&f.descriptor)).await;
+    restarted
+}
+
+async fn reaches(handler: &ProjectsHandler, job_id: &str, field: &str, value: &str) -> Value {
+    let mut changes = handler.project_folders.subscribe();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let reply = call(handler, JOB, json!({"job_id":job_id})).await;
+            assert!(reply.get("result").is_some(), "{reply}");
+            if reply["result"][field] == value {
+                return reply["result"].clone();
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("folder job {job_id} never had {field} {value}"))
+}
+
+#[tokio::test]
+async fn project_folder_job_that_cannot_settle_does_not_hold_up_the_others() {
+    let f = Fixture::new("folder-isolated", true).await;
+    f.set_root().await;
+    let first = seed_registering(&f, "a-first", "First");
+    let second = seed_registering(&f, "b-second", "Second");
+    let restarted = restart(&f).await;
+    for job in ["a-first", "b-second"] {
+        reaches(&restarted, job, "reason", "interrupted").await;
+    }
+    refuse_checkpoints(&restarted, "a-first");
+    answer(&restarted, "a-first", &first, refused());
+    answer(&restarted, "b-second", &second, refused());
+    reaches(&restarted, "b-second", "reason", "root_key_conflict").await;
+    let waiting = reaches(&restarted, "a-first", "reason", "interrupted").await;
+    assert_eq!(waiting["state"], "failed");
+    run_sql(&restarted, "DROP TRIGGER refuse_checkpoint;");
+    reaches(&restarted, "a-first", "reason", "root_key_conflict").await;
+    crate::tests::stop_store_tasks(&restarted).await;
+}
+
+#[tokio::test]
+async fn project_folder_job_that_cannot_recover_does_not_block_new_ones() {
+    let f = Fixture::new("folder-unrecovered", false).await;
+    f.set_root().await;
+    for (job, name) in [("a-first", "First"), ("b-second", "Second")] {
+        let attempt = seed_registering(&f, job, name);
+        answer(&f.handler, job, &attempt, refused());
+    }
+    refuse_checkpoints(&f.handler, "a-first");
+    let restarted = restart(&f).await;
+    reaches(&restarted, "b-second", "reason", "root_key_conflict").await;
+    let accepted = call(&restarted, ADD, add("After", json!({"kind":"empty"}))).await;
+    let id = accepted["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{accepted}"));
+    reaches(&restarted, id, "state", "done").await;
+    // The first job is retried without another restart.
+    reaches(&restarted, "a-first", "state", "registering").await;
+    run_sql(&restarted, "DROP TRIGGER refuse_checkpoint;");
+    reaches(&restarted, "a-first", "reason", "root_key_conflict").await;
+    crate::tests::stop_store_tasks(&restarted).await;
+}
+
+#[tokio::test]
+async fn project_folder_job_settles_when_its_registered_project_is_already_gone() {
+    let registered = json!({"result":{"projectId":"pj-removed-elsewhere"}});
+    let conflict =
+        json!({"error":{"code":"root_conflict","message":"another project has it","detail":null}});
+    // The saved request is pruned after some days; its reply is not.
+    for (label, reply, pruned, reason) in [
+        ("kept", &registered, false, "project_not_found"),
+        ("pruned", &registered, true, "project_not_found"),
+        ("refused", &conflict, false, "root_conflict"),
+    ] {
+        let f = Fixture::new(&format!("folder-removed-{label}"), true).await;
+        f.set_root().await;
+        let attempt = seed_registering(&f, "landed", "Landed");
+        let restarted = restart(&f).await;
+        reaches(&restarted, "landed", "reason", "interrupted").await;
+        answer(
+            &restarted,
+            "landed",
+            &attempt,
+            json!({"status":"landed","position":1}),
+        );
+        // What applying the registration here leaves behind once another
+        // computer's removal of the project has been applied after it.
+        let key = &attempt.request_key;
+        let prune = if pruned {
+            format!("DELETE FROM hub_attempt WHERE request_key='{key}';")
+        } else {
+            String::new()
+        };
+        run_sql(
+            &restarted,
+            &format!("INSERT INTO hub_local_reply VALUES('{key}','fixture','{reply}'); {prune}"),
+        );
+        let settled = reaches(&restarted, "landed", "reason", reason).await;
+        assert_eq!(settled["state"], "failed", "{label}");
+        let folder = f.root.join("Landed");
+        assert_eq!(settled["path"], json!(folder), "{label}");
+        assert!(folder.is_dir(), "{label}");
+        // An unfinished job would keep blocking the workspace's removal.
+        let unfinished = restarted
+            .with_store(|store| store.unfinished_project_folders())
+            .unwrap();
+        assert!(unfinished.is_empty(), "{label}");
+        crate::tests::stop_store_tasks(&restarted).await;
+    }
 }

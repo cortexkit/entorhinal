@@ -3,13 +3,19 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::Connection;
+use icu_casemap::CaseMapper;
+use icu_normalizer::ComposingNormalizer;
+use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
 use super::{
-    avatar_fingerprint, claims::load_claims, normalize_agent_name, store::load_row,
-    validate_project_id, validate_workspace_id, AgentAvatar, AgentMutationError, AgentRow,
+    avatar_fingerprint,
+    names::trim_unicode_15_1,
+    normalize_agent_name,
+    store::{decode_row, load_row, ROW_COLUMNS},
+    valid_agent_id, validate_project_id, validate_workspace_id, AgentAvatar, AgentMutationError,
+    AgentRow,
 };
 use crate::RegistryStore;
 
@@ -18,14 +24,21 @@ pub(super) fn decode<T: DeserializeOwned>(params: Value) -> Result<T, AgentMutat
         .map_err(|error| AgentMutationError::new("invalid_request", error.to_string()))
 }
 
+/// Decode a row read by a listing, which must hold an id [`load_row`] accepts.
+fn listed_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRow> {
+    decode_row(row).and_then(|row| {
+        valid_agent_id(&row.agent_id)
+            .then_some(row)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    })
+}
+
 pub(super) fn all_rows(conn: &Connection) -> rusqlite::Result<Vec<AgentRow>> {
-    let ids = conn
-        .prepare("SELECT agent_id FROM agent ORDER BY agent_id")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    ids.iter()
-        .map(|id| load_row(conn, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows))
-        .collect()
+    conn.prepare(&format!(
+        "SELECT {ROW_COLUMNS} FROM agent ORDER BY agent_id"
+    ))?
+    .query_map([], listed_row)?
+    .collect()
 }
 
 /// The workspace a read scopes an agent under. A head or hiree stores no
@@ -34,18 +47,29 @@ pub(super) fn all_rows(conn: &Connection) -> rusqlite::Result<Vec<AgentRow>> {
 /// active claim in the `workspace` namespace. A gone head or hiree has no
 /// active claim and is scoped by the claim it held last. Every other role, and
 /// a head or hiree without a workspace claim, is scoped by the stored column.
+const SCOPE_WORKSPACE: &str = "COALESCE(
+    CASE WHEN agent.role IN ('head','hiree') THEN (
+        SELECT CASE WHEN claim.namespace_kind='workspace' THEN claim.namespace_key END
+        FROM agent_name_claim AS claim WHERE claim.agent_id=agent.agent_id
+        ORDER BY claim.released_at_ms IS NOT NULL, claim.claim_id DESC LIMIT 1
+    ) END,
+    agent.workspace_id)";
+
 fn scope_workspace(conn: &Connection, row: &AgentRow) -> rusqlite::Result<Option<String>> {
-    if matches!(row.role.as_str(), "head" | "hiree") {
-        let claims = load_claims(conn, &row.agent_id)?;
-        let claim = claims
-            .iter()
-            .find(|claim| claim.released_at_ms.is_none())
-            .or(claims.last());
-        if let Some(claim) = claim.filter(|claim| claim.namespace_kind == "workspace") {
-            return Ok(Some(claim.namespace_key.clone()));
-        }
-    }
-    Ok(row.workspace_id.clone())
+    conn.query_row(
+        &format!("SELECT {SCOPE_WORKSPACE} FROM agent WHERE agent_id=?1"),
+        [&row.agent_id],
+        |row| row.get(0),
+    )
+}
+
+/// How workspace ids compare in a name lookup: by the spelling rules names
+/// use, but without a name's length and character limits, which a workspace id
+/// does not have.
+fn workspace_lookup_key(id: &str) -> String {
+    let composed = ComposingNormalizer::new_nfc().normalize(id);
+    let folded = CaseMapper::new().fold_string(&composed);
+    trim_unicode_15_1(&folded).to_owned()
 }
 
 pub(super) fn activated(conn: &Connection) -> rusqlite::Result<bool> {
@@ -199,24 +223,29 @@ impl RegistryStore {
                     if request.activated_only.unwrap_or(false) && !activated(conn)? {
                         return Ok(json!({"agents":[], "generation":generation}));
                     }
-                    let mut rows = Vec::new();
-                    for row in all_rows(conn)? {
-                        if rows.len() > limit as usize {
-                            break;
-                        }
-                        let selected = (request.include_gone.unwrap_or(false) || row.status == "live")
-                            && request.role.as_ref().is_none_or(|role| row.role == role.as_str())
-                            && project.as_deref().is_none_or(|id| row.project_id.as_deref() == Some(id))
-                            && request.cursor.as_ref().is_none_or(|id| &row.agent_id > id);
-                        // The workspace filter matches a head or hiree by the
-                        // workspace its name is claimed in, as name lookup does.
-                        if selected && match workspace.as_deref() {
-                            Some(id) => scope_workspace(conn, &row)?.as_deref() == Some(id),
-                            None => true,
-                        } {
-                            rows.push(row);
-                        }
-                    }
+                    // One row past the page says whether another page follows.
+                    // The workspace filter matches a head or hiree by the
+                    // workspace its name is claimed in, as name lookup does.
+                    let mut rows = conn
+                        .prepare(&format!(
+                            "SELECT {ROW_COLUMNS} FROM agent
+                             WHERE agent_id>?1 AND (?2 OR terminal_reason IS NULL)
+                               AND (?3 IS NULL OR role=?3) AND (?4 IS NULL OR project_id=?4)
+                               AND (?5 IS NULL OR {SCOPE_WORKSPACE}=?5)
+                             ORDER BY agent_id LIMIT ?6"
+                        ))?
+                        .query_map(
+                            params![
+                                request.cursor.as_deref().unwrap_or(""),
+                                request.include_gone.unwrap_or(false),
+                                request.role.as_ref().map(Role::as_str),
+                                project,
+                                workspace,
+                                limit as i64 + 1,
+                            ],
+                            listed_row,
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
                     let more = rows.len() > limit as usize;
                     rows.truncate(limit as usize);
                     let mut reply = json!({"agents":rows.iter().filter(|r| r.status == "live").map(AgentRow::digest).collect::<Vec<_>>(), "generation":generation});
@@ -329,16 +358,18 @@ fn resolve_name(conn: &Connection, request: &NameRequest) -> Result<Value, Agent
         None => (None, request.name.as_str()),
     };
     let name = normalize_agent_name(raw_name)?.normalized_name;
-    let scope = prefix
-        .map(normalize_agent_name)
-        .transpose()?
-        .map(|n| n.normalized_name)
-        .or(request
-            .workspace_id
-            .as_deref()
-            .map(normalize_agent_name)
-            .transpose()?
-            .map(|n| n.normalized_name));
+    // A prefix is part of the name, so a malformed one is a malformed name.
+    let prefixed = prefix
+        .map(validate_workspace_id)
+        .transpose()
+        .map_err(|_| AgentMutationError::new("invalid_name", "invalid workspace prefix"))?;
+    let hinted = request
+        .workspace_id
+        .as_deref()
+        .map(validate_workspace_id)
+        .transpose()
+        .map_err(|_| AgentMutationError::new("invalid_request", "invalid workspace_id"))?;
+    let scope = prefixed.or(hinted).as_deref().map(workspace_lookup_key);
     let mut matches = Vec::new();
     for row in all_rows(conn)?.into_iter().filter(|r| r.status == "live") {
         if normalize_agent_name(&row.name)?.normalized_name == name {
@@ -350,11 +381,7 @@ fn resolve_name(conn: &Connection, request: &NameRequest) -> Result<Value, Agent
         let mut local = Vec::new();
         let mut foreign = Vec::new();
         for (row, workspace) in matches {
-            let normalized = workspace
-                .as_deref()
-                .map(normalize_agent_name)
-                .transpose()?
-                .map(|n| n.normalized_name);
+            let normalized = workspace.as_deref().map(workspace_lookup_key);
             if normalized.as_deref().unwrap_or("global") == scope {
                 local.push((row, workspace));
             } else {
@@ -757,6 +784,76 @@ pub(super) mod tests {
                 json!({"workspace_id":"W2","include_gone":true})
             )["gone"][0]["agent_id"],
             b
+        );
+    }
+
+    #[test]
+    fn resolve_name_takes_workspace_ids_that_are_not_valid_names() {
+        let f = fixture(true);
+        // Longer than a name may be.
+        let long = "Workspace-with-an-id-of-more-than-24-characters";
+        let shouted = long.to_uppercase();
+        placed(&f, "pj-P1", long);
+        placed(&f, "pj-P2", "w");
+        let a = create(&f, "Ada", "head", Some("pj-P1"), None);
+        let b = create(&f, "Ada", "head", Some("pj-P2"), None);
+        for (workspace, id) in [(long, &a), (shouted.as_str(), &a), ("W", &b)] {
+            for params in [
+                json!({"name":"Ada","workspace_id":workspace}),
+                json!({"name":format!("{workspace}/Ada")}),
+            ] {
+                assert_eq!(
+                    read(&f, "agent.resolve_name", params.clone())["agent_id"],
+                    *id,
+                    "{params}"
+                );
+            }
+        }
+        for (params, code) in [
+            (json!({"name":"/Ada"}), "invalid_name"),
+            (json!({"name":"Ada","workspace_id":" "}), "invalid_request"),
+        ] {
+            let error = f
+                .store
+                .agent_read("agent.resolve_name", params)
+                .unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
+
+    /// A page reads only its own rows: a row it doesn't return, whether past
+    /// its end or filtered out, is never loaded, so an undecodable one there
+    /// can't fail the page.
+    #[test]
+    fn list_reads_only_the_rows_of_the_page() {
+        let f = fixture(true);
+        let ids =
+            ["One", "Two", "Three", "Four"].map(|name| create(&f, name, "assistant", None, None));
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE agent SET labels_json='{}' WHERE agent_id=?1",
+                    [&ids[2]],
+                )
+            })
+            .unwrap();
+        let page = read(&f, "agent.list", json!({"limit":1}));
+        assert_eq!(page["agents"][0]["agent_id"], ids[0]);
+        assert_eq!(page["next_cursor"], ids[0]);
+        let last = read(&f, "agent.list", json!({"cursor":ids[2],"limit":1}));
+        assert_eq!(last["agents"][0]["agent_id"], ids[3]);
+        assert!(last.get("next_cursor").is_none());
+        assert_eq!(
+            read(&f, "agent.list", json!({"role":"head"}))["agents"],
+            json!([])
+        );
+        assert_eq!(
+            f.store
+                .agent_read("agent.list", json!({}))
+                .unwrap_err()
+                .code,
+            "storage_error"
         );
     }
 

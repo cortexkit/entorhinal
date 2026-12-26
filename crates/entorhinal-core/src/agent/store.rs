@@ -174,24 +174,57 @@ fn decode_json<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
     })
 }
 
+/// The columns [`decode_row`] reads, in its order.
+pub(super) const ROW_COLUMNS: &str = "agent_id,name,name_version,name_normalization_version,tag,labels_json,role,project_id,workspace_id,avatar_genome,avatar_type,avatar_version,github_identity_json,terminal_reason,merged_into,supervisor_agent_id,request_key,created_at_ms,updated_at_ms,terminal_at_ms,agent_generation";
+
+pub(super) fn decode_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRow> {
+    let genome: Option<String> = r.get(9)?;
+    let avatar = match genome {
+        Some(genome) => Some(StoredAgentAvatar {
+            genome,
+            avatar_type: r.get(10)?,
+            version: r.get(11)?,
+        }),
+        None => None,
+    };
+    Ok(AgentRow {
+        agent_id: r.get(0)?,
+        name: r.get(1)?,
+        name_version: r.get(2)?,
+        name_normalization_version: r.get(3)?,
+        tag: r.get(4)?,
+        labels: decode_json(r.get(5)?)?,
+        role: r.get(6)?,
+        project_id: r.get(7)?,
+        workspace_id: r.get(8)?,
+        avatar,
+        github_identity: r
+            .get::<_, Option<String>>(12)?
+            .map(decode_json)
+            .transpose()?,
+        status: r
+            .get::<_, Option<String>>(13)?
+            .unwrap_or_else(|| "live".into()),
+        merged_into: r.get(14)?,
+        supervisor_agent_id: r.get(15)?,
+        request_key: r.get(16)?,
+        created_at_ms: r.get(17)?,
+        updated_at_ms: r.get(18)?,
+        terminal_at_ms: r.get(19)?,
+        agent_generation: r.get(20)?,
+    })
+}
+
 pub(crate) fn load_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<AgentRow>> {
     if !valid_agent_id(id) {
         return Ok(None);
     }
-    conn.query_row("SELECT agent_id,name,name_version,name_normalization_version,tag,labels_json,role,project_id,workspace_id,avatar_genome,avatar_type,avatar_version,github_identity_json,terminal_reason,merged_into,supervisor_agent_id,request_key,created_at_ms,updated_at_ms,terminal_at_ms,agent_generation FROM agent WHERE agent_id=?1", [id], |r| {
-        let genome: Option<String> = r.get(9)?;
-        let avatar = match genome {
-            Some(genome) => Some(StoredAgentAvatar { genome, avatar_type:r.get(10)?, version:r.get(11)? }),
-            None => None,
-        };
-        Ok(AgentRow {
-            agent_id:r.get(0)?, name:r.get(1)?, name_version:r.get(2)?, name_normalization_version:r.get(3)?,
-            tag:r.get(4)?, labels:decode_json(r.get(5)?)?, role:r.get(6)?, project_id:r.get(7)?, workspace_id:r.get(8)?,
-            avatar, github_identity:r.get::<_, Option<String>>(12)?.map(decode_json).transpose()?,
-            status:r.get::<_, Option<String>>(13)?.unwrap_or_else(|| "live".into()), merged_into:r.get(14)?,
-            supervisor_agent_id:r.get(15)?, request_key:r.get(16)?, created_at_ms:r.get(17)?, updated_at_ms:r.get(18)?, terminal_at_ms:r.get(19)?, agent_generation:r.get(20)?,
-        })
-    }).optional()
+    conn.query_row(
+        &format!("SELECT {ROW_COLUMNS} FROM agent WHERE agent_id=?1"),
+        [id],
+        decode_row,
+    )
+    .optional()
 }
 
 fn encoded<T: Serialize>(value: &T) -> rusqlite::Result<String> {

@@ -28,7 +28,7 @@ use entorhinal_catalog::hex;
 use entorhinal_core::{
     agent_data_refs::{check_data_refs, DATA_REFS_MAX},
     move_record::MoveRef,
-    session_carry::{CarriedAgentState, CarriedBinding},
+    session_carry::{CarriedAgentState, CarriedBinding, CARRIED_BYTES_MAX, CARRIED_ROWS_MAX},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,14 +45,14 @@ pub(super) const DATA_REFS_MAGIC: &[u8] = b"ck-session-bindings/v3\n";
 const MAGIC_PREFIX: &str = "ck-session-bindings/";
 /// The most bindings one stream may carry, including finished metadata
 /// that no longer occupies space in the shared move record.
-pub(super) const ROW_CAP: u64 = 16_384;
+pub(super) const ROW_CAP: u64 = CARRIED_ROWS_MAX as u64;
 /// The longest encoded binding. A binding holding the full 1,024-entry
 /// network history encodes to about 45 KiB, so this leaves room for long
 /// paths and session ids.
 pub(super) const LINE_CAP: u64 = 1_048_576;
 /// The longest stream: the uploaded file and the bytes read back from the
 /// session door both stop here.
-pub(super) const STREAM_CAP: u64 = 64 * 1_048_576;
+pub(super) const STREAM_CAP: u64 = CARRIED_BYTES_MAX;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,24 +70,58 @@ fn io(error: std::io::Error) -> HandlerError {
 
 /// Write the stream for `state`, whose lists are already in `(ref_kind, ref)`
 /// order, to `path`, returning its length and SHA-256. `magic` must be version
-/// 3 exactly when there are data references to carry.
+/// 3 exactly when there are data references to carry. A stream over
+/// [`STREAM_CAP`] is refused before the write that would cross it, and no
+/// failure leaves a partial file behind.
 pub(super) fn encode(
     path: &Path,
     magic: &[u8],
     agent: &str,
     state: &CarriedAgentState,
 ) -> Result<(u64, String), HandlerError> {
-    let rows = &state.bindings;
-    if rows.len() as u64 > ROW_CAP {
+    encode_within(path, magic, agent, state, STREAM_CAP)
+}
+
+fn encode_within(
+    path: &Path,
+    magic: &[u8],
+    agent: &str,
+    state: &CarriedAgentState,
+    cap: u64,
+) -> Result<(u64, String), HandlerError> {
+    if state.bindings.len() as u64 > ROW_CAP {
         return Err(HandlerError::new(
             "not_exportable",
             format!("the Fonso has more than {ROW_CAP} session bindings"),
         ));
     }
-    let mut file = File::create(path).map_err(io)?;
+    let file = File::create(path).map_err(io)?;
+    let written = write_stream(file, magic, agent, state, cap);
+    if written.is_err() {
+        // Best effort: the caller needs the first error, and the next attempt
+        // of this move replaces the file anyway.
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+fn write_stream(
+    mut file: File,
+    magic: &[u8],
+    agent: &str,
+    state: &CarriedAgentState,
+    cap: u64,
+) -> Result<(u64, String), HandlerError> {
+    let rows = &state.bindings;
     let mut hash = Sha256::new();
     let mut length = 0u64;
     let mut write = |bytes: &[u8]| -> Result<(), HandlerError> {
+        if length + bytes.len() as u64 > cap {
+            return Err(HandlerError::new(
+                "not_exportable",
+                "the Fonso's session bindings exceed the stream cap",
+            ));
+        }
         file.write_all(bytes).map_err(io)?;
         hash.update(bytes);
         length += bytes.len() as u64;
@@ -117,13 +151,6 @@ pub(super) fn encode(
     }
     for r in &state.data_refs {
         line(serde_json::to_vec(r).expect("a data reference always serializes"))?;
-    }
-    drop(line);
-    if length > STREAM_CAP {
-        return Err(HandlerError::new(
-            "not_exportable",
-            "the Fonso's session bindings exceed the stream cap",
-        ));
     }
     file.sync_all().map_err(io)?;
     Ok((length, hex(&hash.finalize())))
@@ -299,6 +326,21 @@ mod tests {
         assert_eq!(length, expected.len() as u64);
         assert_eq!(digest, entorhinal_catalog::sha256_hex(&expected));
         assert_eq!(decode(&dir.join("payload"), AGENT).unwrap(), rows);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn session_bindings_stream_stops_before_its_cap_and_leaves_no_file() {
+        let dir = scratch("session-bindings-cap");
+        let path = dir.join("payload");
+        let rows = bindings(vec![row("s1", vec![("yes", 100), ("no", 250)])]);
+        let whole = golden().len() as u64;
+        let (length, _) = encode_within(&path, MAGIC, AGENT, &rows, whole).unwrap();
+        assert_eq!(length, whole);
+        // Short by one byte: every line but the last newline fits.
+        let error = encode_within(&path, MAGIC, AGENT, &rows, whole - 1).unwrap_err();
+        assert_eq!(error.code, "not_exportable");
+        assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

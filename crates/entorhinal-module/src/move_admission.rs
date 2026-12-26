@@ -13,7 +13,7 @@ use super::{
 };
 use cortexkit_role_agent_data::{busy::BusyState, describe::PREPARE_OTHERS};
 use entorhinal_core::{
-    agent::AgentRow,
+    agent::{AgentRow, OPERATOR_SUMMARY_LIMIT},
     agent_waiting::WaitingRow,
     folder_presence,
     move_record::{MoveParticipant, MoveRef},
@@ -128,6 +128,99 @@ fn move_summary(name: &str, id: &str, peer: &str) -> String {
         quote(id),
         quote(peer)
     )
+}
+
+/// The whole confirmation of a move: what moves where, the modules in `waiting`
+/// that the Fonso can't use on `peer` until they are installed there, and the
+/// modules in `staying` whose data stays on `own`. The prompt clips a longer
+/// text at its end, where the consequences are, so past
+/// [`OPERATOR_SUMMARY_LIMIT`] the modules are counted instead of named. A move
+/// that still doesn't fit is refused rather than confirmed without them.
+fn move_confirmation(
+    name: &str,
+    id: &str,
+    peer: &str,
+    own: &str,
+    waiting: &[&str],
+    staying: &[&str],
+) -> Result<String, HandlerError> {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    let summary = move_summary(name, id, peer);
+    let (name, peer, own) = (escape(name), escape(peer), escape(own));
+    let named = waiting
+        .iter()
+        .map(|module| {
+            let module = escape(module);
+            format!("; {name} can't use {module} on {peer} until it's installed there")
+        })
+        .chain(
+            staying
+                .iter()
+                .map(|module| format!("; {} data stays on {own}", escape(module))),
+        )
+        .collect::<String>();
+    let modules = |count: usize| match count {
+        1 => "1 module".to_owned(),
+        _ => format!("{count} modules"),
+    };
+    let mut counted = String::new();
+    let mut shortest = String::new();
+    if !waiting.is_empty() {
+        let missing = modules(waiting.len());
+        counted.push_str(&format!(
+            "; {name} can't use {missing} on {peer} until installed there"
+        ));
+        shortest.push_str(&format!("; can't use {missing} there until installed"));
+    }
+    if !staying.is_empty() {
+        let left = modules(staying.len());
+        counted.push_str(&format!("; data of {left} stays on {own}"));
+        shortest.push_str(&format!("; data of {left} stays on this computer"));
+    }
+    [named, counted, shortest]
+        .into_iter()
+        .map(|consequences| format!("{summary}{consequences}"))
+        .find(|text| text.chars().count() <= OPERATOR_SUMMARY_LIMIT)
+        .ok_or_else(|| {
+            HandlerError::new(
+                "operator_summary_too_long",
+                "the move does not fit in one presence prompt",
+            )
+        })
+}
+
+#[test]
+fn prompt_text_move_consequences_escape_names_and_never_get_clipped() {
+    use entorhinal_core::prompt_text::fixtures::assert_prompt;
+    assert_prompt(
+        "move Fonso \"Ada\" (\"ID\") to \"Sample Name\"; Ada can't use quill on Sample Name until it's installed there",
+        |peer| move_confirmation("Ada", "ID", peer, "own", &["quill"], &[]).unwrap(),
+    );
+    assert_prompt(
+        "move Fonso \"Sample Name\" (\"ID\") to \"desk\"; Sample Name can't use quill on desk until it's installed there",
+        |name| move_confirmation(name, "ID", "desk", "own", &["quill"], &[]).unwrap(),
+    );
+    let id = "agent_0123456789abcdef";
+    let modules = ["module-a", "module-b", "module-c", "module-d", "module-e"];
+    let own = "0123456789abcdef";
+    assert_eq!(
+        move_confirmation("Ada", id, "desk", own, &["quill"], &["notes"]).unwrap(),
+        "move Fonso \"Ada\" (\"agent_0123456789abcdef\") to \"desk\"; Ada can't use quill on desk until it's installed there; notes data stays on 0123456789abcdef",
+    );
+    assert_eq!(
+        move_confirmation("Ada", id, "desk", own, &modules, &modules).unwrap(),
+        "move Fonso \"Ada\" (\"agent_0123456789abcdef\") to \"desk\"; Ada can't use 5 modules on desk until installed there; data of 5 modules stays on 0123456789abcdef",
+    );
+    // Long names leave room only for the shortest form, then for none.
+    let long = "n".repeat(24);
+    let text = move_confirmation(&long, id, &"p".repeat(30), own, &modules, &modules[..1]).unwrap();
+    assert!(text.ends_with(
+        "; can't use 5 modules there until installed; data of 1 module stays on this computer"
+    ));
+    assert!(text.chars().count() <= OPERATOR_SUMMARY_LIMIT);
+    let refused =
+        move_confirmation(&long, id, &"p".repeat(200), own, &modules, &modules).unwrap_err();
+    assert_eq!(refused.code, "operator_summary_too_long");
 }
 
 #[test]
@@ -419,18 +512,16 @@ impl ProjectsHandler {
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
         if direct || paired_device {
-            use entorhinal_core::prompt_text::escape_untrusted as escape;
-            let mut summary = move_summary(&agent.name, &agent.agent_id, &peer_name);
+            let waiting: Vec<&str> = approved_waiting
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            let mut staying: Vec<&str> = Vec::new();
             if let Some(target) = &target {
-                for module in approved_waiting.iter().flatten() {
-                    summary.push_str(&format!(
-                        "; {} can't use {module} on {peer_name} until it's installed there",
-                        agent.name
-                    ));
-                }
                 for participant in plan.iter().filter(|p| p.description.optional) {
                     let module = &participant.client.module_id;
-                    if approved_waiting.iter().flatten().any(|m| m == module) {
+                    if waiting.contains(&module.as_str()) {
                         continue;
                     }
                     if !target.participants.iter().any(|p| {
@@ -440,14 +531,18 @@ impl ProjectsHandler {
                                 .iter()
                                 .all(|r| p.ref_kinds.contains(&r.ref_kind))
                     }) {
-                        summary.push_str(&format!(
-                            "; {} data stays on {}",
-                            escape(module),
-                            escape(&own)
-                        ));
+                        staying.push(module);
                     }
                 }
             }
+            let summary = move_confirmation(
+                &agent.name,
+                &agent.agent_id,
+                &peer_name,
+                &own,
+                &waiting,
+                &staying,
+            )?;
             let mut guard = self.confirm_move_control(&summary, key, received).await?;
             let recheck = async {
                 let (version, refreshed_own) = hub.move_origin(&request.agent_id).await?;

@@ -30,6 +30,7 @@ use async_trait::async_trait;
 use entorhinal_core::{
     claim_cache::{AgentWhere, AgentWhereSource},
     move_record::MoveRef,
+    session_carry::is_binding_ref_kind,
     RegistryStore, SessionRegistration,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -1110,6 +1111,15 @@ pub(super) fn register_session_on_store(
     let session_role = take_session_role(&mut params)?;
     let request: RegisterSessionRequest = decode(params)?;
     ref_bounds(&request.ref_kind, &request.session_ref)?;
+    if !is_binding_ref_kind(&request.ref_kind) {
+        // A move uses these kinds for data that isn't one session's, such as
+        // the Fonso's packages, and the receiving computer refuses a session
+        // under one. Such a binding would block every later move of the Fonso.
+        return Err(HandlerError::new(
+            "invalid_request",
+            format!("{} is a reserved ref_kind", request.ref_kind),
+        ));
+    }
     session_key_bounds(&request.harness, &request.session_id)?;
     if let Some(root) = &request.project_root {
         bounded("project_root", root, PROJECT_ROOT_MAX)?;
@@ -2365,6 +2375,33 @@ pub(super) mod tests {
             ),
             HandlerOutcome::Response(_)
         ));
+    }
+
+    /// The kinds a move uses for data that isn't one session's never name a
+    /// session, so neither a host nor the orchestrator can register one under
+    /// them.
+    #[tokio::test]
+    async fn registration_refuses_the_ref_kinds_a_move_reserves() {
+        let f = Fixture::new("sessions-reserved-kind", true);
+        let agent = f.create("Reserved");
+        f.providers(provider(WRITER_MODULE), provider("host"));
+        f.bind(CALLER, Some(reserved("host")), false);
+        for route in [EXECUTIVE, CALLER] {
+            for kind in ["package-closure", "agent", "session-bindings"] {
+                let mut params = registration(&agent, "r1", "pi", "s1");
+                params["ref_kind"] = json!(kind);
+                assert_eq!(
+                    code(f.register(route, params).await),
+                    "invalid_request",
+                    "{kind}"
+                );
+                assert!(f.binding("pi", "s1").is_none(), "{kind}");
+            }
+        }
+        result(
+            f.register(CALLER, registration(&agent, "r1", "pi", "s1"))
+                .await,
+        );
     }
 
     /// `agent.for_session` answers the reference a session key binds, for any
