@@ -15,9 +15,10 @@ use tokio::time::{timeout_at, Instant};
 
 const TOOL: &str = "catalog_install";
 
-/// The identity for a new proposal. The key names the proposal and the install
-/// revision, and each refused proposal keeps its key together with its recorded
-/// outcome, so asking again at the same revision takes the next free suffix.
+/// The identity for a new proposal, whose `key` is made from the tool arguments
+/// and a counter that rises when the computer's install set changes. A refused
+/// proposal keeps its key together with its recorded outcome, so asking again
+/// before the next change takes the next free suffix.
 fn unused_identity(
     store: &RegistryStore,
     caller: &str,
