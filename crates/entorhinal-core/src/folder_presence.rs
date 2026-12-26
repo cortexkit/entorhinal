@@ -127,11 +127,13 @@ pub(crate) fn replay(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()>
 fn changes(conn: &Connection, machine: &str) -> rusqlite::Result<Option<PresenceEntry>> {
     // EXCEPT treats NULLs as equal and collapses multiple local folders with
     // the same key. Compute the whole set only for subjects with a difference.
+    // Clearing a workspace's root keeps its workspace_root row, with a NULL path.
     let mut statement = conn.prepare(
         "WITH local AS (
             SELECT 'project' AS kind,r.project_id AS id,r.root_key FROM project_root r
                 JOIN project p ON p.project_id=r.project_id WHERE NOT p.rootless
             UNION ALL SELECT 'workspace',workspace_id,NULL FROM workspace_root
+                WHERE root IS NOT NULL
         ), saved AS (
             SELECT subject_kind AS kind,subject_id AS id,root_key FROM folder_presence WHERE machine=?1
         ), added AS (SELECT * FROM local EXCEPT SELECT * FROM saved),
@@ -515,3 +517,54 @@ struct ProjectComputer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cleared_workspace_root_tests {
+    use super::*;
+    use crate::{
+        mutations::tests::{seed_project_without_local_checkout, Fixture},
+        SetWorkspaceRootRequest,
+    };
+
+    #[test]
+    fn clearing_a_workspace_root_withdraws_its_published_folder() {
+        let machine = "a".repeat(32);
+        let f = Fixture::new("presence-cleared-root");
+        let store = &f.store;
+        store.check_store_origin(Some(&machine), 1).unwrap();
+        seed_project_without_local_checkout(store, "pj-notes", "Notes", Some("W"));
+        let set_root = |root: Option<String>| {
+            store
+                .set_workspace_root(SetWorkspaceRootRequest {
+                    workspace_id: "W".into(),
+                    root,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let present = || {
+            store
+                .workspace_folder_presence_for_move("W", &machine)
+                .unwrap()
+                .unwrap()
+                .present_on_machine
+        };
+        set_root(Some(f.dir("workspace")));
+        assert!(store.write_local_folder_presence(&machine).unwrap());
+        assert!(present());
+
+        set_root(None);
+        let change = store.folder_presence_changes(&machine).unwrap().unwrap();
+        assert_eq!(
+            change.subjects,
+            [Subject {
+                subject_kind: SubjectKind::Workspace,
+                subject_id: "W".into(),
+                keys: Vec::new(),
+            }]
+        );
+        assert!(store.write_local_folder_presence(&machine).unwrap());
+        assert!(!present());
+        assert!(store.folder_presence_changes(&machine).unwrap().is_none());
+    }
+}
