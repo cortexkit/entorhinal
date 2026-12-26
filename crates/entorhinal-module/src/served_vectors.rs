@@ -8297,5 +8297,6 @@ async fn catalog_available_vectors_match_published_bytes() {
     crate::tests::stop_store_tasks(&handler).await;
     *handler.store.lock().unwrap() = None;
     drop(handler);
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
