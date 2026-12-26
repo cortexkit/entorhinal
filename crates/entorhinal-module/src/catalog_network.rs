@@ -197,8 +197,13 @@ fn cached_client(
     Ok(client)
 }
 
+/// Names this program in registry logs, where requests from other clients and
+/// older versions would otherwise look the same.
+const USER_AGENT: &str = concat!("ck-entorhinal/", env!("CARGO_PKG_VERSION"));
+
 fn build_registry_client(connect_timeout: Duration) -> Result<Client, CatalogError> {
     Client::builder()
+        .user_agent(USER_AGENT)
         .use_preconfigured_tls(registry_tls_config()?)
         .https_only(true)
         .redirect(Policy::none())
@@ -355,8 +360,8 @@ impl RegistryClient {
         )
         .await
     }
-    // Record verification checks signed manifest/archive digests before tar
-    // structure, so these callers need bounded bytes without early tar checks.
+    // Only bounds the size: record verification compares the signed digests with
+    // these bytes before it reads the tar structure.
     pub(crate) async fn fetch_archive_bytes(&self, digest: &str) -> Result<Vec<u8>, NetworkError> {
         if !entorhinal_catalog::is_hex(digest, 64) {
             return Err(NetworkError::new(
@@ -372,21 +377,6 @@ impl RegistryClient {
                 "archive_too_large",
             )
             .await?;
-        Ok(bytes)
-    }
-    pub async fn fetch_archive(&self, digest: &str) -> Result<Vec<u8>, NetworkError> {
-        let bytes = self.fetch_archive_bytes(digest).await?;
-        entorhinal_catalog::archive::read(&bytes).map_err(|e| CatalogError {
-            code: e.code.as_str().into(),
-            message: e.to_string(),
-            detail: serde_json::to_value(&e).ok(),
-        })?;
-        if entorhinal_catalog::sha256_hex(&bytes) != digest {
-            return Err(NetworkError::new(
-                "digest_mismatch",
-                "archive digest differs",
-            ));
-        }
         Ok(bytes)
     }
     async fn fetch(
@@ -583,6 +573,7 @@ impl RegistryClient {
         Self {
             client: Arc::new(
                 Client::builder()
+                    .user_agent(USER_AGENT)
                     .redirect(Policy::none())
                     .no_proxy()
                     .connect_timeout(limits.connect)

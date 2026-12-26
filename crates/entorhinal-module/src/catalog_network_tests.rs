@@ -1,7 +1,6 @@
 use super::*;
 use crate::fake_registry::CatalogTestStore as _;
 use crate::fake_registry::{hold_paused_clock, FakeRegistry, Reply};
-use base64::Engine;
 use serde_json::Value;
 use std::future::Future;
 fn client(registry: &FakeRegistry) -> RegistryClient {
@@ -466,7 +465,7 @@ async fn archive_manifest_json_caps_and_chunked_cap() {
     );
     assert_eq!(
         small
-            .fetch_archive(vectors["valid"]["archive_sha256"].as_str().unwrap())
+            .fetch_archive_bytes(vectors["valid"]["archive_sha256"].as_str().unwrap())
             .await
             .unwrap_err()
             .code(),
@@ -478,7 +477,7 @@ async fn archive_manifest_json_caps_and_chunked_cap() {
         Reply::bytes(vec![0; 10_485_761]),
     );
     assert_eq!(
-        c.fetch_archive(&digest).await.unwrap_err().code(),
+        c.fetch_archive_bytes(&digest).await.unwrap_err().code(),
         "archive_too_large"
     );
     a.serve("/manifest", Reply::bytes(vec![0; 65_537]));
@@ -530,77 +529,6 @@ async fn registry_total_timeout_uses_tokio_clock() {
     assert_eq!(outcome.unwrap_err().code(), "registry_timeout");
 }
 #[tokio::test(start_paused = true)]
-async fn frozen_archives_all_failure_vectors_through_transport() {
-    let _clock = hold_paused_clock();
-    let a = FakeRegistry::start().await;
-    a.serve_vectors();
-    let c = client(&a);
-    let v: Value = serde_json::from_str(include_str!(
-        "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/archive.json"
-    ))
-    .unwrap();
-    let base = base64::engine::general_purpose::STANDARD
-        .decode(v["valid"]["archive_base64"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(
-        c.fetch_archive(v["valid"]["archive_sha256"].as_str().unwrap())
-            .await
-            .unwrap(),
-        base
-    );
-    for case in v["cases"].as_array().unwrap() {
-        let bytes = if let Some(encoded) = case["archive_base64"].as_str() {
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .unwrap()
-        } else {
-            let count = if case["name"] == "members_at_limit" {
-                997
-            } else {
-                998
-            };
-            let mut out = base[..base.len() - 1024].to_vec();
-            for i in 1..=count {
-                let member = entorhinal_catalog::archive::write(&[
-                    entorhinal_catalog::archive::Member::regular("ck.json", b""),
-                    entorhinal_catalog::archive::Member::regular(&format!("pad/{i:04}"), b""),
-                ])
-                .unwrap();
-                out.extend_from_slice(&member[512..1024]);
-            }
-            out.resize(out.len() + 1024, 0);
-            out
-        };
-        assert_eq!(
-            entorhinal_catalog::sha256_hex(&bytes),
-            case["archive_sha256"]
-        );
-        let digest = case["archive_sha256"].as_str().unwrap();
-        a.serve(&format!("/v1/archives/{digest}"), Reply::bytes(bytes));
-        let reply = c.fetch_archive(digest).await;
-        if case["expect"]["ok"] == true {
-            assert!(reply.is_ok(), "{}", case["name"]);
-        } else {
-            let refusal = reply.unwrap_err();
-            assert_eq!(
-                refusal.code().as_ref(),
-                case["expect"]["code"].as_str().unwrap(),
-                "{}",
-                case["name"]
-            );
-            let mut expected = case["expect"].clone();
-            expected.as_object_mut().unwrap().remove("ok");
-            assert_eq!(
-                refusal.detail().cloned().unwrap(),
-                expected,
-                "{}",
-                case["name"]
-            );
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn registry_connect_timeout_bounds_tls_handshake() {
     let _clock = hold_paused_clock();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -620,25 +548,27 @@ async fn registry_connect_timeout_bounds_tls_handshake() {
     assert_eq!(outcome.unwrap_err().code(), "registry_timeout");
 }
 
+#[tokio::test]
+async fn registry_requests_name_the_program_and_version() {
+    let a = FakeRegistry::start().await;
+    a.serve("/json", Reply::bytes("{}"));
+    client(&a).fetch_json("json").await.unwrap();
+    let requests = a.requests.lock().unwrap();
+    let expected = format!(
+        "user-agent: ck-entorhinal/{}\r\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        requests[0].to_lowercase().contains(&expected),
+        "{requests:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
-async fn archive_digest_and_redirect_hop_limit() {
+async fn redirect_hop_limit() {
     let _clock = hold_paused_clock();
     let a = FakeRegistry::start().await;
     let c = client(&a);
-    let v: Value = serde_json::from_str(include_str!(
-        "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/archive.json"
-    ))
-    .unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(v["valid"]["archive_base64"].as_str().unwrap())
-        .unwrap();
-    let wrong = "ab".repeat(32);
-    a.serve(&format!("/v1/archives/{wrong}"), Reply::bytes(bytes));
-    assert_eq!(
-        c.fetch_archive(&wrong).await.unwrap_err().code(),
-        "digest_mismatch"
-    );
-    a.calls.lock().unwrap().clear();
     a.serve("/loop", Reply::redirect("/loop"));
     assert_eq!(
         c.fetch_json("loop").await.unwrap_err().code(),

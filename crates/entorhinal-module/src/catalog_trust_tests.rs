@@ -171,6 +171,30 @@ async fn online_verification_publishes_manifest_and_archive_together() {
 }
 
 #[tokio::test]
+async fn online_verification_refuses_an_archive_with_another_digest() {
+    let f = Fixture::new(0).await;
+    let mut trust = f.trust();
+    let package = package_doc();
+    let digest = package["versions"][0]["record"]["archive_sha256"]
+        .as_str()
+        .unwrap();
+    f.fake.serve(
+        &format!("/v1/archives/{digest}"),
+        Reply::bytes(entorhinal_catalog::archive::write(&[]).unwrap()),
+    );
+    error(
+        trust.verify_version(NAME, VERSION).await.unwrap_err(),
+        "record_mismatch",
+        Some("archive_sha256"),
+    );
+    let store = trust.store().unwrap();
+    assert!(BlobStore::new(store.store_folder())
+        .unwrap()
+        .read_verified(digest)
+        .is_err());
+}
+
+#[tokio::test]
 async fn refused_registry_key_statement_fences_feed_until_list_repair() {
     let f = Fixture::new(0).await;
     let mut trust = f.trust();
