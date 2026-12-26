@@ -441,6 +441,19 @@ pub(crate) fn append(
     Ok(tx.last_insert_rowid())
 }
 
+pub(crate) fn complete_journal_row(
+    tx: &Transaction<'_>,
+    seq: i64,
+    payload: &Value,
+    response: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE registry_journal SET payload_json=?1,response_json=?2 WHERE seq=?3",
+        params![payload.to_string(), response, seq],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn cached(
     tx: &Connection,
     op: &str,
@@ -765,13 +778,11 @@ impl super::JournalWriter<'_> {
             }
             let blob = wire(value).map_err(|error| fail(error.into()))?;
             if action.changed {
-                tx.execute(
-                    "UPDATE registry_journal SET payload_json=?1,response_json=?2 WHERE seq=?3",
-                    params![
-                        serde_json::to_string(&action.payload).unwrap(),
-                        String::from_utf8_lossy(&blob).to_string(),
-                        action.seq.unwrap()
-                    ],
+                complete_journal_row(
+                    tx,
+                    action.seq.unwrap(),
+                    &action.payload,
+                    &String::from_utf8_lossy(&blob),
                 )?;
             }
             pending::finish(tx, action.seq).map_err(|e| fail(e.into()))?;

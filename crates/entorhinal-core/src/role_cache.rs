@@ -89,6 +89,11 @@ impl RegistryStore {
     ) -> Result<Option<i64>, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
+                if crate::computer_replacement::read_replacement(tx)?
+                    .is_some_and(|row| row.is_fence_active())
+                {
+                    return Ok(None);
+                }
                 let high_water = gen_high_water(tx, role)?;
                 // A blocking refresh can outlive its watch. Check after the
                 // read so it cannot mint from a hub generation recorded after

@@ -72,6 +72,16 @@ impl RegistryStore {
             else {
                 return Ok(SessionResidence::state("not_registered"));
             };
+            if let Some(replacement) = crate::computer_replacement::read_replacement(conn)?
+                .filter(|row| row.is_fence_active())
+            {
+                return Ok(SessionResidence {
+                    agent_id: Some(binding.agent_id),
+                    holder_name: replacement.by,
+                    epoch: Some(1),
+                    ..SessionResidence::state("elsewhere")
+                });
+            }
             if let Some(held_on) = binding.held_on {
                 return Ok(SessionResidence {
                     agent_id: Some(binding.agent_id),

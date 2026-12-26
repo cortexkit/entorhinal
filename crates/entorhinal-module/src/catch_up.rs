@@ -100,7 +100,7 @@ struct Worker {
 
 impl ProjectsHandler {
     pub(super) fn start_catch_up(&self) {
-        if self.health.origin.is_foreign() {
+        if self.health.origin.is_foreign() || self.health.replacement.is_active() {
             return;
         }
         let Some(switch) = &self.hub_switch else {

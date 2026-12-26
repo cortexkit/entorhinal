@@ -1,0 +1,5 @@
+Source: shared-callo-readers/replacement-v1-pretag, the pre-release replacement/v1 fixtures from Connected Devices (Callosum).
+The upstream README.md, SHA256SUMS, and cases.json are copied verbatim.
+SHA256SUMS itself hashes to 4da0ec269a3963da9eeb52a6b00e739734fdcff77be03d89e2843c43f4c883d9.
+The expected pretag manifest checksum at vendoring was 4da0ec26c6fd8969de68a5172441b66c319bf84df25fc2dc6a1130e8a6b0d864.
+The checksum for cases.json in the vendored manifest verifies.

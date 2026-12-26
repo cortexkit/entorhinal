@@ -98,6 +98,7 @@ mod grant_revokes;
 mod liveness_bus;
 mod paired_app;
 mod project_folder;
+mod replacement_watch;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -651,6 +652,7 @@ impl RequestLatency {
 
 #[derive(Default)]
 struct HealthGauges {
+    replacement: replacement_watch::Gauge,
     hub: hub_transport::Gauges,
     local_bus: Arc<bus_health::Tracker>,
     // 0: legacy backend, 1: waiting for the hub membership barrier, 2: ready.
@@ -832,6 +834,7 @@ struct ProjectsHandler {
     grant_revoke_drain: Arc<grant_revokes::FirstDrain>,
     device_removed_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     device_removed_wake: Arc<tokio::sync::Notify>,
+    replacement_watch: replacement_watch::Worker,
     permission_revoke_sql: Arc<move_driver::SqlOperations>,
     bus_changes_sql: Arc<move_driver::SqlOperations>,
     feed_waits: tokio::sync::Semaphore,
@@ -1396,7 +1399,10 @@ impl ProjectsHandler {
                 permission_connector.clone(),
             )),
             member_name_sync_task: Mutex::new(None),
-            fleet_keybook: Arc::new(hub_membership::peers::CallosumKeybook(permission_connector)),
+            fleet_keybook: Arc::new(hub_membership::peers::CallosumKeybook(
+                permission_connector.clone(),
+            )),
+            replacement_watch: replacement_watch::Worker::new(permission_connector),
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
             folder_presence_task: Mutex::new(None),
@@ -1696,6 +1702,7 @@ impl ModuleHandler for ProjectsHandler {
             .duration_since(std::time::SystemTime::now())
             .unwrap_or_default();
         let _ = tokio::time::timeout(remaining, async {
+            self.stop_replacement_watch().await;
             tokio::join!(self.stop_folder_presence(), self.stop_member_name_sync());
             tokio::join!(
                 self.served_reads.wait(),
@@ -1837,6 +1844,7 @@ impl ModuleHandler for ProjectsHandler {
                 let commits = self.commits.clone();
                 let catch_up_wake = self.catch_up_wake.clone();
                 let project_folders = self.project_folders.clone();
+                let handler = self.this.get().cloned();
                 tokio::spawn(async move {
                     let outcome = retry_open_while_lease_held(&descriptor, retry_budget).await;
                     install_store_with_time(
@@ -1852,6 +1860,9 @@ impl ModuleHandler for ProjectsHandler {
                     // ready and reported the store as failing, which the daemon
                     // counts against the module.
                     health.store_opening.store(false, Ordering::Release);
+                    if let Some(handler) = handler.and_then(|handler| handler.upgrade()) {
+                        handler.start_replacement_watch();
+                    }
                     root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
@@ -1879,6 +1890,7 @@ impl ModuleHandler for ProjectsHandler {
                 );
             }
         }
+        self.start_replacement_watch();
         self.start_catch_up();
         self.start_catalog_poll();
         self.start_catalog_browse();
@@ -1954,7 +1966,7 @@ impl ModuleHandler for ProjectsHandler {
         {
             (HealthStatus::Degraded, Some(summary))
         } else {
-            (HealthStatus::Ok, None)
+            (HealthStatus::Ok, self.health.replacement.summary())
         };
         let detail = if opening {
             Some("projects storage lease is held by an exiting predecessor; retrying".to_string())
@@ -4165,6 +4177,14 @@ fn install_store_with_time(
     });
     match outcome {
         Ok(opened) => {
+            health.replacement.set(
+                if opened.is_foreign() {
+                    None
+                } else {
+                    opened.active_replacement()
+                }
+                .as_ref(),
+            );
             enable::refresh(health, &opened);
             if opened.hub_log_base().is_ok_and(|base| base.is_some()) {
                 health.hub_membership.store(1, Ordering::Release);
@@ -4685,6 +4705,7 @@ mod tests {
     }
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
+        handler.stop_replacement_watch().await;
         handler.root_maintenance_sql.wait().await;
         handler.project_folders.stop().await;
         handler.stop_liveness_bus().await;

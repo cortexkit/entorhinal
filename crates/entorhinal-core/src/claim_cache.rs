@@ -383,6 +383,33 @@ pub(crate) fn agent_where_in(
     if let Some(gone) = row.gone() {
         return Err(refusal("gone", Some(gone)));
     }
+    if let Some(replacement) =
+        crate::computer_replacement::read_replacement(conn)?.filter(|row| row.is_fence_active())
+    {
+        let epoch = crate::hub_store::kv_cached(conn, &format!("residence.{id}"))?
+            .and_then(|row| row.body)
+            .and_then(|body| body["gen"].as_i64())
+            .unwrap_or_default()
+            .max(1);
+        return Ok(AgentWhere {
+            known: true,
+            status: "held_elsewhere",
+            holder: None,
+            holder_name: replacement.by,
+            holder_box: None,
+            archive_id: None,
+            archive_writer: None,
+            epoch,
+            cut_id: None,
+            read_at_ms: None,
+            stale: false,
+            moving: None,
+            move_errors: Vec::new(),
+            move_warnings: Vec::new(),
+            move_diagnostics: Vec::new(),
+            waiting_modules: Vec::new(),
+        });
+    }
     let view = match source {
         AgentWhereSource::Local => load_claim_view(conn, foreign)?,
         AgentWhereSource::Hub(context) => hub_claim_view(conn, id, context)?,

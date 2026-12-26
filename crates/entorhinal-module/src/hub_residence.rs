@@ -1697,6 +1697,12 @@ impl role_leases::Backend for Residence {
         change: &role_leases::Change,
         deadline: Instant,
     ) -> Result<role_leases::Confirmed, HandlerError> {
+        if self.health.replacement.is_active() {
+            return Err(HandlerError::new(
+                "computer_replaced",
+                "This computer no longer holds the role.",
+            ));
+        }
         self.health.hub.require_bucket()?;
         if let Some(expected) = change.vacancy_preference {
             let competing = self
@@ -2223,6 +2229,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_residence_take(route)?;
+        self.require_not_replaced()?;
         let input: TakeInput = serde_json::from_value(params).map_err(crate::invalid_params)?;
         if !entorhinal_core::agent::valid_agent_id(&input.agent_id) || input.request_key.is_empty()
         {
@@ -2267,6 +2274,7 @@ impl ProjectsHandler {
         if Instant::now() >= bound {
             return Err(OperatorConfirmError::Declined.into());
         }
+        self.require_not_replaced()?;
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),

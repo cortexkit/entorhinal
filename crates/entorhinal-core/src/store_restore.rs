@@ -104,6 +104,15 @@ pub(crate) fn clear_restore_projections(
     Ok(())
 }
 
+/// Drop progress and checkpoints that only make sense for the previous fleet.
+pub(crate) fn reset_identity_log(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL WHERE id=1",
+        [],
+    )?;
+    Ok(())
+}
+
 impl RegistryStore {
     pub fn restore_inventory(&self) -> Result<RestoreInventory, RegistryError> {
         self.read(inspect_inventory)
@@ -124,6 +133,7 @@ impl RegistryStore {
         this_computer: bool,
         now: i64,
     ) -> Result<RestoreInventory, RegistryError> {
+        let mut replacement = self.replacement.write().expect("replacement lock");
         let inventory = self
             .db
             .with_conn_fenced(|tx| {
@@ -160,10 +170,7 @@ impl RegistryStore {
 
                 // Detach from the old fleet's identity log; a later join or hub
                 // bootstrap starts from a clean disabled state.
-                tx.execute(
-                    "UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL WHERE id=1",
-                    [],
-                )?;
+                reset_identity_log(tx)?;
 
                 let payload = serde_json::json!({
                     "storeMachineId": source_machine_id,
@@ -181,6 +188,7 @@ impl RegistryStore {
                 inspect_inventory(tx)
             })
             .map_err(RegistryError::Store)?;
+        *replacement = None;
         self.foreign.store(false, Ordering::Release);
         Ok(inventory)
     }

@@ -48,6 +48,7 @@ pub mod catalog_trust;
 pub mod catalog_updates;
 pub mod catalog_use;
 pub mod claim_cache;
+pub mod computer_replacement;
 pub mod context;
 mod derived_tables;
 pub mod folder_approval;
@@ -325,7 +326,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 75] = [
+const MIGRATIONS: [Migration; 76] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -626,6 +627,10 @@ const MIGRATIONS: [Migration; 75] = [
         version: 75,
         statements: catalog_browse::V75_CATALOG_BROWSE,
     },
+    Migration {
+        version: 76,
+        statements: computer_replacement::V76_COMPUTER_REPLACEMENT,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -647,6 +652,7 @@ pub struct RegistryStore {
     session_notifications: session_notify::SessionNotifications,
     catalog_notifications: catalog_freshness::Notifications,
     foreign: Arc<std::sync::atomic::AtomicBool>,
+    replacement: Arc<std::sync::RwLock<Option<computer_replacement::ComputerReplacement>>>,
 }
 
 /// The durable local log progress. Reading status never contacts the log or
@@ -817,6 +823,12 @@ impl RegistryStore {
             db.with_conn(catalog_install_target::migrate_legacy_approvals)
                 .map_err(RegistryError::Store)?;
         }
+        let replacement = if chain_max >= 76 {
+            db.with_conn(computer_replacement::read_replacement)
+                .map_err(RegistryError::Store)?
+        } else {
+            None
+        };
         let store_folder = std::path::Path::new(path)
             .parent()
             .ok_or_else(|| RegistryError::Database("store has no parent directory".into()))?
@@ -832,6 +844,7 @@ impl RegistryStore {
             session_notifications: session_notify::SessionNotifications::default(),
             catalog_notifications: catalog_freshness::Notifications::default(),
             foreign: Arc::default(),
+            replacement: Arc::new(std::sync::RwLock::new(replacement)),
         })
     }
 
@@ -1508,6 +1521,11 @@ impl RegistryStore {
         keys: &mut Vec<SessionChangeKey>,
         hub: Option<&claim_cache::HubClaimContext<'_>>,
     ) -> Result<SessionBinding, agent::AgentMutationError> {
+        if let Some(replacement) =
+            computer_replacement::read_replacement(tx)?.filter(|row| row.is_fence_active())
+        {
+            return Err(replacement.refusal().into());
+        }
         let runner = session_lifecycle::registration_runner(request.runner)?;
         let role = session_lifecycle::registration_role(request.role)?;
         let cut_over = tx
