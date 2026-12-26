@@ -790,12 +790,70 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
         assert_eq!(fast_delay(failure), Duration::from_millis(ms));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_fast_lane_runs_on_the_first_tick_after_sleep() {
+    static NOW: AtomicI64 = AtomicI64::new(600_000);
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Flow);
+    replace_pins(&store, vec![pin], "sleep-flow");
+    let mut worker = f.worker();
+    worker.clock = || NOW.load(Ordering::Relaxed);
+    let sql = worker.sql.clone();
+    let checks = worker.checks.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(async move { worker.run_polls(Duration::ZERO).await });
+    completed_pass(&mut completions, 1, Ok(())).await;
+
+    // Sleep moves wall time but not the monotonic clock. This wake-up runs the
+    // loop body once, as a minute tick does, without moving the paused clock.
+    NOW.fetch_add(8 * HOUR_MS as i64, Ordering::Relaxed);
+    checks.wake.notify_one();
+    completed_pass(&mut completions, 2, Ok(())).await;
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fast_lane_is_due_by_either_clock_and_keeps_its_backoff() {
+    let fast_ms = FAST_MS as i64;
+    let mut lane = FastLane::new(Duration::ZERO, 0);
+    assert!(lane.is_due(0), "the first poll does not wait");
+
+    lane.schedule(true, 5_000);
+    assert!(!lane.is_due(5_000));
+    assert!(!lane.is_due(5_000 + fast_ms - 1));
+    assert!(lane.is_due(5_000 + fast_ms), "overdue by wall time");
+    assert!(lane.is_due(4_999), "the wall clock was set back");
+
+    // A failed poll after waking waits for its own delay again.
+    let woke = 5_000 + 8 * HOUR_MS as i64;
+    lane.schedule(false, woke);
+    assert!(!lane.is_due(woke + 59_999));
+    assert!(lane.is_due(woke + 60_000));
+    lane.schedule(false, woke);
+    assert!(!lane.is_due(woke + 119_999));
+
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(lane.is_due(woke), "overdue by monotonic time");
+}
+
 #[tokio::test(start_paused = true)]
 async fn startup_hourly_offset_and_backoff_recovers() {
-    for (failures, hours) in [(0, 1), (1, 2), (2, 4), (3, 6), (4, 6), (100, 6)] {
+    for (failures, minutes) in [
+        (0, 60),
+        (1, 1),
+        (2, 2),
+        (3, 4),
+        (9, 256),
+        (10, 360),
+        (100, 360),
+    ] {
         assert_eq!(
             delay(clock(), 600_000, failures),
-            Duration::from_secs(hours * 3600)
+            Duration::from_secs(minutes * 60)
         );
     }
     let f = Fixture::new().await;
@@ -819,8 +877,8 @@ async fn startup_hourly_offset_and_backoff_recovers() {
             ..Reply::bytes("")
         },
     );
-    for (hours, count) in [(1, 1), (2, 2), (4, 3), (6, 4)] {
-        tokio::time::advance(Duration::from_secs(hours * 3600)).await;
+    for (minutes, count) in [(60, 1), (1, 2), (2, 3), (4, 4)] {
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
         let failed = completed_pass(
             &mut completions,
             count + 2,
@@ -831,7 +889,7 @@ async fn startup_hourly_offset_and_backoff_recovers() {
         assert_eq!(failed["catalogLastError"], "registry_http_error");
     }
     f.feed();
-    tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    tokio::time::advance(Duration::from_secs(8 * 60)).await;
     let recovered = completed_pass(&mut completions, 7, Ok(())).await;
     assert_eq!(recovered["catalogConsecutiveFailures"], 0);
     assert!(recovered["catalogLastError"].is_null());
