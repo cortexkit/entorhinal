@@ -58,7 +58,9 @@ impl Header {
         }
         match self.kind.as_str() {
             "epoch" | "wrap" | "wrapreq" | "wrapjoin" => Ok(false),
-            "residence" | "role" | "roleprefer" | "rolehandback" | "move" | "node" => Ok(true),
+            "residence" | "role" | "roleprefer" | "rolehandback" | "move" | "node" | "nodehold" => {
+                Ok(true)
+            }
             _ => Err(invalid("unknown fleet KV kind")),
         }
     }

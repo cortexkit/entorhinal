@@ -147,8 +147,16 @@ impl ProjectsHandler {
     }
 
     fn agent_where_value(&self, agent_id: &str) -> Result<Value, HandlerError> {
+        let now_ms = (self.clock)();
         let location = self.with_agent_where_source(|source| {
-            self.with_agent_store(|store| store.agent_where_from(agent_id, source))
+            self.with_agent_store(|store| {
+                let mut location = store.agent_where_from(agent_id, source)?;
+                if let Some(moving) = &mut location.moving {
+                    crate::move_ops::show_receiver_hold(store, moving, now_ms);
+                    crate::move_ops::elapsed(moving, now_ms);
+                }
+                Ok(location)
+            })
         })?;
         let archived = location.archive_id.is_some();
         let mut value = serde_json::to_value(location).map_err(crate::invalid_params)?;
@@ -159,9 +167,6 @@ impl ProjectsHandler {
             row.remove("holder");
             row.remove("holder_name");
             row.insert("agent_id".into(), Value::String(agent_id.into()));
-        }
-        if let Some(moving) = value.get_mut("moving") {
-            crate::move_ops::elapsed(moving, (self.clock)());
         }
         Ok(value)
     }

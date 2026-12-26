@@ -2,7 +2,7 @@
 
 use crate::{
     door_client::{CutItem, DoorClient},
-    hub_moves::Participant as AdvertisedParticipant,
+    hub_moves::{NodeHoldEntry, Participant as AdvertisedParticipant},
     log_client::TransportError,
     move_receiver::{CutAccept, Receiver},
     move_source::Source,
@@ -396,6 +396,7 @@ pub(crate) struct MoveDriver {
 /// an old connection.
 pub(crate) struct MoveWake {
     local: tokio::sync::Notify,
+    receiver_holds: tokio::sync::Notify,
     reconnect: tokio::sync::watch::Sender<u64>,
     hub: std::sync::Mutex<Option<Weak<crate::hub_residence::Residence>>>,
     /// Wakes the late-import task after a move writes waiting rows.
@@ -414,6 +415,7 @@ impl Default for MoveWake {
     fn default() -> Self {
         Self {
             local: tokio::sync::Notify::new(),
+            receiver_holds: tokio::sync::Notify::new(),
             reconnect: tokio::sync::watch::channel(0).0,
             hub: std::sync::Mutex::new(None),
             waiting: tokio::sync::Notify::new(),
@@ -438,7 +440,12 @@ impl MoveWake {
 
     pub(crate) fn attach_hub(&self, hub: Option<&Arc<crate::hub_residence::Residence>>) {
         *self.hub.lock().unwrap() = hub.map(Arc::downgrade);
+        self.receiver_holds_changed();
         self.hub_changed();
+    }
+
+    pub(crate) fn receiver_holds_changed(&self) {
+        self.receiver_holds.notify_one();
     }
 
     pub(crate) fn hub_changed(&self) {
@@ -570,6 +577,9 @@ impl Worker {
         let saved = self
             .sql(move |s| s.checkpoint_agent_move(&next, clear_abort))
             .await?;
+        if saved.side == MoveSide::Receiver && saved.kind.is_none() {
+            self.wake.receiver_holds_changed();
+        }
         *row = saved;
         self.gauges().await
     }
@@ -659,6 +669,7 @@ impl ProjectsHandler {
                 commits.clone(),
             ));
             releaser.spawn(advertise_nodes(worker.clone(), commits, catalog, providers));
+            releaser.spawn(publish_receiver_holds(worker.clone()));
             releaser.spawn(reap_moves(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
@@ -782,6 +793,36 @@ impl ProjectsHandler {
             let _ = driver.task.await;
             // Draining async tasks does not release stores held by spawn_blocking work.
             driver.sql.wait().await;
+        }
+    }
+}
+
+pub(super) async fn publish_receiver_holds(worker: Worker) {
+    loop {
+        if worker.store.upgrade().is_none() {
+            return;
+        }
+        if let Some(hub) = worker.hub() {
+            if let Ok(rows) = worker.sql(RegistryStore::list_open_agent_moves).await {
+                let now_ms = (worker.clock)();
+                let holds = rows
+                    .into_iter()
+                    .filter(|row| row.side == MoveSide::Receiver && row.kind.is_none())
+                    .filter_map(|row| {
+                        let entry = NodeHoldEntry::from_checkpoint(row.hold.as_ref()?, now_ms)?;
+                        Some((row.cut_id, entry))
+                    })
+                    .collect();
+                // This advisory write is independent of checkpointing. The timer
+                // refreshes long-lived holds and retries after a failed hub write.
+                if let Err(error) = hub.publish_node_holds(holds, now_ms).await {
+                    tracing::debug!(code = error.code, "could not publish receiver holds");
+                }
+            }
+        }
+        tokio::select! {
+            _ = worker.wake.receiver_holds.notified() => {},
+            _ = tokio::time::sleep(POLL) => {},
         }
     }
 }

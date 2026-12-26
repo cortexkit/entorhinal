@@ -6,7 +6,9 @@ use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
 use super::*;
 use crate::{
     fleet_record::Header,
-    hub_moves::{node_key, Node, Participant},
+    hub_moves::{
+        node_hold_key, node_key, Node, NodeHold, NodeHoldEntry, Participant, NODE_HOLD_TTL_MS,
+    },
     hub_write::tests::TestKeys,
     move_driver::{advertised_participant, InvalidFormats},
 };
@@ -1755,6 +1757,120 @@ mod archive_driver {
             }
         }
     }
+}
+
+fn receiver_hold_body() -> Value {
+    json!({"v":1,"box":B,"holds":{
+        CREATE_ID: {"op":"cut.takeover","code":"receiver_disk_full","updated_at":1000}
+    }})
+}
+
+#[test]
+fn hub_nodehold_validates_bounded_receiver_hold_maps() {
+    let good = receiver_hold_body();
+    let valid =
+        |body: Value| serde_json::from_value::<NodeHold>(body).is_ok_and(|body| body.valid_for(B));
+    assert!(valid(good.clone()));
+    assert!(!NodeHold::deserialize(&good).unwrap().valid_for(A));
+    assert!(
+        !NodeHold::deserialize(&json!({"v":1,"box":"bad","holds":{}}))
+            .unwrap()
+            .valid_for("bad")
+    );
+    for (field, value) in [
+        ("op", json!("")),
+        ("op", json!("a".repeat(65))),
+        ("code", json!("")),
+        ("code", json!("a".repeat(65))),
+        ("message", json!("é".repeat(129))),
+        ("updated_at", json!(-1)),
+        ("unexpected", json!(true)),
+    ] {
+        let mut bad = good.clone();
+        bad["holds"][CREATE_ID][field] = value;
+        assert!(!valid(bad), "accepted invalid {field}");
+    }
+    for (field, value) in [("v", json!(2)), ("unexpected", json!(true))] {
+        let mut bad = good.clone();
+        bad[field] = value;
+        assert!(!valid(bad));
+    }
+    let mut bad = good.clone();
+    bad["holds"] = json!({"bad":good["holds"][CREATE_ID]});
+    assert!(!valid(bad));
+    let mut too_many = good.clone();
+    for cut in 0..16 {
+        too_many["holds"][format!("{cut:032x}")] = good["holds"][CREATE_ID].clone();
+    }
+    assert!(!valid(too_many));
+
+    let mut hold = good["holds"][CREATE_ID].clone();
+    hold["message"] = json!(format!("x{}", "é".repeat(128)));
+    let entry = NodeHoldEntry::from_checkpoint(&hold, 1000).unwrap();
+    assert_eq!(
+        entry.message.as_deref(),
+        Some(format!("x{}", "é".repeat(127)).as_str())
+    );
+    assert!(entry.fresh(1000 + NODE_HOLD_TTL_MS));
+    assert!(!entry.fresh(1001 + NODE_HOLD_TTL_MS));
+    assert!(entry.fresh(1000 - NODE_HOLD_TTL_MS));
+    assert!(!entry.fresh(999 - NODE_HOLD_TTL_MS));
+}
+
+#[tokio::test]
+async fn hub_nodehold_rejects_spoofed_writer_and_accepts_only_put_clears() {
+    let fixture = Fixture::new("nodehold-check", "unused");
+    let key = node_hold_key(B);
+    let good = receiver_hold_body();
+    let empty = json!({"v":1,"box":B,"holds":{}});
+    assert!(!delete_allowed_without_epoch(&key, Some(&empty)));
+    let mut entry = Entry {
+        bucket: "residence".into(),
+        key: key.clone(),
+        value: fixture
+            .sign(&key, "nodehold", A, CREATE_ID, good.clone())
+            .await
+            .into(),
+        revision: 1,
+        delta: 0,
+        created: async_nats::datetime::DateTime::UNIX_EPOCH,
+        operation: Operation::Put,
+        seen_current: true,
+    };
+    let store = fixture.residence.sql.test_store();
+    let cached = || store.hub_kv_cached(&key).unwrap().unwrap();
+    let deadline = Instant::now() + BUDGET;
+    fixture.residence.observe(&entry, deadline).await.unwrap();
+    assert!(cached().integrity_failed);
+    assert!(cached().body.is_none());
+
+    for (revision, body) in [(2, good), (3, empty.clone())] {
+        entry.revision = revision;
+        entry.value = fixture
+            .sign(
+                &key,
+                "nodehold",
+                B,
+                &format!("{revision:032x}"),
+                body.clone(),
+            )
+            .await
+            .into();
+        fixture.residence.observe(&entry, deadline).await.unwrap();
+        let row = cached();
+        assert!(!row.integrity_failed);
+        assert_eq!(row.accepted_revision, Some(revision));
+        assert_eq!(row.body, Some(body));
+    }
+
+    entry.revision = 4;
+    entry.operation = Operation::Delete;
+    entry.value = Default::default();
+    fixture.residence.observe(&entry, deadline).await.unwrap();
+    let row = cached();
+    assert!(row.integrity_failed);
+    assert_eq!(row.accepted_revision, Some(3));
+    assert_eq!(row.body, Some(empty));
 }
 
 #[tokio::test]

@@ -4,10 +4,12 @@ use crate::{
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_door::{Effect as DoorEffect, FakeDoor},
     fake_participant::{Effect as ParticipantEffect, FakeParticipant},
-    hub_moves::{move_key, Participant, State},
+    hub_moves::{
+        move_key, node_hold_key, Participant, State, NODE_HOLD_REFRESH_MS, NODE_HOLD_TTL_MS,
+    },
     hub_residence::MovePosition,
     log_client::TransportError,
-    move_driver::{SqlOperations, Worker},
+    move_driver::{publish_receiver_holds, SqlOperations, Worker},
     move_receiver::{poll_hub, Receiver},
     move_source::Source,
     participant_client::{AgentRef, Refusal},
@@ -1297,6 +1299,131 @@ async fn hub_move_failed_takeover_retries_disk_full_status() {
         return;
     };
     assert_disk_full_takeover_retry(f, true).await;
+}
+
+#[tokio::test]
+async fn hub_move_nodehold_propagates_refreshes_expires_and_clears_via_put() {
+    let Some(mut f) = Moving::new().await else {
+        return;
+    };
+    let now = crate::unix_millis();
+    set_controlled_now(now);
+    f.receiver.clock = controlled_clock;
+    f.rig.a.handler.clock = crate::unix_millis;
+    f.publish().await;
+
+    let source = &f.rig.a.handler;
+    bind(source, subc_protocol::Principal::Direct);
+    let reads = || async {
+        let reply = |sample: String| {
+            let sample: Value = serde_json::from_str(&sample).unwrap();
+            sample["reply"]["result"].clone()
+        };
+        [
+            reply(cutover_sample(source, "agent.where", json!({"agent_id":MIGRATED})).await)
+                ["moving"]
+                .clone(),
+            reply(cutover_sample(source, "agent.where_many", json!({"agentIds":[MIGRATED]})).await)
+                ["agents"][0]["moving"]
+                .clone(),
+            reply(cutover_sample(source, "agent.moves", json!({})).await)["moves"][0].clone(),
+            reply(cutover_sample(source, "agent.move_status", json!({"cut_id":CUT})).await),
+        ]
+    };
+
+    let key = node_hold_key(B);
+    let mut watch = f.rig.kv.watch_with_history(key.as_str()).await.unwrap();
+    let source_store = store_of(source);
+    let receiver_store = store_of(&f.rig.b.handler);
+    let mut publisher = tokio::task::JoinSet::new();
+    publisher.spawn(publish_receiver_holds(f.receiver.clone()));
+    f.receiver_door().script(
+        "cut.takeover",
+        DoorEffect::Refuse("receiver_disk_full".into()),
+    );
+    poll_hub(&f.receiver, &f.b).await.unwrap();
+    f.receiver_tick().await;
+
+    let check_put = async |revision, updated_at: Option<i64>| {
+        until_async(|| async {
+            [&source_store, &receiver_store].into_iter().all(|store| {
+                store.hub_kv_cached(&key).unwrap().is_some_and(|row| {
+                    row.revision == revision && row.accepted_revision == Some(revision)
+                })
+            })
+        })
+        .await;
+        let record = source_store
+            .hub_kv_cached(&key)
+            .unwrap()
+            .unwrap()
+            .body
+            .unwrap();
+        let holds = if let Some(updated_at) = updated_at {
+            json!({CUT:{"op":"cut.takeover","code":"receiver_disk_full","updated_at":updated_at}})
+        } else {
+            json!({})
+        };
+        assert_eq!(record, json!({"v":1,"box":B,"holds":holds}));
+    };
+    // Legacy readers ignore an unknown Put, but would refuse any Delete or
+    // Purge. Check the actual KV operations observed from publish through clear.
+    for (sample_at, fresh) in [
+        (now, true),
+        (now + NODE_HOLD_REFRESH_MS, true),
+        (now - NODE_HOLD_TTL_MS - 1000, false),
+        (now + NODE_HOLD_REFRESH_MS + 1000, true),
+    ] {
+        if sample_at != now {
+            set_controlled_now(sample_at);
+            let mut row = f.receiver.row(CUT).await.unwrap();
+            f.receiver.save(&mut row, false).await.unwrap();
+        }
+        let entry = tokio::time::timeout(Duration::from_secs(10), watch.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.operation, kv::Operation::Put);
+        check_put(entry.revision, Some(sample_at)).await;
+        for view in reads().await {
+            assert_eq!(view["side"], "source");
+            assert_eq!(view["step"], "published");
+            if fresh {
+                assert_eq!(
+                    view["hold"],
+                    json!({"module_id":"entorhinal",
+                    "op":"cut.takeover","code":"receiver_disk_full"}),
+                    "source view at receiver timestamp {sample_at}: {view}"
+                );
+            } else {
+                assert!(view["hold"].is_null());
+            }
+        }
+    }
+
+    f.receiver_door().script(
+        "cut.takeover",
+        DoorEffect::Takeover(TakeoverProgress {
+            state: TakeoverState::Taken,
+            session_ref: None,
+            code: None,
+        }),
+    );
+    f.receiver_tick().await;
+    assert_eq!(f.receiver.row(CUT).await.unwrap().step, MoveStep::Imported);
+    let clear = tokio::time::timeout(Duration::from_secs(10), watch.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(clear.operation, kv::Operation::Put);
+    check_put(clear.revision, None).await;
+    for view in reads().await {
+        assert_eq!(view["step"], "published");
+        assert!(view["hold"].is_null());
+    }
+    publisher.shutdown().await;
 }
 
 #[tokio::test]
