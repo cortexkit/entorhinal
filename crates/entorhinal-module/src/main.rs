@@ -106,8 +106,6 @@ mod consent_card_picks_samples;
 #[allow(dead_code)]
 mod consent_client;
 mod current_directory;
-#[cfg(test)]
-mod cut_barrier_rehearsal;
 // Agent moves open engram's session-door route lazily so reads and startup
 // continue to work while engram is unavailable.
 mod cut_release;
