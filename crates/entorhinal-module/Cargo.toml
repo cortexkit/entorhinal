@@ -67,7 +67,7 @@ cortexkit-windows-program-info = "0.1"
 [dev-dependencies]
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
-cortexkit-agent-identity = "0.2.0"
+cortexkit-agent-identity = "0.2.1"
 cortexkit-doctor-conformance = "0.6.0"
 # Signs test permissions the way a person's device does.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }

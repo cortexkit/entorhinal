@@ -1,7 +1,7 @@
 //! Track the configured hub separately from the one this store has installed.
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Mutex,
 };
 
@@ -52,6 +52,7 @@ pub(super) struct MoveState {
     pub join_applying: AtomicBool,
     pub join_worker: tokio::sync::Mutex<()>,
     pub breach: AtomicBool,
+    fence_cause: AtomicU8,
     preference_warnings: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub residence_apply: tokio::sync::Mutex<()>,
 }
@@ -139,6 +140,31 @@ impl MoveState {
 
     pub fn moves_held(&self) -> bool {
         self.connection().moving || self.seeding() || self.join_applying.load(Ordering::Acquire)
+    }
+
+    /// Record why the log tail stopped with `log_state` 6 when the error names
+    /// a cause spelled out in the `hub.move_status` contract.
+    pub fn set_fence_cause(&self, cause: &'static str) {
+        let code = match cause {
+            "lists_parted" => 1,
+            "record_unreadable" => 2,
+            _ => 0,
+        };
+        self.fence_cause.store(code, Ordering::Release);
+    }
+
+    pub fn clear_fence_cause(&self) {
+        self.fence_cause.store(0, Ordering::Release);
+    }
+
+    /// The explicit cause recorded for `log_state` 6, or `None` when the stop
+    /// error was not one of the known causes (or the tail has reset).
+    pub fn fence_cause(&self) -> Option<&'static str> {
+        match self.fence_cause.load(Ordering::Acquire) {
+            1 => Some("lists_parted"),
+            2 => Some("record_unreadable"),
+            _ => None,
+        }
     }
 
     pub async fn wait_seeding(&self, seeding: bool) {
@@ -330,6 +356,27 @@ impl ProjectsHandler {
         if let Some(until) = saved.hold_until_ms {
             result["hold_until_ms"] = json!(until);
         }
+        if state == "fenced" {
+            let cause = if hub.movement.breach.load(Ordering::Acquire) {
+                Some("lists_parted")
+            } else if hub.bucket_was_reset() && !hub.movement.seeding() {
+                Some("bucket_reset")
+            } else {
+                match self
+                    .health
+                    .log_state
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    4 => Some("log_gap"),
+                    5 => Some("signature_invalid"),
+                    6 => hub.movement.fence_cause(),
+                    _ => None,
+                }
+            };
+            if let Some(cause) = cause {
+                result["cause"] = json!(cause);
+            }
+        }
         crate::encode_result(result)
     }
 
@@ -374,5 +421,240 @@ mod tests {
         assert!(store.hub_move_held(now).unwrap());
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    use cortexkit_agent_identity as aid;
+
+    struct StatusFixture {
+        dir: std::path::PathBuf,
+        handler: ProjectsHandler,
+    }
+
+    impl StatusFixture {
+        fn new(label: &str) -> Self {
+            let (dir, descriptor) = crate::tests::scratch_descriptor(label);
+            let store = RegistryStore::open(&descriptor).unwrap();
+            let hub_id = "11".repeat(32);
+            store.record_first_hub_id(&hub_id).unwrap();
+            let handler = ProjectsHandler::with_runtime("hub-move-test".into(), || 700);
+            *handler.store.lock().unwrap() = Some(store);
+            handler.health.hub.movement.set_installed(Some(hub_id));
+            Self { dir, handler }
+        }
+
+        fn status(&self) -> (Value, aid::HubMoveStatusReply) {
+            let bytes = self.handler.hub_move_status(json!({})).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            let decoded: aid::Outcome<aid::HubMoveStatusReply> =
+                serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&decoded).unwrap(),
+                value,
+                "HubMoveStatusReply round-trip changed the wire members"
+            );
+            let aid::Outcome::Success(success) = decoded else {
+                panic!("expected a status reply, got {value}");
+            };
+            (value["result"].clone(), success.result)
+        }
+    }
+
+    impl Drop for StatusFixture {
+        fn drop(&mut self) {
+            self.handler.store.lock().unwrap().take();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_move_status_fence_causes_match_contract_and_roundtrip() {
+        use aid::{HubFenceCause, HubMoveState, Presence};
+
+        type CauseCase = (&'static str, HubFenceCause, fn(&ProjectsHandler));
+        let cases: [CauseCase; 6] = [
+            ("lists_parted", HubFenceCause::ListsParted, |handler| {
+                handler.health.log_state.store(6, Ordering::Relaxed);
+                handler
+                    .health
+                    .hub
+                    .movement
+                    .breach
+                    .store(true, Ordering::Release);
+            }),
+            ("lists_parted", HubFenceCause::ListsParted, |handler| {
+                handler.health.log_state.store(6, Ordering::Relaxed);
+                handler.health.hub.movement.set_fence_cause("lists_parted");
+            }),
+            ("bucket_reset", HubFenceCause::BucketReset, |handler| {
+                handler.health.hub.mark_bucket_reset();
+            }),
+            ("log_gap", HubFenceCause::LogGap, |handler| {
+                handler.health.log_state.store(4, Ordering::Relaxed);
+            }),
+            (
+                "signature_invalid",
+                HubFenceCause::SignatureInvalid,
+                |handler| {
+                    handler.health.log_state.store(5, Ordering::Relaxed);
+                },
+            ),
+            (
+                "record_unreadable",
+                HubFenceCause::RecordUnreadable,
+                |handler| {
+                    handler.health.log_state.store(6, Ordering::Relaxed);
+                    handler
+                        .health
+                        .hub
+                        .movement
+                        .set_fence_cause("record_unreadable");
+                },
+            ),
+        ];
+
+        for (word, cause, setup) in cases {
+            assert_eq!(String::from(cause.clone()), word);
+            let fixture = StatusFixture::new("hub-move-cause");
+            setup(&fixture.handler);
+            let (result, status) = fixture.status();
+            assert_eq!(status.state, HubMoveState::Fenced, "{word}");
+            assert_eq!(result["cause"], json!(word), "{word}");
+            assert_eq!(status.cause, Presence::new(cause), "{word}");
+        }
+
+        // Bucket reset is named ahead of a log gap, and breach ahead of bucket reset.
+        let fixture = StatusFixture::new("hub-move-cause-precedence");
+        fixture.handler.health.log_state.store(4, Ordering::Relaxed);
+        fixture.handler.health.hub.mark_bucket_reset();
+        let (result, status) = fixture.status();
+        assert_eq!(result["cause"], json!("bucket_reset"));
+        assert_eq!(status.cause, Presence::new(HubFenceCause::BucketReset));
+
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .breach
+            .store(true, Ordering::Release);
+        let (result, status) = fixture.status();
+        assert_eq!(result["cause"], json!("lists_parted"));
+        assert_eq!(status.cause, Presence::new(HubFenceCause::ListsParted));
+    }
+
+    #[tokio::test]
+    async fn hub_move_status_unknown_fence_omits_cause() {
+        use aid::{HubMoveState, Presence};
+
+        let fixture = StatusFixture::new("hub-move-unknown-cause");
+        fixture.handler.health.log_state.store(6, Ordering::Relaxed);
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::Fenced);
+        assert_eq!(result["state"], json!("fenced"));
+        assert!(result.get("cause").is_none(), "{result}");
+        assert_eq!(status.cause, Presence::missing());
+
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .set_fence_cause("record_unreadable");
+        fixture.handler.health.hub.movement.clear_fence_cause();
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::Fenced);
+        assert!(result.get("cause").is_none(), "{result}");
+        assert!(status.cause.is_missing());
+
+        // `cause` is omitted when unknown, never sent as JSON null.
+        assert!(serde_json::from_value::<aid::HubMoveStatusReply>(json!({
+            "installed_hub_id": Value::Null,
+            "state": "fenced",
+            "moves_held": false,
+            "cause": Value::Null,
+        }))
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn hub_move_status_non_fenced_states_omit_cause() {
+        use aid::{HubMoveState, Presence};
+
+        let fixture = StatusFixture::new("hub-move-non-fenced-cause");
+        // Even a leftover stored cause must never appear outside `fenced`.
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .set_fence_cause("record_unreadable");
+
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::Installed);
+        assert_eq!(result["state"], json!("installed"));
+        assert!(result.get("cause").is_none(), "{result}");
+        assert_eq!(status.cause, Presence::missing());
+
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .observe(ConnectionState {
+                hub: Some(HubRef {
+                    id: "22".repeat(32),
+                    generation: 2,
+                }),
+                moving: false,
+            });
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::Seeding);
+        assert_eq!(result["state"], json!("seeding"));
+        assert!(result.get("cause").is_none(), "{result}");
+        assert!(status.cause.is_missing());
+
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .observe(ConnectionState::default());
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .set_join_target(Some(crate::hub_join::Target {
+                hub: HubRef {
+                    id: "22".repeat(32),
+                    generation: 2,
+                },
+                fleet: "ff".repeat(32),
+                old_fleet: "ee".repeat(32),
+            }));
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::JoinPending);
+        assert_eq!(result["state"], json!("join_pending"));
+        assert!(result.get("cause").is_none(), "{result}");
+        assert!(status.cause.is_missing());
+
+        fixture.handler.health.hub.movement.set_join_target(None);
+        fixture
+            .handler
+            .with_store(|store| {
+                store.apply_entry("fixture", "{}", "test", None, |tx| {
+                    tx.execute(
+                        "UPDATE identity_log_state SET state='enabled', hub_log_base=0,last_applied_position=1",
+                        [],
+                    )?;
+                    Ok(())
+                })
+            })
+            .unwrap();
+        let (result, status) = fixture.status();
+        assert_eq!(status.state, HubMoveState::BackfillIncomplete);
+        assert_eq!(result["state"], json!("backfill_incomplete"));
+        assert!(result.get("cause").is_none(), "{result}");
+        assert!(status.cause.is_missing());
     }
 }

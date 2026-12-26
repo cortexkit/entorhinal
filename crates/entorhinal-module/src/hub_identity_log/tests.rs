@@ -31,6 +31,7 @@ struct Positions {
     >,
     // The connection used to install or join another hub, when a test has one.
     seed: Mutex<Option<(async_nats::Client, Arc<HealthGauges>)>>,
+    tail_feed: Mutex<Option<Feed<LogDelivery>>>,
 }
 
 impl LogTransport for Positions {
@@ -40,7 +41,11 @@ impl LogTransport for Positions {
     }
 
     fn tail(self: &Arc<Self>, _: u64) -> Feed<LogDelivery> {
-        unreachable!("test drives individual tail deliveries")
+        self.tail_feed
+            .lock()
+            .unwrap()
+            .take()
+            .expect("test drives individual tail deliveries")
     }
 }
 
@@ -1432,4 +1437,304 @@ async fn hub_identity_log_reconnect_waits_on_another_fleets_shorter_log_without_
     let error = tail.reconnect().await.unwrap_err();
     assert_eq!(error.code, "hub_unavailable");
     assert!(error.message.contains("entry 1 differs"), "{error:?}");
+}
+
+struct MoveStatusHandler {
+    dir: PathBuf,
+    handler: ProjectsHandler,
+}
+
+impl MoveStatusHandler {
+    fn new(health: Arc<HealthGauges>, label: &str) -> Self {
+        let (dir, descriptor) = crate::tests::scratch_descriptor(label);
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let mut handler = ProjectsHandler::with_runtime("hub-identity-log-test".into(), || 700);
+        handler.health = health;
+        *handler.store.lock().unwrap() = Some(store);
+        Self { dir, handler }
+    }
+
+    fn result(&self) -> (Value, cortexkit_agent_identity::HubMoveStatusReply) {
+        use cortexkit_agent_identity as aid;
+        let bytes = self.handler.hub_move_status(json!({})).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let decoded: aid::Outcome<aid::HubMoveStatusReply> =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
+        let aid::Outcome::Success(success) = decoded else {
+            panic!("expected a status reply, got {value}");
+        };
+        (value["result"].clone(), success.result)
+    }
+}
+
+impl Drop for MoveStatusHandler {
+    fn drop(&mut self) {
+        self.handler.store.lock().unwrap().take();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn hub_identity_log_stop_records_only_explicit_fence_causes() {
+    use cortexkit_agent_identity::{HubFenceCause, HubMoveState, Presence};
+
+    type StopCauseCase = (
+        &'static str,
+        u64,
+        Option<&'static str>,
+        Option<HubFenceCause>,
+        bool,
+    );
+    let cases: [StopCauseCase; 11] = [
+        (
+            "hub_log_position_conflict",
+            6,
+            Some("lists_parted"),
+            Some(HubFenceCause::ListsParted),
+            true,
+        ),
+        (
+            "hub_invariant_breach",
+            6,
+            Some("lists_parted"),
+            Some(HubFenceCause::ListsParted),
+            true,
+        ),
+        (
+            "record_invalid",
+            6,
+            Some("record_unreadable"),
+            Some(HubFenceCause::RecordUnreadable),
+            false,
+        ),
+        (
+            "apply_failed",
+            6,
+            Some("record_unreadable"),
+            Some(HubFenceCause::RecordUnreadable),
+            false,
+        ),
+        ("store_unavailable", 6, None, None, false),
+        ("identity_log_stalled", 6, None, None, false),
+        ("unclassified_future_error", 6, None, None, false),
+        ("hub_log_gap", 4, None, Some(HubFenceCause::LogGap), false),
+        (
+            "signature_invalid",
+            5,
+            None,
+            Some(HubFenceCause::SignatureInvalid),
+            false,
+        ),
+        (
+            "member_episode_invalid",
+            5,
+            None,
+            Some(HubFenceCause::SignatureInvalid),
+            false,
+        ),
+        (
+            "membership_discovery_unresolved",
+            5,
+            None,
+            Some(HubFenceCause::SignatureInvalid),
+            false,
+        ),
+    ];
+
+    for (code, log_state, stored_cause, expected_cause, breach) in cases {
+        let (_scratch, tail) = tail_with(0, A, vec![anchor(B, &TestKeys::new())]);
+        let status = MoveStatusHandler::new(tail.health.clone(), "hub-identity-log-stop-cause");
+        // A previous cause must never survive unless this stop names one again.
+        tail.health
+            .hub
+            .movement
+            .set_fence_cause("record_unreadable");
+        tail.stop(1, HandlerError::new(code, "test stop"));
+
+        assert_eq!(
+            tail.health.log_state.load(Ordering::Relaxed),
+            log_state,
+            "{code}"
+        );
+        assert_eq!(
+            tail.health.hub.movement.fence_cause(),
+            stored_cause,
+            "{code}: stored fence cause"
+        );
+        assert_eq!(
+            tail.health.hub.movement.breach.load(Ordering::Acquire),
+            breach,
+            "{code}: breach flag"
+        );
+
+        let (result, reply) = status.result();
+        assert_eq!(reply.state, HubMoveState::Fenced, "{code}");
+        match expected_cause {
+            Some(cause) => {
+                assert_eq!(
+                    result["cause"],
+                    serde_json::to_value(&cause).unwrap(),
+                    "{code}: wire cause"
+                );
+                assert_eq!(reply.cause, Presence::new(cause), "{code}");
+            }
+            None => {
+                assert!(result.get("cause").is_none(), "{code}: {result}");
+                assert_eq!(reply.cause, Presence::missing(), "{code}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hub_identity_log_store_unavailable_stop_omits_cause() {
+    use cortexkit_agent_identity::{HubMoveState, Presence};
+    use futures_util::stream;
+
+    let (scratch, tail) = tail_with(0, A, vec![anchor(B, &TestKeys::new())]);
+    let health = tail.health.clone();
+    let status = MoveStatusHandler::new(health.clone(), "hub-identity-log-store-gone");
+    health.hub.movement.set_fence_cause("lists_parted");
+
+    // Dropping the slot drops the last strong reference the tail's SQL handle sees.
+    drop(scratch);
+    let feed = crate::hub_transport::test_tail_feed(health.clone(), 0, |_| stream::pending());
+    tail.run(feed).await;
+
+    assert_eq!(health.log_state.load(Ordering::Relaxed), 6);
+    assert_eq!(health.hub.movement.fence_cause(), None);
+    let (result, reply) = status.result();
+    assert_eq!(reply.state, HubMoveState::Fenced);
+    assert_eq!(result["state"], json!("fenced"));
+    assert!(result.get("cause").is_none(), "{result}");
+    assert_eq!(reply.cause, Presence::missing());
+}
+
+#[tokio::test]
+async fn hub_identity_log_start_tail_clears_fence_cause() {
+    use futures_util::stream;
+
+    let (_scratch, tail) = tail_with(0, A, vec![anchor(B, &TestKeys::new())]);
+    tail.stop(1, HandlerError::new("record_invalid", "bad record"));
+    assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 6);
+    assert_eq!(
+        tail.health.hub.movement.fence_cause(),
+        Some("record_unreadable")
+    );
+
+    *tail.link.transport.tail_feed.lock().unwrap() = Some(crate::hub_transport::test_tail_feed(
+        tail.health.clone(),
+        0,
+        |_| stream::pending(),
+    ));
+    let log = IdentityLog::new(
+        tail.sql.clone(),
+        tail.health.clone(),
+        tail.writer.clone(),
+        tail.commits.clone(),
+        A.parse().unwrap(),
+        tail.base,
+        Link {
+            transport: tail.link.transport.clone(),
+            trust: tail.link.trust.clone(),
+            signer: tail.link.signer.clone(),
+            vault: tail.link.vault.clone(),
+            peers: tail.link.peers.clone(),
+        },
+    );
+    let running = log.start_tail(0, 0);
+    assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 0);
+    assert_eq!(tail.health.hub.movement.fence_cause(), None);
+    assert!(!tail.health.hub.movement.breach.load(Ordering::Acquire));
+    running.abort();
+    let _ = running.await;
+}
+
+#[tokio::test]
+async fn hub_identity_log_fence_cause_clears_when_held_entry_applies() {
+    use crate::hub_transport::test_tail_feed;
+    use cortexkit_agent_identity::{HubMoveState, Presence};
+    use futures_util::stream;
+
+    let c = Arc::new(TestKeys::with_seed(41));
+    let c_signer = ClaustrumCredentialResolver::with_target(c.clone(), 0);
+    let (_a_dir, mut listed) = tail_with(0, A, vec![anchor(C, &c)]);
+    let (_b_dir, mut lagging) = tail_with(0, B, vec![]);
+    let peers = Arc::new(ChangingRoster(watch::channel(Vec::new()).0));
+    Arc::get_mut(&mut lagging.link).unwrap().peers = peers.clone();
+    lagging.membership = Arc::new(Membership::new(
+        lagging.link.transport.clone(),
+        lagging.sql.clone(),
+        AnchorSource {
+            own_box: B.into(),
+            peers: peers.clone(),
+            signer: lagging.link.signer.clone(),
+        },
+    ));
+    let key = signed_with(
+        &c_signer,
+        listed.link.vault.as_ref(),
+        1,
+        (C, 0),
+        "member.key",
+        key_body(C, &c, &[&c]),
+        1,
+    )
+    .await;
+    for tail in [&mut listed, &mut lagging] {
+        put(tail, &key);
+        tail.reconnect().await.unwrap();
+    }
+    let delivery = move || LogDelivery {
+        sequence: 1,
+        bytes: key.bytes.clone(),
+    };
+    assert!(listed.apply(delivery()).await.unwrap());
+    let error = lagging.apply(delivery()).await.unwrap_err();
+    assert_eq!(error.code, "writer_unknown");
+
+    let successor = signed(&lagging, 2, 2, B, member(B)).await;
+    put(&lagging, &successor);
+
+    lagging
+        .health
+        .hub
+        .movement
+        .set_fence_cause("record_unreadable");
+    let health = lagging.health.clone();
+    let status = MoveStatusHandler::new(health.clone(), "hub-identity-log-held-reset");
+    Hub::new(crate::log_client::SubcConnector::default(), health.clone()).activate();
+    let feed = test_tail_feed(health.clone(), 0, move |cursor| {
+        assert_eq!(cursor, 0, "the held entry was skipped");
+        stream::iter([
+            Some(delivery()),
+            Some(LogDelivery {
+                sequence: 2,
+                bytes: successor.bytes.clone(),
+            }),
+        ])
+        .chain(stream::pending())
+    });
+    let running = tokio::spawn(lagging.run(feed));
+    wait_until(|| health.log_state.load(Ordering::Relaxed) == 9).await;
+    assert_eq!(
+        health.hub.movement.fence_cause(),
+        Some("record_unreadable"),
+        "a hold is not a log_state reset"
+    );
+
+    peers.0.send_replace(vec![anchor(C, &c)]);
+    wait_until(|| health.log_state.load(Ordering::Relaxed) == 0).await;
+    assert_eq!(health.hub.movement.fence_cause(), None);
+
+    running.abort();
+    let _ = running.await;
+
+    // A later unknown `log_state = 6` must not inherit the cleared cause.
+    health.log_state.store(6, Ordering::Relaxed);
+    let (result, reply) = status.result();
+    assert_eq!(reply.state, HubMoveState::Fenced);
+    assert!(result.get("cause").is_none(), "{result}");
+    assert_eq!(reply.cause, Presence::missing());
 }
