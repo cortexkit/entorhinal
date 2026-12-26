@@ -98,8 +98,8 @@ fn encode_within(
     let file = File::create(path).map_err(io)?;
     let written = write_stream(file, magic, agent, state, cap);
     if written.is_err() {
-        // Best effort: the caller needs the first error, and a later attempt
-        // for the same cut replaces the file anyway.
+        // Best effort: the caller needs the first error, and the next attempt
+        // of this move replaces the file anyway.
         let _ = std::fs::remove_file(path);
     }
     written

@@ -1112,9 +1112,9 @@ pub(super) fn register_session_on_store(
     let request: RegisterSessionRequest = decode(params)?;
     ref_bounds(&request.ref_kind, &request.session_ref)?;
     if !is_binding_ref_kind(&request.ref_kind) {
-        // A move uses these kinds for whole-Fonso data, and its receiver
-        // refuses a session under one, so such a binding would block every
-        // later move of the Fonso.
+        // A move uses these kinds for data that isn't one session's, such as
+        // the Fonso's packages, and the receiving computer refuses a session
+        // under one. Such a binding would block every later move of the Fonso.
         return Err(HandlerError::new(
             "invalid_request",
             format!("{} is a reserved ref_kind", request.ref_kind),
@@ -2377,8 +2377,9 @@ pub(super) mod tests {
         ));
     }
 
-    /// The kinds a move uses for whole-Fonso data never name a session, so
-    /// neither a host nor the orchestrator can register one under them.
+    /// The kinds a move uses for data that isn't one session's never name a
+    /// session, so neither a host nor the orchestrator can register one under
+    /// them.
     #[tokio::test]
     async fn registration_refuses_the_ref_kinds_a_move_reserves() {
         let f = Fixture::new("sessions-reserved-kind", true);
