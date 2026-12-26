@@ -389,7 +389,9 @@ impl Worker {
     /// `vouched`) at once. A registration between that PUT and the processing
     /// of the delete (up to `revision`) is ambiguous: the session either came
     /// back, and then its PUT follows shortly, or registered again before it
-    /// went away. It ends only if the session is still absent after a delay.
+    /// went away. It ends only if the session is still absent after a delay. A
+    /// bus that can't say then is asked again later, because nothing else would
+    /// ever end that registration.
     fn end(&self, key: SessionKey, vouched: i64, revision: i64) {
         let stamp = entorhinal_core::GoneSession {
             harness: key.harness.clone(),
@@ -406,10 +408,16 @@ impl Worker {
             let liveness = self.liveness.clone();
             let upkeep = self.upkeep.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(GONE_CONFIRM_DELAY).await;
-                let state = liveness.lock().unwrap_or_else(|e| e.into_inner());
-                if state.bus.authoritative() && !state.bus.sessions.contains_key(&key) {
-                    upkeep.push(vec![later]);
+                loop {
+                    tokio::time::sleep(GONE_CONFIRM_DELAY).await;
+                    let state = liveness.lock().unwrap_or_else(|e| e.into_inner());
+                    if !state.bus.authoritative() {
+                        continue;
+                    }
+                    if !state.bus.sessions.contains_key(&key) {
+                        upkeep.push(vec![later]);
+                    }
+                    return;
                 }
             });
         }
@@ -598,6 +606,35 @@ mod late_delete_tests {
         while ended(&f, &agent, "gone").is_none() {
             tokio::time::sleep(GONE_CONFIRM_DELAY).await;
         }
+        assert_eq!(ended(&f, &agent, "back"), None);
+        f.handler.stop_session_upkeep().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_is_confirmed_after_the_bus_comes_back() {
+        let (f, agent, worker) = reregistered_before_delete("late-delete-outage").await;
+        drain(&f).await;
+
+        // The bus is down when the end would be confirmed, and for a while
+        // after that.
+        worker.clear();
+        tokio::time::sleep(GONE_CONFIRM_DELAY * 5 / 2).await;
+        assert_eq!(ended(&f, &agent, "gone"), None);
+
+        // The replay after the outage reports only one of the two sessions.
+        worker.liveness.lock().unwrap().bus.watch_started();
+        updates(&worker, [put("back", "broca", "back", "active"), marker()]);
+        worker.apply(Delivery::CaughtUp).unwrap();
+        for _ in 0..10 {
+            if ended(&f, &agent, "gone").is_some() {
+                break;
+            }
+            tokio::time::sleep(GONE_CONFIRM_DELAY).await;
+        }
+        assert!(
+            ended(&f, &agent, "gone").is_some(),
+            "the outage lost the end of the session"
+        );
         assert_eq!(ended(&f, &agent, "back"), None);
         f.handler.stop_session_upkeep().await;
     }
