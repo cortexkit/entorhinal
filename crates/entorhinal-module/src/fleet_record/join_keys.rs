@@ -253,16 +253,20 @@ fn join_error(failure: Failure) -> HandlerError {
                 "this computer's vault cannot hold another fleet's keys; update the vault",
             ),
             "vault_unavailable" | "module_warming" | "module_reloading" | "module_timeout"
-            | "target_unavailable" | "unknown_module" => unavailable(&error.code),
+            | "target_unavailable" | "unknown_module" => {
+                // The vault route reports every outage as `vault_unavailable`
+                // and names the daemon's own code only in the message.
+                unavailable(&format!("{}: {}", error.code, error.message))
+            }
             _ => error,
         },
     }
 }
 
-fn unavailable(code: &str) -> HandlerError {
+fn unavailable(cause: &str) -> HandlerError {
     HandlerError::new(
         "vault_unavailable",
-        format!("the vault could not answer the fleet operation: {code}"),
+        format!("the vault could not answer the fleet operation: {cause}"),
     )
 }
 
@@ -373,3 +377,22 @@ struct Opened {
 #[cfg(test)]
 #[path = "join_keys_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod outage_tests {
+    use super::*;
+
+    #[test]
+    fn a_vault_outage_keeps_the_daemons_own_code_in_its_message() {
+        let error = join_error(Failure::Transport(HandlerError::new(
+            "vault_unavailable",
+            "fleet epoch route unavailable: module_reloading",
+        )));
+        assert_eq!(error.code, "vault_unavailable");
+        assert!(
+            error.message.contains("module_reloading"),
+            "{}",
+            error.message
+        );
+    }
+}
