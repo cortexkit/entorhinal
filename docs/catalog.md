@@ -688,15 +688,19 @@ otherwise `pin_conflict` names the excluding range and dependent (`requested_by`
 For example, a persona with a `^1.0.0` requirement can keep its own version
 while its flow moves from `1.0.0` to `1.0.1`, but will not accept `2.0.0`.
 
-On a single update, the other selected roots keep their exact versions, and
-dependencies keep their held versions while those still fit. When the new release needs a
-different version of a dependency that is not a selected root, that dependency
-moves to the highest available version that every package depending on it in
-the new closure accepts, under the same trust and status rules as any install.
-Other dependencies do not move. If no version fits every dependent, the update
+On a single update, the other selected roots keep their exact versions, and so do
+dependencies that those roots also use, while their held versions still fit. A
+dependency that only the updated package uses is not held: it moves to the highest
+available version that the new release accepts, even if its held version would still
+fit. A dependency shared with another selected root moves only when the new release
+needs a different version of it. It then takes the highest available version that every
+package depending on it in the new closure accepts. Every version chosen this way
+follows the same trust and status rules as any install. A dependency that nothing in
+the new closure needs is removed. If no version fits every dependent, the update
 refuses `pin_conflict` with the dependency, its held version, and the range and
 dependent that the held version does not satisfy. Adding a package (including
-hiring or importing a persona) follows the same rule, except that an add refuses
+hiring or importing a persona) keeps every installed dependency at its held version
+while that still fits and otherwise follows the same rule, except that an add refuses
 with the original `pin_conflict` rather than downgrading a held dependency.
 Neither an add nor a single update changes another selected root. If interlocked
 roots cannot move one at a time, their single updates refuse with
