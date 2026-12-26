@@ -1536,6 +1536,9 @@ impl ProjectsHandler {
         if method == project_remove::REMOVALS {
             project_remove::admit_removals(&admission)?;
         }
+        if method == project_remove::REMOVED {
+            project_remove::admit_removed(&admission)?;
+        }
         if matches!(method, project_remove::RECEIPT | project_remove::RECEIPTS) {
             project_remove::admit_receipts(&admission)?;
         }
@@ -2736,6 +2739,7 @@ impl ProjectsHandler {
                 self.removal_preview(method, request.params, &admission)
             }
             project_remove::REMOVALS => self.project_removals(request.params),
+            project_remove::REMOVED => self.project_removed(request.params),
             method @ (project_remove::RECEIPT | project_remove::RECEIPTS) => {
                 self.project_removal_receipts(method, request.params, &admission)
             }
@@ -3398,6 +3402,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_remove::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a workspace", description: "Remove a previewed workspace, keeping its projects registered and all files intact." }),
     (project_remove::MERGE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview merging two projects", description: "Preview merging one project into another and reassigning folders without moving files." }),
     (project_remove::MERGE, PhoneOperationDetails { audience: &["app", "phone"], title: "Merge two projects", description: "Merge a project into another project you previewed, keeping all folders and files." }),
+    (project_remove::REMOVED, PhoneOperationDetails { audience: &["app", "phone"], title: "List removed projects", description: "List previously removed projects with their last known names and removal times." }),
     (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read the recorded outcome and choices for a past project removal by its id." }),
     (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List past project removals and their recorded outcomes, optionally for one project." }),
     ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
@@ -3658,6 +3663,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(project_remove::MERGE_PREVIEW, ManagementOperationKind::Query, "Preview merging a project registration and reassigning its folders without changing any files."),
                 management_operation(project_remove::MERGE, ManagementOperationKind::Mutate, "Confirm and merge the source project into the previewed successor, keeping all folders and files."),
                 management_operation(project_remove::REMOVALS, ManagementOperationKind::Query, "Read the local journal cursor of removed and merged project IDs; Direct or reserved:magic-context."),
+                management_operation(project_remove::REMOVED, ManagementOperationKind::Query, "List previously removed projects with their last known names and removal times."),
                 management_operation(project_remove::RECEIPT, ManagementOperationKind::Query, "Read a project removal receipt by removal ID. Reserved modules see only their own review entries."),
                 management_operation(project_remove::RECEIPTS, ManagementOperationKind::Query, "List project removal receipts, optionally for one project. Reserved modules see only their own review entries."),
                 management_operation(
@@ -7038,6 +7044,7 @@ mod tests {
                 project_remove::MERGE_PREVIEW,
                 project_remove::RECEIPT,
                 project_remove::RECEIPTS,
+                project_remove::REMOVED,
                 register_many::METHOD,
                 "register",
                 "remove_root",
@@ -7111,6 +7118,7 @@ mod tests {
                 "project.pack_change_preview",
                 "project.remove",
                 "project.remove_preview",
+                project_remove::REMOVED,
                 "project.set_domain",
                 "project.set_pack",
                 "user.get",

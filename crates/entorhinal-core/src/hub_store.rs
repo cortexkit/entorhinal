@@ -134,12 +134,21 @@ CREATE TABLE hub_epoch_status (
 /// Stores already on a hub log before `hub_ready` was ever set started at 0.
 /// Only mark a store settled when no join is in flight, so upgrades from 0.1.184
 /// can read their install set offline while joining stores keep refusing.
+/// Also creates `removed_project`: a machine-local, journal-derived projection
+/// of removed project names and removal times. It is not a shared wire table
+/// (older peers reject unknown shared tables), and open backfills it from the
+/// journal when this migration first runs.
 pub(crate) const V74_HUB_READY: &str = "UPDATE identity_log_state
      SET hub_ready = 1
    WHERE id = 1
      AND state = 'enabled'
      AND hub_log_base IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM pending_join);";
+     AND NOT EXISTS (SELECT 1 FROM pending_join);
+CREATE TABLE removed_project (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    removed_at_ms INTEGER NOT NULL
+);";
 
 const ATTEMPT_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 

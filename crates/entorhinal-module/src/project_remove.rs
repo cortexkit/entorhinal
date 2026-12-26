@@ -18,6 +18,7 @@ pub(super) const WORKSPACE: &str = "workspace.remove";
 pub(super) const MERGE_PREVIEW: &str = "project.merge_preview";
 pub(super) const MERGE: &str = "project.merge";
 pub(super) const REMOVALS: &str = "project.removals";
+pub(super) const REMOVED: &str = "project.removed";
 pub(super) const RECEIPT: &str = "project.removal_receipt";
 pub(super) const RECEIPTS: &str = "project.removal_receipts";
 
@@ -56,6 +57,29 @@ pub(super) fn admit_removals(admission: &RouteAdmission) -> Result<(), HandlerEr
         Err(HandlerError::new(
             "caller_forbidden",
             "project.removals requires Direct or reserved:magic-context",
+        ))
+    }
+}
+
+pub(super) fn admit_removed(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    let local_direct = matches!(admission.principal, Some(Principal::Direct))
+        && admission.is_unscoped_local()
+        && admission.flow_id.is_none()
+        && admission.claim_scope().is_none();
+    let paired_device = admission.flow_id.is_none()
+        && admission.claim_scope().is_none()
+        && admission.paired_peer().is_some_and(|peer| {
+            matches!(
+                peer.peer_class,
+                FederatedPeerClass::App | FederatedPeerClass::Phone
+            )
+        });
+    if local_direct || paired_device {
+        Ok(())
+    } else {
+        Err(HandlerError::new(
+            "caller_forbidden",
+            "project.removed requires an unclaimed local operator or paired desktop or phone",
         ))
     }
 }
@@ -275,6 +299,15 @@ impl ProjectsHandler {
         let request: RemovalsRequest = serde_json::from_value(params).map_err(invalid_params)?;
         let store = self.with_store(|store| Ok(store.clone()))?;
         encode_result(store.project_removals(request)?)
+    }
+
+    pub(super) fn project_removed(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Empty {}
+        let _: Empty = serde_json::from_value(params).map_err(invalid_params)?;
+        let rows = self.with_store(|store| store.removed_projects())?;
+        encode_result(json!({"projects": rows}))
     }
 
     pub(super) fn project_removal_receipts(

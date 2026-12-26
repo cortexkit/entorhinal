@@ -1125,6 +1125,9 @@ impl super::JournalWriter<'_> {
                 params![&req.name, &now, &project_id],
             )?;
         }
+        if self.probe.is_none() {
+            crate::project_removed::forget_removed(tx, &project_id)?;
+        }
         if let Some(value) = &req.domain {
             tx.execute(
                 "UPDATE project SET domain=?1 WHERE project_id=?2",
@@ -1464,6 +1467,9 @@ impl super::JournalWriter<'_> {
             } else {
                 tx.execute("UPDATE project SET name=?1,updated_at=?2 WHERE project_id=?3", params![&req.name,now,&id])?;
             }
+            if self.probe.is_none() {
+                crate::project_removed::forget_removed(tx, &id)?;
+            }
             let mut mappings = Vec::new();
             for (r, root_key) in req.roots.iter().zip(chosen) {
                 tx.execute("INSERT OR IGNORE INTO project_root(canonical_root,project_id,added_at) VALUES(?1,?2,?3)", params![r,&id,now])?;
@@ -1583,6 +1589,7 @@ impl super::JournalWriter<'_> {
             "DELETE FROM workspace_member WHERE ref_kind='local' AND project_id=?1",
             [&id],
         )?;
+        crate::project_removed::record_removed(tx, &id, now)?;
         tx.execute("DELETE FROM project WHERE project_id=?1", [&id])?;
         Ok(Action {
             changed: true,
@@ -1902,6 +1909,9 @@ impl super::JournalWriter<'_> {
                     let name = req.payload.names.get(&identity).cloned().or_else(|| rows.first().and_then(|p| p.name.clone())).unwrap_or_else(|| Path::new(&rows[0].canonical_root).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| identity.clone()));
                     if live.is_none() {
                         tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at) VALUES(?1,?2,0,?3,?4,?4)", params![project,name,identity,now])?;
+                        if self.probe.is_none() {
+                            crate::project_removed::forget_removed(tx, &project)?;
+                        }
                         changed = true;
                     }
                     for p in &available {
@@ -2125,7 +2135,7 @@ pub(crate) fn replay_with_observer(
 // the clock only after a row changes placement, and returns its named refusal.
 // Reading every project's placement around each row is expensive on a long
 // journal, so it happens only when there is an observer to receive it.
-fn replay_journal(
+pub(crate) fn replay_journal(
     tx: &Transaction<'_>,
     strict_times: bool,
     mut observer: Option<ReplayObserver<'_>>,
@@ -2591,6 +2601,7 @@ fn replay(
             // placement are restored by the `agent.set_namespace` rows that
             // follow this one, so a bound project is not refused here.
             tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at,rootless) VALUES(?1,?2,0,NULL,?3,?3,?4) ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at",params![id,r.name,now,rootless])?;
+            crate::project_removed::forget_removed(tx, &id)?;
             if let Some(value) = &r.domain {
                 tx.execute(
                     "UPDATE project SET domain=?1 WHERE project_id=?2",
@@ -2674,6 +2685,7 @@ fn replay(
                 .project_id
                 .unwrap_or_else(|| mint("upgrade1", &r.name, &r.roots));
             tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at) VALUES(?1,?2,0,NULL,?3,?3) ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at", params![id,r.name,now])?;
+            crate::project_removed::forget_removed(tx, &id)?;
             for root in r.roots {
                 tx.execute("INSERT OR IGNORE INTO project_root(canonical_root,project_id,added_at) VALUES(?1,?2,?3)",params![root,id,now])?;
                 tx.execute("INSERT OR IGNORE INTO project_alias(old_id,project_id,created_at) VALUES(?1,?2,?3)",params![implicit_project_id(&root),id,now])?;
@@ -2781,6 +2793,7 @@ fn replay(
                                 .unwrap_or_else(|| identity.clone())
                         });
                     tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at) VALUES(?1,?2,0,?3,?4,?4)",params![id,name,identity,now])?;
+                    crate::project_removed::forget_removed(tx, &id)?;
                 }
                 for p in available {
                     tx.execute("INSERT OR IGNORE INTO project_root(canonical_root,project_id,added_at) VALUES(?1,?2,?3)",params![p.canonical_root,id,now])?;
@@ -2850,6 +2863,7 @@ fn replay(
                     "DELETE FROM workspace_member WHERE ref_kind='local' AND project_id=?1",
                     [&id],
                 )?;
+                crate::project_removed::record_removed(tx, &id, now)?;
                 tx.execute("DELETE FROM project WHERE project_id=?1", [&id])?;
             }
         }

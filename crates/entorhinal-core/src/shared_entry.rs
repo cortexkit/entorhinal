@@ -829,6 +829,11 @@ impl ProjectEntry {
         cascade: bool,
     ) -> rusqlite::Result<()> {
         self.validate(tx)?;
+        // A snapshot is a fresh baseline of shared registrations; prior local
+        // removals are not part of its projection.
+        if self.op == "shared.snapshot" {
+            crate::project_removed::clear_removed(tx)?;
+        }
         let before = self
             .tables
             .contains_key("catalog_install_lock")
@@ -854,6 +859,18 @@ impl ProjectEntry {
         }
         for table in PROJECT_SHARED_TABLES.iter().rev() {
             if let Some(changes) = self.tables.get(*table) {
+                if *table == "project" && self.op != "shared.snapshot" {
+                    // Read the name before deleting. Both live apply and journal
+                    // replay pass this entry's journal seq, so both read the
+                    // same created_at from registry_journal.
+                    let removed_at_ms = crate::project_removed::journal_created_at(tx, seq)?;
+                    for row in &changes.delete {
+                        let id = row["project_id"]
+                            .as_str()
+                            .ok_or_else(|| invalid("project key must be text"))?;
+                        crate::project_removed::record_removed(tx, id, removed_at_ms)?;
+                    }
+                }
                 let (_, keys) = columns(tx, table)?;
                 let predicate = keys
                     .iter()
@@ -965,6 +982,12 @@ impl ProjectEntry {
                         .collect::<rusqlite::Result<Vec<_>>>()?,
                 ),
             )?;
+            if table == "project" {
+                let id = row["project_id"]
+                    .as_str()
+                    .ok_or_else(|| invalid("project key must be text"))?;
+                crate::project_removed::forget_removed(tx, id)?;
+            }
         }
         Ok(())
     }

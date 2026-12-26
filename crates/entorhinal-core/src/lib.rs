@@ -55,6 +55,9 @@ pub mod project_kind;
 pub mod project_pack;
 pub mod project_removal_receipt;
 pub mod project_remove;
+pub mod project_removed;
+#[cfg(test)]
+mod project_removed_tests;
 pub mod prompt_text;
 pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
@@ -785,6 +788,14 @@ impl RegistryStore {
                  run a binary at or above the store's version",
                 outcome.recorded, outcome.chain_max
             )));
+        }
+        // MigrationOutcome::applied is a count of migrations applied by this run
+        // and outcome.recorded is the resulting version, so together they say
+        // migration 74 just ran. Backfill its journal-derived table once here so
+        // stores upgrading from V73 immediately match verify() and rebuild().
+        if outcome.applied > 0 && outcome.recorded == 74 {
+            db.with_conn_fenced(|tx| project_removed::backfill_from_journal(tx))
+                .map_err(RegistryError::Store)?;
         }
         if chain_max >= 38 {
             db.with_conn(session_lifecycle::observe_registration_clock)
