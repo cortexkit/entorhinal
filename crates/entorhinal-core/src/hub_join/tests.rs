@@ -355,8 +355,20 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     );
 }
 
+fn archived(writer: &str) -> serde_json::Value {
+    json!({"v":1,"gen":2,"holder":{"kind":"archive","archive_id":"ab".repeat(16)},"holder_ep":0,"writer":writer,"forced":false})
+}
+
+fn refusal<T>(result: Result<T, RegistryError>) -> (String, String) {
+    match result {
+        Err(RegistryError::Domain { code, message, .. }) => (code, message),
+        Err(error) => panic!("expected a join refusal, got {error}"),
+        Ok(_) => panic!("expected a join refusal, got a plan"),
+    }
+}
+
 #[test]
-fn hub_join_carries_agents_held_or_archived_here_and_refuses_unknown_residence() {
+fn hub_join_carries_agents_held_here_and_refuses_archived_or_unknown_residence() {
     let local = Fixture::new("hub-join-residence-split");
     let target = Fixture::new("hub-join-residence-target");
     join_agent(&local, "Robin", "agent_0000000000000001");
@@ -389,12 +401,43 @@ fn hub_join_carries_agents_held_or_archived_here_and_refuses_unknown_residence()
         "{:?}",
         refused.err()
     );
-    // An archive written by this computer travels with it.
+    // An agent this computer archived must be restored before the join.
+    residence(&local, "agent_0000000000000002", 2, archived("box-a"));
+    let expected = (
+        "join_archived_agents_present".to_owned(),
+        "Sparrow is archived on this computer. Restore Sparrow first, then join.".to_owned(),
+    );
+    assert_eq!(refusal(build()), expected);
+    assert_eq!(
+        refusal(capture().require_no_locally_archived_agents("box-a")),
+        expected
+    );
+    // One archived by another computer stays in the old fleet, as does one
+    // that moved to another computer.
+    for (revision, body) in [
+        (3, archived("box-b")),
+        (
+            4,
+            json!({"v":1,"gen":3,"holder":"box-b","holder_ep":1,"writer":"box-b","forced":false}),
+        ),
+    ] {
+        residence(&local, "agent_0000000000000002", revision, body);
+        capture()
+            .require_no_locally_archived_agents("box-a")
+            .unwrap();
+        let plan = build().unwrap();
+        assert_eq!(plan.claims, ["agent_0000000000000001"]);
+        assert_eq!(
+            plan.report["staying"],
+            json!([{"agent_id":"agent_0000000000000002","name":"Sparrow","holder":"box-b","holder_name":null}])
+        );
+    }
+    // Once restored here, it joins.
     residence(
         &local,
         "agent_0000000000000002",
-        2,
-        json!({"v":1,"gen":2,"holder":{"kind":"archive","archive_id":"ab".repeat(16)},"holder_ep":0,"writer":"box-a","forced":false}),
+        5,
+        json!({"v":1,"gen":4,"holder":"box-a","holder_ep":1,"writer":"box-a","forced":false}),
     );
     let plan = build().unwrap();
     assert_eq!(
@@ -402,6 +445,95 @@ fn hub_join_carries_agents_held_or_archived_here_and_refuses_unknown_residence()
         ["agent_0000000000000001", "agent_0000000000000002"]
     );
     assert_eq!(plan.report["staying"], json!([]));
+}
+
+#[test]
+fn hub_join_archive_refusals_name_every_agent_in_name_order() {
+    let local = Fixture::new("hub-join-archived-names");
+    let target = Fixture::new("hub-join-archived-names-target");
+    // Creation order, id order and name order all differ.
+    join_agent(&local, "Wren", "agent_0000000000000001");
+    let hire = |name: &str, id: &str| {
+        local
+            .store
+            .with_principal("test")
+            .agent_mutation_with_id(
+                "agent.create",
+                json!({"name":name,"role":"workspace_head","workspace_id":"Work","tag":"fixture","request_key":id}),
+                100,
+                Some(id),
+            )
+            .unwrap();
+    };
+    hire("Robin", "agent_0000000000000003");
+    hire("Sparrow", "agent_0000000000000002");
+    let agents = [
+        "agent_0000000000000001",
+        "agent_0000000000000002",
+        "agent_0000000000000003",
+    ];
+    for agent in agents {
+        held_here(&local, agent);
+    }
+    let build = || {
+        JoinPlan::build(
+            "hub-b",
+            local.store.capture_hub_join(true).unwrap(),
+            target.store.capture_hub_join(false).unwrap(),
+            "box-a",
+            "Workshop",
+            200,
+        )
+    };
+    let plan = build().unwrap();
+    let in_fleet = |agents: &[&str]| {
+        let agents: Vec<_> = agents.iter().map(|id| id.to_string()).collect();
+        refusal::<()>(Err(plan.archived_in_fleet(&agents)))
+    };
+    for (agents, message) in [
+        (
+            &agents[..1],
+            "Wren is archived on the computers you are joining. Restore Wren on one of them first, then join.",
+        ),
+        (
+            &agents[..2],
+            "Sparrow and Wren are archived on the computers you are joining. Restore them on one of those computers first, then join.",
+        ),
+        (
+            &agents[..],
+            "Robin, Sparrow, and Wren are archived on the computers you are joining. Restore them on one of those computers first, then join.",
+        ),
+    ] {
+        assert_eq!(
+            in_fleet(agents),
+            ("join_agent_archived_in_fleet".to_owned(), message.to_owned())
+        );
+    }
+    // An agent missing from the report is named by its id.
+    assert!(in_fleet(&["agent_0000000000000009"])
+        .1
+        .starts_with("agent_0000000000000009 is archived"));
+
+    for (agent, message) in [
+        (
+            agents[0],
+            "Wren is archived on this computer. Restore Wren first, then join.",
+        ),
+        (
+            agents[1],
+            "Sparrow and Wren are archived on this computer. Restore them first, then join.",
+        ),
+        (
+            agents[2],
+            "Robin, Sparrow, and Wren are archived on this computer. Restore them first, then join.",
+        ),
+    ] {
+        residence(&local, agent, 2, archived("box-a"));
+        assert_eq!(
+            refusal(build()),
+            ("join_archived_agents_present".to_owned(), message.to_owned())
+        );
+    }
 }
 
 // The join publishes the agent records it planned at review time. Another

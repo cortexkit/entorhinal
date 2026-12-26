@@ -411,16 +411,23 @@ async fn add_agent(node: &Node, id: u64, name: &str, extra: Value) -> String {
 /// the old hub is served. A join review reads this cache.
 fn residence_on_old_hub(node: &Node, agent: &str, holder: &str, revision: u64) {
     let body = json!({"v":1,"gen":1,"holder":holder,"holder_ep":1,"writer":holder,"forced":false});
-    node.handler
-        .with_store(|store| {
-            store.record_hub_kv(
-                &format!("residence.{agent}"),
-                revision,
-                Some((b"verified", Some(&body))),
-                700,
-            )
-        })
+    cache_residence(&node.handler.hub_sql().test_store(), agent, revision, &body);
+}
+
+fn cache_residence(store: &RegistryStore, agent: &str, revision: u64, body: &Value) {
+    store
+        .record_hub_kv(
+            &format!("residence.{agent}"),
+            revision,
+            Some((b"verified", Some(body))),
+            700,
+        )
         .unwrap();
+}
+
+/// The residence record of an agent that `writer` archived.
+fn archive_body(writer: &str) -> Value {
+    json!({"v":1,"gen":2,"holder":{"kind":"archive","archive_id":"ab".repeat(16)},"holder_ep":0,"writer":writer,"forced":false})
 }
 
 async fn pin(node: &Node, agent_id: &str) {
@@ -1085,9 +1092,18 @@ async fn hub_join_empty_registry_completes_without_a_review() {
 }
 
 async fn select_fleet(local: &IdentityRig, fleet: &mut IdentityRig, name: &str) -> Arc<ScopedKeys> {
-    let node = &local.a;
     start_on_old_hub(local).await;
-    seed_registry(node, A, "Workshop").await;
+    seed_registry(&local.a, A, "Workshop").await;
+    switch_to_fleet(local, fleet, name).await
+}
+
+/// Point the joining computer's bus at `fleet`, leaving the old hub.
+async fn switch_to_fleet(
+    local: &IdentityRig,
+    fleet: &mut IdentityRig,
+    name: &str,
+) -> Arc<ScopedKeys> {
+    let node = &local.a;
     let keys = Arc::new(ScopedKeys {
         old: first_id(local).await,
         new: first_id(fleet).await,
@@ -1792,4 +1808,361 @@ async fn key_committed_after_adoption(restart: bool) {
         "the fleet committed epoch 2 only after it was adopted"
     );
     assert_eq!(state.held, [1, 2]);
+}
+
+fn refused(outcome: HandlerOutcome) -> (String, String) {
+    match outcome {
+        HandlerOutcome::Error { code, message } => (code, message),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn archived_here(name: &str) -> (String, String) {
+    (
+        "join_archived_agents_present".into(),
+        format!("{name} is archived on this computer. Restore {name} first, then join."),
+    )
+}
+
+fn archived_there(name: &str) -> (String, String) {
+    (
+        "join_agent_archived_in_fleet".into(),
+        format!("{name} is archived on the computers you are joining. Restore {name} on one of them first, then join."),
+    )
+}
+
+/// What a refused join must leave alone: the registry, the pending join's
+/// checkpoint, the vault's fleets, and the selected fleet's log.
+async fn join_state(node: &Node, fleet: &IdentityRig, keys: &ScopedKeys) -> Value {
+    let head = fleet
+        .b
+        .leaf
+        .log_head(Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    let (generation, step) = node
+        .handler
+        .with_store(|store| {
+            Ok((
+                store.generation()?,
+                store.pending_hub_join()?.map(|pending| pending.step),
+            ))
+        })
+        .unwrap();
+    let state = keys.state.lock().unwrap();
+    json!({
+        "generation":generation,"step":step,"head":head,"held":state.held,
+        "adopted":state.adopted,"drops":state.drops,"imports":state.imports,
+    })
+}
+
+async fn add_workspace_head(node: &Node, id: u64, name: &str) -> String {
+    add_agent(
+        node,
+        id,
+        name,
+        json!({"role":"workspace_head","workspace_id":"Work"}),
+    )
+    .await
+}
+
+/// Put a residence record signed by the selected fleet's other computer, which
+/// archived `agent`, in that fleet. Returns the stored revision and bytes.
+async fn archive_in_fleet(fleet: &IdentityRig, agent: &str) -> (u64, Vec<u8>) {
+    let key = format!("residence.{agent}");
+    let (_, bytes) = signed(fleet.keys.clone(), B, &key, "residence", archive_body(B)).await;
+    let revision = fleet.kv.put(&key, bytes.clone().into()).await.unwrap();
+    (revision, bytes)
+}
+
+async fn fleet_residence(fleet: &IdentityRig, agent: &str) -> Option<(u64, Vec<u8>)> {
+    fleet
+        .kv
+        .entry(format!("residence.{agent}"))
+        .await
+        .unwrap()
+        .map(|entry| (entry.revision, entry.value.to_vec()))
+}
+
+#[tokio::test]
+async fn hub_join_report_refuses_an_agent_archived_by_this_computer() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio").await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Workshop").await;
+    let node = &local.a;
+    let robin = add_workspace_head(node, 11, "Robin").await;
+    cache_residence(
+        &node.handler.hub_sql().test_store(),
+        &robin,
+        1,
+        &archive_body(A),
+    );
+    let keys = switch_to_fleet(&local, &mut fleet, "archived-here-report").await;
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let refusal = Box::pin(ready_report(&node.handler, &server)).await;
+    assert_eq!(refused(refusal), archived_here("Robin"));
+    let before = join_state(node, &fleet, &keys).await;
+    assert_eq!(
+        (&before["step"], &before["adopted"]),
+        (&Value::Null, &json!(false))
+    );
+    for (op, params) in [
+        (hub_join::REPORT, json!({})),
+        (hub_join::APPLY, json!({"report_digest":"0".repeat(64)})),
+    ] {
+        assert_eq!(
+            refused(served(&node.handler, op, params).await),
+            archived_here("Robin"),
+            "{op}"
+        );
+    }
+    assert_eq!(join_state(node, &fleet, &keys).await, before);
+    assert_eq!(move_status(node)["state"], "join_pending");
+    assert!(fleet_residence(&fleet, &robin).await.is_none());
+}
+
+/// Approves the join after archiving `agent` on this computer, as if another
+/// window did it while the question was open.
+struct ArchiveWhileAsked {
+    store: RegistryStore,
+    agent: String,
+    revision: u64,
+}
+
+#[async_trait::async_trait]
+impl OperatorConfirmer for ArchiveWhileAsked {
+    async fn confirm_operator(
+        &self,
+        _: &str,
+        _: crate::RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        cache_residence(&self.store, &self.agent, self.revision, &archive_body(A));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn hub_join_apply_refuses_an_agent_archived_here_after_the_review() {
+    Box::pin(archived_here_after_the_review()).await;
+}
+
+async fn archived_here_after_the_review() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio").await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Workshop").await;
+    let robin = add_workspace_head(&local.a, 11, "Robin").await;
+    residence_on_old_hub(&local.a, &robin, A, 1);
+    let keys = switch_to_fleet(&local, &mut fleet, "archived-here-apply").await;
+    let node = &mut local.a;
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    let store = node.handler.hub_sql().test_store();
+    let before = join_state(node, &fleet, &keys).await;
+
+    // Archived before apply starts: the operator is not even asked.
+    let prompt = confirm(&mut node.handler);
+    cache_residence(&store, &robin, 2, &archive_body(A));
+    let outcome = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(refused(outcome), archived_here("Robin"));
+    assert!(prompt.questions.lock().unwrap().is_empty());
+    assert_eq!(join_state(node, &fleet, &keys).await, before);
+
+    // Archived while the operator is being asked.
+    residence_on_old_hub(node, &robin, A, 3);
+    let report = result(served(&node.handler, hub_join::REPORT, json!({})).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    node.handler.operator_confirmer = Arc::new(ArchiveWhileAsked {
+        store: store.clone(),
+        agent: robin.clone(),
+        revision: 4,
+    });
+    let outcome = served(&node.handler, hub_join::APPLY, request).await;
+    assert_eq!(refused(outcome), archived_here("Robin"));
+    assert_eq!(join_state(node, &fleet, &keys).await, before);
+    assert_eq!(move_status(node)["state"], "join_pending");
+
+    // Archived while a confirmed join waits at checkpoint 0.
+    residence_on_old_hub(node, &robin, A, 5);
+    let report = result(served(&node.handler, hub_join::REPORT, json!({})).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    confirm(&mut node.handler);
+    keys.state.lock().unwrap().interrupt_adopt = true;
+    let outcome = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(code(outcome), "vault_unavailable");
+    let waiting = join_state(node, &fleet, &keys).await;
+    assert_eq!(waiting["step"], 0);
+    cache_residence(&store, &robin, 6, &archive_body(A));
+    let outcome = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(refused(outcome), archived_here("Robin"));
+    assert_eq!(join_state(node, &fleet, &keys).await, waiting);
+    assert!(fleet_residence(&fleet, &robin).await.is_none());
+
+    // Restoring the agent lets the saved join finish.
+    residence_on_old_hub(node, &robin, A, 7);
+    drop(store);
+    let outcome = Box::pin(while_serving(
+        &server,
+        served(&node.handler, hub_join::APPLY, request),
+    ))
+    .await;
+    result(outcome);
+    assert!(fleet_residence(&fleet, &robin).await.is_some());
+}
+
+/// Robin was carried out of the selected fleet earlier: both fleets know the
+/// same live agent, and this computer holds it in the old one.
+async fn returning_robin(local: &IdentityRig, fleet: &IdentityRig) -> String {
+    seed_registry(&fleet.b, B, "Studio").await;
+    start_on_old_hub(local).await;
+    seed_registry(&local.a, A, "Workshop").await;
+    let robin = add_workspace_head(&local.a, 11, "Robin").await;
+    assert_eq!(add_workspace_head(&fleet.b, 11, "Robin").await, robin);
+    residence_on_old_hub(&local.a, &robin, A, 1);
+    robin
+}
+
+#[tokio::test]
+async fn hub_join_review_refuses_an_agent_archived_in_the_selected_fleet() {
+    Box::pin(archived_in_the_selected_fleet()).await;
+}
+
+async fn archived_in_the_selected_fleet() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    let robin = returning_robin(&local, &fleet).await;
+    let keys = switch_to_fleet(&local, &mut fleet, "archived-there-review").await;
+    let node = &mut local.a;
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    assert_eq!(report["agents"][0]["returning"], true);
+    let request = json!({"report_digest":report["report_digest"]});
+    let prompt = confirm(&mut node.handler);
+    let before = join_state(node, &fleet, &keys).await;
+
+    let archive = archive_in_fleet(&fleet, &robin).await;
+    for (op, params) in [(hub_join::REPORT, json!({})), (hub_join::APPLY, request)] {
+        assert_eq!(
+            refused(served(&node.handler, op, params).await),
+            archived_there("Robin"),
+            "{op}"
+        );
+    }
+    assert!(prompt.questions.lock().unwrap().is_empty());
+    assert_eq!(join_state(node, &fleet, &keys).await, before);
+    assert_eq!(move_status(node)["state"], "join_pending");
+    assert_eq!(fleet_residence(&fleet, &robin).await, Some(archive));
+}
+
+// The selected fleet archives the agent after the last review, here while the
+// adoption is in flight. The join can no longer be withdrawn, but its residence
+// claim must still leave the archive alone.
+#[tokio::test]
+async fn hub_join_claim_never_overwrites_an_archive_in_the_selected_fleet() {
+    Box::pin(archived_before_the_claim()).await;
+}
+
+async fn archived_before_the_claim() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    let robin = returning_robin(&local, &fleet).await;
+    let keys = switch_to_fleet(&local, &mut fleet, "archived-there-claim").await;
+    let node = &mut local.a;
+    confirm(&mut node.handler);
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    let (reached, adopting) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    keys.state.lock().unwrap().pause_adopt = Some((reached, released));
+    let apply = served(&node.handler, hub_join::APPLY, request);
+    tokio::pin!(apply);
+    within(async {
+        tokio::select! {
+            _ = adopting => {},
+            outcome = &mut apply => panic!("apply ended before adopting the fleet: {outcome:?}"),
+        }
+    })
+    .await;
+    let archive = archive_in_fleet(&fleet, &robin).await;
+    release.send(()).unwrap();
+    let outcome = Box::pin(while_serving(&server, apply)).await;
+    assert_eq!(refused(outcome), archived_there("Robin"));
+    assert_eq!(fleet_residence(&fleet, &robin).await, Some(archive));
+    let pending = node
+        .handler
+        .with_store(|store| store.pending_hub_join())
+        .unwrap()
+        .unwrap();
+    // Checkpoints: adoption, reset and replay, then every write, then the roots.
+    let claim_step = pending.plan["writes"].as_array().unwrap().len() as i64 + 4;
+    assert_eq!(pending.step, claim_step);
+}
+
+#[tokio::test]
+async fn hub_join_leaves_agents_held_or_archived_by_another_computer() {
+    Box::pin(leaves_agents_of_another_computer()).await;
+}
+
+async fn leaves_agents_of_another_computer() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio").await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Workshop").await;
+    let robin = add_workspace_head(&local.a, 11, "Robin").await;
+    let wren = add_workspace_head(&local.a, 12, "Wren").await;
+    let finch = add_workspace_head(&local.a, 13, "Finch").await;
+    residence_on_old_hub(&local.a, &robin, A, 1);
+    residence_on_old_hub(&local.a, &wren, B, 2);
+    cache_residence(
+        &local.a.handler.hub_sql().test_store(),
+        &finch,
+        3,
+        &archive_body(B),
+    );
+    let _keys = switch_to_fleet(&local, &mut fleet, "archived-elsewhere").await;
+    let node = &mut local.a;
+    confirm(&mut node.handler);
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    assert_eq!(
+        report["staying"],
+        json!([
+            {"agent_id":wren,"name":"Wren","holder":B,"holder_name":null},
+            {"agent_id":finch,"name":"Finch","holder":B,"holder_name":null},
+        ])
+    );
+    let outcome = Box::pin(while_serving(
+        &server,
+        served(
+            &node.handler,
+            hub_join::APPLY,
+            json!({"report_digest":report["report_digest"]}),
+        ),
+    ))
+    .await;
+    result(outcome);
+    assert_eq!(
+        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
+        "done"
+    );
+    assert!(fleet_residence(&fleet, &robin).await.is_some());
+    for agent in [&wren, &finch] {
+        assert!(fleet_residence(&fleet, agent).await.is_none());
+    }
 }

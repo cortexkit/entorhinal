@@ -251,6 +251,8 @@ async fn transient_vault_failures_wait_and_permanent_ones_stop_the_join() {
         "join_hub_replaced",
         "join_record_refused",
         "join_agent_held_in_fleet",
+        "join_archived_agents_present",
+        "join_agent_archived_in_fleet",
     ] {
         assert!(hub_join::stops_join(&HandlerError::new(code, "")), "{code}");
     }

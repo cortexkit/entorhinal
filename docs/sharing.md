@@ -84,6 +84,13 @@ starts the hub while Verify it's you is open, this machine checks the hub
 again after you approve and follows the same join rule instead of saving a
 bootstrap plan.
 
+To move a computer that already shares through another hub, use
+`ck hub join`. It refuses while a Fonso is archived on that computer
+(`join_archived_agents_present`), or while a Fonso it would bring is archived
+on the computers it joins (`join_agent_archived_in_fleet`). Restore those
+Fonsos first, then join. Fonsos held or archived by another computer stay
+behind and do not block the join.
+
 If a first-machine enable is interrupted after saving its plan, the machine
 finishes that plan in the background, including after a restart. Running
 `ck projects log enable` again resumes it. Shared writes refuse

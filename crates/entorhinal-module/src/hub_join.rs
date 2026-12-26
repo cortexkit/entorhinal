@@ -158,8 +158,9 @@ pub(super) fn scoped_refusal(error: HandlerError) -> HandlerError {
 /// the target's keys. From the join itself: the saved target or plan no
 /// longer matches the hub (`join_report_changed`), the plan cannot be read
 /// (`invalid_params`), the bus now serves a different hub
-/// (`join_hub_replaced`), or a saved record or residence claim conflicts with
-/// the selected fleet. The background resume stops retrying a join that hits
+/// (`join_hub_replaced`), a saved record or residence claim conflicts with
+/// the selected fleet, or a Fonso has to be restored from an archive on this
+/// computer or in the selected fleet first. The background resume stops retrying a join that hits
 /// one; the next `hub.join_apply` tries again, and `hub.join_cancel` can
 /// withdraw a join that has not started changing anything.
 pub(super) fn stops_join(error: &HandlerError) -> bool {
@@ -178,6 +179,8 @@ pub(super) fn stops_join(error: &HandlerError) -> bool {
             | "join_record_refused"
             | "join_agent_name_unavailable"
             | "join_agent_held_in_fleet"
+            | "join_archived_agents_present"
+            | "join_agent_archived_in_fleet"
     )
 }
 

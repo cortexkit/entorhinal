@@ -927,7 +927,7 @@ and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodie
 | `hub.cancel_move {}` | mutate | Direct, no Verify it's you | Clear this computer's hold on new Fonso moves. Replies `{cleared: bool}`. |
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
 | `hub.members {}` | query | `reserved:callosum` or `Direct`; no flow scope | Read `{members, this_machine_id?, installed_hub_id?, verified_through?, stale}` from the local cache without contacting the hub or waiting for the writer. Members are sorted by `machine_id`; each has `key: {pub?, version?, history: [{pub, version}]}`, `writer_episode`, `removed`, and `on_roster`. |
-| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, Fonso and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only Fonsos this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live Fonso is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. A Fonso id the selected fleet already knows is a returning Fonso (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no Fonsos staying behind joins without review and reports `done`. |
+| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, Fonso and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only Fonsos this computer holds join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live Fonso is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. A Fonso id the selected fleet already knows is a returning Fonso (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no Fonsos staying behind joins without review and reports `done`. |
 | `hub.join_apply {report_digest}` | mutate | Direct, Verify it's you | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for a Fonso renamed during apply because a fleet computer took its name after the review. |
 | `hub.join_cancel {}` | mutate | Direct, Verify it's you | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
@@ -959,6 +959,10 @@ verified residence for a live Fonso (reconnect to the previous hub until it is k
 `join_agent_retired_in_fleet` when a returning Fonso is retired or merged in the selected
 fleet but live here, and `join_agent_conflict` when a returning Fonso has a different
 role there, or a carried Fonso's merge target is neither carried nor in that fleet.
+It refuses `join_archived_agents_present` while a live Fonso is archived by this
+computer, and `join_agent_archived_in_fleet` while a Fonso it would claim is archived in
+the selected fleet; the message names the Fonsos to restore first. Apply repeats both
+checks before and after Verify it's you, and a join still at checkpoint 0 repeats the first.
 Apply additionally refuses `join_report_changed` (the report or saved target really
 changed), `operator_declined`, or `operator_presence_unavailable`. Declining leaves the
 old registry intact and drops the selected fleet's held keys. A
@@ -979,7 +983,9 @@ reported in `id_changes`; any other refusal stops the join with
 `join_record_refused` rather than publishing a record every member would refuse.
 A residence claim for a returning Fonso follows the fleet's existing record with
 the next generation; `join_agent_held_in_fleet` stops the join if another current
-member of that fleet holds it. Before adopting the selected fleet, apply checks
+member of that fleet holds it, and `join_agent_archived_in_fleet` stops it if the
+Fonso was archived there after the last check, leaving the archive record as it is.
+Before adopting the selected fleet, apply checks
 that the vault holds keys through the epoch that fleet has committed now, and
 fetches any missing ones. The fleet can still commit a new epoch after adoption,
 while apply replays its log: when the replay meets a record sealed with an epoch
@@ -1013,7 +1019,8 @@ A join that stops is not retried in the background; the next `hub.join_apply`
 tries again. Besides the vault codes above, the background resume stops on
 `join_report_changed`, `invalid_params` (the saved plan cannot be read),
 `join_hub_replaced` (the bus now serves a different hub), `join_record_refused`,
-`join_agent_name_unavailable` and `join_agent_held_in_fleet`. A join still at
+`join_agent_name_unavailable`, `join_agent_held_in_fleet`,
+`join_archived_agents_present` and `join_agent_archived_in_fleet`. A join still at
 checkpoint 0 can instead be withdrawn with `hub.join_cancel`.
 
 The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
