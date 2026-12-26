@@ -112,6 +112,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_role_take(key)?;
+        self.require_not_replaced()?;
         let input: RoleTakeInput = serde_json::from_value(params)
             .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
         let hub = self.hub_backend_selected();
@@ -169,6 +170,9 @@ impl RoleReader {
         if store.is_foreign() {
             return Ok(unknown_role(role));
         }
+        if let Some(read) = replacement_role_read(store, role)? {
+            return Ok(read);
+        }
         let epoch = store.role_gen_high_water(role)?;
         let holder = if epoch == 0 {
             None
@@ -193,6 +197,13 @@ impl RoleReader {
         role: &str,
         store: impl FnOnce() -> Result<RegistryStore, HandlerError>,
     ) -> Result<(RoleRead, i64), HandlerError> {
+        let store = store();
+        if let Ok(store) = &store {
+            if let Some(read) = replacement_role_read(store, role)? {
+                let version = read.epoch;
+                return Ok((read, version));
+            }
+        }
         let mut read = unknown_role(role);
         let Some(service) = self
             .residence
@@ -201,7 +212,7 @@ impl RoleReader {
         else {
             return Ok((read, 0));
         };
-        let store = store()?;
+        let store = store?;
         let observed = service.role_on_blocking(&store, role)?;
         read.stale = !observed.ready;
         read.known = observed.ready || observed.record.is_some();
@@ -226,6 +237,29 @@ impl RoleReader {
             .map_err(|_| HandlerError::new("record_invalid", "role revision is out of range"))?;
         Ok((read, revision))
     }
+}
+
+fn replacement_role_read(
+    store: &RegistryStore,
+    role: &str,
+) -> Result<Option<RoleRead>, HandlerError> {
+    let Some(row) = store
+        .active_replacement()
+        .filter(|row| row.is_fence_active())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(RoleRead {
+        role: role.into(),
+        known: true,
+        held_here: false,
+        held_elsewhere: true,
+        epoch: store.role_gen_high_water(role)?.max(1),
+        holder: None,
+        holder_name: row.by,
+        source: Some("local".into()),
+        stale: false,
+    }))
 }
 
 fn unknown_role(role: &str) -> RoleRead {

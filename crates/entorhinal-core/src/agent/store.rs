@@ -1048,6 +1048,43 @@ fn validate(
 }
 
 type Applied = (AgentRow, Vec<AgentNameClaim>, Value, Option<String>);
+
+/// A kept notice supplies the operator's authorization. Use the normal disposal
+/// checks and journal entry inside the fleet reset transaction.
+pub(crate) fn dispose_for_replacement(
+    tx: &Transaction<'_>,
+    store: &RegistryStore,
+    id: &str,
+    now: i64,
+) -> Result<(), AgentMutationError> {
+    let request = Mutation::Dispose(Dispose {
+        agent_id: id.into(),
+        request_key: None,
+        actor: None,
+    });
+    let (row, claims, mut value, _) =
+        validate(tx, &request, now, None)?.apply(tx, store, &request, now, None)?;
+    let action = journal::record(
+        tx,
+        AgentChangeEntry::new("agent.dispose", row, claims),
+        Value::Null,
+        "replacement",
+        None,
+        now,
+        "entorhinal",
+    )?;
+    let seq = action.seq.expect("agent disposal journal row");
+    value["generation"] = json!(seq);
+    let response = crate::mutations::wire_value(value)?;
+    crate::mutations::complete_journal_row(
+        tx,
+        seq,
+        &action.payload,
+        &String::from_utf8_lossy(&response),
+    )?;
+    Ok(())
+}
+
 impl Prepared {
     fn apply(
         mut self,

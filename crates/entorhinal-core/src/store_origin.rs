@@ -101,6 +101,7 @@ pub(crate) fn clear_local_projections(
 /// (`agent_waiting_marker`, `catalog_install_marker`, `session_registration_clock`)
 /// are also excluded because their rows must survive.
 pub(crate) const LOCAL_TABLES: &[&str] = &[
+    "computer_replacement",
     "self_identity",
     "member_name_sync",
     "agent_move",
@@ -264,6 +265,7 @@ impl RegistryStore {
         } else {
             IdentityRefresh::default()
         };
+        let mut replacement = self.replacement.write().expect("replacement lock");
         let adopted = self.db.with_conn_fenced(|tx| {
             let origin = recorded_origin(tx)?;
             let Some(origin) = origin.filter(|id| id != daemon) else { return Ok(false); };
@@ -288,8 +290,10 @@ impl RegistryStore {
                 if poll_clock { tx.execute("DELETE FROM catalog_poll_clock", [])?; }
                 // Match a freshly opened store's identity_log_state row so every
                 // hub base, enable plan and move hold from the old machine is gone.
-                tx.execute("UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL WHERE id=1", [])?;
+                crate::store_restore::reset_identity_log(tx)?;
                 tx.execute("INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin) VALUES('store.adopt',?1,'operator',?2,'direct','local','here')", params![serde_json::json!({"storeMachineId":origin,"daemonMachineId":daemon,"resetShared":reset_shared}).to_string(),now])?;
+            } else {
+                tx.execute("DELETE FROM computer_replacement", [])?;
             }
             tx.execute("DELETE FROM store_origin", [])?;
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;
@@ -303,6 +307,7 @@ impl RegistryStore {
                 detail: None,
             });
         }
+        *replacement = None;
         self.foreign.store(false, Ordering::Release);
         Ok(())
     }

@@ -610,6 +610,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let confirm = self.archive_admission(ARCHIVE, key).await?;
+        self.require_not_replaced()?;
         let paired_app = self.admission_for(key).paired_app_device().is_some();
         // Never echo a malformed protection value in a decode error.
         if params.get("protection").is_some_and(Value::is_null) {

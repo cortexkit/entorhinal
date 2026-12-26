@@ -291,6 +291,7 @@ impl ProjectsHandler {
                 "caller cannot move Fonsos",
             ));
         }
+        self.require_not_replaced()?;
         let request: MoveRequest = serde_json::from_value(params)
             .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
         if request.request_key.is_empty() {

@@ -1372,6 +1372,21 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             Value::Null,
         ],
     ]);
+    expected_schema.push(vec![
+        json!("table"),
+        json!("computer_replacement"),
+        json!("computer_replacement"),
+        json!(concat!(
+            "CREATE TABLE computer_replacement (\n",
+            "    id INTEGER PRIMARY KEY CHECK (id = 1),\n",
+            "    replacement_id TEXT NOT NULL,\n",
+            "    replaced_by TEXT,\n",
+            "    at_ms INTEGER NOT NULL,\n",
+            "    state TEXT NOT NULL CHECK (state IN ('replaced', 'kept')),\n",
+            "    kept_handled INTEGER NOT NULL DEFAULT 0 CHECK (kept_handled IN (0, 1))\n",
+            ")"
+        )),
+    ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
         [

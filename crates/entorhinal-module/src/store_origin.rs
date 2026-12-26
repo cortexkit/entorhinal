@@ -86,6 +86,7 @@ impl ProjectsHandler {
         }
         self.watches.resync_all();
         self.commits.notify_waiters();
+        self.start_replacement_watch();
         self.start_catch_up();
         self.start_catalog_poll();
         self.start_catalog_install_target();

@@ -529,6 +529,7 @@ impl ProjectsHandler {
         if Instant::now() >= bound {
             return Err(OperatorConfirmError::Declined.into());
         }
+        self.require_not_replaced()?;
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),

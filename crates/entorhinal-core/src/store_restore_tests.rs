@@ -959,6 +959,88 @@ fn store_restore_last_computer_clears_paths_and_preserves_shared_ids() {
 }
 
 #[test]
+fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet() {
+    use crate::computer_replacement::{IncomingReplacement, ReplacementState};
+
+    let p = populated_shared_store("replacement-kept-local-authority", false, false);
+    let store = &p.store;
+    let preserved = [
+        "project_root",
+        "root_approval",
+        "root_binding",
+        "workspace_root",
+        "workspace_root_approval",
+        "consent_grant",
+        "catalog_publisher_grant",
+        "project",
+        "workspace",
+        "user_profile",
+        "catalog_install_pin",
+    ];
+    let before: Vec<_> = preserved.iter().map(|t| table_snapshot(store, t)).collect();
+    assert!(before.iter().all(|table| !table.is_empty()));
+    store
+        .record_replacement_notice(Some(IncomingReplacement {
+            id: "old-computer".into(),
+            by: None,
+            at_ms: 72,
+            state: ReplacementState::Kept,
+        }))
+        .unwrap();
+    let report = store
+        .apply_replacement_kept("old-computer", 72, 100)
+        .unwrap();
+    assert!(report.applied);
+    assert_eq!(report.disposed_agents, p.live_fonsos.len());
+    for (table, before) in preserved.iter().zip(before) {
+        assert_eq!(
+            table_snapshot(store, table),
+            before,
+            "keeping this computer must preserve {table}"
+        );
+    }
+    for table in [
+        "hub_membership",
+        "member_name",
+        "member_box",
+        "folder_presence",
+        "catalog_default_install_fleet",
+        "hub_kv_cache",
+        "agent_move",
+        "agent_waiting",
+        "session_binding",
+        "session_network",
+        "self_identity",
+        "role_gen_high_water",
+    ] {
+        assert_eq!(
+            count(store, table),
+            0,
+            "keeping this computer must clear {table}"
+        );
+    }
+    let reset = store
+        .read(|conn| {
+            conn.query_row(
+                "SELECT state='disabled' AND last_applied_position=0 AND last_seen_head=0
+           AND enable_parts IS NULL AND hub_log_base IS NULL AND hub_ready=0 AND enable_id IS NULL
+           AND enable_snapshot_digest IS NULL AND installed_hub_id IS NULL
+           AND hub_move_hold_until_ms IS NULL FROM identity_log_state WHERE id=1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+        })
+        .unwrap();
+    assert!(reset);
+    assert_verify_and_rebuild_preserve_every_table(store);
+    store
+        .apply_replacement_restore(OLD_MACHINE, "keep-restore", true, 110)
+        .unwrap();
+    assert!(store.active_replacement().is_none());
+    assert_eq!(count(store, "computer_replacement"), 0);
+}
+
+#[test]
 fn store_restore_same_computer_preserves_paths_grants_and_audit() {
     let p = populated_shared_store("store-restore-same", false, false);
     let store = &p.store;
