@@ -333,25 +333,26 @@ fn terminal_retry_is_atomic_does_not_remint_and_rejects_changed_digest() {
 }
 
 #[test]
-fn grants_refresh_in_place_and_revocation_blocks_a_new_write() {
+fn consent_grant_refresh_replaces_id_and_revocation_blocks_a_new_write() {
     let (f, assistant, plan) = project_registration();
     f.store
         .consent_transaction(|tx| tx.put_grant(&grant(&assistant)))
         .unwrap();
     let mut replacement = grant(&assistant);
-    replacement.id = "ignored-new-id".into();
+    replacement.id = "grant2".into();
     replacement.card_ref = "card2".into();
     replacement.granted_at_ms = 200;
     assert_eq!(
         f.store
             .consent_transaction(|tx| tx.put_grant(&replacement))
             .unwrap(),
-        "grant1"
+        "grant2"
     );
     assert_eq!(f.store.consent_grants().unwrap()[0].card_ref, "card2");
-    f.store
-        .consent_transaction(|tx| tx.revoke_grant("grant1", 300))
-        .unwrap();
+    assert!(f
+        .store
+        .consent_transaction(|tx| tx.revoke_grant("grant2", 300))
+        .unwrap());
     let writer = f
         .store
         .with_principal("assistant")
@@ -360,7 +361,7 @@ fn grants_refresh_in_place_and_revocation_blocks_a_new_write() {
             &plan,
             "key",
             Authorization::Grant {
-                id: "grant1".into(),
+                id: "grant2".into(),
             },
         ));
     assert_eq!(

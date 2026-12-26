@@ -153,7 +153,7 @@ fn vector(name: &str) -> Value {
 }
 
 #[tokio::test]
-async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
+async fn provider_vectors_list_scopes_filter_and_show_replacement_grant() {
     let f = Fixture::new(Ok(()));
     f.bind(Some(reserved("cingulate")));
     f.grant("grt_01", 0);
@@ -180,7 +180,7 @@ async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
         json!({"grants":[]})
     );
     let upgraded = vector("upgrade")["reply"]["grants"][0].clone();
-    let same_id = f
+    let replacement_id = f
         .store()
         .consent_transaction(|tx| {
             tx.put_grant(&StandingGrant {
@@ -194,7 +194,8 @@ async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
             })
         })
         .unwrap();
-    assert_eq!(same_id, "grt_01");
+    assert_eq!(replacement_id, "replacement-id");
+    expected[0]["id"] = json!("replacement-id");
     expected[0]["granted_at_ms"] = upgraded["granted_at_ms"].clone();
     expected[0]["card_ref"] = upgraded["card_ref"].clone();
     assert_eq!(

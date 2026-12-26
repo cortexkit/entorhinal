@@ -345,10 +345,10 @@ impl ConsentTransaction<'_, '_> {
         Ok(())
     }
 
-    /// A repeated approval to grant standing permission refreshes the row for
-    /// the same holder, class and scope, preserving the original grant id.
+    /// A repeated approval replaces the grant ID for the same holder, class
+    /// and scope. The caller must supply a fresh ID so old revokes cannot match.
     pub fn put_grant(&self, grant: &StandingGrant) -> Result<String, AgentMutationError> {
-        self.tx.execute("INSERT INTO consent_grant(id,holder_agent_id,class,scope_id,granted_at_ms,card_ref,revoked_at_ms) VALUES(?1,?2,?3,?4,?5,?6,NULL) ON CONFLICT(holder_agent_id,class,scope_id) DO UPDATE SET granted_at_ms=excluded.granted_at_ms,card_ref=excluded.card_ref,revoked_at_ms=NULL",
+        self.tx.execute("INSERT INTO consent_grant(id,holder_agent_id,class,scope_id,granted_at_ms,card_ref,revoked_at_ms) VALUES(?1,?2,?3,?4,?5,?6,NULL) ON CONFLICT(holder_agent_id,class,scope_id) DO UPDATE SET id=excluded.id,granted_at_ms=excluded.granted_at_ms,card_ref=excluded.card_ref,revoked_at_ms=NULL",
             params![grant.id,grant.holder_agent_id,grant.class.as_str(),grant.scope_id,grant.granted_at_ms,grant.card_ref])?;
         Ok(self.tx.query_row(
             "SELECT id FROM consent_grant WHERE holder_agent_id=?1 AND class=?2 AND scope_id=?3",
@@ -478,7 +478,7 @@ impl RegistryStore {
             if grant.holder_agent_id == holder
                 && grant.class == class
                 && grant.scope_id == scope
-                && self.read(|conn| grant_live(conn, &grant.id, holder))?
+                && self.read(|conn| grant_live(conn, &grant.id, Some(holder)))?
             {
                 return Ok(Some(grant));
             }
@@ -494,24 +494,19 @@ pub(crate) fn revoke_grant_row(conn: &Connection, id: &str, now: i64) -> rusqlit
     )? == 1)
 }
 
-pub(crate) fn live_grant_time(
+pub(crate) fn grant_live(
     conn: &Connection,
     id: &str,
     holder: Option<&str>,
-) -> rusqlite::Result<Option<i64>> {
+) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT g.granted_at_ms FROM consent_grant g
+        "SELECT EXISTS(SELECT 1 FROM consent_grant g
          JOIN agent a ON a.agent_id=g.holder_agent_id JOIN workspace w ON w.workspace_id=g.scope_id
          WHERE g.id=?1 AND (?2 IS NULL OR g.holder_agent_id=?2) AND g.revoked_at_ms IS NULL
-             AND a.terminal_reason IS NULL AND g.class='register_project'",
+             AND a.terminal_reason IS NULL AND g.class='register_project')",
         params![id, holder],
         |r| r.get(0),
     )
-    .optional()
-}
-
-fn grant_live(conn: &Connection, id: &str, holder: &str) -> rusqlite::Result<bool> {
-    Ok(live_grant_time(conn, id, Some(holder))?.is_some())
 }
 
 /// Optional consent completion records the request outcome, its audit row and
@@ -639,7 +634,7 @@ pub(crate) fn admit_commit(
         }
     }
     if let Authorization::Grant { id } = &commit.authorization {
-        let live = grant_live(conn, id, &commit.request.identity.agent_id)?;
+        let live = grant_live(conn, id, Some(&commit.request.identity.agent_id))?;
         if !live {
             return Err(AgentMutationError::new(
                 "consent_stale",

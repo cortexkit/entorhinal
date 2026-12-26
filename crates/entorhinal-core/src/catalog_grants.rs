@@ -43,6 +43,7 @@ impl Operation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PublisherGrant {
+    /// Callers must mint a fresh OS-random ID for each approval, including renewals.
     pub id: String,
     pub publisher_fingerprint: String,
     pub operation: Operation,
@@ -221,13 +222,12 @@ impl RegistryStore {
         now: i64,
         principal: &serde_json::Value,
     ) -> Result<bool, CatalogWriteError> {
-        Ok(self.revoke_publisher_grant_before(id, None, now, principal)? == RevokeOutcome::Revoked)
+        Ok(self.revoke_publisher_grant_outcome(id, now, principal)? == RevokeOutcome::Revoked)
     }
 
-    pub(crate) fn revoke_publisher_grant_before(
+    pub(crate) fn revoke_publisher_grant_outcome(
         &self,
         id: &str,
-        requested_at_ms: Option<i64>,
         now: i64,
         principal: &serde_json::Value,
     ) -> Result<RevokeOutcome, CatalogWriteError> {
@@ -244,9 +244,6 @@ impl RegistryStore {
                 .is_some_and(|row| row.status == "live");
             if !live {
                 return Ok(RevokeOutcome::NotFound);
-            }
-            if requested_at_ms.is_some_and(|requested| grant.granted_at_ms > requested) {
-                return Ok(RevokeOutcome::KeptRegranted);
             }
             tx.execute(
                 "UPDATE catalog_publisher_grant SET revoked_at_ms=?2 WHERE id=?1",
@@ -289,8 +286,9 @@ pub(crate) fn put_grant(
     });
     let mut row = grant.clone();
     let kind = if let Some(prior) = prior {
-        row.id = prior.id;
-        row.ceiling.extend(prior.ceiling);
+        if prior.revoked_at_ms.is_none() {
+            row.ceiling.extend(prior.ceiling);
+        }
         "grant_refresh"
     } else {
         "grant_insert"
@@ -301,7 +299,7 @@ pub(crate) fn put_grant(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    tx.execute("INSERT INTO catalog_publisher_grant VALUES(?1,?2,?3,?4,?5,?6,?7,NULL) ON CONFLICT(publisher_fingerprint,operation,placement_agent_id) DO UPDATE SET ceiling_json=excluded.ceiling_json,granted_at_ms=excluded.granted_at_ms,card_ref=excluded.card_ref,revoked_at_ms=NULL", params![row.id,row.publisher_fingerprint,row.operation.as_str(),row.placement_agent_id,serde_json::to_string(&row.ceiling).unwrap(),row.granted_at_ms,row.card_ref])?;
+    tx.execute("INSERT INTO catalog_publisher_grant VALUES(?1,?2,?3,?4,?5,?6,?7,NULL) ON CONFLICT(publisher_fingerprint,operation,placement_agent_id) DO UPDATE SET id=excluded.id,ceiling_json=excluded.ceiling_json,granted_at_ms=excluded.granted_at_ms,card_ref=excluded.card_ref,revoked_at_ms=NULL", params![row.id,row.publisher_fingerprint,row.operation.as_str(),row.placement_agent_id,serde_json::to_string(&row.ceiling).unwrap(),row.granted_at_ms,row.card_ref])?;
     audit(tx, kind, &row, principal, row.granted_at_ms)?;
     Ok(row.id)
 }

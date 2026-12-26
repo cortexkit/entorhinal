@@ -283,6 +283,39 @@ async fn grant_revoke_startup_registration_waits_then_cards_and_uses_grant_after
     assert_eq!(fake.card_count(), 2);
 }
 
+#[tokio::test]
+async fn grant_revoke_workspace_approval_remints_id() {
+    let (f, fake) = fixture(0);
+    let tool = "projects_register";
+    let store = store(&f);
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(f.call(tool, register(&f, "initial", "Initial")).await);
+    let first = store.consent_grants().unwrap().remove(0);
+    assert!(store
+        .consent_transaction(|tx| tx.revoke_grant(&first.id, 100))
+        .unwrap());
+
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(f.call(tool, register(&f, "renewed", "Renewed")).await);
+    let grants = store.consent_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    let renewed = &grants[0];
+    for grant in [&first, renewed] {
+        let hex = grant.id.strip_prefix("grant:").unwrap();
+        assert_eq!(hex.len(), 32);
+        assert!(hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')));
+    }
+    assert_ne!(renewed.id, first.id);
+    assert_ne!(renewed.card_ref, first.card_ref);
+    assert_eq!(
+        Some(&renewed.card_ref),
+        request(&f, tool, "renewed", 0).elicitation_id.as_ref()
+    );
+    assert_eq!(renewed.revoked_at_ms, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn grant_revoke_startup_registration_checks_grant_again_after_drain() {
     let (f, fake) = fixture_before_revoke_drain(0);
