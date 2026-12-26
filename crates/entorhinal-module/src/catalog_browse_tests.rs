@@ -598,8 +598,47 @@ async fn catalog_available_unconfigured_registry_skips_without_http() {
     f.finish().await;
 }
 
+async fn real_time_bounded<T: Send + 'static>(
+    what: &str,
+    future: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let handle = tokio::spawn(future);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if handle.is_finished() {
+            return handle.await.expect("spawned task panicked");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn advance_until(
+    what: &str,
+    step: Duration,
+    max_steps: usize,
+    mut cond: impl FnMut() -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    for _ in 0..max_steps {
+        if cond() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::advance(step).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(cond(), "{what} did not happen within the step budget");
+}
+
 #[tokio::test]
-async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
+async fn catalog_available_missing_cache_refresh_is_nonblocking_single_flight() {
     let f = fixture("catalog-available-nonblocking").await;
     let entered = std::sync::Arc::new(tokio::sync::Notify::new());
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -639,9 +678,7 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
     assert_eq!(f.browse_calls().len(), 1);
 
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), f.handler.catalog_browse.wait_idle())
-        .await
-        .expect("refresh finishes once HTTP is released");
+    f.handler.catalog_browse.wait_idle().await;
 
     let ready = f.call(DIRECT_ROUTE, json!({})).await.unwrap();
     assert_eq!(ready["ready"], json!(true));
@@ -653,31 +690,41 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
         "fresh cache does not trigger an on-demand refresh"
     );
 
-    // Mark snapshot stale and park a failing HTTP attempt: stale reads still
-    // answer from cache, coalesce single-flight, and leave cache on failure.
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn catalog_available_stale_refresh_coalesces_keeps_old_and_cooldowns() {
+    let f = fixture("catalog-available-stale").await;
     f.store()
-        .apply_entry("test.stale_browse", "{}", "test", None, |tx| {
-            tx.execute(
-                "UPDATE catalog_browse_state SET read_at_ms = 1 WHERE id=1",
-                [],
-            )?;
-            Ok(())
-        })
+        .replace_browse_snapshot(
+            REGISTRY,
+            1,
+            &[BrowsePage {
+                cursor: String::new(),
+                etag: Some("\"held-etag\"".into()),
+                raw_json: "{}".into(),
+            }],
+            &[pkg("@cortexkit/skill-live", "skill", "1.2.3")],
+        )
         .unwrap();
-    let entered2 = std::sync::Arc::new(tokio::sync::Notify::new());
-    let release2 = std::sync::Arc::new(tokio::sync::Notify::new());
-    let entered2_wait = entered2.notified();
-    tokio::pin!(entered2_wait);
+    assert_eq!(f.handler.catalog_browse.attempts(), 0);
+
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let entered_wait = entered.notified();
+    tokio::pin!(entered_wait);
     f.fake.serve(
         "/v1/browse?limit=50",
         Reply {
             status: 500,
-            entered: Some(entered2.clone()),
-            release: Some(release2.clone()),
+            entered: Some(entered.clone()),
+            release: Some(release.clone()),
             ..Reply::bytes(Vec::new())
         },
     );
-    let calls_before_stale = f.browse_calls().len();
+
+    // Stale reads answer immediately from cache while a refresh is parked in HTTP.
     for _ in 0..8 {
         let stale = tokio::time::timeout(Duration::from_secs(2), f.call(DIRECT_ROUTE, json!({})))
             .await
@@ -686,7 +733,7 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
         assert_eq!(stale["ready"], json!(true));
         assert_eq!(stale["read_at_ms"], json!(1));
     }
-    tokio::time::timeout(Duration::from_secs(2), &mut entered2_wait)
+    tokio::time::timeout(Duration::from_secs(2), &mut entered_wait)
         .await
         .expect("stale trigger started a background refresh");
     for _ in 0..4 {
@@ -695,13 +742,11 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
             json!(1)
         );
     }
-    assert_eq!(f.handler.catalog_browse.attempts(), 2);
-    release2.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), f.handler.catalog_browse.wait_idle())
-        .await
-        .unwrap();
+    assert_eq!(f.handler.catalog_browse.attempts(), 1);
+    release.notify_one();
+    f.handler.catalog_browse.wait_idle().await;
     assert_eq!(
-        f.browse_calls().len() - calls_before_stale,
+        f.browse_calls().len(),
         1,
         "concurrent stale reads produced one page request"
     );
@@ -714,17 +759,17 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
         "failed refresh keeps the old cached copy"
     );
 
-    // Cooldown after the last attempt suppresses further HTTP attempts.
+    // Cooldown after that failed attempt suppresses further HTTP attempts.
     let calls_after = f.browse_calls().len();
     for _ in 0..8 {
         assert!(f.call(DIRECT_ROUTE, json!({})).await.unwrap()["ready"] == true);
     }
     tokio::task::yield_now().await;
-    assert_eq!(f.handler.catalog_browse.attempts(), 2);
+    assert_eq!(f.handler.catalog_browse.attempts(), 1);
     assert_eq!(
         f.browse_calls().len(),
         calls_after,
-        "cooldown suppresses HTTP"
+        "cooldown suppresses HTTP retries while offline"
     );
 
     f.finish().await;
@@ -732,7 +777,7 @@ async fn catalog_available_stale_refresh_is_nonblocking_single_flight() {
 
 #[tokio::test(start_paused = true)]
 async fn catalog_browse_cooldown_expires_after_sixty_seconds() {
-    let _clock = hold_paused_clock();
+    let clock_guard = hold_paused_clock();
     let f = fixture("catalog-browse-cooldown").await;
     f.handler
         .catalog_browse
@@ -742,9 +787,7 @@ async fn catalog_browse_cooldown_expires_after_sixty_seconds() {
 
     f.handler.catalog_browse.trigger_on_demand();
     assert_eq!(f.handler.catalog_browse.attempts(), 1);
-    tokio::time::timeout(Duration::from_secs(5), f.handler.catalog_browse.wait_idle())
-        .await
-        .unwrap();
+    f.handler.catalog_browse.wait_idle().await;
 
     f.handler.catalog_browse.trigger_on_demand();
     assert_eq!(
@@ -768,17 +811,16 @@ async fn catalog_browse_cooldown_expires_after_sixty_seconds() {
         2,
         "61s allows next attempt"
     );
-    tokio::time::timeout(Duration::from_secs(5), f.handler.catalog_browse.wait_idle())
-        .await
-        .unwrap();
+    f.handler.catalog_browse.wait_idle().await;
 
+    drop(clock_guard);
     f.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick_retry() {
     assert_eq!(HOUR, Duration::from_millis(3_600_000));
-    let _clock = hold_paused_clock();
+    let clock_guard = hold_paused_clock();
     let f = fixture("catalog-browse-hourly").await;
     f.fake.serve(
         "/v1/browse?limit=50",
@@ -787,16 +829,14 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
             ..Reply::bytes(Vec::new())
         },
     );
+    let start = tokio::time::Instant::now();
     let browse = f.handler.catalog_browse.clone();
-    let task = tokio::spawn(browse.run_loop(Duration::from_millis(10), HOUR));
+    let task = tokio::spawn(browse.clone().run_loop(Duration::from_millis(10), HOUR));
 
-    tokio::time::advance(Duration::from_millis(20)).await;
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        f.handler.catalog_browse.wait_for_finished(1),
-    )
-    .await
-    .expect("startup pass finished");
+    advance_until("startup browse pass", Duration::from_millis(5), 200, || {
+        browse.finished() >= 1
+    })
+    .await;
     assert_eq!(f.browse_calls().len(), 1);
     assert!(
         !f.store()
@@ -814,21 +854,28 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
             None,
         ),
     );
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
     tokio::time::advance(Duration::from_secs(600)).await;
-    tokio::task::yield_now().await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(
         f.browse_calls().len(),
         1,
         "no retry before one hour elapsed"
     );
 
-    tokio::time::advance(HOUR).await;
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        f.handler.catalog_browse.wait_for_finished(2),
-    )
-    .await
-    .expect("hourly tick pass finished");
+    advance_until("hourly browse pass", Duration::from_secs(1), 3_700, || {
+        browse.finished() >= 2
+    })
+    .await;
+    let elapsed = tokio::time::Instant::now().saturating_duration_since(start);
+    assert!(
+        elapsed >= HOUR && elapsed < HOUR + Duration::from_secs(5),
+        "second pass should run at the hourly tick, got {elapsed:?}"
+    );
     assert_eq!(f.browse_calls().len(), 2);
     assert!(
         f.store()
@@ -839,6 +886,7 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
 
     task.abort();
     let _ = task.await;
+    drop(clock_guard);
     f.finish().await;
 }
 
@@ -854,14 +902,21 @@ async fn catalog_browse_on_hello_ack_starts_poller_and_skips_foreign_stores() {
             .check_store_origin(Some("11111111111111111111111111111111"), 1)
             .unwrap();
         drop(store);
-        let handler = ProjectsHandler::with_runtime("0123456789abcdef".into(), crate::unix_millis);
+        let handler = std::sync::Arc::new(ProjectsHandler::with_runtime(
+            "0123456789abcdef".into(),
+            crate::unix_millis,
+        ));
         let mut ack = crate::tests::hello_ack(&descriptor);
         ack.machine_id =
             Some(serde_json::from_value(json!("22222222222222222222222222222222")).unwrap());
         handler.on_hello_ack(&ack).await;
         assert!(handler.health.origin.is_foreign());
         assert!(handler.catalog_browse_task.lock().unwrap().is_none());
-        crate::tests::stop_store_tasks(&handler).await;
+        real_time_bounded("foreign stop_store_tasks", {
+            let handler = handler.clone();
+            async move { crate::tests::stop_store_tasks(&handler).await }
+        })
+        .await;
         *handler.store.lock().unwrap() = None;
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
@@ -903,23 +958,28 @@ async fn catalog_browse_on_hello_ack_starts_poller_and_skips_foreign_stores() {
                     Limits::MODULE,
                 ))
             });
+        let handler = std::sync::Arc::new(handler);
         handler
             .on_hello_ack(&crate::tests::hello_ack(&descriptor))
             .await;
         assert!(handler.catalog_browse_task.lock().unwrap().is_some());
 
-        tokio::time::advance(Duration::from_secs(6)).await;
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            handler.catalog_browse.wait_for_finished(1),
+        advance_until(
+            "hello_ack startup browse pass",
+            Duration::from_millis(50),
+            300,
+            || handler.catalog_browse.finished() >= 1,
         )
-        .await
-        .expect("startup poller pass completed after hello_ack");
+        .await;
         assert!(handler
             .with_store(|s| Ok(s.query_catalog_available(None, None, 10, "linux")?.ready))
             .unwrap());
 
-        crate::tests::stop_store_tasks(&handler).await;
+        real_time_bounded("local stop_store_tasks", {
+            let handler = handler.clone();
+            async move { crate::tests::stop_store_tasks(&handler).await }
+        })
+        .await;
         assert!(handler.catalog_browse_task.lock().unwrap().is_none());
         *handler.store.lock().unwrap() = None;
         drop(handler);

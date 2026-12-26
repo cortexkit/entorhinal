@@ -147,7 +147,6 @@ impl Drop for RunningGuard {
             state.running = false;
             state.finished = state.finished.saturating_add(1);
         }
-        self.shared.done.notify_waiters();
     }
 }
 
@@ -157,7 +156,6 @@ pub(crate) struct BrowseRefresh {
     clock: fn() -> i64,
     client_for: Mutex<Arc<ClientFactory>>,
     state: Mutex<RefreshState>,
-    done: tokio::sync::Notify,
     stop: tokio::sync::watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -196,7 +194,6 @@ impl BrowseRefresh {
                 attempts: 0,
                 finished: 0,
             }),
-            done: tokio::sync::Notify::new(),
             stop,
             task: Mutex::new(None),
         }
@@ -469,38 +466,36 @@ impl BrowseRefresh {
     }
 
     #[cfg(test)]
-    pub(crate) async fn wait_for_finished(&self, target: u64) {
-        loop {
-            let notified = self.done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let finished = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .finished;
-            if finished >= target {
-                return;
-            }
-            notified.await;
-        }
+    pub(crate) fn finished(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finished
     }
 
     #[cfg(test)]
     pub(crate) async fn wait_idle(&self) {
-        loop {
-            let notified = self.done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let running = self
+        self.wait_for(|| {
+            !self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .running;
-            if !running {
-                return;
-            }
-            notified.await;
+                .running
+        })
+        .await;
+    }
+
+    /// Test-only bounded wait on a real clock: a paused Tokio clock never
+    /// auto-advances it into a false timeout, and it can never hang a suite.
+    #[cfg(test)]
+    async fn wait_for(&self, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for catalog browse refresh state"
+            );
+            tokio::task::yield_now().await;
         }
     }
 }
