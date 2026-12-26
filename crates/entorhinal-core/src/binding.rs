@@ -862,21 +862,41 @@ impl RegistryStore {
     }
 }
 
-/// Create the token file exclusively. If another writer got there first, its
-/// token is the checkout's identity and is returned instead.
+/// Create the token file without replacing an existing one. If another writer
+/// got there first, its token is the checkout's identity and is returned
+/// instead.
 fn create_token(common: &Path, token: &str) -> Result<String, String> {
+    create_token_with(common, token, |file| {
+        file.write_all(format!("{token}\n").as_bytes())
+    })
+}
+
+/// The token is written to a file next to the final one, which gets its name
+/// only once the content is on disk. A crash or a full disk therefore never
+/// leaves an empty or partial token, which would block binding the checkout
+/// until someone deleted the file.
+fn create_token_with(
+    common: &Path,
+    token: &str,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<String, String> {
     let path = common.join(INCARNATION_FILE);
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
+    // Worktrees of one repository share this folder and can bind at the same
+    // time; part of the random token keeps their staged files apart.
+    let unique = &token[token.len().saturating_sub(16)..];
+    let staged = common.join(format!("{INCARNATION_FILE}.{unique}.tmp"));
+    let placed = fs::File::create(&staged)
+        .and_then(|mut file| {
+            write(&mut file)?;
+            file.sync_all()
+        })
+        .and_then(|()| place_token(&staged, &path));
+    // Nothing reads a staged file, so one that can't be removed is harmless.
+    let _ = fs::remove_file(&staged);
+    match placed {
+        Ok(()) => {
             // On Windows, syncing the file is the strongest available step;
             // opening a directory for sync_all is not supported by std.
-            file.write_all(format!("{token}\n").as_bytes())
-                .and_then(|()| file.sync_all())
-                .map_err(|error| format!("{}: {error}", path.display()))?;
             #[cfg(unix)]
             fs::File::open(common)
                 .and_then(|directory| directory.sync_all())
@@ -890,6 +910,22 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
             DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
         },
         Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Give a fully written token its final name, or fail with `AlreadyExists`.
+fn place_token(staged: &Path, path: &Path) -> std::io::Result<()> {
+    match fs::hard_link(staged, path) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+    // Some drives, exFAT ones for example, have no hard links. Renaming is
+    // atomic there too but would replace an existing token, so look first.
+    match path.symlink_metadata() {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => fs::rename(staged, path),
+        Err(error) => Err(error),
     }
 }
 
@@ -3496,6 +3532,56 @@ mod tests {
         let record = first_record(&f, &root);
         assert_eq!(record.identity, "replaced");
         assert!(record.registration_epoch.is_none());
+    }
+
+    #[test]
+    fn an_interrupted_token_write_leaves_the_checkout_bindable() {
+        let f = store("token-interrupted");
+        let root = repo(&f, "alpha", None);
+        register(&f, "pj-alpha", root.clone());
+        let common = Path::new(&root).join(".git");
+        let token_files = || {
+            fs::read_dir(&common)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(INCARNATION_FILE))
+                .collect::<Vec<_>>()
+        };
+        create_token_with(&common, &"a".repeat(64), |file| {
+            file.write_all(b"aaaa")?;
+            // Stopping here, as a crash would, must not leave a partial token.
+            assert!(!common.join(INCARNATION_FILE).exists());
+            Err(std::io::Error::other("no space left"))
+        })
+        .unwrap_err();
+        assert!(token_files().is_empty());
+
+        bind(&f, &root);
+        assert_eq!(first_record(&f, &root).identity, "bound");
+        assert_eq!(token_files(), [INCARNATION_FILE]);
+        let token = token_of(&root);
+        assert_eq!(create_token(&common, &"b".repeat(64)).unwrap(), token);
+        assert_eq!(token_of(&root), token);
+        assert_eq!(token_files(), [INCARNATION_FILE]);
+    }
+
+    #[test]
+    fn a_token_is_placed_without_hard_links_but_never_over_an_existing_one() {
+        let f = store("token-rename");
+        let common = PathBuf::from(f.dir("common"));
+        let staged = common.join("staged");
+        let path = common.join("placed");
+        // Folders can't be hard-linked, so staging one stands in for a drive
+        // that has no hard links at all.
+        fs::create_dir(&staged).unwrap();
+        place_token(&staged, &path).unwrap();
+        assert!(path.exists() && !staged.exists());
+        fs::create_dir(&staged).unwrap();
+        assert_eq!(
+            place_token(&staged, &path).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert!(staged.exists());
     }
 
     #[test]
