@@ -340,6 +340,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             highest_epoch: None,
         };
         self.health.hub_membership.store(1, Ordering::Release);
+        self.health.hub.movement.clear_fence_cause();
         self.health.log_state.store(0, Ordering::Relaxed);
         self.health
             .hub
@@ -1857,6 +1858,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 if held == Some(sequence) {
                                     held = None;
                                     self.health.hub.set_log_hold(None);
+                                    self.health.hub.movement.clear_fence_cause();
                                     self.health.log_state.store(0, Ordering::Relaxed);
                                 }
                             }
@@ -2027,17 +2029,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             "signature_invalid" | "member_episode_invalid" | "membership_discovery_unresolved" => 5,
             _ => 6,
         };
-        self.health.log_state.store(state, Ordering::Relaxed);
-        if matches!(
-            error.code.as_str(),
-            "hub_log_position_conflict" | "hub_invariant_breach"
-        ) {
-            self.health
-                .hub
-                .movement
-                .breach
-                .store(true, Ordering::Release);
+        let movement = &self.health.hub.movement;
+        match error.code.as_str() {
+            "hub_log_position_conflict" | "hub_invariant_breach" => {
+                movement.set_fence_cause("lists_parted");
+                movement.breach.store(true, Ordering::Release);
+            }
+            "record_invalid" | "apply_failed" => {
+                movement.set_fence_cause("record_unreadable");
+            }
+            // Unknown, store, and transport failures do not establish a fence
+            // cause; clear any earlier one so `hub.move_status` omits `cause`.
+            _ => movement.clear_fence_cause(),
         }
+        self.health.log_state.store(state, Ordering::Relaxed);
         self.commits.notify_waiters();
         // Name the cause `cause`: a field named `message` replaces the event's
         // own message, which would hide that the tail stopped.

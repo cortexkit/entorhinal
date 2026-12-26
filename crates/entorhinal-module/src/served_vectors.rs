@@ -650,6 +650,73 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         json!({"installed_hub_id":Value::Null,"state":"installed","moves_held":false})
     );
 
+    // Append one sample per known fence cause after the original records.
+    movement.set_installed(Some(old_id.clone()));
+    movement.observe(ConnectionState {
+        hub: Some(HubRef {
+            id: old_id.clone(),
+            generation: 1,
+        }),
+        moving: false,
+    });
+
+    movement.breach.store(true, Ordering::Release);
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(6, std::sync::atomic::Ordering::Relaxed);
+    let lists_parted = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(lists_parted["result"]["cause"], json!("lists_parted"));
+    movement.breach.store(false, Ordering::Release);
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    fixture.handler.health.hub.mark_bucket_reset();
+    let bucket_reset = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(bucket_reset["result"]["cause"], json!("bucket_reset"));
+    fixture.handler.health.hub.finish_move(old_id.clone());
+
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(4, std::sync::atomic::Ordering::Relaxed);
+    let log_gap = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(log_gap["result"]["cause"], json!("log_gap"));
+
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    let signature_invalid = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        signature_invalid["result"]["cause"],
+        json!("signature_invalid")
+    );
+
+    movement.set_fence_cause("record_unreadable");
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(6, std::sync::atomic::Ordering::Relaxed);
+    let record_unreadable = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        record_unreadable["result"]["cause"],
+        json!("record_unreadable")
+    );
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    movement.clear_fence_cause();
+
     for (name, records) in [
         ("admit-move.json", admit),
         ("cancel-move.json", cancel),
@@ -1230,8 +1297,8 @@ fn hub_move_status_published_records_roundtrip_exactly() {
     let records: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         records.len(),
-        8,
-        "published hub-move-v1/move-status.json: no records"
+        13,
+        "published hub-move-v1/move-status.json: unexpected record count"
     );
     let hub_id = "1".repeat(64);
     for (index, record) in records.iter().enumerate() {
@@ -1264,29 +1331,75 @@ fn hub_move_status_published_records_roundtrip_exactly() {
                 aid::HubMoveState::Installed,
                 true,
                 aid::Presence::new(1_800_700),
+                aid::Presence::missing(),
             ),
             1 | 7 => (
                 aid::HubMoveState::Installed,
                 false,
                 aid::Presence::missing(),
+                aid::Presence::missing(),
             ),
-            2 => (aid::HubMoveState::Seeding, true, aid::Presence::missing()),
-            3 => (aid::HubMoveState::Fenced, true, aid::Presence::missing()),
+            2 => (
+                aid::HubMoveState::Seeding,
+                true,
+                aid::Presence::missing(),
+                aid::Presence::missing(),
+            ),
+            // Record 3 is fenced without a known cause, so `cause` stays absent.
+            3 => (
+                aid::HubMoveState::Fenced,
+                true,
+                aid::Presence::missing(),
+                aid::Presence::missing(),
+            ),
             4 => (
                 aid::HubMoveState::BackfillIncomplete,
                 false,
+                aid::Presence::missing(),
                 aid::Presence::missing(),
             ),
             6 => (
                 aid::HubMoveState::JoinPending,
                 true,
                 aid::Presence::missing(),
+                aid::Presence::missing(),
+            ),
+            8 => (
+                aid::HubMoveState::Fenced,
+                false,
+                aid::Presence::missing(),
+                aid::Presence::new(aid::HubFenceCause::ListsParted),
+            ),
+            9 => (
+                aid::HubMoveState::Fenced,
+                false,
+                aid::Presence::missing(),
+                aid::Presence::new(aid::HubFenceCause::BucketReset),
+            ),
+            10 => (
+                aid::HubMoveState::Fenced,
+                false,
+                aid::Presence::missing(),
+                aid::Presence::new(aid::HubFenceCause::LogGap),
+            ),
+            11 => (
+                aid::HubMoveState::Fenced,
+                false,
+                aid::Presence::missing(),
+                aid::Presence::new(aid::HubFenceCause::SignatureInvalid),
+            ),
+            12 => (
+                aid::HubMoveState::Fenced,
+                false,
+                aid::Presence::missing(),
+                aid::Presence::new(aid::HubFenceCause::RecordUnreadable),
             ),
             _ => unreachable!("{label}: unexpected record"),
         };
         assert_eq!(status.state, expected.0, "{label}");
         assert_eq!(status.moves_held, expected.1, "{label}");
         assert_eq!(status.hold_until_ms, expected.2, "{label}");
+        assert_eq!(status.cause, expected.3, "{label}");
         // `hold_until_ms` is present only with an active deadline, even when
         // moves are held; the crate keeps the absent spelling apart from null.
         assert_eq!(
@@ -1294,6 +1407,19 @@ fn hub_move_status_published_records_roundtrip_exactly() {
             !status.hold_until_ms.is_missing(),
             "{label}: hold_until_ms presence must track the deadline"
         );
+        // `cause` is a string on fenced replies whose cause is known, and is
+        // omitted otherwise, never written as null or on non-fenced states.
+        assert_eq!(
+            reply["result"].get("cause").is_some(),
+            !status.cause.is_missing(),
+            "{label}: cause presence must match the typed cause"
+        );
+        if status.cause.is_missing() {
+            assert!(reply["result"].get("cause").is_none(), "{label}");
+        } else {
+            assert_eq!(status.state, aid::HubMoveState::Fenced, "{label}");
+            assert!(reply["result"]["cause"].is_string(), "{label}");
+        }
         if index == 7 {
             // No hub has been recorded yet: the reply reports a null hub id
             // with an installed state, and the crate keeps null apart from a
@@ -1325,6 +1451,13 @@ fn hub_move_status_published_records_roundtrip_exactly() {
     assert!(serde_json::from_value::<aid::HubMoveStatusReply>(json!({
         "state": "installed",
         "moves_held": false,
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<aid::HubMoveStatusReply>(json!({
+        "installed_hub_id": Value::Null,
+        "state": "fenced",
+        "moves_held": false,
+        "cause": Value::Null,
     }))
     .is_err());
 }
