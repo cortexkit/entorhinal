@@ -801,6 +801,9 @@ impl Worker {
     async fn run_polls(&self, initial_delay: Duration) {
         let mut offset = None;
         let mut hourly = tokio::time::Instant::now() + initial_delay;
+        // The health gauge counts failures of both lanes together, and a success
+        // of either resets it. The hourly backoff needs its own count.
+        let mut hourly_failures = 0u64;
         let mut fast = FastLane::new(initial_delay, (self.clock)());
         loop {
             if self.store.upgrade().is_none() {
@@ -851,9 +854,14 @@ impl Worker {
                     },
                 };
                 let ok = result.is_ok();
-                let failures = self.health.catalog.finish(result, (self.clock)());
+                self.health.catalog.finish(result, (self.clock)());
+                hourly_failures = if ok {
+                    0
+                } else {
+                    hourly_failures.saturating_add(1)
+                };
                 hourly = tokio::time::Instant::now()
-                    + delay((self.clock)(), offset.unwrap_or(0), failures);
+                    + delay((self.clock)(), offset.unwrap_or(0), hourly_failures);
                 if fast_scopes.as_ref().is_ok_and(|s| !s.is_empty()) {
                     fast.schedule(ok, (self.clock)());
                 }
