@@ -96,22 +96,11 @@ impl ProjectsHandler {
         let switch = self.hub_switch.as_ref().ok_or_else(|| {
             HandlerError::new("hub_not_ready", "hub identity log is not available")
         })?;
-        let deadline = received + super::catch_up::READ_DEADLINE;
-        let _writer = timeout_at(deadline, self.writer.lock())
-            .await
-            .map_err(|_| {
-                HandlerError::new("identity_log_contended", "writer lock deadline expired")
-            })?;
+        // Kept until the status below is read, so that another writer cannot
+        // refresh the same health values in between.
+        let mut writer = None;
         // Hub snapshot recovery is large; other requests share the RPC dispatcher.
-        let result = Box::pin(self.enable_hub(
-            switch,
-            params.without_agents,
-            params.only_if_empty,
-            key,
-            received,
-            deadline,
-        ))
-        .await;
+        let result = Box::pin(self.enable_hub(switch, &params, key, received, &mut writer)).await;
         if let Err(error) = &result {
             record_error(&self.health, error);
         }
@@ -139,81 +128,138 @@ impl ProjectsHandler {
         self.encode_identity_log_status(status)
     }
 
+    /// Reads the store and the hub twice. The first read decides whether to
+    /// prompt, and holds no writer lock, because the prompt can stay open for
+    /// minutes and would block every other shared write. The second read, under
+    /// the lock, decides what to write: the registry, a saved plan or the hub
+    /// log may have changed while the prompt was open.
     async fn enable_hub(
         &self,
         switch: &hub_switch::Switch,
-        without_agents: bool,
-        only_if_empty: bool,
+        params: &EnableParams,
         key: RouteKey,
         received: Instant,
-        deadline: Instant,
+        writer: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<(), HandlerError> {
         let runtime = hub_switch::Runtime::new(self);
-        let sql = &runtime.sql;
-        let (installed, planned) = sql
-            .run(deadline, "hub_enable_state", |store| {
-                Ok((
-                    store.hub_log_base()?.is_some(),
-                    store.hub_enable_plan()?.is_some(),
-                ))
-            })
-            .await?;
-        if installed {
-            return Ok(());
-        }
-        if planned {
-            return switch.finish(&runtime, deadline).await;
-        }
-        if switch.head(deadline).await? > 0 {
-            return switch.finish(&runtime, deadline).await;
-        }
-        let fresh = sql
-            .run(deadline, "check_enable_preconditions", move |store| {
-                let empty = store.enable_registry_is_empty()?;
-                // Unattended setup and upgrade retries pass only_if_empty so a
-                // non-empty local registry is always left for an explicit
-                // `ck projects log enable` confirmation, before preconditions
-                // that depend on without_agents or agent.cutover can refuse.
-                if only_if_empty && !empty {
-                    return Err(HandlerError::new(
-                        "enable_needs_confirmation",
-                        "local registry is not empty; run `ck projects log enable` to confirm",
-                    ));
-                }
-                store.check_enable_preconditions(0)?;
-                store.check_agent_import_preconditions(without_agents)?;
-                Ok(empty)
-            })
-            .await?;
+        let mut deadline = received + super::catch_up::READ_DEADLINE;
         // A brand-new computer starts its registry without a second prompt,
         // because setup's own confirmation already covers it. The case is
-        // narrow: no saved plan, an empty hub log (head 0, checked above) and
-        // no project, workspace or agent here, so starting shares or loses
-        // nothing. Any other start keeps the presence prompt; joining an
-        // existing log never prompts.
-        if !fresh {
-            let mut confirmation =
-                agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
-            if !self.route_admissions().contains_key(&key) {
+        // narrow: no saved plan, an empty hub log (head 0) and no project,
+        // workspace or agent here, so starting shares or loses nothing. Any
+        // other start keeps the presence prompt; joining an existing log never
+        // prompts.
+        let first = next_step(switch, &runtime, params, deadline).await?;
+        let confirmation = if matches!(first, Step::Start { empty: false }) {
+            let confirmation = self.confirm_enable(key, received).await?;
+            deadline = Instant::now() + super::catch_up::READ_DEADLINE;
+            Some(confirmation)
+        } else {
+            None
+        };
+        *writer = Some(
+            timeout_at(deadline, self.writer.clone().lock_owned())
+                .await
+                .map_err(|_| {
+                    HandlerError::new("identity_log_contended", "writer lock deadline expired")
+                })?,
+        );
+        if let Some(confirmation) = &confirmation {
+            let closed = *confirmation.cancelled.borrow();
+            if closed || !self.route_admissions().contains_key(&key) {
                 return Err(agent_ops::OperatorConfirmError::Declined.into());
             }
-            let summary = "Start a new shared registry for this account?";
-            tokio::select! {
-                biased;
-                _ = confirmation.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
-                result = timeout_at(received + shared_write::OPERATOR_BOUND, self.operator_confirmer.confirm_operator(summary, key)) => {
-                    result.map_err(|_| HandlerError::from(agent_ops::OperatorConfirmError::Declined))??;
-                }
+        }
+        match next_step(switch, &runtime, params, deadline).await? {
+            Step::Installed => Ok(()),
+            Step::Finish => switch.finish(&runtime, deadline).await,
+            // Something was registered after the first read found nothing, so
+            // nobody has confirmed sharing it.
+            Step::Start { empty: false } if confirmation.is_none() => Err(needs_confirmation()),
+            Step::Start { .. } => {
+                switch.prepare_enable(&runtime, deadline).await?;
+                self.catch_up_wake.notify_one();
+                switch.finish(&runtime, deadline).await
             }
         }
-        let deadline = Instant::now() + super::catch_up::READ_DEADLINE;
-        if switch.head(deadline).await? > 0 {
-            return switch.finish(&runtime, deadline).await;
-        }
-        switch.prepare_enable(&runtime, deadline).await?;
-        self.catch_up_wake.notify_one();
-        switch.finish(&runtime, deadline).await
     }
+
+    async fn confirm_enable(
+        &self,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<agent_ops::ConfirmationGuard, HandlerError> {
+        let mut confirmation = agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        if !self.route_admissions().contains_key(&key) {
+            return Err(agent_ops::OperatorConfirmError::Declined.into());
+        }
+        let summary = "Start a new shared registry for this account?";
+        tokio::select! {
+            biased;
+            _ = confirmation.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
+            result = timeout_at(received + shared_write::OPERATOR_BOUND, self.operator_confirmer.confirm_operator(summary, key)) => {
+                result.map_err(|_| HandlerError::from(agent_ops::OperatorConfirmError::Declined))??;
+            }
+        }
+        Ok(confirmation)
+    }
+}
+
+/// What enabling the shared log still has to do on this computer.
+enum Step {
+    /// The hub log is already installed here.
+    Installed,
+    /// Publish the saved plan, or join a hub log that already has entries.
+    Finish,
+    /// Start a new log from this registry; `empty` when it holds nothing yet.
+    Start { empty: bool },
+}
+
+async fn next_step(
+    switch: &hub_switch::Switch,
+    runtime: &hub_switch::Runtime,
+    params: &EnableParams,
+    deadline: Instant,
+) -> Result<Step, HandlerError> {
+    let sql = &runtime.sql;
+    let (installed, planned) = sql
+        .run(deadline, "hub_enable_state", |store| {
+            Ok((
+                store.hub_log_base()?.is_some(),
+                store.hub_enable_plan()?.is_some(),
+            ))
+        })
+        .await?;
+    if installed {
+        return Ok(Step::Installed);
+    }
+    if planned || switch.head(deadline).await? > 0 {
+        return Ok(Step::Finish);
+    }
+    let (without_agents, only_if_empty) = (params.without_agents, params.only_if_empty);
+    let empty = sql
+        .run(deadline, "check_enable_preconditions", move |store| {
+            let empty = store.enable_registry_is_empty()?;
+            // Unattended setup and upgrade retries pass only_if_empty so a
+            // non-empty local registry is always left for an explicit
+            // `ck projects log enable` confirmation, before preconditions
+            // that depend on without_agents or agent.cutover can refuse.
+            if only_if_empty && !empty {
+                return Err(needs_confirmation());
+            }
+            store.check_enable_preconditions(0)?;
+            store.check_agent_import_preconditions(without_agents)?;
+            Ok(empty)
+        })
+        .await?;
+    Ok(Step::Start { empty })
+}
+
+fn needs_confirmation() -> HandlerError {
+    HandlerError::new(
+        "enable_needs_confirmation",
+        "local registry is not empty; run `ck projects log enable` to confirm",
+    )
 }
 
 #[cfg(test)]
@@ -423,6 +469,117 @@ mod tests {
             stored_tables(file),
             tables,
             "store tables and journal must be unchanged"
+        );
+    }
+
+    /// Approves the prompt after checking that another shared write could run
+    /// while it is open, then makes the change that such a write would make.
+    struct WriteDuringPrompt<F> {
+        writer: Arc<tokio::sync::Mutex<()>>,
+        change: F,
+        prompts: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl<F: Fn() + Send + Sync> OperatorConfirmer for WriteDuringPrompt<F> {
+        async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+            let _writer = self
+                .writer
+                .try_lock()
+                .expect("the open prompt must not hold the registry writer lock");
+            (self.change)();
+            self.prompts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn change_during_prompt<F: Fn() + Send + Sync + 'static>(
+        machine: &mut Machine,
+        change: F,
+    ) -> Arc<WriteDuringPrompt<F>> {
+        let confirmer = Arc::new(WriteDuringPrompt {
+            writer: machine.handler.writer.clone(),
+            change,
+            prompts: AtomicUsize::new(0),
+        });
+        machine.handler.operator_confirmer = confirmer.clone();
+        confirmer
+    }
+
+    #[tokio::test]
+    async fn enable_prompt_leaves_other_writes_free_and_shares_what_they_added() {
+        let file = StoreFile::new("enable-prompt-writer-free");
+        let store = file.open();
+        mark_cutover(&store);
+        add_project(&store);
+        let mut machine = Machine::new(store.clone(), 0);
+        let confirmer = change_during_prompt(&mut machine, {
+            let store = store.clone();
+            move || {
+                store
+                    .apply_entry("fixture.workspace", "{}", "test", None, |tx| {
+                        tx.execute(
+                            "INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES('W','Work',0,0)",
+                            [],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        });
+        let enabled = machine.enable(json!({})).await.unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(confirmer.prompts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.installed_hub_snapshot().unwrap().tables["workspace"].len(),
+            1
+        );
+        assert!(machine.handler.writer.try_lock().is_ok());
+        assert!(machine.handler.confirmation_slot.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn enable_checks_the_registry_again_after_the_prompt() {
+        // The call says there are no Fonsos to import, but one is imported
+        // while the prompt is open.
+        let file = StoreFile::new("enable-prompt-recheck-fonso");
+        let store = file.open();
+        add_project(&store);
+        let mut machine = Machine::new(store.clone(), 0);
+        change_during_prompt(&mut machine, {
+            let store = store.clone();
+            move || {
+                mark_cutover(&store);
+                add_fonso(&store);
+            }
+        });
+        let (code, _) = machine
+            .enable(json!({"without_agents": true}))
+            .await
+            .unwrap_err();
+        assert_eq!(code, "invalid_request");
+        assert_eq!(machine.transfer_count(), 0);
+        assert!(store.hub_enable_plan().unwrap().is_none());
+        assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+        drop(machine);
+
+        // Another call saves a plan while the prompt is open. That plan is
+        // published, not a second capture of the registry.
+        let file = StoreFile::new("enable-prompt-recheck-plan");
+        let store = file.open();
+        mark_cutover(&store);
+        add_project(&store);
+        let enable_id = "cd".repeat(16);
+        let mut machine = Machine::new(store.clone(), 0);
+        change_during_prompt(&mut machine, {
+            let (store, enable_id) = (store.clone(), enable_id.clone());
+            move || store.begin_hub_enable(&enable_id, BOX).unwrap()
+        });
+        let enabled = machine.enable(json!({})).await.unwrap();
+        assert_eq!(enabled["state"], "enabled");
+        assert_eq!(
+            store.installed_hub_snapshot().unwrap().migration_id,
+            enable_id
         );
     }
 
