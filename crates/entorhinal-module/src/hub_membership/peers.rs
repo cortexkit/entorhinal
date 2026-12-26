@@ -738,19 +738,19 @@ mod tests {
     #[test]
     fn hub_membership_peer_keys_read_decodes_the_callosum_management_shape() {
         // A non-vault caller's reply: only verification keys are visible. Copied
-        // from callosum's test-vectors/peer-keys-v3/cases.json (tag
-        // peer-keys-vectors-v3.0), case non_vault_sees_only_verification_keys.
+        // from callosum's test-vectors/peer-keys-v4/cases.json, case
+        // non_vault_sees_only_verification_keys.
         let mut reply = json!({"peers":[{
             "fingerprint":"72cd6e8422c407fb6d098690f1130b7d",
             "key_record":{"keys":{"fleet_record_ed25519":{"pub":"ee05","version":"13"},"msgsig_ed25519":{"pub":"bb02","version":"5"}}},
-            "machine_id":"853ecdb6e1681c3dc8c1c578d14c23a2","registry_platform":"ios"
+            "machine_id":"fedcba9876543210fedcba9876543210","registry_platform":"ios"
         }]});
         assert!(decode(&reply).unwrap().is_empty());
         reply["peers"][0]["key_record"]["keys"]["fleet_record_ed25519"]["pub"] =
             "01".repeat(32).into();
         let peers = decode(&reply).unwrap();
         assert_eq!(peers.len(), 1);
-        assert_eq!(peers[0].box_id, "853ecdb6e1681c3dc8c1c578d14c23a2");
+        assert_eq!(peers[0].box_id, "fedcba9876543210fedcba9876543210");
         assert_eq!(peers[0].generation, Some(13));
         assert_eq!(peers[0].fleet_record_ed25519.version, "72cd6e8422c407fb");
         reply["peers"][0]

@@ -426,15 +426,14 @@ async fn hub_membership_peer_keys_read_fallback_continues_during_watch_backoff()
 
 #[test]
 fn hub_membership_peer_keys_watch_decodes_published_callosum_notices() {
-    // This fixture is Callosum's published cases.json from the
-    // peer-keys-watch-vectors-v1.0 tag.
-    let bytes = include_bytes!("../../tests/fixtures/callosum-peer-keys-watch-v1.json");
+    // This fixture is Callosum's cases.json for the peer-keys watch vectors.
+    let bytes = include_bytes!("../../tests/fixtures/callosum-peer-keys-watch-v2.json");
     assert_eq!(
         entorhinal_catalog::hex(&Sha256::digest(bytes)),
-        "11e987c87f461a3179ff096b1ccd457dab74ff2327e09eac6b754df762811ecd"
+        "c8580b5f1395d38fe70d988b9d5ced2d8d4daff6779007d42acea133c25a2fa3"
     );
     let fixture: Value = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(fixture["version"], 1);
+    assert_eq!(fixture["version"], 2);
     let cases = fixture["cases"].as_array().unwrap();
     let mut counts = Vec::new();
     for case in cases {

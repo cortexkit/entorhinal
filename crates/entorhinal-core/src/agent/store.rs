@@ -1049,8 +1049,9 @@ fn validate(
 
 type Applied = (AgentRow, Vec<AgentNameClaim>, Value, Option<String>);
 
-/// A kept notice supplies the operator's authorization. Use the normal disposal
-/// checks and journal entry inside the fleet reset transaction.
+/// A kept replacement notice supplies the operator's authorization. Use the
+/// normal disposal checks and journal entry inside the transaction that handles
+/// the kept notice and clears old hub state.
 pub(crate) fn dispose_for_replacement(
     tx: &Transaction<'_>,
     store: &RegistryStore,

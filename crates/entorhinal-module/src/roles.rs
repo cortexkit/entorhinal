@@ -243,6 +243,9 @@ fn replacement_role_read(
     store: &RegistryStore,
     role: &str,
 ) -> Result<Option<RoleRead>, HandlerError> {
+    if store.is_foreign() {
+        return Ok(None);
+    }
     let Some(row) = store
         .active_replacement()
         .filter(|row| row.is_fence_active())
