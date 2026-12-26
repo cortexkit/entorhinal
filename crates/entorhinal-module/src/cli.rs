@@ -717,6 +717,18 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
     if command.face == Face::Agents {
         return build_agents(command);
     }
+    // Refuse before reading any argument. Dropping the extra ones would act on
+    // part of what was asked for and still exit 0.
+    if let Some(most) = most_arguments(command) {
+        if let Some(extra) = command.args.get(most) {
+            return Err(format!(
+                "{} takes at most {most} argument{}; unexpected '{extra}', nothing was changed\n\n{}",
+                command.verb,
+                if most == 1 { "" } else { "s" },
+                usage(command.face)
+            ));
+        }
+    }
     let need = |index: usize, what: &str| -> Result<String, String> {
         command
             .args
@@ -1024,6 +1036,24 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         // because `run` maps a build error to EXIT_USAGE, so it already exits
         // nonzero. Both routes refuse; only the exit code has to agree.
     })
+}
+
+/// The most arguments a projects or workspaces verb reads by position. `None`
+/// for a verb that takes a list, or that checks its own arguments and flags.
+fn most_arguments(command: &Command) -> Option<usize> {
+    let flagged = command.args.iter().any(|arg| arg.starts_with("--"));
+    match (command.face, command.verb.as_str()) {
+        (Face::Projects, "verify") | (Face::Workspaces, "list") => Some(0),
+        (
+            Face::Projects,
+            "list" | "resolve" | "remove" | "refresh-key" | "rebind" | "unapprove" | "trust",
+        )
+        | (Face::Workspaces, "remove" | "clear-root" | "approve" | "unapprove") => Some(1),
+        (Face::Projects, "register") if !flagged => Some(2),
+        (Face::Projects, "add-root" | "remove-root")
+        | (Face::Workspaces, "assign" | "root" | "set-root") => Some(2),
+        _ => None,
+    }
 }
 
 fn build_project_kind(args: &[String]) -> Result<(String, Value), String> {
@@ -2341,19 +2371,7 @@ fn call(
             let body = serde_json::to_vec(&json!({"method":method,"params":params}))
                 .map_err(|error| (EXIT_TRANSPORT, format!("serialize request: {error}")))?;
             let options = placement_call_options(method);
-            if matches!(
-                method,
-                "assign_workspace"
-                    | "register"
-                    | "project.set_domain"
-                    | "project.set_pack"
-                    | "project.clear_pack"
-                    | "placement.backfill"
-            ) || super::requires_folder_confirmation(method, &params)
-                || super::catalog_ops::WRITES.contains(&method)
-                || method == super::catalog_publish::PUBLISH
-                || super::catalog_publish::STATUS_WRITES.contains(&method)
-            {
+            if may_ask_operator(method, &params) {
                 eprintln!("{AGENT_WRITE_NOTICE}");
             }
             let bytes = consumer
@@ -2415,7 +2433,46 @@ pub(super) fn log_status_against(
     (exit, String::from_utf8(stderr).unwrap())
 }
 
+/// Whether a call sent straight to the module can open a presence prompt, so
+/// the command tells the person first. Every such method also needs a timeout
+/// in `placement_call_options` that outlasts the prompt.
+fn may_ask_operator(method: &str, params: &Value) -> bool {
+    matches!(
+        method,
+        "assign_workspace"
+            | "register"
+            | "project.set_domain"
+            | "project.set_pack"
+            | "project.clear_pack"
+            | "placement.backfill"
+            | "identity_log.enable"
+            | super::store_origin::ADOPT
+            | super::catalog_publish::PUBLISH
+    ) || super::requires_folder_confirmation(method, params)
+        || super::catalog_ops::WRITES.contains(&method)
+        || super::catalog_publish::STATUS_WRITES.contains(&method)
+}
+
 fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
+    // How long the module itself may take, prompt included. The margin on top
+    // lets its own refusal arrive before this command gives up.
+    let module_bound = match method {
+        super::catalog_publish::PUBLISH => Some(
+            super::catalog_publish::APPROVAL_BUDGET
+                + super::catalog_network::Limits::MODULE.archive_timeout,
+        ),
+        super::store_origin::ADOPT => Some(super::shared_write::OPERATOR_BOUND),
+        "identity_log.enable" => {
+            Some(super::shared_write::OPERATOR_BOUND + super::catch_up::READ_DEADLINE)
+        }
+        _ => None,
+    };
+    if let Some(bound) = module_bound {
+        return subc_client_rs::CallOptions {
+            timeout: bound + Duration::from_secs(30),
+            ..subc_client_rs::CallOptions::default()
+        };
+    }
     if method == super::catalog_seed::SEED {
         return subc_client_rs::CallOptions {
             timeout: Duration::from_secs(120),
@@ -3213,6 +3270,109 @@ mod tests {
             panic!()
         };
         assert!(build(&command).is_err());
+    }
+
+    #[test]
+    fn every_prompting_call_outlasts_the_prompt_and_announces_it() {
+        let default = subc_client_rs::CallOptions::default().timeout;
+        assert_eq!(default, Duration::from_secs(30));
+        let set_root = json!({"root": "/folder"});
+        for method in [
+            "assign_workspace",
+            "project.set_domain",
+            "project.set_pack",
+            "project.clear_pack",
+            "placement.backfill",
+            "set_workspace_root",
+            "identity_log.enable",
+            "store.adopt",
+            "catalog.publish",
+        ]
+        .iter()
+        .chain(crate::FOLDER_CONFIRM_OPERATIONS)
+        .chain(crate::ALWAYS_PROMPT_FOLDER_WRITES)
+        .chain(crate::catalog_ops::WRITES)
+        .chain(crate::catalog_publish::STATUS_WRITES)
+        {
+            assert!(may_ask_operator(method, &set_root), "{method}: no notice");
+            assert!(
+                placement_call_options(method).timeout > default,
+                "{method}: gives up while the prompt is open"
+            );
+        }
+        assert!(!may_ask_operator("identity_log.status", &json!({})));
+        // The prompt alone may take 270 s, or 60 s for a publish. Enabling then
+        // has 25 s of hub work, and a publish up to 120 s of upload.
+        for (method, module_seconds) in [
+            ("store.adopt", 270),
+            ("identity_log.enable", 270 + 25),
+            ("catalog.publish", 60 + 120),
+        ] {
+            assert!(
+                placement_call_options(method).timeout > Duration::from_secs(module_seconds),
+                "{method}: gives up before the module does"
+            );
+        }
+    }
+
+    #[test]
+    fn unapprove_refuses_a_second_folder_instead_of_ignoring_it() {
+        let first = crate::tests::canonical_test_path(std::env::temp_dir());
+        let first = first.to_str().unwrap();
+        let Invocation::Command(command) =
+            parse_as(Face::Projects, &["unapprove", first, "second-folder"])
+        else {
+            panic!("unapprove must parse")
+        };
+        let error = build(&command).unwrap_err();
+        assert!(
+            error.contains("unapprove takes at most 1 argument; unexpected 'second-folder'"),
+            "{error}"
+        );
+        assert_eq!(build_failure_exit(&error), EXIT_USAGE);
+    }
+
+    #[test]
+    fn fixed_argument_verbs_refuse_surplus_arguments() {
+        let dir = crate::tests::canonical_test_path(std::env::temp_dir());
+        let dir = dir.to_str().unwrap();
+        for (face, args) in [
+            (Face::Projects, &["list", "w"][..]),
+            (Face::Projects, &["resolve", dir]),
+            (Face::Projects, &["register", "name", dir]),
+            (Face::Projects, &["remove", "p"]),
+            (Face::Projects, &["verify"]),
+            (Face::Projects, &["add-root", "p", dir]),
+            (Face::Projects, &["remove-root", "p", dir]),
+            (Face::Projects, &["refresh-key", dir]),
+            (Face::Projects, &["rebind", dir]),
+            (Face::Projects, &["unapprove", dir]),
+            (Face::Projects, &["trust", dir]),
+            (Face::Workspaces, &["list"]),
+            (Face::Workspaces, &["remove", "w"]),
+            (Face::Workspaces, &["assign", "p", "w"]),
+            (Face::Workspaces, &["root", "w", dir]),
+            (Face::Workspaces, &["set-root", "w", dir]),
+            (Face::Workspaces, &["clear-root", "w"]),
+            (Face::Workspaces, &["approve", "w"]),
+            (Face::Workspaces, &["unapprove", "w"]),
+        ] {
+            let build_args = |args: &[&str]| {
+                let Invocation::Command(command) = parse_as(face, args) else {
+                    panic!("{args:?} must parse")
+                };
+                build(&command)
+            };
+            build_args(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            let surplus = [args, &["surplus"]].concat();
+            let error = build_args(&surplus).expect_err("a surplus argument must refuse");
+            assert!(error.contains("unexpected 'surplus'"), "{args:?}: {error}");
+        }
+        // `approve` takes a list of folders, so more than one is not a surplus.
+        let Invocation::Command(command) = parse_as(Face::Projects, &["approve", dir, dir]) else {
+            panic!("approve must parse")
+        };
+        assert_eq!(build(&command).unwrap().0, "approve_projects");
     }
 
     /// argv[0]'s file stem selects the face; anything unrecognised (including

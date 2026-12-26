@@ -1503,6 +1503,7 @@ impl super::JournalWriter<'_> {
             tx.execute("DELETE FROM project_workspace WHERE workspace_id=?1", [w])?;
             tx.execute("DELETE FROM workspace_member WHERE workspace_id=?1", [w])?;
             tx.execute("DELETE FROM workspace WHERE workspace_id=?1", [w])?;
+            revoke_workspace_grants(tx, w, now)?;
             return Ok(Action {
                 changed: true,
                 seq: Some(seq),
@@ -1577,6 +1578,25 @@ impl super::JournalWriter<'_> {
             payload,
         })
     }
+}
+
+/// Ends this computer's standing grants for a workspace that is being removed.
+/// Workspace ids are chosen names, so a later workspace can reuse the id, and a
+/// grant left live would then cover it without anyone approving that.
+///
+/// Call this only when the removal first happens here, never when the journal
+/// is replayed. Grants are not rebuilt from the journal, so replaying an old
+/// removal would revoke a grant approved for the workspace that reused the id.
+pub(crate) fn revoke_workspace_grants(
+    conn: &Connection,
+    workspace_id: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE consent_grant SET revoked_at_ms=?2 WHERE scope_id=?1 AND class='register_project' AND revoked_at_ms IS NULL",
+        params![workspace_id, now],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn validate_remove_successor(
@@ -3019,6 +3039,75 @@ mod agent_lifecycle_tests {
                 .unwrap()
                 .is_none());
         }
+    }
+
+    #[test]
+    fn removing_a_workspace_revokes_its_standing_grants_for_good() {
+        use crate::agent::consent::{GrantClass, StandingGrant};
+        let f = fixture("workspace-grants");
+        placed(&f, "pj-P", Some("W"));
+        placed(&f, "pj-Q", Some("Other"));
+        let holder = create(&f, "assistant", None, None, "Holder");
+        let approve = |scope: &str| {
+            let grant = StandingGrant {
+                id: format!("grant-{scope}"),
+                holder_agent_id: holder.clone(),
+                class: GrantClass::RegisterProject,
+                scope_id: scope.into(),
+                granted_at_ms: 20,
+                card_ref: "card".into(),
+                revoked_at_ms: None,
+            };
+            f.store
+                .consent_transaction(|tx| tx.put_grant(&grant))
+                .unwrap();
+        };
+        let covered = |scope: &str| {
+            f.store
+                .covering_consent_grant(&holder, GrantClass::RegisterProject, scope)
+                .unwrap()
+                .is_some()
+        };
+        approve("W");
+        approve("Other");
+        assert!(covered("W") && covered("Other"));
+
+        let writer = f.store.with_principal("direct");
+        writer
+            .remove_at(
+                RemoveRequest {
+                    workspace_id: Some("W".into()),
+                    ..Default::default()
+                },
+                50,
+            )
+            .unwrap();
+        writer
+            .create_workspace_at(
+                CreateWorkspaceRequest {
+                    workspace_id: "W".into(),
+                    name: "Another team".into(),
+                },
+                60,
+            )
+            .unwrap();
+        assert!(!covered("W"), "the old grant covered the new workspace");
+        assert!(covered("Other"), "another workspace's grant must stay live");
+        let revoked = f
+            .store
+            .consent_grants()
+            .unwrap()
+            .into_iter()
+            .map(|grant| (grant.scope_id, grant.revoked_at_ms))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(revoked["W"], Some(50));
+        assert_eq!(revoked["Other"], None);
+
+        // A rebuild replays the removal, but must not revoke a grant that was
+        // approved after the workspace was created again.
+        approve("W");
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        assert!(covered("W"));
     }
 
     #[test]

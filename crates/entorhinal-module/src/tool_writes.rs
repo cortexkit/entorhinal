@@ -21,6 +21,28 @@ fn consent_lost(message: impl Into<String>) -> HandlerError {
     HandlerError::new("consent_lost", message)
 }
 
+/// The card's id and answer for the audit. When nobody chose an option, the
+/// answer says why instead: `expired`, `lost`, or `none`. It is never `deny`,
+/// which would claim that a person refused.
+fn card_evidence(saved: Option<&ConsentRequest>, refusal: &str) -> Authorization {
+    let choice = saved
+        .and_then(|row| row.settlement.as_ref())
+        .and_then(|settlement| settlement.choice.clone());
+    Authorization::Card {
+        id: saved
+            .and_then(|row| row.elicitation_id.clone())
+            .unwrap_or_default(),
+        answer: choice.unwrap_or_else(|| {
+            match refusal {
+                "consent_expired" => "expired",
+                "consent_lost" => "lost",
+                _ => "none",
+            }
+            .into()
+        }),
+    }
+}
+
 fn approval_grant(
     plan: &ConsentWrite,
     choice: &str,
@@ -176,22 +198,25 @@ impl ProjectsHandler {
         let plan = if let Some(saved) = &saved {
             match store.consent_write_plan(&identity) {
                 Ok(Some(plan)) => plan,
-                missing => {
+                // The person may already have approved this request, so a failed
+                // read must leave it open for a retry with the same key.
+                Err(error) => {
+                    return Err(HandlerError {
+                        code: "storage_error".into(),
+                        message: format!(
+                            "the saved consent plan could not be read; retry with the same request key: {error}"
+                        ),
+                        detail: Some(json!({"retryable":true})),
+                    })
+                }
+                Ok(None) => {
                     return self.refuse_agent_write(
                         &store,
                         saved,
                         tool.name,
                         &Value::Null,
-                        Authorization::Card {
-                            id: saved.elicitation_id.clone().unwrap_or_default(),
-                            answer: "deny".into(),
-                        },
-                        HandlerError::new(
-                            "consent_lost",
-                            format!(
-                                "awaiting request has no readable validated target: {missing:?}"
-                            ),
-                        ),
+                        card_evidence(Some(saved), "consent_lost"),
+                        consent_lost("awaiting request has no saved validated target"),
                     )
                 }
             }
@@ -222,14 +247,7 @@ impl ProjectsHandler {
                         saved,
                         tool.name,
                         &plan.target,
-                        Authorization::Card {
-                            id: saved.elicitation_id.clone().unwrap_or_default(),
-                            answer: saved
-                                .settlement
-                                .as_ref()
-                                .and_then(|s| s.choice.clone())
-                                .unwrap_or_default(),
-                        },
+                        card_evidence(Some(saved), &error.code),
                         error,
                     );
                 }
@@ -319,13 +337,7 @@ impl ProjectsHandler {
                             &row,
                             tool.name,
                             &plan.target,
-                            Authorization::Card {
-                                id: saved
-                                    .as_ref()
-                                    .and_then(|s| s.elicitation_id.clone())
-                                    .unwrap_or_default(),
-                                answer: "deny".into(),
-                            },
+                            card_evidence(saved.as_ref(), &error.code),
                             error,
                         );
                     }
@@ -351,19 +363,12 @@ impl ProjectsHandler {
                     let saved = load_request(&store, &row.identity)?.ok_or_else(|| {
                         consent_lost("consent request disappeared before its refusal was recorded")
                     })?;
-                    let auth = Authorization::Card {
-                        id: saved.elicitation_id.unwrap_or_default(),
-                        answer: saved
-                            .settlement
-                            .and_then(|s| s.choice)
-                            .unwrap_or_else(|| "deny".into()),
-                    };
                     return self.refuse_agent_write(
                         &store,
                         &row,
                         tool.name,
                         &plan.target,
-                        auth,
+                        card_evidence(Some(&saved), code),
                         HandlerError::new(code, "consent did not authorize the write"),
                     );
                 }
