@@ -971,22 +971,24 @@ mod tests {
         let restore_cut = "fedcba9876543210fedcba9876543210";
         let mut archive = row(archive_cut);
         archive.kind = Some(MoveKind::Archive);
-        let mut restore = row(restore_cut);
-        restore.side = MoveSide::Receiver;
-        restore.step = MoveStep::PickedUp;
-        restore.kind = Some(MoveKind::Restore);
-        restore.archive_id = Some(archive_cut.into());
-        for checkpoint in [&archive, &restore] {
+        let mut unpacked_restore = row(restore_cut);
+        unpacked_restore.side = MoveSide::Receiver;
+        unpacked_restore.step = MoveStep::PickedUp;
+        unpacked_restore.kind = Some(MoveKind::Restore);
+        unpacked_restore.archive_id = Some(archive_cut.into());
+        let mut pending_restore = row("11112222333344445555666677778888");
+        pending_restore.side = MoveSide::Receiver;
+        pending_restore.step = MoveStep::PickedUp;
+        pending_restore.kind = Some(MoveKind::Restore);
+        pending_restore.archive_id = Some(archive_cut.into());
+        pending_restore.plan = json!({"archive_id": archive_cut});
+        for checkpoint in [&archive, &unpacked_restore, &pending_restore] {
             f.store().insert_agent_move(checkpoint).unwrap();
         }
-        for checkpoint in [&archive, &restore] {
+        for checkpoint in [&archive, &unpacked_restore, &pending_restore] {
             let cut = checkpoint.cut_id.as_str();
             assert_eq!(
                 code(f.call(STATUS, json!({"cut_id":cut}), OTHER).await),
-                "unknown_move"
-            );
-            assert_eq!(
-                code(f.call(REFS, json!({"cutId":cut}), OTHER).await),
                 "unknown_move"
             );
             for key in [DIRECT, ORCH] {
@@ -1003,6 +1005,22 @@ mod tests {
                 Some(checkpoint)
             );
         }
+        // `agent.move_refs` serves archive cuts and unpacked restore cuts so
+        // participants can check idle turns and map refs, while a restore
+        // before manifest unpack still answers `unknown_move`.
+        for checkpoint in [&archive, &unpacked_restore] {
+            let cut = checkpoint.cut_id.as_str();
+            let refs = result(f.call(REFS, json!({"cutId":cut}), OTHER).await);
+            assert_eq!(refs["cutId"], cut);
+            assert_eq!(refs["agentId"], checkpoint.agent_id);
+        }
+        assert_eq!(
+            code(
+                f.call(REFS, json!({"cutId":pending_restore.cut_id}), OTHER)
+                    .await
+            ),
+            "unknown_move"
+        );
         assert_eq!(
             result(f.call(MOVES, json!({}), OTHER).await),
             json!({"moves":[]})
