@@ -68,6 +68,10 @@ separate `agent.where` and `agent.move_status` replies.
   `lease_acquiring` rather than the original participant error. `operator-abort`,
   `status-operator-aborted`, and `moves-operator-aborted` record an operator
   abort before sealing, without a participant refusal.
+- `import-participant-failed.json`: receiver and source status and list reads
+  after a destination `agent_data.import` refusal with `code: "participant_failed"`,
+  `detail: {"reason": "move_provider_missing:word-guard"}`, and a plain-language
+  message.
 - `diverged-advanced-reason.json`: receiver and source status and list reads after an `advanced` divergence with a participant reason.
 - `diverged-advanced.json`: receiver and source status and list reads after an `advanced` divergence without a participant reason.
 - `diverged-import-local-advanced.json`: receiver and source status and list reads

@@ -89,3 +89,72 @@ pub(super) async fn run() -> MoveRecords {
     ArchiveMachine::close_all([a, b]).await;
     records
 }
+
+pub(super) async fn run_import_participant_failed() -> MoveRecords {
+    use crate::move_receiver::poll_hub;
+    const MESSAGE: &str = "Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.";
+    let world = World::new().await;
+    let a = world.machine(A, &["prefrontal"]);
+    let b = world.machine(B, &["prefrontal"]);
+    ready(&a, &b).await;
+    b.participants["prefrontal"].script(
+        "agent_data.import",
+        Effect::Refuse(Refusal {
+            code: "participant_failed".into(),
+            message: Some(MESSAGE.into()),
+            detail: Some(json!({"reason":"move_provider_missing:word-guard"})),
+        }),
+    );
+
+    let mut records = MoveRecords::default();
+    let cut = start(&mut records, &a, "move-for-import-participant-failed").await;
+    a.drive_to(&cut, MoveStep::Published).await;
+    let detail = json!({
+        "code":"participant_failed",
+        "detail":{"reason":"move_provider_missing:word-guard"},
+        "message":MESSAGE,
+        "module_id":"prefrontal",
+        "op":"agent_data.import",
+    });
+
+    progress::watched_move(&b, &cut, hub_moves::State::Published).await;
+    poll_hub(&b.worker(), &b.hub).await.unwrap();
+    b.drive_to(&cut, MoveStep::Aborted).await;
+    let receiver = status(
+        &mut records,
+        "receiver-status-participant-failed",
+        &b,
+        &cut,
+        MoveStep::Aborted,
+    )
+    .await;
+    assert_eq!(receiver["reason"], "participant_refused");
+    assert_eq!(receiver["detail"], detail);
+    assert_eq!(receiver["hold"], Value::Null);
+    assert_eq!(receiver["side"], "receiver");
+    listed(
+        &mut records,
+        "receiver-moves-participant-failed",
+        &b,
+        &receiver,
+    )
+    .await;
+
+    progress::watched_move(&a, &cut, hub_moves::State::Aborted).await;
+    a.drive_to(&cut, MoveStep::Aborted).await;
+    let source = status(
+        &mut records,
+        "source-status-participant-failed",
+        &a,
+        &cut,
+        MoveStep::Aborted,
+    )
+    .await;
+    assert_eq!(source["reason"], "participant_refused");
+    assert_eq!(source["detail"], detail);
+    assert_eq!(source["hold"], Value::Null);
+    assert_eq!(source["side"], "source");
+    listed(&mut records, "source-moves-participant-failed", &a, &source).await;
+    ArchiveMachine::close_all([a, b]).await;
+    records
+}
