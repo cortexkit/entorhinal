@@ -561,7 +561,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 name.as_deref().unwrap_or(&box_id),
                 now,
             )?;
-            Box::pin(preview.require_claims_not_archived(&plan, deadline)).await?;
+            Box::pin(preview.require_claims_not_archived(target, &plan, deadline)).await?;
             Ok(plan)
         }
         .await;
@@ -575,15 +575,31 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     /// holds in an archive. Called on the log that replayed the selected fleet
     /// for the review: only that log knows the fleet's members and can open its
     /// records, because this computer's own log still follows the old fleet.
+    /// Reads through `seed_session` pinned to `target.hub` rather than
+    /// `Transport::kv_fence_entry`, because `Hub::kv_fence_entry` enforces
+    /// `require_bucket()` and refuses while `join_target` is set.
     async fn require_claims_not_archived(
         &self,
+        target: &Target,
         plan: &JoinPlan,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        if plan.claims.is_empty() {
+            return Ok(());
+        }
+        let session = self
+            .link
+            .transport
+            .seed_session(deadline)
+            .await?
+            .ok_or_else(hub_join::unavailable)?;
+        if session.hub.as_ref() != Some(&target.hub) {
+            return Err(hub_join::changed());
+        }
         let mut archived = Vec::new();
         for agent in &plan.claims {
             let key = format!("residence.{agent}");
-            let Some(bytes) = self
+            let Some(bytes) = session
                 .kv_fence_entry(&key, deadline)
                 .await?
                 .and_then(|entry| entry.value)

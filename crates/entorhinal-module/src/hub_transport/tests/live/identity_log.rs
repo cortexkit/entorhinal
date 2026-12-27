@@ -107,6 +107,7 @@ impl LogTransport for Leaf {
         revision: u64,
         deadline: Instant,
     ) -> Result<Option<i64>, HandlerError> {
+        self.health.hub.require_bucket()?;
         self.session()
             .kv_published_at(key, revision, deadline)
             .await
@@ -161,6 +162,7 @@ impl Transport for Leaf {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<KvEntry>, HandlerError> {
+        self.health.hub.require_bucket()?;
         self.requests.lock().unwrap().push(format!("read:{key}"));
         Transport::kv_entry(&self.session(), key, deadline).await
     }
@@ -170,6 +172,7 @@ impl Transport for Leaf {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<KvEntry>, HandlerError> {
+        self.health.hub.require_bucket()?;
         self.requests.lock().unwrap().push(format!("fence:{key}"));
         self.session().kv_fence_entry(key, deadline).await
     }
