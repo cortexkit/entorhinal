@@ -1,5 +1,7 @@
 use super::{DefaultWork, HubPreview};
-use crate::catalog_install_target::{prepared_packages, Change, InstalledBy, ReviewUse, SET};
+use crate::catalog_install_target::{
+    prepared_packages, Change, InstalledBy, ReviewUse, DEFAULT_CAPABILITY_MISSING, SET,
+};
 use crate::hub_identity_log::TargetAppend;
 use crate::hub_write::{new_op_id, params_digest, Replanned};
 use crate::{catalog_sql, encode_result, invalid_params, HandlerError};
@@ -18,16 +20,21 @@ const SKIPPED: &str = "default_install_already_handled";
 impl DefaultWork {
     #[cfg(test)]
     pub(crate) async fn reconcile_signed_installs(&self) -> Result<(), HandlerError> {
-        self.reconcile_signed_installs_except(&[]).await
+        self.reconcile_signed_installs_except(&[], &[])
+            .await
+            .map(|_| ())
     }
 
     /// Installs the pending signed defaults. The packages in `refused`, given
     /// by name and version, aren't tried: they stay recorded as waiting for a
-    /// person to approve their publisher.
+    /// person to approve their publisher. Capability skips stay pending but
+    /// unrecorded, so another computer can install them or this one can retry
+    /// when its providers change.
     pub(crate) async fn reconcile_signed_installs_except(
         &self,
         refused: &[(String, String)],
-    ) -> Result<(), HandlerError> {
+        capability_skipped: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, HandlerError> {
         let entries = self
             .sql
             .run(
@@ -38,6 +45,7 @@ impl DefaultWork {
             .await?;
         let pass = self.for_pass();
         let mut failures = Vec::new();
+        let mut skipped = Vec::new();
         for entry in entries {
             if refused
                 .iter()
@@ -50,6 +58,13 @@ impl DefaultWork {
                 });
                 continue;
             }
+            if capability_skipped
+                .iter()
+                .any(|(name, version)| *name == entry.name && *version == entry.version)
+            {
+                skipped.push((entry.name, entry.version));
+                continue;
+            }
             let deadline = Instant::now() + Duration::from_secs(30);
             let result = timeout_at(deadline, pass.apply_signed_install(entry.clone(), deadline))
                 .await
@@ -57,6 +72,9 @@ impl DefaultWork {
             match result {
                 Ok(()) => (),
                 Err(error) if error.code == SKIPPED => (),
+                Err(error) if error.code == DEFAULT_CAPABILITY_MISSING => {
+                    skipped.push((entry.name, entry.version));
+                }
                 Err(error) => failures.push(Failure {
                     name: entry.name,
                     version: entry.version,
@@ -80,7 +98,7 @@ impl DefaultWork {
         if changed {
             self.work.commits.notify_waiters();
         }
-        Ok(())
+        Ok(skipped)
     }
 
     fn check_install_fleet(&self) -> Result<(), HandlerError> {
@@ -253,7 +271,9 @@ impl SignedInstall {
         )?;
         let work = &self.work.work;
         let now = (self.work.clock)();
-        let (old, plan) = work.resolve_change(&change, now, deadline).await?;
+        let (old, plan) = work
+            .resolve_signed_default_change(&change, now, deadline)
+            .await?;
         // A locked dependency at any version also counts as already installed.
         if old.closure.iter().any(|pin| pin.name == self.entry.name) {
             return Ok(None);

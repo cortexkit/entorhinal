@@ -33,6 +33,7 @@ use tokio::time::{timeout_at, Instant};
 pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 pub(super) const INSTALL_STATUS: &str = "catalog.install_status";
+const DEFAULT_CAPABILITY_MISSING: &str = "default_capability_missing";
 const BUDGET: Duration = Duration::from_secs(60);
 /// How many packages one resolution verifies at the same time. This also
 /// limits how many downloaded archives it holds in memory.
@@ -120,6 +121,7 @@ pub(crate) struct ExactUpdate {
 
 enum ResolutionEdit<'a> {
     Single(&'a InstallEdit),
+    SignedDefault(&'a InstallEdit),
     Roots(&'a [ExactUpdate]),
 }
 
@@ -1122,6 +1124,7 @@ fn resolve(
     held_versions: &BTreeMap<String, String>,
     waived: &BTreeMap<String, String>,
     platform: &str,
+    signed_default: bool,
 ) -> Result<Vec<CatalogPin>, HandlerError> {
     if roots.is_empty() {
         return Ok(vec![]);
@@ -1183,8 +1186,16 @@ fn resolve(
                 refs: entorhinal_core::catalog_resolution::persona_refs(manifest),
             });
     }
-    let picks = resolve_install_roots(registry, roots, &subjects, &held, caps)
-        .map_err(|error| held_conflict(error, held_versions))?;
+    let picks =
+        resolve_install_roots(registry, roots, &subjects, &held, caps).map_err(|error| {
+            let missing = signed_default
+                && missing_local_capability(&error, candidates, statuses, caps, waived);
+            let mut refusal = held_conflict(error, held_versions);
+            if missing && refusal.code == "no_matching_version" {
+                refusal.code = DEFAULT_CAPABILITY_MISSING.into();
+            }
+            refusal
+        })?;
     picks
         .iter()
         .map(|(name, version)| {
@@ -1214,6 +1225,55 @@ fn resolve(
             Ok(pin)
         })
         .collect()
+}
+
+fn missing_local_capability(
+    error: &resolver::ResolveError,
+    candidates: &Candidates,
+    statuses: &[Value],
+    caps: &[String],
+    waived: &BTreeMap<String, String>,
+) -> bool {
+    let resolver::ResolveError::NoMatchingVersion { package, ranges } = error else {
+        return false;
+    };
+    let Ok(ranges) = ranges
+        .iter()
+        .map(|asked| asked.range.parse::<semver::Range>())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let mut matched = false;
+    for ((name, version), (candidate, _)) in candidates {
+        // The store omits available statuses unless they carry freshness data.
+        // An installed version may be kept after withdrawal, but a withdrawn
+        // version cannot justify skipping a pending default.
+        if name != package
+            || statuses.iter().any(|status| {
+                status["name"] == *name
+                    && status["version"] == *version
+                    && status["state"] != "available"
+            })
+            || !version
+                .parse::<semver::Version>()
+                .is_ok_and(|version| ranges.iter().all(|range| range.satisfies(&version)))
+        {
+            continue;
+        }
+        if waived.get(name) == Some(version)
+            || candidate
+                .manifest
+                .requires
+                .capabilities
+                .iter()
+                .all(|token| caps.contains(token))
+        {
+            return false;
+        }
+        matched = true;
+    }
+    matched
 }
 
 use entorhinal_core::catalog_resolution::resolve_install_roots;
@@ -1678,24 +1738,43 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<(InstallSelection, SelectionPlan), HandlerError> {
-        let old = self
-            .db(|store| Ok(store.catalog_install_selection()?))
-            .await?;
         let edit = change.edit();
         let resolution_edit = if change.update_roots.is_empty() {
             ResolutionEdit::Single(&edit)
         } else {
             ResolutionEdit::Roots(&change.update_roots)
         };
+        self.resolve_selection(resolution_edit, now, deadline, change.approve.is_some())
+            .await
+    }
+
+    async fn resolve_signed_default_change(
+        &self,
+        change: &Change,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<(InstallSelection, SelectionPlan), HandlerError> {
+        self.resolve_selection(
+            ResolutionEdit::SignedDefault(&change.edit()),
+            now,
+            deadline,
+            false,
+        )
+        .await
+    }
+
+    async fn resolve_selection(
+        &self,
+        edit: ResolutionEdit<'_>,
+        now: i64,
+        deadline: Instant,
+        review_recheck: bool,
+    ) -> Result<(InstallSelection, SelectionPlan), HandlerError> {
+        let old = self
+            .db(|store| Ok(store.catalog_install_selection()?))
+            .await?;
         let plan = self
-            .resolve_edit_holding(
-                &old,
-                resolution_edit,
-                None,
-                now,
-                deadline,
-                change.approve.is_some(),
-            )
+            .resolve_edit_holding(&old, edit, None, now, deadline, review_recheck)
             .await?;
         Ok((old, plan))
     }
@@ -2005,8 +2084,11 @@ impl Work {
         review_recheck: bool,
     ) -> Result<SelectionPlan, HandlerError> {
         let empty = InstallEdit::default();
+        let signed_default = matches!(edit, ResolutionEdit::SignedDefault(_));
         let (change, batch) = match edit {
-            ResolutionEdit::Single(change) => (change, &[][..]),
+            ResolutionEdit::Single(change) | ResolutionEdit::SignedDefault(change) => {
+                (change, &[][..])
+            }
             ResolutionEdit::Roots(updates) => (&empty, updates),
         };
         let held_pins = before_remove
@@ -2177,6 +2259,7 @@ impl Work {
                 &fixed,
                 &waived,
                 self.platform,
+                signed_default,
             ) {
                 Ok(closure) => break (candidates, closure),
                 Err(error) => error,
@@ -2496,6 +2579,7 @@ impl Work {
             &BTreeMap::new(),
             &BTreeMap::new(),
             self.platform,
+            false,
         )?;
         if !selection
             .closure

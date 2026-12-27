@@ -1,7 +1,8 @@
 //! Machine-local catalog status refresh and project pack availability.
 use crate::{
     catalog_agent, catalog_blob::CatalogError, catalog_trust::CatalogTrust,
-    move_driver::SqlOperations, HandlerError, HealthGauges, ProjectsHandler,
+    move_driver::SqlOperations, sessions::ProviderResolver, HandlerError, HealthGauges,
+    ProjectsHandler,
 };
 use entorhinal_core::{
     catalog_default_install::Failure, project_pack::PackIdentity, RegistryStore,
@@ -301,6 +302,8 @@ struct Worker {
     freshness_wake: Arc<tokio::sync::Notify>,
     pack_wake: Arc<tokio::sync::Notify>,
     defaults_wake: Arc<tokio::sync::Notify>,
+    catalog_changes: Option<tokio::sync::watch::Receiver<Option<u64>>>,
+    provider_resolver: Weak<dyn ProviderResolver>,
     defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
     update_work: Option<crate::catalog_install_target::Work>,
     automatic_wake: tokio::sync::Notify,
@@ -587,19 +590,40 @@ impl Worker {
         // Packages of the last pass that need a person's approval. They are left
         // alone until an input changes or `check_refused_at` comes.
         let mut refused = Vec::<(String, String)>::new();
+        let mut capability_skipped = Vec::new();
         let mut check_refused_at = Instant::now();
+        let mut catalog_changes = self.catalog_changes.clone();
+        let mut catalog_generation = None;
         while self.store.upgrade().is_some() {
+            if let Some(changes) = &mut catalog_changes {
+                changes.mark_unchanged();
+                let generation = *changes.borrow();
+                // A notification racing another wake may already have been
+                // marked seen, but the new generation still invalidates skips.
+                if generation != catalog_generation {
+                    capability_skipped.clear();
+                    catalog_generation = generation;
+                }
+            }
+            let watch_live = catalog_changes.is_some() && self.catalog_watch_live();
             let before = self.default_inputs().await;
             let now = Instant::now();
+            if before.is_none() || before != previous || !watch_live {
+                capability_skipped.clear();
+            }
             if before.is_none() || before != previous || now >= check_refused_at {
                 refused.clear();
                 check_refused_at = now + REFUSED_PUBLISHER_RETRY;
             }
             let mut retry_at = now + DEFAULTS_RETRY;
             if self.store().is_some() {
-                let result = Box::pin(defaults.reconcile_signed_installs_except(&refused)).await;
+                let result = Box::pin(
+                    defaults.reconcile_signed_installs_except(&refused, &capability_skipped),
+                )
+                .await;
                 match result {
-                    Ok(()) => {
+                    Ok(skipped) => {
+                        capability_skipped = skipped;
                         refused = self
                             .health
                             .catalog
@@ -608,15 +632,21 @@ impl Worker {
                             .filter(|failure| failure.code == PUBLISHER_TRUST_REQUIRED)
                             .map(|failure| (failure.name, failure.version))
                             .collect();
-                        let only_refused = before.as_ref().is_some_and(|inputs| {
+                        let only_accounted_for = before.as_ref().is_some_and(|inputs| {
                             inputs.signed.iter().all(|entry| {
-                                refused.iter().any(|(name, version)| {
-                                    *name == entry.name && *version == entry.version
-                                })
+                                refused
+                                    .iter()
+                                    .chain(capability_skipped.iter().filter(|_| watch_live))
+                                    .any(|(name, version)| {
+                                        *name == entry.name && *version == entry.version
+                                    })
                             })
                         });
-                        retry_at = if only_refused && !refused.is_empty() {
+                        retry_at = if only_accounted_for && !refused.is_empty() {
                             check_refused_at
+                        } else if only_accounted_for && watch_live && !capability_skipped.is_empty()
+                        {
+                            now + REFUSED_PUBLISHER_RETRY
                         } else {
                             Instant::now() + DEFAULTS_RETRY
                         };
@@ -626,9 +656,45 @@ impl Worker {
                     }
                 }
             }
-            self.wait_for_default_inputs(&before, retry_at).await;
+            tokio::select! {
+                biased;
+                closed = async {
+                    match &mut catalog_changes {
+                        Some(changes) => changes.changed().await.is_err(),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if closed {
+                        catalog_changes = None;
+                    }
+                    capability_skipped.clear();
+                    tokio::time::sleep(DEFAULTS_SETTLE).await;
+                }
+                _ = self.wait_for_default_inputs(&before, retry_at) => {},
+                _ = self.wait_for_catalog_watch_loss(watch_live && !capability_skipped.is_empty()) => {},
+            }
             previous = before;
         }
+    }
+
+    fn catalog_watch_live(&self) -> bool {
+        self.provider_resolver
+            .upgrade()
+            .is_some_and(|resolver| resolver.cache_health().watch_live)
+    }
+
+    async fn wait_for_catalog_watch_loss(&self, watching: bool) {
+        // A disconnected watch may not emit a new generation. Check liveness
+        // on the fallback cadence without contacting the registry while live.
+        if watching {
+            loop {
+                tokio::time::sleep(DEFAULTS_RETRY).await;
+                if !self.catalog_watch_live() {
+                    return;
+                }
+            }
+        }
+        std::future::pending().await
     }
 
     async fn run_packs(&self) {
@@ -992,6 +1058,8 @@ impl ProjectsHandler {
             freshness_wake: Arc::default(),
             pack_wake: Arc::default(),
             defaults_wake: Arc::default(),
+            catalog_changes: self.provider_resolver.catalog_changes(),
+            provider_resolver: Arc::downgrade(&self.provider_resolver),
             defaults: Some(self.kind_default_work()),
             update_work: Some(self.install_work()),
             automatic_wake: tokio::sync::Notify::new(),
