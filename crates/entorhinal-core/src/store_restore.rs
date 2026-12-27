@@ -13,10 +13,11 @@ use std::{
     sync::atomic::Ordering,
 };
 
+use cortexkit_lease::{FileLeaseStore, LeaseKey, LeaseStore};
 use cortexkit_store::{
     acquire_store_lease, StorageBackend, StorageDescriptor, StoreError, StoreLease,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OpenFlags, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -109,17 +110,8 @@ fn check_local_origin(
     if fonsos.is_empty() {
         return Ok(LocalOriginCheck::MadeHere(fonsos));
     }
-    let has_state: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity_log_state')",
-        [], |row| row.get(0),
-    )?;
-    if has_state
-        && conn.query_row(
-            "SELECT state FROM identity_log_state WHERE id=1",
-            [],
-            |row| row.get::<_, String>(0),
-        )? != "disabled"
-    {
+    let joined = joined_state(conn)?;
+    if joined == Some(true) {
         return Ok(LocalOriginCheck::NotMadeHere(fonsos));
     }
     let adopt_seq: i64 = conn.query_row(
@@ -133,7 +125,7 @@ fn check_local_origin(
         |row| row.get(0),
     )?;
     // The origin migration marked every pre-sharing journal row as `here`.
-    let origin = if has_origin || has_state {
+    let origin = if has_origin || joined.is_some() {
         "origin"
     } else {
         "'here'"
@@ -168,6 +160,102 @@ fn check_local_origin(
     } else {
         Ok(LocalOriginCheck::NotMadeHere(not_here))
     }
+}
+
+fn joined_state(conn: &Connection) -> rusqlite::Result<Option<bool>> {
+    let has_state: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity_log_state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_state {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT state FROM identity_log_state WHERE id=1",
+        [],
+        |row| Ok(Some(row.get::<_, String>(0)? != "disabled")),
+    )
+}
+
+#[derive(Debug)]
+pub enum OfflineHereInspection {
+    Missing,
+    Local {
+        inventory: RestoreInventory,
+        origin: LocalOriginCheck,
+    },
+    Joined,
+    Unreadable(String),
+}
+
+/// Inspect the destination without taking the writer lease or opening a store
+/// that could migrate it. The transaction keeps the mode and counts at one WAL snapshot.
+pub fn inspect_offline_store_here(db_path: &Path) -> OfflineHereInspection {
+    use OfflineHereInspection::{Missing, Unreadable};
+    let before = match fs::metadata(db_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Missing,
+        Err(error) => return Unreadable(error.to_string()),
+        Ok(metadata) if !metadata.is_file() || metadata.len() < 100 => {
+            return Unreadable("expected a SQLite database file".into());
+        }
+        Ok(metadata) => metadata,
+    };
+    let wal = || -> io::Result<(bool, bool)> {
+        let exists = |suffix| {
+            let mut path = db_path.as_os_str().to_os_string();
+            path.push(suffix);
+            Path::new(&path).try_exists()
+        };
+        Ok((exists("-wal")?, exists("-shm")?))
+    };
+    let read_wal = || {
+        Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(inspect_here_snapshot)
+        .unwrap_or_else(|error| Unreadable(error.to_string()))
+    };
+    match wal() {
+        Ok((true, true)) => read_wal(),
+        Ok((false, false)) => {
+            // SQLite can create WAL sidecars even on a read-only connection.
+            // With no WAL to read, immutable mode avoids writing those files.
+            let inspection = open_immutable_store(db_path).and_then(inspect_here_snapshot);
+            match wal() {
+                Ok((true, true)) => read_wal(),
+                Ok((false, false)) => match fs::metadata(db_path) {
+                    Ok(after)
+                        if before.len() == after.len()
+                            && before
+                                .modified()
+                                .ok()
+                                .zip(after.modified().ok())
+                                .is_some_and(|(before, after)| before == after) =>
+                    {
+                        inspection.unwrap_or_else(|error| Unreadable(error.to_string()))
+                    }
+                    _ => Unreadable("the database changed during inspection".into()),
+                },
+                Ok(_) => Unreadable("the database WAL changed during inspection".into()),
+                Err(error) => Unreadable(error.to_string()),
+            }
+        }
+        Ok(_) => Unreadable("the database WAL sidecars are incomplete".into()),
+        Err(error) => Unreadable(error.to_string()),
+    }
+}
+
+fn inspect_here_snapshot(conn: Connection) -> rusqlite::Result<OfflineHereInspection> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA query_only = ON; BEGIN")?;
+    if joined_state(&conn)? == Some(true) {
+        return Ok(OfflineHereInspection::Joined);
+    }
+    let inventory = inspect_inventory(&conn)?;
+    let origin = check_local_origin(&conn, inventory.fonsos.clone())?;
+    Ok(OfflineHereInspection::Local { inventory, origin })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +315,7 @@ const LIVE_ENTRIES: &[&str] = &[
     "store.db-shm",
     "store.db-journal",
     "catalog",
+    "engram-catalog.json",
     "session-moves",
 ];
 const STAGING: &str = "store.db.restore-staging";
@@ -239,10 +328,13 @@ const STAGING_ENTRIES: &[&str] = &[
 ];
 const UNDO_MARKER: &str = "undo-marker.json";
 const UNDO_MARKER_TEMP: &str = "undo-marker.json.tmp";
+const TAKEN_BACK: &str = "taken-back";
+const TAKEN_BACK_TEMP: &str = "taken-back.tmp";
 
 #[derive(Debug)]
 pub enum OfflineRestoreError {
     InUse,
+    DestinationRefused,
     Backup(OfflineInspectError),
     InvalidLayout(String),
     InvalidUndo(String),
@@ -267,6 +359,9 @@ impl std::fmt::Display for OfflineRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InUse => f.write_str("the destination registry store is in use"),
+            Self::DestinationRefused => {
+                f.write_str("the destination was not authorized for replacement")
+            }
             Self::Backup(error) => write!(f, "cannot inspect backup: {error:?}"),
             Self::InvalidLayout(message) | Self::InvalidUndo(message) => f.write_str(message),
             Self::ReplayMismatch => {
@@ -394,6 +489,27 @@ fn live_lease(descriptor: &StorageDescriptor) -> Result<StoreLease, OfflineResto
     })
 }
 
+/// Probe the writer's advisory lock without opening the database or advancing
+/// the lease's persisted writer generation. Placement still takes the exclusive lease.
+pub fn check_offline_restore_lease(
+    data_dir: &Path,
+    descriptor: &StorageDescriptor,
+) -> Result<(), OfflineRestoreError> {
+    validate_layout(descriptor, data_dir)?;
+    let key = LeaseKey::new(
+        &descriptor.module_id,
+        descriptor.backend.label(),
+        &descriptor.storage_namespace,
+    );
+    FileLeaseStore::new(data_dir)
+        .acquire_shared(&key)
+        .map(drop)
+        .map_err(|error| match error {
+            cortexkit_lease::LeaseError::Held { .. } => OfflineRestoreError::InUse,
+            error => OfflineRestoreError::Store(RegistryError::Store(StoreError::Lease(error))),
+        })
+}
+
 fn refuse_live_sidecars(data_dir: &Path) -> Result<(), OfflineRestoreError> {
     for name in ["store.db-wal", "store.db-shm"] {
         if entry_exists(&data_dir.join(name))? {
@@ -414,11 +530,52 @@ pub fn stage_and_adopt_backup_store(
     adoption: RestoreAdoption<'_>,
     progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> Result<RestoreInventory, OfflineRestoreError> {
+    stage_and_adopt_backup_store_inner(
+        backup_db, data_dir, undo_dir, descriptor, adoption, progress, None,
+    )
+}
+
+/// Authorize the current destination while holding its writer lease, before
+/// staging the backup or moving files. Preflight alone cannot authorize a swap.
+pub fn stage_and_adopt_backup_store_guarded(
+    backup_db: &Path,
+    data_dir: &Path,
+    undo_dir: &Path,
+    descriptor: &StorageDescriptor,
+    adoption: RestoreAdoption<'_>,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
+    mut authorize: impl FnMut(OfflineHereInspection) -> bool,
+) -> Result<RestoreInventory, OfflineRestoreError> {
+    stage_and_adopt_backup_store_inner(
+        backup_db,
+        data_dir,
+        undo_dir,
+        descriptor,
+        adoption,
+        progress,
+        Some(&mut authorize),
+    )
+}
+
+fn stage_and_adopt_backup_store_inner(
+    backup_db: &Path,
+    data_dir: &Path,
+    undo_dir: &Path,
+    descriptor: &StorageDescriptor,
+    adoption: RestoreAdoption<'_>,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
+    authorize: Option<&mut dyn FnMut(OfflineHereInspection) -> bool>,
+) -> Result<RestoreInventory, OfflineRestoreError> {
     validate_layout(descriptor, data_dir)?;
     let inspection = inspect_store_path_readonly(backup_db).map_err(OfflineRestoreError::Backup)?;
     refuse_live_sidecars(data_dir)?;
     let lease = live_lease(descriptor)?;
     refuse_live_sidecars(data_dir)?;
+    if let Some(authorize) = authorize {
+        if !authorize(inspect_offline_store_here(&data_dir.join("store.db"))) {
+            return Err(OfflineRestoreError::DestinationRefused);
+        }
+    }
     let undo_dir = validate_undo_dir(data_dir, undo_dir)?;
     let resolved_backup = backup_db.canonicalize()?;
     let live_root = data_dir.canonicalize()?;
@@ -567,13 +724,14 @@ fn undo_held(
     mut marker: UndoMarker,
     recorded: bool,
 ) -> io::Result<()> {
+    preserve_taken_back(data_dir, undo_dir, &marker, recorded)?;
     for &entry in LIVE_ENTRIES {
         let saved = undo_dir.join(entry);
         let live = data_dir.join(entry);
         if entry_exists(&saved)? {
             remove_entry(&live)?;
             fs::rename(saved, live)?;
-        } else if recorded && !marker.moved.iter().any(|name| name == entry) {
+        } else if newly_placed_entry(entry, &marker, recorded) {
             remove_entry(&live)?;
         }
     }
@@ -582,6 +740,60 @@ fn undo_held(
     sync_dir(undo_dir)?;
     marker.undone = true;
     write_undo_marker(undo_dir, &marker)
+}
+
+fn newly_placed_entry(entry: &str, marker: &UndoMarker, recorded: bool) -> bool {
+    if recorded {
+        !marker.moved.iter().any(|name| name == entry)
+    } else {
+        // A saved database takes its own sidecars back, never sidecars from
+        // the database that was in use after placement.
+        matches!(entry, "store.db-wal" | "store.db-shm" | "store.db-journal")
+            && marker.moved.iter().any(|name| name == "store.db")
+    }
+}
+
+fn preserve_taken_back(
+    data_dir: &Path,
+    undo_dir: &Path,
+    marker: &UndoMarker,
+    recorded: bool,
+) -> io::Result<()> {
+    let taken_back = undo_dir.join(TAKEN_BACK);
+    if entry_exists(&taken_back)? {
+        if !fs::symlink_metadata(&taken_back)?.is_dir() {
+            return Err(io::Error::other("taken-back is not a directory"));
+        }
+        return Ok(());
+    }
+    let temporary = undo_dir.join(TAKEN_BACK_TEMP);
+    match fs::create_dir(&temporary) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&temporary)?.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    for &entry in LIVE_ENTRIES {
+        let live = data_dir.join(entry);
+        // If a file known to be original isn't in undo, placement did not
+        // move it. Preserve only the files this undo would otherwise discard.
+        let affected =
+            entry_exists(&undo_dir.join(entry))? || newly_placed_entry(entry, marker, recorded);
+        if affected && entry_exists(&live)? {
+            let destination = temporary.join(entry);
+            if entry_exists(&destination)? {
+                return Err(io::Error::other(
+                    "live data changed while it was being taken back",
+                ));
+            }
+            fs::rename(live, destination)?;
+        }
+    }
+    sync_dir(data_dir)?;
+    sync_dir(&temporary)?;
+    fs::rename(temporary, taken_back)?;
+    sync_dir(undo_dir)
 }
 
 fn read_undo(undo_dir: &Path) -> Result<Option<(UndoMarker, bool)>, OfflineRestoreError> {

@@ -1,11 +1,19 @@
-//! Restore inventory and the joined-fleet engine. Only the read is served here;
-//! the batch engine is internal until core can authorize it against the confirmed plan.
+//! Restore inventory and joined-fleet placement authorized by a confirmed run.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
+use cortexkit_restore::{
+    answer::{codes, AnswerError, CountRow, HereNow},
+    run::{HereReply, Phase, RestoreRunReply},
+    What,
+};
 use entorhinal_core::store_restore::{LiveFonso, LocalOriginCheck, RestoreInventory};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use subc_protocol::Principal;
 use tokio::time::Instant;
 
@@ -15,19 +23,53 @@ use crate::{
 };
 
 pub(super) const HERE: &str = "restore.here";
-const DISPLAY_LIMIT: usize = 200;
+pub(super) const TAKE_CHECK: &str = "agent.restore_take_check";
+pub(super) const TAKE_ALL: &str = "agent.restore_take_all";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RestoreRunFetchError {
+    RunUnknown(String),
+}
+
+#[async_trait::async_trait]
+pub(crate) trait RestoreRunClient: Send + Sync {
+    async fn fetch_restore_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RestoreRunReply, RestoreRunFetchError>;
+}
+
+pub(crate) struct UnavailableRestoreRunClient;
+
+#[async_trait::async_trait]
+impl RestoreRunClient for UnavailableRestoreRunClient {
+    async fn fetch_restore_run(
+        &self,
+        _run_id: &str,
+    ) -> Result<RestoreRunReply, RestoreRunFetchError> {
+        Err(RestoreRunFetchError::RunUnknown(
+            "service does not yet expose restore.run on this client".into(),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreTakeRequest {
+    restore_run: String,
+}
 
 pub(super) fn admit_here(admission: &RouteAdmission) -> Result<(), HandlerError> {
     if admission.flow_id.is_some() {
         return Err(HandlerError::new(
             "flow_scope_not_admitted",
-            "restore.here is not accepted on flow-scoped routes",
+            "Restore is not accepted on flow-scoped routes.",
         ));
     }
-    if admission.principal != Some(Principal::Direct) {
+    if admission.principal != Some(Principal::Direct) || !admission.is_unscoped_local() {
         return Err(HandlerError::new(
             "caller_forbidden",
-            "restore.here requires Direct",
+            "Restore requires a direct local caller without a scope.",
         ));
     }
     Ok(())
@@ -40,11 +82,17 @@ fn not_ready() -> HandlerError {
     )
 }
 
-fn identities(fonsos: &[LiveFonso]) -> Value {
-    json!({
-        "ids": fonsos.iter().map(|f| &f.agent_id).collect::<Vec<_>>(),
-        "names": fonsos.iter().map(|f| &f.name).collect::<Vec<_>>(),
-    })
+pub(super) fn identities(fonsos: &[LiveFonso]) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        (
+            "ids".into(),
+            json!(fonsos.iter().map(|f| &f.agent_id).collect::<Vec<_>>()),
+        ),
+        (
+            "names".into(),
+            json!(fonsos.iter().map(|f| &f.name).collect::<Vec<_>>()),
+        ),
+    ])
 }
 
 fn origin_refusal(fonsos: &[LiveFonso]) -> HandlerError {
@@ -52,38 +100,47 @@ fn origin_refusal(fonsos: &[LiveFonso]) -> HandlerError {
         "fonso_not_made_here",
         "one or more Fonsos were not made on this computer",
     );
-    error.detail = Some(identities(fonsos));
+    error.detail = Some(json!(identities(fonsos)));
     error
 }
 
-fn here_rows(fonsos: &[LiveFonso], local_counts: Option<&RestoreInventory>) -> Vec<Value> {
+pub(super) fn here_now_rows(
+    fonsos: &[LiveFonso],
+    local_counts: Option<&RestoreInventory>,
+) -> Result<Vec<HereNow>, AnswerError> {
     let mut rows = Vec::new();
     if !fonsos.is_empty() {
-        let mut row = identities(&fonsos[..fonsos.len().min(DISPLAY_LIMIT)]);
-        row["what"] = json!("fonsos");
-        row["count"] = json!(fonsos.len());
-        if fonsos.len() > DISPLAY_LIMIT {
-            let mut ids = Sha256::new();
-            for fonso in fonsos {
-                ids.update(fonso.agent_id.as_bytes());
-                ids.update(b"\n");
-            }
-            row["ids_sha256"] = json!(format!("{:x}", ids.finalize()));
-        }
-        rows.push(row);
+        let mut ordered: Vec<_> = fonsos.iter().collect();
+        ordered.sort_unstable_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        let (ids, names) = ordered
+            .into_iter()
+            .map(|f| (f.agent_id.clone(), f.name.clone()))
+            .unzip();
+        rows.push(HereNow::from_all(What::FONSOS, ids, Some(names))?);
     }
     if let Some(inventory) = local_counts {
         for (what, count) in [
-            ("projects", inventory.projects),
-            ("workspaces", inventory.workspaces),
-            ("packages", inventory.packages),
+            (What::PROJECTS, inventory.projects),
+            (What::WORKSPACES, inventory.workspaces),
+            (What::PACKAGES, inventory.packages),
         ] {
             if count != 0 {
-                rows.push(json!({"what": what, "count": count}));
+                rows.push(HereNow::counted(what, count));
             }
         }
     }
-    rows
+    Ok(rows)
+}
+
+pub(super) fn comes_back_fonsos(count: usize) -> Vec<CountRow> {
+    (count != 0)
+        .then(|| CountRow::new(What::FONSOS, count as u64))
+        .into_iter()
+        .collect()
+}
+
+fn invalid_inventory(error: AnswerError) -> HandlerError {
+    HandlerError::new(codes::HERE_UNREADABLE, error.to_string())
 }
 
 impl ProjectsHandler {
@@ -109,22 +166,144 @@ impl ProjectsHandler {
             .await?;
         let outcome = if let Some((inventory, origin)) = local {
             match origin {
-                LocalOriginCheck::MadeHere(fonsos) => Ok(here_rows(&fonsos, Some(&inventory))),
-                LocalOriginCheck::NotMadeHere(bad) => Err(origin_refusal(&bad)),
+                LocalOriginCheck::MadeHere(fonsos) => Ok(HereReply::rows(
+                    here_now_rows(&fonsos, Some(&inventory)).map_err(invalid_inventory)?,
+                )),
+                LocalOriginCheck::NotMadeHere(bad) => {
+                    Ok(HereReply::refused("fonso_not_made_here", identities(&bad)))
+                }
             }
         } else {
             let service = self.ready_restore_residence(deadline).await?;
-            self.scan_joined_restore(&service, None, None, deadline)
+            match self
+                .scan_joined_restore(&service, None, None, deadline)
                 .await
-                .map(|check| here_rows(&check.made_here, None))
+            {
+                Ok(check) => Ok(HereReply::rows(
+                    here_now_rows(&check.made_here, None).map_err(invalid_inventory)?,
+                )),
+                Err(error) if error.code == "fonso_not_made_here" => {
+                    let values = error
+                        .detail
+                        .and_then(|detail| serde_json::from_value(detail).ok())
+                        .unwrap_or_default();
+                    Ok(HereReply::refused(error.code, values))
+                }
+                Err(error) => Err(error),
+            }
         };
-        match outcome {
-            Ok(rows) => encode_result(json!({"here_now": rows})),
-            Err(error) if error.code == "fonso_not_made_here" => encode_result(json!({
-                "here_now": [], "refused": {"code": error.code, "values": error.detail},
-            })),
-            Err(error) => Err(error),
+        encode_result(outcome?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_restore_run_client(&mut self, client: Arc<dyn RestoreRunClient>) {
+        self.restore_run_client = client;
+    }
+
+    pub(super) async fn serve_restore_take(
+        &self,
+        method: &str,
+        params: Value,
+        route: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(method, route)?;
+        if !params.is_object() {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "The restore request must be an object.",
+            ));
         }
+        let request: RestoreTakeRequest = serde_json::from_value(params)
+            .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
+        let run = request.restore_run;
+        if run.trim().is_empty() {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "A restore run is required.",
+            ));
+        }
+        let phase = if method == TAKE_CHECK {
+            Phase::Check
+        } else {
+            Phase::Place
+        };
+        if phase == Phase::Place {
+            self.require_not_replaced()?;
+        }
+        let deadline = received
+            + if phase == Phase::Check {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(120)
+            };
+        let reply =
+            tokio::time::timeout_at(deadline, self.restore_run_client.fetch_restore_run(&run))
+                .await
+                .map_err(|_| {
+                    HandlerError::new(
+                        codes::RUN_UNKNOWN,
+                        "The restore run could not be read in time.",
+                    )
+                })?
+                .map_err(|RestoreRunFetchError::RunUnknown(message)| {
+                    HandlerError::new(codes::RUN_UNKNOWN, message)
+                })?;
+        let (plan, step) = reply
+            .verify_step_for(&run, crate::MODULE_ID)
+            .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
+        if !plan.joined || step.phase != phase {
+            return Err(HandlerError::new(
+                codes::RUN_UNKNOWN,
+                "The restore run is not at the requested joined step.",
+            ));
+        }
+        let lost = plan.lost.as_ref().ok_or_else(|| {
+            HandlerError::new(
+                codes::RUN_UNKNOWN,
+                "The restore run does not name a lost computer.",
+            )
+        })?;
+        let check = self
+            .check_joined_restore_take(&run, &lost.machine_id, deadline)
+            .await?;
+        let here_now = here_now_rows(&check.made_here, None).map_err(invalid_inventory)?;
+        plan.may_delete(crate::MODULE_ID, &here_now)
+            .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
+        if phase == Phase::Check {
+            return encode_result(json!({
+                "comes_back": comes_back_fonsos(check.target_agent_ids.len()),
+                "here_now": here_now,
+                "skipped_archived": check.skipped_archived,
+            }));
+        }
+        let mut confirmed = BTreeSet::new();
+        for row in plan.modules.iter().flat_map(|module| &module.lost_here) {
+            if row.what.as_str() != What::FONSOS {
+                continue;
+            }
+            if row.ids_sha256.is_none() {
+                confirmed.extend(row.ids.iter().cloned());
+            } else if here_now.iter().any(|here| {
+                here.what.as_str() == What::FONSOS
+                    && here.ids_sha256 == row.ids_sha256
+                    && here.count == row.count
+            }) {
+                // The digest match authorizes IDs beyond the displayed prefix.
+                confirmed.extend(check.made_here.iter().map(|f| f.agent_id.clone()));
+            }
+        }
+        let result = self
+            .execute_joined_restore_take(&run, &lost.machine_id, &confirmed, deadline)
+            .await?;
+        encode_result(json!({
+            "retired": result.retired,
+            "taken": result.taken,
+            "already_here": result.already_here,
+            "skipped_archived": result.skipped_archived,
+            "comes_back": comes_back_fonsos(result.taken.len() + result.already_here.len()),
+            "here_now": here_now,
+        }))
     }
 
     async fn ready_restore_residence(
@@ -282,10 +461,6 @@ fn take_key(run: &str, agent: &str) -> String {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "joined restore is not dispatched until authorization is wired"
-)]
 pub(super) struct JoinedRestoreTakeResult {
     pub(super) retired: Vec<String>,
     pub(super) taken: Vec<String>,
@@ -293,10 +468,6 @@ pub(super) struct JoinedRestoreTakeResult {
     pub(super) skipped_archived: Vec<String>,
 }
 
-#[allow(
-    dead_code,
-    reason = "joined restore is not dispatched until authorization is wired"
-)]
 impl ProjectsHandler {
     pub(super) async fn check_joined_restore_take(
         &self,
@@ -458,10 +629,6 @@ impl ProjectsHandler {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "joined restore is not dispatched until authorization is wired"
-)]
 fn retirement_order(
     mut pending: BTreeSet<String>,
     mut reports: Vec<(String, String)>,
@@ -487,3 +654,63 @@ fn retirement_order(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+    use cortexkit_restore::{
+        plan::{HereComputer, LostComputer, LostHere, Plan, PlanBackup, PlanModule},
+        run::{RunState, Step},
+    };
+
+    pub(crate) struct TestRun(pub(crate) std::sync::Mutex<RestoreRunReply>);
+
+    #[async_trait::async_trait]
+    impl RestoreRunClient for TestRun {
+        async fn fetch_restore_run(
+            &self,
+            _run_id: &str,
+        ) -> Result<RestoreRunReply, RestoreRunFetchError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    pub(crate) fn reply(
+        run: &str,
+        step: Step,
+        lost: Option<LostComputer>,
+        joined: bool,
+        lost_here: Vec<LostHere>,
+    ) -> RestoreRunReply {
+        let mut plan = Plan::default();
+        plan.here = HereComputer {
+            machine_id: "synthetic-replacement".into(),
+            ..Default::default()
+        };
+        plan.backup = PlanBackup {
+            account_id: "synthetic-account".into(),
+            device: "synthetic-backup-device".into(),
+            manifest_id: "synthetic-manifest".into(),
+            commit_hash: "0".repeat(64),
+            ..Default::default()
+        };
+        plan.joined = joined;
+        plan.lost = lost;
+        plan.modules.push(PlanModule {
+            module: crate::MODULE_ID.into(),
+            version: "0.1.0".into(),
+            lost_here,
+            ..Default::default()
+        });
+        RestoreRunReply {
+            op: RestoreRunReply::OP.into(),
+            run: run.into(),
+            state: RunState::Running,
+            confirmed_at_ms: Some(100),
+            plan_sha256: Some(plan.canonical_digest().unwrap()),
+            plan: Some(plan),
+            step: Some(step),
+            extra: BTreeMap::new(),
+        }
+    }
+}

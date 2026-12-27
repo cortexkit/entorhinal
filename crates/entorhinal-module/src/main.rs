@@ -54,7 +54,6 @@ use subc_protocol::{
 // being free from then on -- it becomes a data migration. This module has never
 // been deployed, which is the only reason a one-line change is sufficient.
 const MODULE_ID: &str = "entorhinal";
-#[cfg(test)]
 const DEFAULT_STORAGE_NAMESPACE: &str = "default";
 
 mod agent_ops;
@@ -99,6 +98,7 @@ mod liveness_bus;
 mod paired_app;
 mod project_folder;
 mod replacement_watch;
+mod restore_cli;
 mod restore_ops;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
@@ -230,6 +230,12 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os();
     if args.nth(1).is_some_and(|verb| verb == "doctor") {
         return doctor::run(&args.collect::<Vec<_>>());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|verb| verb == "restore")
+    {
+        return restore_cli::run(&std::env::args_os().skip(2).collect::<Vec<_>>());
     }
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let module_started_at = Instant::now();
@@ -851,6 +857,7 @@ struct ProjectsHandler {
     hub_sql: Arc<move_driver::SqlOperations>,
     hub_tail_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     hub_shared_log: Arc<Mutex<Option<Arc<dyn hub_identity_log::SharedLog>>>>,
+    restore_run_client: Arc<dyn restore_ops::RestoreRunClient>,
     hub_switch: Option<hub_switch::Switch>,
     catch_up_wake: Arc<tokio::sync::Notify>,
     participant_discovery: Arc<dyn participant_discovery::ParticipantDiscovery>,
@@ -1015,6 +1022,7 @@ const PROJECTS_GENERATION_CONTROL_OP: &str = "projects.generation";
 const CONTROL_ENUMERATE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MUTATING_METHODS: &[&str] = &[
+    restore_ops::TAKE_ALL,
     project_folder::ADD,
     project_folder::CANCEL,
     "placement.backfill",
@@ -1194,6 +1202,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         ));
     }
     if method == store_origin::ADOPT
+        || method == restore_ops::TAKE_ALL
         || method == "placement.backfill"
         || method == "move_root_to_new_project"
         || method == "identity_log.enable"
@@ -1427,6 +1436,7 @@ impl ProjectsHandler {
             hub_sql: Arc::default(),
             hub_tail_task: Arc::default(),
             hub_shared_log: Arc::default(),
+            restore_run_client: Arc::new(restore_ops::UnavailableRestoreRunClient),
             hub_switch,
             catch_up_wake: Arc::default(),
             participant_discovery,
@@ -1617,7 +1627,10 @@ impl ProjectsHandler {
         if method == hub_membership::METHOD {
             hub_membership::admit(&admission)?;
         }
-        if method == restore_ops::HERE {
+        if matches!(
+            method,
+            restore_ops::HERE | restore_ops::TAKE_CHECK | restore_ops::TAKE_ALL
+        ) {
             restore_ops::admit_here(&admission)?;
         }
         if method == roles::TAKE {
@@ -2171,6 +2184,22 @@ impl ProjectsHandler {
         }
         if request.method == restore_ops::HERE {
             return match Box::pin(self.serve_restore_here(request.params, key, received)).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if matches!(
+            request.method.as_str(),
+            restore_ops::TAKE_CHECK | restore_ops::TAKE_ALL
+        ) {
+            return match Box::pin(self.serve_restore_take(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
+            {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
@@ -3719,6 +3748,8 @@ fn manifest() -> ModuleManifest {
                     "Check registry invariants and report inconsistencies without mutating.",
                 ),
                 management_operation(restore_ops::HERE, ManagementOperationKind::Query, "List the Fonsos and local registry data that replacement-computer restore would remove."),
+                management_operation(restore_ops::TAKE_CHECK, ManagementOperationKind::Query, "Check a confirmed joined restore and count the Fonsos that can come back."),
+                management_operation(restore_ops::TAKE_ALL, ManagementOperationKind::Mutate, "Take over Fonsos and retire confirmed local Fonsos for a joined restore."),
                 management_operation(
                     "rebuild",
                     ManagementOperationKind::Mutate,
@@ -5099,6 +5130,7 @@ mod tests {
             }
             let executive = authorize_write(method, Some(&reserved(WRITER_MODULE)));
             if *method == store_origin::ADOPT
+                || *method == restore_ops::TAKE_ALL
                 || folder_job_write
                 || is_confirmed_folder_write(method)
                 || project_pack::CONFIRMED.contains(method)

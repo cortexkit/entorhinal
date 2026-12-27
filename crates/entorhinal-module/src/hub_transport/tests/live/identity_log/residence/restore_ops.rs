@@ -1,6 +1,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[path = "../../../../../restore_ops/joined_tests.rs"]
+mod joined_tests;
+
 const HERE: &str = "restore.here";
 const RUN: &str = "test-restore-run";
 const LOST_MACHINE: &str = "11112222333344445555666677778888";

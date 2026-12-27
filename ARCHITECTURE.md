@@ -70,6 +70,8 @@ One SQLite store in the folder the daemon's storage descriptor names, opened beh
 
 Package files live outside SQLite, in a content-addressed folder beside the store, and are re-verified on every read. At startup the module writes `engram-catalog.json` beside the store, telling engram's backup how to copy `store.db`.
 
+**Replacement-computer restore.** `ck-entorhinal restore --here` reads a SQLite snapshot without taking the writer lease. Offline placement verifies the handoff, rechecks what would be lost under that lease, and adopts and verifies a staging copy before swapping files. Undo keeps the replaced state under `taken-back/` before moving the original files back. Joined restore leaves local files alone: Direct, unscoped management calls check the active restore step and the confirmed plan before taking over Fonsos. Run-based calls refuse with `run_unknown` until the service client supports the `restore.run` query; they do not proceed as manual calls.
+
 ## How a request runs
 
 **Startup.** The daemon starts the module with `--subc <connection file>`. In HELLO_ACK it supplies the storage descriptor and this machine's id. The module opens the store, retrying while an exiting predecessor still holds the lease, checks that the store was made on this machine (rule 7 under "Rules that bite"), and starts its background tasks. While storage is not ready, requests that need it refuse `store_unavailable`; a store still sharing the old way reports `legacy_sharing_unsupported` instead.
