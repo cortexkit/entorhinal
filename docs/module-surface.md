@@ -82,12 +82,13 @@ to carry data, not to coordinate the move.
 
 Entorhinal takes `/agent_requests` from the daemon's effective settings for
 this computer. Changes take effect for new requests without a restart; a
-missing or unreadable value uses `ask_with_check`.
+missing value uses `ask_allow_always` (the Balanced default), while an
+unreadable value fails closed to `ask_with_check`.
 
 | Value (tightest first) | Fonso tool requests |
 |---|---|
-| `ask_with_check` (Locked, default) | Ask with the computer's check; do not offer or use standing grants. |
-| `ask_allow_always` (Careful, Balanced) | Ask unless covered; offer "Always allow" for eligible requests and use existing grants. |
+| `ask_with_check` (Locked) | Ask with the computer's check; do not offer or use standing grants. |
+| `ask_allow_always` (Careful, Balanced, default) | Ask unless covered; offer "Always allow" for eligible requests and use existing grants. |
 | `no_question` (Open) | Allow without a card and audit the decision, unless a package needs the person's choices, consumer approval or publisher trust. |
 
 The setting is `lower_only`: an earlier value in the table is tighter. It

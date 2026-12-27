@@ -143,9 +143,21 @@ async fn assert_latest_audit(f: &Fixture, tool: &str, result: &Value, kind: &str
 }
 
 #[tokio::test]
-async fn agent_requests_workspace_ask_with_check_is_default() {
+async fn agent_requests_workspace_ask_allow_always_is_default() {
     let (mut f, fake) = fixture(0);
     f.handler.agent_requests = Default::default();
+    fake.script("consent.await", Effect::Answer("approve_once"));
+    let tool = "projects_create_workspace";
+    let reply = tool_result(f.call(tool, workspace("default", "Default")).await);
+    assert_eq!(fake.card_count(), 1);
+    assert_eq!(latest_card_options(&fake, false), ["approve_once", "deny"]);
+    assert_latest_audit(&f, tool, &reply, "card").await;
+}
+
+#[tokio::test]
+async fn agent_requests_workspace_ask_with_check_requires_presence() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "ask_with_check").await;
     fake.script("consent.await", Effect::AnswerWithPresence);
     let tool = "projects_create_workspace";
     let reply = tool_result(f.call(tool, workspace("locked", "Locked")).await);

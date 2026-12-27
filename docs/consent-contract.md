@@ -31,8 +31,8 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 
 | `/agent_requests` | Approval for a new request |
 |---|---|
-| `ask_with_check` (default) | A card requiring the computer's check. No "Always allow" option; standing grants are kept but not used. |
-| `ask_allow_always` | A card with one-tap approval and "Always allow" where supported, or no card if covered by a grant. |
+| `ask_with_check` | A card requiring the computer's check. No "Always allow" option; standing grants are kept but not used. |
+| `ask_allow_always` (default) | A card with one-tap approval and "Always allow" where supported, or no card if covered by a grant. |
 | `no_question` | No card for workspace creation, project registration, or a catalog install that needs no decisions or further publisher approval. |
 
 The daemon delivers changes live. A retry of an existing card still follows

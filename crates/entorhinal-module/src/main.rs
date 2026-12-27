@@ -3983,7 +3983,7 @@ fn entorhinal_settings_schema() -> Value {
                 "title": "Fonso requests",
                 "description": "Choose whether a Fonso creating a workspace, registering a project folder or installing a package asks with the computer's check, asks with an option to always allow, or proceeds without asking.",
                 "enum": agent_requests::VALUES,
-                "default": agent_requests::VALUES[0],
+                "default": agent_requests::DEFAULT_VALUE,
                 "x-ck-apply": "live",
                 "x-ck-layers": ["user"],
                 "x-ck-bound": "lower_only",
@@ -7355,7 +7355,7 @@ mod tests {
         let values = json!(["ask_with_check", "ask_allow_always", "no_question"]);
         assert_eq!(property["type"], "string");
         assert_eq!(property["enum"], values);
-        assert_eq!(property["default"], "ask_with_check");
+        assert_eq!(property["default"], "ask_allow_always");
         assert_eq!(property["x-ck-bound"], "lower_only");
         assert_eq!(property["x-ck-ordering"], values);
         assert_eq!(property["x-ck-apply"], "live");
@@ -7395,7 +7395,6 @@ mod tests {
         let handler = ProjectsHandler::with_runtime("config-apply-test".into(), || 7);
         use agent_requests::{apply_for_test, Mode};
         for invalid in [
-            json!({}),
             json!({"agent_requests":false}),
             json!({"agent_requests":"unknown"}),
         ] {
@@ -7404,6 +7403,9 @@ mod tests {
             apply_for_test(&handler, invalid).await;
             assert_eq!(handler.agent_requests.get(), Mode::AskWithCheck);
         }
+        apply_for_test(&handler, json!({"agent_requests":"no_question"})).await;
+        apply_for_test(&handler, json!({})).await;
+        assert_eq!(handler.agent_requests.get(), Mode::AskAllowAlways);
     }
 
     #[test]

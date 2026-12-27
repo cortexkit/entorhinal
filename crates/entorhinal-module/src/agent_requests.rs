@@ -7,6 +7,7 @@ use subc_client_rs::config::{
 };
 
 pub(super) const VALUES: [&str; 3] = ["ask_with_check", "ask_allow_always", "no_question"];
+pub(super) const DEFAULT_VALUE: &str = VALUES[1];
 const POINTER: &str = "/agent_requests";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,8 +18,13 @@ pub(super) enum Mode {
     NoQuestion,
 }
 
-#[derive(Default)]
 pub(super) struct Setting(AtomicU8);
+
+impl Default for Setting {
+    fn default() -> Self {
+        Self(AtomicU8::new(Mode::AskAllowAlways as u8))
+    }
+}
 
 impl Setting {
     pub fn get(&self) -> Mode {
@@ -30,10 +36,14 @@ impl Setting {
     }
 
     pub fn apply(&self, effective: &Value) {
-        let mode = match effective.pointer(POINTER).and_then(Value::as_str) {
-            Some(value) if value == VALUES[1] => Mode::AskAllowAlways,
-            Some(value) if value == VALUES[2] => Mode::NoQuestion,
-            _ => Mode::AskWithCheck,
+        let mode = match effective.pointer(POINTER) {
+            None => Mode::AskAllowAlways,
+            Some(value) => match value.as_str() {
+                Some(value) if value == VALUES[1] => Mode::AskAllowAlways,
+                Some(value) if value == VALUES[2] => Mode::NoQuestion,
+                // Any unreadable or unrecognized explicit value fails closed to the tightest mode.
+                _ => Mode::AskWithCheck,
+            },
         };
         self.0.store(mode as u8, Ordering::Relaxed);
     }
@@ -56,7 +66,7 @@ pub(super) fn review(request: ConfigReviewRequest) -> ConfigReviewReply {
         let tuple = schema
             .review_tuple(&layers, &ValidationContext::new("entorhinal", None))
             .ok()?;
-        let default = json!(VALUES[0]);
+        let default = json!(DEFAULT_VALUE);
         let old = request
             .base
             .as_ref()
@@ -139,7 +149,7 @@ mod tests {
         assert!(reply.refusals.is_empty(), "{:?}", reply.refusals);
         let field = &reply.fields[0];
         assert_eq!(field.path, "/agent_requests");
-        assert_eq!(field.old, RecordedValue::new(json!("ask_with_check")));
+        assert_eq!(field.old, RecordedValue::new(json!("ask_allow_always")));
         assert_eq!(field.new, RecordedValue::new(json!("no_question")));
         assert_eq!(field.old_source, Layer::Default);
         assert_eq!(field.new_source, Layer::User);
@@ -147,5 +157,32 @@ mod tests {
         let refused = review(request(br#"{"agent_requests":"unknown"}"#));
         assert!(refused.fields.is_empty());
         assert_eq!(refused.refusals[0].paths, ["/agent_requests"]);
+    }
+
+    #[test]
+    fn declared_settings_defaults_match_balanced_safety_level() {
+        let schema = crate::entorhinal_settings_schema();
+        let properties = schema["properties"]
+            .as_object()
+            .expect("settings schema declares properties");
+        let mut checked = 0usize;
+        for (name, property) in properties {
+            if let Some(safety) = property.get("x-ck-safety") {
+                assert_eq!(
+                    property.get("default"),
+                    safety.pointer("/balanced/value"),
+                    "setting {name} built-in default must equal its balanced x-ck-safety value",
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "expected at least one x-ck-safety setting");
+
+        // Fresh runtime state before config_apply and with an empty effective object
+        // must also match the declared balanced default.
+        let setting = Setting::default();
+        assert_eq!(setting.get(), Mode::AskAllowAlways);
+        setting.apply(&json!({}));
+        assert_eq!(setting.get(), Mode::AskAllowAlways);
     }
 }
