@@ -98,6 +98,16 @@ impl RegistryStore {
         self.read(|conn| lookup(conn, Some(author)))
     }
 
+    /// Return the shared-log authors recorded for a computer.
+    pub fn authors_for_box(&self, box_id: &str) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            let mut query =
+                conn.prepare("SELECT author FROM member_box WHERE box_id=?1 ORDER BY author")?;
+            let authors = query.query_map([box_id], |row| row.get(0))?.collect();
+            authors
+        })
+    }
+
     pub fn own_member_box(&self) -> Result<Option<String>, RegistryError> {
         Ok(self.read(own_row)?.map(|row| row.box_id))
     }

@@ -2048,6 +2048,7 @@ mod tests {
             "hub.join_history",
             "fleet.epoch_current",
             "enumerate",
+            "restore.here",
             "journal_tail",
             "trust",
             "verify",

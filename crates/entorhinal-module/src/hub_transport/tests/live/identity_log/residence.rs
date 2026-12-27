@@ -15,6 +15,7 @@ use subc_client_rs::test_support::{BindIdentity, Frame, FrameType, ModuleHarness
 use subc_client_rs::{BindDecision, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle};
 
 mod node_replay;
+mod restore_ops;
 
 const ROUTE: RouteKey = (20, 1);
 const MIGRATED: &str = "agent_0000000000000040";

@@ -6,12 +6,22 @@
 //! computer) local folder paths must not survive. The reset is journaled as
 //! `store.adopt` so `verify` and `rebuild` replay it identically.
 
-use std::sync::atomic::Ordering;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
+use cortexkit_store::{
+    acquire_store_lease, StorageBackend, StorageDescriptor, StoreError, StoreLease,
+};
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
-use crate::{RegistryError, RegistryStore};
+use crate::{
+    open_immutable_store, recorded_schema_version, RegistryError, RegistryStore, SCHEMA_VERSION,
+};
 
 /// A non-retired, non-merged Fonso (agent) as reported to restore callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,44 +38,588 @@ pub struct LiveFonso {
 pub struct RestoreInventory {
     pub fonsos: Vec<LiveFonso>,
     pub projects: u64,
+    pub folder_backed_projects: u64,
     pub workspaces: u64,
     pub packages: u64,
 }
 
-fn inspect_inventory(conn: &Connection) -> rusqlite::Result<RestoreInventory> {
+fn live_fonsos(conn: &Connection) -> rusqlite::Result<Vec<LiveFonso>> {
     let mut statement = conn.prepare(
         "SELECT agent_id, name FROM agent WHERE terminal_reason IS NULL ORDER BY agent_id",
     )?;
-    let mut fonsos = statement
+    let rows = statement
         .query_map([], |row| {
             Ok(LiveFonso {
                 agent_id: row.get(0)?,
                 name: row.get(1)?,
             })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    fonsos.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-    drop(statement);
+        .collect();
+    rows
+}
 
-    let projects: u64 = conn.query_row("SELECT COUNT(*) FROM project", [], |row| {
-        crate::sql_integer::unsigned(row, 0)
-    })?;
-    let workspaces: u64 = conn.query_row("SELECT COUNT(*) FROM workspace", [], |row| {
-        crate::sql_integer::unsigned(row, 0)
-    })?;
-    let packages: u64 = conn.query_row("SELECT COUNT(*) FROM catalog_install_pin", [], |row| {
-        crate::sql_integer::unsigned(row, 0)
-    })?;
+fn inspect_inventory_at(conn: &Connection, version: u32) -> rusqlite::Result<RestoreInventory> {
+    let count = |sql| conn.query_row(sql, [], |row| crate::sql_integer::unsigned(row, 0));
+    let projects = count("SELECT COUNT(*) FROM project")?;
     Ok(RestoreInventory {
-        fonsos,
+        fonsos: if version >= 4 {
+            live_fonsos(conn)?
+        } else {
+            Vec::new()
+        },
         projects,
-        workspaces,
-        packages,
+        folder_backed_projects: if version >= 53 {
+            count("SELECT COUNT(*) FROM project WHERE rootless = 0")?
+        } else {
+            projects
+        },
+        workspaces: count("SELECT COUNT(*) FROM workspace")?,
+        packages: if version >= 41 {
+            count("SELECT COUNT(*) FROM catalog_install_pin")?
+        } else {
+            0
+        },
     })
+}
+
+fn inspect_inventory(conn: &Connection) -> rusqlite::Result<RestoreInventory> {
+    inspect_inventory_at(conn, SCHEMA_VERSION)
 }
 
 pub fn inspect_store_inventory(conn: &Connection) -> Result<RestoreInventory, RegistryError> {
     inspect_inventory(conn).map_err(RegistryError::from)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalOriginCheck {
+    MadeHere(Vec<LiveFonso>),
+    NotMadeHere(Vec<LiveFonso>),
+}
+
+pub fn check_local_fonsos_made_here_offline(
+    conn: &Connection,
+) -> rusqlite::Result<LocalOriginCheck> {
+    check_local_origin(conn, live_fonsos(conn)?)
+}
+
+fn check_local_origin(
+    conn: &Connection,
+    fonsos: Vec<LiveFonso>,
+) -> rusqlite::Result<LocalOriginCheck> {
+    if fonsos.is_empty() {
+        return Ok(LocalOriginCheck::MadeHere(fonsos));
+    }
+    let has_state: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity_log_state')",
+        [], |row| row.get(0),
+    )?;
+    if has_state
+        && conn.query_row(
+            "SELECT state FROM identity_log_state WHERE id=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )? != "disabled"
+    {
+        return Ok(LocalOriginCheck::NotMadeHere(fonsos));
+    }
+    let adopt_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM registry_journal WHERE op='store.adopt'",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_origin: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('registry_journal') WHERE name='origin')",
+        [],
+        |row| row.get(0),
+    )?;
+    // The origin migration marked every pre-sharing journal row as `here`.
+    let origin = if has_origin || has_state {
+        "origin"
+    } else {
+        "'here'"
+    };
+    let has_shared_history: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM registry_journal WHERE seq > ?1
+                  AND ({origin}='log' OR op IN ('shared.snapshot', 'identity_log.enable')))"
+        ),
+        [adopt_seq],
+        |row| row.get(0),
+    )?;
+    if has_shared_history {
+        return Ok(LocalOriginCheck::NotMadeHere(fonsos));
+    }
+    // agent::journal::record stores the after-image as {"entry": AgentChangeEntry}.
+    let mut creates = conn.prepare(&format!(
+        "SELECT json_extract(payload_json, '$.entry.agent_id') FROM registry_journal
+         WHERE seq > ?1 AND op='agent.create' AND {origin}='here'"
+    ))?;
+    let created_here = creates
+        .query_map([adopt_seq], |row| row.get::<_, Option<String>>(0))?
+        .filter_map(|row| row.transpose())
+        .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+    let not_here: Vec<_> = fonsos
+        .iter()
+        .filter(|fonso| !created_here.contains(&fonso.agent_id))
+        .cloned()
+        .collect();
+    if not_here.is_empty() {
+        Ok(LocalOriginCheck::MadeHere(fonsos))
+    } else {
+        Ok(LocalOriginCheck::NotMadeHere(not_here))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineStoreInspection {
+    pub schema_version: u32,
+    pub inventory: RestoreInventory,
+    pub origin: LocalOriginCheck,
+    pub file_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfflineInspectError {
+    Missing,
+    UpdateRequired { found: u32, supported: u32 },
+    Corrupt(String),
+}
+
+pub fn inspect_store_path_readonly(
+    db_path: &Path,
+) -> Result<OfflineStoreInspection, OfflineInspectError> {
+    use OfflineInspectError::{Corrupt, Missing, UpdateRequired};
+    let metadata = fs::metadata(db_path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Missing,
+        _ => Corrupt(error.to_string()),
+    })?;
+    if !metadata.is_file() || metadata.len() < 100 {
+        return Err(Corrupt("expected a SQLite database file".into()));
+    }
+    let corrupt = |error: rusqlite::Error| Corrupt(error.to_string());
+    let conn = open_immutable_store(db_path).map_err(corrupt)?;
+    let schema_version = recorded_schema_version(&conn).map_err(corrupt)?;
+    if schema_version > SCHEMA_VERSION {
+        return Err(UpdateRequired {
+            found: schema_version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    let check: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(corrupt)?;
+    if check != "ok" {
+        return Err(Corrupt(check));
+    }
+    let inventory = inspect_inventory_at(&conn, schema_version).map_err(corrupt)?;
+    let origin = check_local_origin(&conn, inventory.fonsos.clone()).map_err(corrupt)?;
+    Ok(OfflineStoreInspection {
+        schema_version,
+        inventory,
+        origin,
+        file_bytes: metadata.len(),
+    })
+}
+
+const LIVE_ENTRIES: &[&str] = &[
+    "store.db",
+    "store.db-wal",
+    "store.db-shm",
+    "store.db-journal",
+    "catalog",
+    "session-moves",
+];
+const STAGING: &str = "store.db.restore-staging";
+const STAGING_ENTRIES: &[&str] = &[
+    STAGING,
+    "store.db.restore-staging-wal",
+    "store.db.restore-staging-shm",
+    "store.db.restore-staging-journal",
+    "store.db.restore-staging.lease",
+];
+const UNDO_MARKER: &str = "undo-marker.json";
+const UNDO_MARKER_TEMP: &str = "undo-marker.json.tmp";
+
+#[derive(Debug)]
+pub enum OfflineRestoreError {
+    InUse,
+    Backup(OfflineInspectError),
+    InvalidLayout(String),
+    InvalidUndo(String),
+    ReplayMismatch,
+    Io(io::Error),
+    Store(RegistryError),
+}
+
+impl From<io::Error> for OfflineRestoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<RegistryError> for OfflineRestoreError {
+    fn from(error: RegistryError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl std::fmt::Display for OfflineRestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse => f.write_str("the destination registry store is in use"),
+            Self::Backup(error) => write!(f, "cannot inspect backup: {error:?}"),
+            Self::InvalidLayout(message) | Self::InvalidUndo(message) => f.write_str(message),
+            Self::ReplayMismatch => {
+                f.write_str("the staged registry differs from its journal replay")
+            }
+            Self::Io(error) => error.fmt(f),
+            Self::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for OfflineRestoreError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoOutcome {
+    Nothing,
+    Undone,
+}
+
+pub struct RestoreAdoption<'a> {
+    pub source_machine_id: &'a str,
+    pub restore_run: &'a str,
+    pub this_computer: bool,
+    pub now_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UndoMarker {
+    had_live_files: bool,
+    moved: Vec<String>,
+    undone: bool,
+}
+
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_staging(data_dir: &Path, include_db: bool) -> io::Result<()> {
+    for entry in STAGING_ENTRIES.iter().skip(usize::from(!include_db)) {
+        remove_entry(&data_dir.join(entry))?;
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn write_undo_marker(dir: &Path, marker: &UndoMarker) -> io::Result<()> {
+    let temporary = dir.join(UNDO_MARKER_TEMP);
+    remove_entry(&temporary)?;
+    let mut file = create_private_file(&temporary)?;
+    serde_json::to_writer(&mut file, marker)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, dir.join(UNDO_MARKER))?;
+    sync_dir(dir)
+}
+
+fn validate_layout(
+    descriptor: &StorageDescriptor,
+    data_dir: &Path,
+) -> Result<(), OfflineRestoreError> {
+    let StorageBackend::Sqlite { path } = &descriptor.backend else {
+        return Err(OfflineRestoreError::InvalidLayout(
+            "restore requires SQLite storage".into(),
+        ));
+    };
+    if std::path::absolute(path)? != std::path::absolute(data_dir.join("store.db"))? {
+        return Err(OfflineRestoreError::InvalidLayout(
+            "storage descriptor does not name the live store.db".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_undo_dir(data_dir: &Path, undo_dir: &Path) -> Result<PathBuf, OfflineRestoreError> {
+    let undo_dir = undo_dir.canonicalize()?;
+    let data_dir = data_dir.canonicalize()?;
+    if undo_dir == data_dir
+        || LIVE_ENTRIES
+            .iter()
+            .chain(STAGING_ENTRIES)
+            .any(|entry| undo_dir.starts_with(data_dir.join(entry)))
+    {
+        return Err(OfflineRestoreError::InvalidLayout(
+            "undo directory overlaps live store files".into(),
+        ));
+    }
+    Ok(undo_dir)
+}
+
+fn live_lease(descriptor: &StorageDescriptor) -> Result<StoreLease, OfflineRestoreError> {
+    acquire_store_lease(descriptor).map_err(|error| match error {
+        StoreError::Lease(cortexkit_lease::LeaseError::Held { .. }) => OfflineRestoreError::InUse,
+        error => OfflineRestoreError::Store(RegistryError::Store(error)),
+    })
+}
+
+fn refuse_live_sidecars(data_dir: &Path) -> Result<(), OfflineRestoreError> {
+    for name in ["store.db-wal", "store.db-shm"] {
+        if entry_exists(&data_dir.join(name))? {
+            return Err(OfflineRestoreError::InUse);
+        }
+    }
+    Ok(())
+}
+
+/// Copy and verify the backup under the destination's single-writer lease before
+/// moving any live data. The lease file belongs to the lease implementation
+/// and stays at its original path throughout placement and undo.
+pub fn stage_and_adopt_backup_store(
+    backup_db: &Path,
+    data_dir: &Path,
+    undo_dir: &Path,
+    descriptor: &StorageDescriptor,
+    adoption: RestoreAdoption<'_>,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
+) -> Result<RestoreInventory, OfflineRestoreError> {
+    validate_layout(descriptor, data_dir)?;
+    let inspection = inspect_store_path_readonly(backup_db).map_err(OfflineRestoreError::Backup)?;
+    refuse_live_sidecars(data_dir)?;
+    let lease = live_lease(descriptor)?;
+    refuse_live_sidecars(data_dir)?;
+    let undo_dir = validate_undo_dir(data_dir, undo_dir)?;
+    let resolved_backup = backup_db.canonicalize()?;
+    let live_root = data_dir.canonicalize()?;
+    let named_backup =
+        backup_db
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()?
+            .join(backup_db.file_name().ok_or_else(|| {
+                OfflineRestoreError::InvalidLayout("backup has no file name".into())
+            })?);
+    if LIVE_ENTRIES.iter().chain(STAGING_ENTRIES).any(|entry| {
+        let replaced = live_root.join(entry);
+        resolved_backup.starts_with(&replaced) || named_backup.starts_with(&replaced)
+    }) {
+        return Err(OfflineRestoreError::InvalidLayout(
+            "backup overlaps live store files".into(),
+        ));
+    }
+    if fs::read_dir(&undo_dir)?.next().transpose()?.is_some() {
+        return Err(OfflineRestoreError::InvalidUndo(
+            "placement needs an empty undo directory".into(),
+        ));
+    }
+    let staging = data_dir.join(STAGING);
+    let result = (|| {
+        remove_staging(data_dir, true)?;
+        copy_staging(&resolved_backup, &staging, inspection.file_bytes, progress)?;
+        let store = RegistryStore::open_restore_staging(descriptor, &staging, &lease)?;
+        let inventory = store.apply_replacement_restore(
+            adoption.source_machine_id,
+            adoption.restore_run,
+            adoption.this_computer,
+            adoption.now_ms,
+        )?;
+        if !store.verify()?.ok {
+            return Err(OfflineRestoreError::ReplayMismatch);
+        }
+        let busy: i64 = store
+            .db
+            .with_conn(|conn| {
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            })
+            .map_err(RegistryError::Store)?;
+        if busy != 0 {
+            return Err(OfflineRestoreError::InUse);
+        }
+        drop(store);
+        remove_staging(data_dir, false)?;
+        refuse_live_sidecars(data_dir)?;
+        let mut moved = Vec::new();
+        for &entry in LIVE_ENTRIES {
+            if entry_exists(&data_dir.join(entry))? {
+                moved.push(entry.to_owned());
+            }
+        }
+        // Persist the original layout before the first rename. Recovery can
+        // distinguish an entry not yet moved from one created by the swap.
+        write_undo_marker(
+            &undo_dir,
+            &UndoMarker {
+                had_live_files: !moved.is_empty(),
+                moved: moved.clone(),
+                undone: false,
+            },
+        )?;
+        for entry in moved {
+            fs::rename(data_dir.join(&entry), undo_dir.join(&entry))?;
+        }
+        sync_dir(&undo_dir)?;
+        sync_dir(data_dir)?;
+        fs::rename(&staging, data_dir.join("store.db"))?;
+        fs::create_dir(data_dir.join("catalog"))?;
+        sync_dir(data_dir)?;
+        Ok(inventory)
+    })();
+    if let Err(error) = result {
+        remove_staging(data_dir, true)?;
+        // Ordinary I/O errors can interrupt a rename as well as a crash can.
+        // Restore the old layout now while the writer lease is still held.
+        if let Some((marker, recorded)) = read_undo(&undo_dir)? {
+            undo_held(data_dir, &undo_dir, marker, recorded)?;
+        } else {
+            remove_entry(&undo_dir.join(UNDO_MARKER_TEMP))?;
+        }
+        return Err(error);
+    }
+    result
+}
+
+fn copy_staging(
+    backup: &Path,
+    staging: &Path,
+    total: u64,
+    mut progress: Option<&mut dyn FnMut(u64, u64)>,
+) -> io::Result<()> {
+    let mut source = File::open(backup)?;
+    let mut destination = create_private_file(staging)?;
+    let mut buffer = vec![0; 128 * 1024];
+    let mut done = 0;
+    if let Some(report) = progress.as_mut() {
+        report(0, total);
+    }
+    loop {
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        destination.write_all(&buffer[..read])?;
+        done += read as u64;
+        if let Some(report) = progress.as_mut() {
+            report(done, total);
+        }
+    }
+    if done != total {
+        return Err(io::Error::other("backup size changed while copying"));
+    }
+    destination.sync_all()
+}
+
+/// Reverse placement without opening any database. Unmarked, partially saved
+/// directories only authorize restoring entries actually present in them.
+pub fn undo_restore_swap(
+    data_dir: &Path,
+    undo_dir: &Path,
+    descriptor: &StorageDescriptor,
+) -> Result<UndoOutcome, OfflineRestoreError> {
+    validate_layout(descriptor, data_dir)?;
+    if read_undo(undo_dir)?.is_none() {
+        return Ok(UndoOutcome::Nothing);
+    }
+    let _lease = live_lease(descriptor)?;
+    let undo_dir = validate_undo_dir(data_dir, undo_dir)?;
+    let Some((marker, recorded)) = read_undo(&undo_dir)? else {
+        return Ok(UndoOutcome::Nothing);
+    };
+    remove_staging(data_dir, true)?;
+    undo_held(data_dir, &undo_dir, marker, recorded)?;
+    Ok(UndoOutcome::Undone)
+}
+
+fn undo_held(
+    data_dir: &Path,
+    undo_dir: &Path,
+    mut marker: UndoMarker,
+    recorded: bool,
+) -> io::Result<()> {
+    for &entry in LIVE_ENTRIES {
+        let saved = undo_dir.join(entry);
+        let live = data_dir.join(entry);
+        if entry_exists(&saved)? {
+            remove_entry(&live)?;
+            fs::rename(saved, live)?;
+        } else if recorded && !marker.moved.iter().any(|name| name == entry) {
+            remove_entry(&live)?;
+        }
+    }
+    // Make the restored names durable before declaring undo complete.
+    sync_dir(data_dir)?;
+    sync_dir(undo_dir)?;
+    marker.undone = true;
+    write_undo_marker(undo_dir, &marker)
+}
+
+fn read_undo(undo_dir: &Path) -> Result<Option<(UndoMarker, bool)>, OfflineRestoreError> {
+    let path = undo_dir.join(UNDO_MARKER);
+    if entry_exists(&path)? {
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(OfflineRestoreError::InvalidUndo(
+                "undo marker is not a regular file".into(),
+            ));
+        }
+        let marker: UndoMarker = serde_json::from_reader(File::open(path)?)
+            .map_err(|error| OfflineRestoreError::InvalidUndo(error.to_string()))?;
+        if marker.had_live_files == marker.moved.is_empty()
+            || marker
+                .moved
+                .iter()
+                .any(|name| !LIVE_ENTRIES.contains(&name.as_str()))
+        {
+            return Err(OfflineRestoreError::InvalidUndo(
+                "invalid undo marker entry list".into(),
+            ));
+        }
+        return Ok((!marker.undone).then_some((marker, true)));
+    }
+    let mut moved = Vec::new();
+    for &entry in LIVE_ENTRIES {
+        if entry_exists(&undo_dir.join(entry))? {
+            moved.push(entry.to_owned());
+        }
+    }
+    Ok((!moved.is_empty()).then_some((
+        UndoMarker {
+            had_live_files: true,
+            moved,
+            undone: false,
+        },
+        false,
+    )))
 }
 
 /// Clear journal-derived projections that describe a computer or fleet the
@@ -114,6 +668,29 @@ pub(crate) fn reset_identity_log(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 impl RegistryStore {
+    pub fn check_local_fonsos_made_here_offline(&self) -> Result<LocalOriginCheck, RegistryError> {
+        self.read(check_local_fonsos_made_here_offline)
+    }
+
+    /// Read the sharing mode and inventory from the same SQLite snapshot.
+    pub fn inspect_local_restore_inventory(
+        &self,
+    ) -> Result<Option<(RestoreInventory, LocalOriginCheck)>, RegistryError> {
+        self.read(|conn| {
+            let local = conn.query_row(
+                "SELECT state='disabled' FROM identity_log_state WHERE id=1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !local {
+                return Ok(None);
+            }
+            let inventory = inspect_inventory(conn)?;
+            let origin = check_local_origin(conn, inventory.fonsos.clone())?;
+            Ok(Some((inventory, origin)))
+        })
+    }
+
     pub fn restore_inventory(&self) -> Result<RestoreInventory, RegistryError> {
         self.read(inspect_inventory)
     }
