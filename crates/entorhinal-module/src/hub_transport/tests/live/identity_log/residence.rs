@@ -1283,6 +1283,187 @@ async fn hub_residence_where_many_keeps_own_holder_during_restart() {
 }
 
 #[tokio::test]
+async fn hub_residence_reclaims_own_claim_after_readmission_and_peer_serves_it() {
+    let Some((rig, previous)) = stale_episode_reclaim_rig().await else {
+        return;
+    };
+    readmit_reclaim_owner(&rig).await;
+
+    let key = format!("residence.{OTHER}");
+    let store = store_of(&rig.a.handler);
+    let request = format!("auto_reclaim:{OTHER}:2:{previous}");
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        until(|| {
+            store
+                .hub_attempt(&request)
+                .unwrap()
+                .is_some_and(|attempt| attempt.outcome.is_some())
+        }),
+    )
+    .await
+    .expect("automatic reclaim did not settle");
+    let attempt = store.hub_attempt(&request).unwrap().unwrap();
+    assert_eq!(attempt.write.key, key);
+    assert_eq!(attempt.write.expected, previous);
+    assert_eq!(attempt.write.step, "residence.reclaim");
+    let revision = rig.kv.entry(&key).await.unwrap().unwrap().revision;
+    assert!(revision > previous);
+    let accepted = applied(&rig.b, OTHER, revision).await;
+    assert_eq!(accepted.accepted_revision, Some(revision));
+    assert!(!accepted.integrity_failed);
+    assert_eq!(
+        accepted.body.unwrap(),
+        json!({"v":1,"holder":A,"holder_ep":2,"gen":2,"writer":A,"forced":true})
+    );
+    until(|| ready_for(&rig.b, OTHER)).await;
+    let location = result(where_(&rig.b.handler, OTHER));
+    assert_eq!(location["holder_box"], A);
+    assert_eq!(location["holder_name"], "Fixture owner computer");
+    assert_eq!(location["status"], "held_elsewhere");
+}
+
+#[tokio::test]
+async fn hub_residence_reclaim_cas_leaves_a_concurrent_take_in_place() {
+    let Some((rig, previous)) = stale_episode_reclaim_rig().await else {
+        return;
+    };
+    let key = format!("residence.{OTHER}");
+    let (held, wait_held) = oneshot::channel();
+    let (release, wait_release) = oneshot::channel();
+    let (settled, wait_settled) = oneshot::channel();
+    *rig.a.leaf.epoch_gate.lock().unwrap() = Some((
+        key.clone(),
+        Gate::HoldKv {
+            held,
+            release: wait_release,
+            settled,
+        },
+    ));
+    readmit_reclaim_owner(&rig).await;
+    within(wait_held).await.unwrap();
+
+    let winner = record(B, B, 2, true);
+    let revision = put(&rig, OTHER, previous, B, winner.clone()).await;
+    release.send(()).unwrap();
+    assert_eq!(
+        within(wait_settled).await.unwrap().unwrap_err(),
+        "revision_moved"
+    );
+    let accepted = applied(&rig.a, OTHER, revision).await;
+    assert_eq!(accepted.body, Some(winner));
+    assert_eq!(accepted.accepted_revision, Some(revision));
+    let store = store_of(&rig.a.handler);
+    let request = format!("auto_reclaim:{OTHER}:2:{previous}");
+    until(|| {
+        store
+            .hub_attempt(&request)
+            .unwrap()
+            .and_then(|attempt| attempt.outcome)
+            .is_some()
+    })
+    .await;
+    assert_eq!(
+        rig.kv.entry(&key).await.unwrap().unwrap().revision,
+        revision
+    );
+}
+
+async fn stale_episode_reclaim_rig() -> Option<(IdentityRig, u64)> {
+    let rig = IdentityRig::new().await?;
+    migrate_identity(&rig.a, OTHER, "Fixture Fonso");
+    migrate_identity(&rig.b, OTHER, "Fixture Fonso");
+    record_display_name(&rig.b, &"a5".repeat(16), A, "Fixture owner computer");
+    for node in [&rig.a, &rig.b] {
+        bind(&node.handler, subc_protocol::Principal::Direct);
+        let image = Image(HashMap::from([(OTHER.into(), (Some(A.into()), 1))]));
+        residence(node, Arc::new(image));
+    }
+    let mut seeded = record(A, A, 1, false);
+    seeded["seeded"] = json!(true);
+    let revision = put(&rig, OTHER, 0, A, seeded).await;
+    for node in [&rig.a, &rig.b] {
+        assert_eq!(
+            applied(node, OTHER, revision).await.accepted_revision,
+            Some(revision)
+        );
+        until(|| ready_for(node, OTHER)).await;
+    }
+    Some((rig, revision))
+}
+
+async fn readmit_reclaim_owner(rig: &IdentityRig) {
+    let owner_key = hub_membership::tests::anchor(A, &rig.keys).fleet_record_ed25519;
+    for (expected, writer, writer_ep, kind, body) in [
+        (
+            0,
+            B,
+            0,
+            "member.removed",
+            json!({"box_id":A,"epoch":2,"removal_id":"remove-owner","key_history":[owner_key]}),
+        ),
+        (
+            1,
+            B,
+            0,
+            "member.admitted",
+            json!({"box_id":A,"after_removal_id":"remove-owner","request_id":"readmit-owner"}),
+        ),
+        (
+            2,
+            B,
+            0,
+            "member.removed",
+            json!({"box_id":A,"epoch":3,"removal_id":"remove-owner-again","key_history":[owner_key]}),
+        ),
+        (
+            3,
+            B,
+            0,
+            "member.admitted",
+            json!({"box_id":A,"after_removal_id":"remove-owner-again","request_id":"readmit-owner-again"}),
+        ),
+        (
+            4,
+            A,
+            2,
+            "member.key",
+            json!({"box_id":A,"fingerprint":A,"version":owner_key.version,"pub":owner_key.public,"history":[owner_key]}),
+        ),
+    ] {
+        let id = hub_write::new_op_id().unwrap();
+        let signed = fleet_record::prepare(
+            &ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0),
+            rig.keys.as_ref(),
+            &Header {
+                kind: kind.into(),
+                key: LOG_SUBJECT.into(),
+                writer: writer.into(),
+                writer_ep,
+                entry_id: id.clone(),
+            },
+            &body,
+        )
+        .await
+        .unwrap();
+        let node = if writer == A { &rig.a } else { &rig.b };
+        node.leaf
+            .session()
+            .append(
+                signed.into_bytes(),
+                expected,
+                &id,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        for node in [&rig.a, &rig.b] {
+            within_step(kind, through(&node.handler, expected + 1)).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn hub_residence_forced_take_removed_and_engram_holders() {
     let Some(mut rig) = IdentityRig::new().await else {
         return;
