@@ -1058,6 +1058,10 @@ impl CatalogTrust {
                     refusal: None,
                     fetch_full: false,
                     cursor_advanced: false,
+                    changed_packages: Default::default(),
+                    full_feed: false,
+                    from_seq: after,
+                    to_seq: after,
                 });
             }
             let reply = strict(&response.bytes)?;
@@ -1135,6 +1139,8 @@ impl CatalogTrust {
                         };
                         let mut holds = rows.to_vec();
                         let mut results = Vec::new();
+                        let mut changed_packages = std::collections::BTreeSet::new();
+                        let full_feed = mode == status::FeedMode::Full;
                         if pure
                             .refusal
                             .as_ref()
@@ -1150,6 +1156,10 @@ impl CatalogTrust {
                                             status::NextStep::FetchFullFeed
                                         ),
                                         cursor_advanced: false,
+                                        changed_packages,
+                                        full_feed,
+                                        from_seq: cursor,
+                                        to_seq: cursor,
                                     },
                                     None,
                                 ),
@@ -1185,6 +1195,7 @@ impl CatalogTrust {
                                 });
                                 holds.push(stored.clone());
                                 write.statuses.push(stored);
+                                changed_packages.insert(s.name);
                                 Ok(applied.result)
                             });
                             results.push((record.id.clone(), result));
@@ -1205,6 +1216,14 @@ impl CatalogTrust {
                                     refusal: pure.refusal.map(Into::into),
                                     fetch_full: mode == status::FeedMode::After && rollback,
                                     cursor_advanced: all_ok,
+                                    changed_packages,
+                                    full_feed,
+                                    from_seq: cursor,
+                                    to_seq: if all_ok && !read_only {
+                                        Some(seq)
+                                    } else {
+                                        cursor
+                                    },
                                 },
                                 read_only.then(|| std::sync::Arc::new(holds)),
                             ),
@@ -1238,9 +1257,13 @@ pub struct FeedApply {
     pub refusal: Option<CatalogError>,
     pub fetch_full: bool,
     pub cursor_advanced: bool,
+    pub changed_packages: std::collections::BTreeSet<String>,
+    pub full_feed: bool,
+    pub from_seq: Option<u64>,
+    pub to_seq: Option<u64>,
 }
 impl FeedApply {
-    fn is_clean(&self) -> bool {
+    pub(super) fn is_clean(&self) -> bool {
         self.refusal.is_none() && self.results.iter().all(|(_, result)| result.is_ok())
     }
 }

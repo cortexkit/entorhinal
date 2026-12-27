@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_agent::tests::install_target::replace_pins;
+use crate::catalog_agent::tests::{install_target::replace_pins, serve_script_free_skill};
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::fake_registry::CatalogTestStore as _;
@@ -102,6 +102,7 @@ impl Fixture {
             update_work: None,
             automatic_wake: tokio::sync::Notify::new(),
             checks: Arc::default(),
+            feed_deltas: Mutex::default(),
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
             sources: Arc::new(move |store, scope| {
@@ -1007,6 +1008,601 @@ async fn catalog_poll_update_appears_after_verified_new_release() {
     );
 }
 
+const UPDATE_A: &str = "@example/hello-skill";
+const UPDATE_B: &str = "@example/other-skill";
+const UPDATE_FEED: &str = "/v1/scopes/example/status";
+
+thread_local! {
+    static UPDATE_CLOCK: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_update_hour() -> i64 {
+    UPDATE_CLOCK.set(UPDATE_CLOCK.get() + HOUR_MS as i64);
+    UPDATE_CLOCK.get()
+}
+
+impl Fixture {
+    fn update_worker(&self) -> Worker {
+        UPDATE_CLOCK.set(clock());
+        let mut worker = self.worker();
+        worker.clock = || UPDATE_CLOCK.get();
+        worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+        worker
+    }
+
+    fn serve_listing(&self, name: &str, versions: &[Value]) {
+        self.fake.serve(
+            &format!("/v1/packages/{}", &name[1..]),
+            Reply::bytes(json!({"name":name,"versions":versions}).to_string()),
+        );
+    }
+
+    fn serve_unchanged(&self, seq: u64) {
+        self.fake.serve(
+            &format!("{UPDATE_FEED}?after={seq}"),
+            Reply {
+                status: 304,
+                ..Reply::bytes("")
+            },
+        );
+    }
+
+    fn serve_update_delta(&self, after: u64, release: &Value) {
+        let seq = after + 1;
+        let mut record = release["status"].clone();
+        record["feed_seq"] = json!(seq);
+        self.fake.serve(
+            &format!("{UPDATE_FEED}?after={after}"),
+            Reply {
+                headers: vec![("ETag".into(), format!("\"poll-{seq}\""))],
+                ..Reply::bytes(
+                    json!({
+                        "schema":"ck-status-feed/v1", "scope":"example", "feed_seq":seq,
+                        "records":[record],
+                    })
+                    .to_string(),
+                )
+            },
+        );
+    }
+
+    fn assert_update_calls(&self, feed: &[&str], listings: &[&str]) {
+        let calls = std::mem::take(&mut *self.fake.calls.lock().unwrap());
+        let feeds: Vec<_> = calls
+            .iter()
+            .filter(|path| path.starts_with(UPDATE_FEED))
+            .collect();
+        assert_eq!(feeds, feed, "status calls in {calls:?}");
+        let packages = calls
+            .iter()
+            .filter(|path| path.starts_with("/v1/packages/"));
+        if listings.is_empty() {
+            assert_eq!(
+                packages.count(),
+                0,
+                "expected no package calls in {calls:?}"
+            );
+        } else {
+            let mut actual: Vec<_> = packages
+                .filter(|path| path.split('/').count() == 5)
+                .collect();
+            let mut expected: Vec<_> = listings
+                .iter()
+                .map(|name| format!("/v1/packages/{}", &name[1..]))
+                .collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(
+                actual,
+                expected.iter().collect::<Vec<_>>(),
+                "listing calls in {calls:?}"
+            );
+        }
+    }
+
+    async fn install_two_skills(&self, worker: &Worker) {
+        let store = worker.store().unwrap();
+        let mut trust = (worker.sources)(store.clone(), "@example").unwrap();
+        let mut pins = Vec::new();
+        for name in [UPDATE_A, UPDATE_B] {
+            serve_script_free_skill(&self.fake, name, "1.0.0");
+            let verified = trust.verify_version(name, "1.0.0").await.unwrap();
+            pins.push(crate::catalog_install_target::package_pin(&verified, true).unwrap());
+        }
+        replace_pins(&store, pins, "delta-two-skills");
+        self.fake.calls.lock().unwrap().clear();
+    }
+}
+
+fn update_version(store: &RegistryStore, name: &str) -> Option<String> {
+    store
+        .catalog_auto_update_offer(name)
+        .unwrap()
+        .map(|offer| offer.pin.version)
+}
+
+#[derive(Default)]
+struct OfflineUpdateDaemon(AtomicU64);
+
+#[async_trait::async_trait]
+impl crate::catalog_consumer::ConsumerDiscovery for OfflineUpdateDaemon {
+    async fn catalog_list(
+        &self,
+    ) -> Result<subc_client_rs::CatalogList, crate::log_client::TransportError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(crate::log_client::TransportError::Unavailable)
+    }
+
+    async fn open(
+        &self,
+        _: &str,
+    ) -> Result<Arc<dyn crate::log_client::LogTransport>, crate::log_client::TransportError> {
+        Err(crate::log_client::TransportError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_skips_hourly_and_manual_listings() {
+    let f = Fixture::new().await;
+    f.serve_listing(UPDATE_A, &[]);
+    let worker = f.update_worker();
+    let store = worker.store().unwrap();
+    let mut handler = ProjectsHandler::with_runtime("delta-manual".into(), worker.clock);
+    handler.store = f.slot.clone();
+    handler.catalog_agent.sources = worker.sources.clone();
+    let daemon = Arc::new(OfflineUpdateDaemon::default());
+    handler.catalog_agent.consumers = daemon.clone();
+
+    handler.catalog_poll_once().await.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[UPDATE_A]);
+    let previous = store.catalog_update_poll_previous().unwrap().unwrap();
+    assert_eq!(
+        previous.scope_feeds["@example"].etag.as_deref(),
+        Some("\"poll-1\"")
+    );
+    assert_eq!(previous.status.unwrap().checked_at_ms, clock());
+    assert_eq!(update_version(&store, UPDATE_A), None);
+
+    f.serve_unchanged(1);
+    let hourly = next_update_hour();
+    handler.catalog_poll_once().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[]);
+    assert_eq!(
+        store.catalog_update_check_progress(false).unwrap().0,
+        Some(hourly)
+    );
+
+    let manual = next_update_hour();
+    handler.start_catalog_poll_on_manual_check().await;
+    let done = handler.catalog_update_checks.automatic_done.notified();
+    tokio::pin!(done);
+    done.as_mut().enable();
+    let reply = handler.catalog_check_updates(json!({})).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply).unwrap()["result"]["state"],
+        "started"
+    );
+    tokio::time::timeout(Duration::from_secs(10), done)
+        .await
+        .unwrap();
+    handler.stop_catalog_poll().await;
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[]);
+    let current = store.catalog_update_poll_previous().unwrap().unwrap();
+    let status = current.status.unwrap();
+    assert!(status.complete);
+    assert_eq!(status.checked_at_ms, manual);
+    assert_eq!(current.scope_feeds, previous.scope_feeds);
+    assert_eq!(update_version(&store, UPDATE_A), None);
+    assert_eq!(daemon.0.load(Ordering::Relaxed), 0);
+    let requests = f.fake.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| {
+                request
+                    .to_ascii_lowercase()
+                    .contains("if-none-match: \"poll-1\"")
+            })
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_preserves_pending_offer_and_settings() {
+    let f = Fixture::new().await;
+    let mut worker = f.update_worker();
+    f.install_two_skills(&worker).await;
+    serve_script_free_skill(&f.fake, UPDATE_A, "2.0.0");
+    let store = worker.store().unwrap();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[UPDATE_A, UPDATE_B]);
+    assert_eq!(update_version(&store, UPDATE_A).as_deref(), Some("2.0.0"));
+    assert_eq!(update_version(&store, UPDATE_B), None);
+
+    next_update_hour();
+    f.serve_unchanged(1);
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[]);
+    let mut poll = store.catalog_update_poll_previous().unwrap().unwrap();
+    assert_eq!(poll.caps, ["cap/example.read@1"]);
+    assert_eq!(poll.platform, std::env::consts::OS);
+    assert_eq!(poll.candidates.len(), 1);
+    assert_eq!(update_version(&store, UPDATE_A).as_deref(), Some("2.0.0"));
+    assert_eq!(update_version(&store, UPDATE_B), None);
+
+    poll.platform = "previous-platform".into();
+    store.catalog_save_update_poll(&poll).unwrap();
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+    assert_eq!(update_version(&store, UPDATE_A).as_deref(), Some("2.0.0"));
+
+    // A changed capability set invalidates only the package with an attempt.
+    next_update_hour();
+    worker.test_update_caps = Some(Vec::new());
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+    assert_eq!(update_version(&store, UPDATE_A), None);
+
+    // A prior attempt is not reusable after a delta, even when its own name
+    // was not among the changed records.
+    let release = serve_script_free_skill(&f.fake, UPDATE_B, "2.0.0");
+    f.serve_update_delta(1, &release);
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(
+        &["/v1/scopes/example/status?after=1"],
+        &[UPDATE_A, UPDATE_B],
+    );
+}
+
+async fn incremental_check(fast_first: bool) {
+    let f = Fixture::new().await;
+    let worker = f.update_worker();
+    f.install_two_skills(&worker).await;
+    f.serve_listing(UPDATE_A, &[]);
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[UPDATE_A, UPDATE_B]);
+
+    let release = serve_script_free_skill(&f.fake, UPDATE_B, "2.0.0");
+    f.serve_update_delta(1, &release);
+    let mut expected = "/v1/scopes/example/status?after=1";
+    if fast_first {
+        let (fresh, status) = worker.scopes(vec!["@example".into()]).await;
+        status.unwrap();
+        assert_eq!(fresh, BTreeSet::from(["@example".into()]));
+        f.assert_update_calls(&[expected], &[]);
+        f.serve_unchanged(2);
+        expected = "/v1/scopes/example/status?after=2";
+    }
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&[expected], &[UPDATE_B]);
+    let store = worker.store().unwrap();
+    let poll = store.catalog_update_poll_previous().unwrap().unwrap();
+    assert_eq!(poll.scope_feeds["@example"].feed_seq, 2);
+    assert_eq!(
+        poll.checked_packages,
+        BTreeSet::from([UPDATE_A.into(), UPDATE_B.into()])
+    );
+    assert!(poll.status.unwrap().complete);
+    assert_eq!(update_version(&store, UPDATE_B).as_deref(), Some("2.0.0"));
+}
+
+#[tokio::test]
+async fn catalog_poll_incremental_200_fetches_only_the_changed_package() {
+    incremental_check(false).await;
+}
+
+#[tokio::test]
+async fn catalog_poll_fast_lane_hands_off_delta_to_hourly_304() {
+    incremental_check(true).await;
+}
+
+async fn baseline_update_check() -> (Fixture, Worker) {
+    let f = Fixture::new().await;
+    let worker = f.update_worker();
+    f.serve_listing(UPDATE_A, &[]);
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[UPDATE_A]);
+    f.serve_unchanged(1);
+    next_update_hour();
+    (f, worker)
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_refetches_after_publisher_revocation() {
+    let (f, worker) = baseline_update_check().await;
+    let store = worker.store().unwrap();
+    let previous = store.catalog_update_poll_previous().unwrap().unwrap();
+    f.serve_revocation(Some(COMPROMISE));
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+    let current = store.catalog_update_poll_previous().unwrap().unwrap();
+    assert_ne!(
+        current.scope_feeds["@example"].revocations_digest,
+        previous.scope_feeds["@example"].revocations_digest
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_refetches_after_selection_change() {
+    let (f, worker) = baseline_update_check().await;
+    let store = worker.store().unwrap();
+    let mut pins = store.catalog_install_selection().unwrap().closure;
+    let mut other = pins[0].clone();
+    other.name = UPDATE_B.into();
+    pins.push(other);
+    replace_pins(&store, pins, "delta-selection-change");
+    f.serve_listing(UPDATE_B, &[]);
+    worker.pass().await.unwrap();
+    f.assert_update_calls(
+        &["/v1/scopes/example/status?after=1"],
+        &[UPDATE_A, UPDATE_B],
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_refetches_unproven_previous_results() {
+    use entorhinal_core::catalog_updates::UpdatePoll;
+    let (f, worker) = baseline_update_check().await;
+    let store = worker.store().unwrap();
+    let alterations: [fn(&mut UpdatePoll); 7] = [
+        |poll| poll.status.as_mut().unwrap().complete = false,
+        |poll| {
+            poll.checked_packages.remove(UPDATE_A);
+        },
+        |poll| {
+            poll.checked_versions
+                .insert(UPDATE_A.into(), "0.1.0".into());
+        },
+        |poll| poll.scope_feeds.get_mut("@example").unwrap().etag = None,
+        |poll| {
+            poll.scope_feeds.get_mut("@example").unwrap().registry_url =
+                "https://replacement.example.invalid".into()
+        },
+        |poll| {
+            poll.scope_feeds
+                .get_mut("@example")
+                .unwrap()
+                .registry_incarnation = "previous-registry".into()
+        },
+        |poll| poll.scope_feeds.clear(),
+    ];
+    for alter in alterations {
+        let mut poll = store.catalog_update_poll_previous().unwrap().unwrap();
+        alter(&mut poll);
+        store.catalog_save_update_poll(&poll).unwrap();
+        worker.pass().await.unwrap();
+        f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+        next_update_hour();
+    }
+}
+
+#[tokio::test]
+async fn catalog_poll_manual_precheck_failure_falls_back_to_listings() {
+    let (f, worker) = baseline_update_check().await;
+    f.fake.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    let (poll, error) = worker
+        .discover_updates(false, &BTreeSet::new())
+        .await
+        .unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+    assert!(error.is_none());
+    assert!(poll.status.unwrap().complete);
+}
+
+#[tokio::test]
+async fn catalog_poll_manual_without_previous_etag_keeps_listing_only() {
+    let (f, worker) = baseline_update_check().await;
+    let store = worker.store().unwrap();
+    let mut previous = store.catalog_update_poll_previous().unwrap().unwrap();
+    previous.scope_feeds.get_mut("@example").unwrap().etag = None;
+    store.catalog_save_update_poll(&previous).unwrap();
+    let (poll, error) = worker
+        .discover_updates(false, &BTreeSet::new())
+        .await
+        .unwrap();
+    f.assert_update_calls(&[], &[UPDATE_A]);
+    assert!(error.is_none());
+    assert_eq!(
+        poll.scope_feeds["@example"].etag.as_deref(),
+        Some("\"poll-1\"")
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_feed_without_current_etag_refetches() {
+    let (f, worker) = baseline_update_check().await;
+    f.fake.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply::bytes(
+            json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":1,"records":[]})
+                .to_string(),
+        ),
+    );
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[UPDATE_A]);
+    let current = worker
+        .store()
+        .unwrap()
+        .catalog_update_poll_previous()
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.scope_feeds["@example"].etag, None);
+}
+
+#[tokio::test]
+async fn catalog_poll_unchanged_304_refetches_after_delta_is_lost_on_restart() {
+    let (f, worker) = baseline_update_check().await;
+    let release = serve_script_free_skill(&f.fake, UPDATE_A, "2.0.0");
+    f.serve_update_delta(1, &release);
+    worker.scopes(vec!["@example".into()]).await.1.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[]);
+    drop(worker);
+
+    let restarted = f.update_worker();
+    next_update_hour();
+    f.serve_unchanged(2);
+    restarted.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=2"], &[UPDATE_A]);
+    assert_eq!(
+        update_version(&restarted.store().unwrap(), UPDATE_A).as_deref(),
+        Some("2.0.0")
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_listing_does_not_checkpoint_concurrent_feed_advance() {
+    use entorhinal_core::catalog_trust::TrustWrite;
+
+    let f = Fixture::new().await;
+    let worker = f.update_worker();
+    worker.scopes(vec!["@example".into()]).await.1.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[]);
+    let store = worker.store().unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    f.fake.serve(
+        "/v1/packages/example/hello-skill",
+        Reply {
+            entered: Some(entered.clone()),
+            release: Some(release.clone()),
+            ..Reply::bytes(json!({"name":UPDATE_A,"versions":[]}).to_string())
+        },
+    );
+    let fresh = BTreeSet::new();
+    let (checked, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(worker.discover_updates(false, &fresh), async {
+            entered.notified().await;
+            store
+                .catalog_trust_transaction::<_, CatalogError>("@example", |_, _, cursor| {
+                    assert_eq!(cursor, Some(1));
+                    Ok((
+                        (),
+                        TrustWrite {
+                            feed_seq: Some(2),
+                            feed_etag: Some("\"poll-2\"".into()),
+                            ..Default::default()
+                        },
+                    ))
+                })
+                .unwrap();
+            release.notify_one();
+        })
+    })
+    .await
+    .unwrap();
+    let (poll, error) = checked.unwrap();
+    assert!(error.is_none());
+    assert!(poll.status.as_ref().unwrap().complete);
+    assert_eq!(poll.scope_feeds["@example"].feed_seq, 1);
+    assert_eq!(store.catalog_feed_seq("@example").unwrap(), Some(2));
+    worker.save_updates(poll).await.unwrap();
+    f.assert_update_calls(&[], &[UPDATE_A]);
+
+    f.serve_unchanged(2);
+    serve_script_free_skill(&f.fake, UPDATE_A, "2.0.0");
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=2"], &[UPDATE_A]);
+    assert_eq!(update_version(&store, UPDATE_A).as_deref(), Some("2.0.0"));
+}
+
+#[tokio::test]
+async fn catalog_poll_full_feed_does_not_prove_an_incremental_delta() {
+    let (f, worker) = baseline_update_check().await;
+    f.fake.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply {
+            status: 410,
+            ..Reply::bytes(json!({"error":{"code":"feed_after_unavailable"}}).to_string())
+        },
+    );
+    f.fake.serve(
+        UPDATE_FEED,
+        Reply {
+            headers: vec![("ETag".into(), "\"poll-2\"".into())],
+            ..Reply::bytes(
+                json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":2,"records":[]})
+                    .to_string(),
+            )
+        },
+    );
+    worker.pass().await.unwrap();
+    f.assert_update_calls(
+        &["/v1/scopes/example/status?after=1", UPDATE_FEED],
+        &[UPDATE_A],
+    );
+}
+
+#[tokio::test]
+async fn catalog_poll_incremental_200_rechecks_attempt_when_dependency_appears() {
+    use crate::catalog_agent::tests::app_install::review_v2_tests::{
+        flow_release, persona_release,
+    };
+    const PERSONA: &str = "@example/update-persona";
+    const FLOW: &str = "@example/update-flow";
+
+    let f = Fixture::new().await;
+    let worker = f.update_worker();
+    let store = worker.store().unwrap();
+    let mut pins = store.catalog_install_selection().unwrap().closure;
+    pins[0].name = PERSONA.into();
+    pins[0].kind = Kind::Persona;
+    replace_pins(&store, pins, "delta-persona");
+    let offer = persona_release(&f.fake, PERSONA, "2.0.0", &[(FLOW, ">=2.0.0")], None);
+    f.serve_listing(PERSONA, &[offer]);
+    let old = flow_release(&f.fake, FLOW, "1.0.0", "flow.js", b"return 1;", None);
+    f.serve_listing(FLOW, &[old]);
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&[UPDATE_FEED], &[PERSONA, FLOW]);
+    let poll = store.catalog_update_poll_previous().unwrap().unwrap();
+    assert!(poll.status.unwrap().complete);
+    assert_eq!(poll.packages[PERSONA][0].version, "2.0.0");
+    assert!(poll.packages[PERSONA][0].dependencies.is_empty());
+    assert_eq!(update_version(&store, PERSONA), None);
+
+    // A changed dependency checkpoint invalidates the attempt even when no
+    // dependency release satisfied the requirement.
+    f.fake.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply {
+            headers: vec![("ETag".into(), "\"changed-1\"".into())],
+            ..Reply::bytes(
+                json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":1,"records":[]})
+                    .to_string(),
+            )
+        },
+    );
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[PERSONA, FLOW]);
+    assert_eq!(update_version(&store, PERSONA), None);
+
+    let major = flow_release(&f.fake, FLOW, "2.0.0", "flow.js", b"return 2;", None);
+    f.serve_update_delta(1, &major);
+    f.serve_listing(FLOW, &[major]);
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=1"], &[PERSONA, FLOW]);
+    assert_eq!(update_version(&store, PERSONA).as_deref(), Some("2.0.0"));
+
+    // Both the offer and its dependency are needed to reproduce the fit.
+    f.serve_unchanged(2);
+    next_update_hour();
+    worker.pass().await.unwrap();
+    f.assert_update_calls(&["/v1/scopes/example/status?after=2"], &[]);
+    assert_eq!(update_version(&store, PERSONA).as_deref(), Some("2.0.0"));
+}
+
 #[tokio::test]
 async fn catalog_poll_update_check_reads_a_scopes_keys_once() {
     let f = Fixture::new().await;
@@ -1021,7 +1617,7 @@ async fn catalog_poll_update_check_reads_a_scopes_keys_once() {
     }
     let mut worker = f.worker();
     worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
-    let _ = worker.maybe_updates(true).await;
+    let _ = worker.maybe_updates(true, &BTreeSet::new()).await;
 
     let calls = f.fake.calls.lock().unwrap().clone();
     // A release's manifest is requested only after its publisher was checked.
@@ -1042,9 +1638,9 @@ async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
         let listing = "/v1/packages/example/hello-skill";
         calls.iter().filter(|path| *path == listing).count()
     };
-    worker.maybe_updates(true).await.unwrap();
+    worker.maybe_updates(true, &BTreeSet::new()).await.unwrap();
     assert_eq!(checks(), 1);
-    worker.maybe_updates(true).await.unwrap();
+    worker.maybe_updates(true, &BTreeSet::new()).await.unwrap();
     assert_eq!(checks(), 0, "the last check is recent");
 
     let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
@@ -1057,7 +1653,7 @@ async fn catalog_poll_update_check_runs_after_the_clock_is_set_back() {
             )
         })
         .unwrap();
-    worker.maybe_updates(true).await.unwrap();
+    worker.maybe_updates(true, &BTreeSet::new()).await.unwrap();
     assert_eq!(checks(), 1, "a check dated tomorrow held up the next one");
 }
 

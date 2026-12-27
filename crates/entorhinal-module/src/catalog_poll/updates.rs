@@ -6,15 +6,12 @@ use entorhinal_catalog::{
 use entorhinal_core::{
     catalog_agent::CatalogPin,
     catalog_updates::{
-        newer_release, HeldLock, Release, UpdateAttempt, UpdateCandidate, UpdateCheckStatus,
-        UpdateFailure, UpdatePoll,
+        newer_release, HeldLock, Release, ScopeFeedCheckpoint, UpdateAttempt, UpdateCandidate,
+        UpdateCheckStatus, UpdateFailure, UpdatePoll,
     },
 };
 use serde_json::Value;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Arc,
-};
+use std::{collections::VecDeque, sync::Arc};
 
 const MAX_PACKAGES: usize = 64;
 const MAX_VERSIONS: usize = 16;
@@ -47,6 +44,88 @@ fn unreachable(code: &str) -> bool {
 
 fn scope(name: &str) -> &str {
     name.split_once('/').map_or(name, |(scope, _)| scope)
+}
+
+enum Unchanged<'a> {
+    NoAttempts,
+    Attempts(&'a [UpdateAttempt], Vec<&'a UpdateCandidate>),
+}
+
+struct Reuse<'a> {
+    previous: &'a UpdatePoll,
+    candidates: BTreeMap<(&'a str, &'a str), &'a UpdateCandidate>,
+    current: &'a BTreeMap<String, ScopeFeedCheckpoint>,
+    fresh: &'a BTreeSet<String>,
+}
+
+impl<'a> Reuse<'a> {
+    fn dependency_unchanged(&self, name: &str) -> bool {
+        let scope = scope(name);
+        self.fresh.contains(scope)
+            && self.previous.scope_feeds.get(scope).is_some_and(|before| {
+                before.etag.is_some() && self.current.get(scope) == Some(before)
+            })
+    }
+
+    fn package(&self, worker: &Worker, package: &CatalogPin) -> Option<Unchanged<'a>> {
+        if !self.previous.checked_packages.contains(&package.name)
+            || self.previous.checked_versions.get(&package.name) != Some(&package.version)
+        {
+            return None;
+        }
+        let scope = scope(&package.name);
+        let before = self.previous.scope_feeds.get(scope)?;
+        let after = self.current.get(scope)?;
+        if !self.fresh.contains(scope)
+            || before.etag.is_none()
+            || after.etag.is_none()
+            || before.registry_url != after.registry_url
+            || before.registry_incarnation != after.registry_incarnation
+            || before.revocations_digest != after.revocations_digest
+        {
+            return None;
+        }
+        let changes = worker.feed_deltas.lock().unwrap().changed_between(
+            scope,
+            &after.registry_url,
+            &after.registry_incarnation,
+            before.feed_seq,
+            after.feed_seq,
+        )?;
+        let Some(attempts) = self.previous.packages.get(&package.name) else {
+            return (!changes.contains(&package.name)).then_some(Unchanged::NoAttempts);
+        };
+        if before.feed_seq != after.feed_seq {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for attempt in attempts {
+            candidates.push(
+                *self
+                    .candidates
+                    .get(&(package.name.as_str(), &attempt.version))?,
+            );
+            for (name, version) in &attempt.dependencies {
+                if !self.dependency_unchanged(name) {
+                    return None;
+                }
+                candidates.push(*self.candidates.get(&(name.as_str(), version.as_str()))?);
+            }
+        }
+        // A manifest can require a package that had no eligible release, so
+        // checking only the resolved candidate rows would miss that scope.
+        if candidates.iter().any(|candidate| {
+            candidate
+                .manifest
+                .requires
+                .packages
+                .keys()
+                .any(|name| !self.dependency_unchanged(name))
+        }) {
+            return None;
+        }
+        Some(Unchanged::Attempts(attempts, candidates))
+    }
 }
 
 struct Listing {
@@ -315,19 +394,41 @@ impl Fetch<'_> {
 }
 
 impl Worker {
+    async fn update_scope_feeds(
+        &self,
+    ) -> Result<BTreeMap<String, ScopeFeedCheckpoint>, Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
+        crate::catalog_sql::run(
+            self.sql
+                .tracked(move || store.catalog_update_scope_feeds().map_err(storage)),
+        )
+        .await
+        .map_err(|error| error.code)
+    }
+
     pub(super) async fn discover_updates(
         &self,
+        hourly: bool,
+        fresh_scopes: &BTreeSet<String>,
     ) -> Result<(UpdatePoll, Option<Cow<'static, str>>), Cow<'static, str>> {
         let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
-        let (lock, registries) = crate::catalog_sql::run(self.sql.tracked(move || {
-            let selection = store.catalog_install_selection().map_err(storage)?;
-            Ok::<_, CatalogError>((
-                Arc::new(HeldLock::load(selection, store.store_folder())),
-                store.catalog_registries().map_err(storage)?,
-            ))
-        }))
-        .await
-        .map_err(|error| error.code)?;
+        let (lock, registries, previous, selection_digest) =
+            crate::catalog_sql::run(self.sql.tracked(move || {
+                let selection = store.catalog_install_selection().map_err(storage)?;
+                let selection_digest = format!(
+                    "{}:{}",
+                    selection.digest().map_err(storage)?,
+                    selection.incarnation_digest()
+                );
+                Ok::<_, CatalogError>((
+                    Arc::new(HeldLock::load(selection, store.store_folder())),
+                    store.catalog_registries().map_err(storage)?,
+                    store.catalog_update_poll_previous().map_err(storage)?,
+                    selection_digest,
+                ))
+            }))
+            .await
+            .map_err(|error| error.code)?;
         let mapped: BTreeMap<_, _> = registries
             .iter()
             .flat_map(|registry| {
@@ -338,7 +439,58 @@ impl Worker {
             })
             .collect();
         let default = registries.iter().find(|registry| registry.is_default);
-        let mut poll = UpdatePoll::default();
+        let closure = &lock.selection.closure;
+        let mut fresh = fresh_scopes.clone();
+        if let Some(previous) = previous.as_ref().filter(|_| !hourly) {
+            let installed: BTreeSet<_> = closure
+                .iter()
+                .filter(|pin| pin.source.catalog().is_some())
+                .map(|pin| scope(&pin.name))
+                .collect();
+            let deadline = Instant::now() + UPDATE_BUDGET;
+            for scope in installed {
+                if !fresh.contains(scope)
+                    && previous
+                        .scope_feeds
+                        .get(scope)
+                        .is_some_and(|cp| cp.etag.is_some())
+                {
+                    match tokio::time::timeout_at(deadline, self.refresh_scope(scope)).await {
+                        Ok(Ok(())) => {
+                            fresh.insert(scope.into());
+                        }
+                        Ok(Err(_)) => (),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        let current = self.update_scope_feeds().await?;
+        let reuse = previous
+            .as_ref()
+            .filter(|prev| {
+                prev.status.as_ref().is_some_and(|status| status.complete)
+                    && prev.selection_digest.as_deref() == Some(&selection_digest)
+            })
+            .map(|previous| Reuse {
+                previous,
+                candidates: previous
+                    .candidates
+                    .iter()
+                    .map(|candidate| {
+                        (
+                            (candidate.pin.name.as_str(), candidate.pin.version.as_str()),
+                            candidate,
+                        )
+                    })
+                    .collect(),
+                current: &current,
+                fresh: &fresh,
+            });
+        let mut poll = UpdatePoll {
+            selection_digest: Some(selection_digest),
+            ..Default::default()
+        };
         let deadline = Instant::now() + UPDATE_BUDGET;
         let mut last_error = None;
         let mut failed = BTreeSet::new();
@@ -368,7 +520,7 @@ impl Worker {
             current: String::new(),
         };
         let mut expired = false;
-        let closure = &lock.selection.closure;
+        let mut carried = BTreeMap::new();
         // Check roots first so the shared search budget still prioritizes them.
         for package in closure
             .iter()
@@ -384,7 +536,32 @@ impl Worker {
                 continue;
             }
             fetch.current.clone_from(&package.name);
-            match tokio::time::timeout_at(deadline, fetch.package(&lock, package)).await {
+            let check = async {
+                if let Some(reuse) = &reuse {
+                    match reuse.package(self, package) {
+                        Some(Unchanged::NoAttempts) => return Ok(Vec::new()),
+                        Some(Unchanged::Attempts(attempts, candidates))
+                            if fetch.settings().await.is_ok_and(|(caps, platform)| {
+                                caps.as_slice() == reuse.previous.caps.as_slice()
+                                    && platform == reuse.previous.platform
+                            }) =>
+                        {
+                            for candidate in candidates {
+                                carried
+                                    .entry((
+                                        candidate.pin.name.clone(),
+                                        candidate.pin.version.clone(),
+                                    ))
+                                    .or_insert_with(|| candidate.clone());
+                            }
+                            return Ok(attempts.to_vec());
+                        }
+                        _ => (),
+                    }
+                }
+                fetch.package(&lock, package).await
+            };
+            match tokio::time::timeout_at(deadline, check).await {
                 Ok(Ok(attempts)) if !attempts.is_empty() => {
                     poll.packages.insert(package.name.clone(), attempts);
                 }
@@ -415,12 +592,18 @@ impl Worker {
         if let Some(Ok((caps, platform))) = fetch.settings {
             poll.caps = Arc::unwrap_or_clone(caps);
             poll.platform = platform.into();
-            poll.candidates = fetch
-                .verified
-                .into_values()
-                .filter_map(|result| result.ok().flatten().map(Arc::unwrap_or_clone))
-                .collect();
+            carried.extend(fetch.verified.into_iter().filter_map(|(release, result)| {
+                result
+                    .ok()
+                    .flatten()
+                    .map(|candidate| (release, Arc::unwrap_or_clone(candidate)))
+            }));
+            poll.candidates = carried.into_values().collect();
         }
+        // A feed written by another operation during discovery may describe
+        // releases that the listings never saw. Keep the checkpoints taken
+        // before any listing fetch so the next check still has to cover them.
+        poll.scope_feeds = current;
         poll.status = Some(UpdateCheckStatus {
             checked_at_ms: 0,
             complete: failed.is_empty(),
