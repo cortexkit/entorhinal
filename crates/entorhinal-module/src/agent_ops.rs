@@ -1771,6 +1771,7 @@ pub(crate) mod tests {
                                 | crate::workspace_approval::UNAPPROVE
                         )
                         || *method == crate::store_origin::ADOPT
+                        || *method == crate::restore_ops::TAKE_ALL
                         || *method == "placement.backfill"
                         || *method == "move_root_to_new_project"
                         || crate::hub_move::WRITES.contains(method)
