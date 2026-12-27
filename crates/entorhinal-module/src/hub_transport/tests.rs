@@ -172,7 +172,8 @@ async fn hub_health_is_absent_for_unswitched_store_and_reads_stay_local() {
 
 #[tokio::test(start_paused = true)]
 async fn hub_health_degrades_after_sixty_seconds_at_unready_barrier_and_clears_on_ready() {
-    let (dir, handler, _) = log_surface_handler("hub-barrier-health");
+    let handler = crate::ProjectsHandler::with_runtime("hub-barrier-health".into(), || 7);
+    handler.health.store_ready.store(true, Ordering::Relaxed);
     let hub = Hub::new(SubcConnector::default(), handler.health.clone());
     hub.activate();
     handler.health.hub_membership.store(1, Ordering::Release);
@@ -213,9 +214,6 @@ async fn hub_health_degrades_after_sixty_seconds_at_unready_barrier_and_clears_o
         .unwrap()
         .get("hubNotReadySinceMs")
         .is_none());
-
-    drop(handler);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test(start_paused = true)]
