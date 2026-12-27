@@ -23,6 +23,9 @@ struct Positions {
     entries: Mutex<BTreeMap<u64, Vec<u8>>>,
     reads: Mutex<Vec<u64>>,
     hold: Mutex<Option<Arc<Notify>>>,
+    fail_head: Mutex<Vec<HandlerError>>,
+    head_calls: Mutex<Vec<Instant>>,
+    expire_on_entry: Mutex<Option<u64>>,
     publish: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -50,8 +53,21 @@ impl LogTransport for Positions {
 }
 
 impl Transport for Positions {
-    async fn log_entry(&self, sequence: u64, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+    async fn log_entry(
+        &self,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
         self.reads.lock().unwrap().push(sequence);
+        if *self.expire_on_entry.lock().unwrap() == Some(sequence) {
+            *self.expire_on_entry.lock().unwrap() = None;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::time::advance(remaining + Duration::from_millis(1)).await;
+            return Err(HandlerError::new(
+                "hub_unavailable",
+                "hub request deadline elapsed",
+            ));
+        }
         let hold = self.hold.lock().unwrap().take();
         if let Some(hold) = hold {
             hold.notified().await;
@@ -59,6 +75,10 @@ impl Transport for Positions {
         Ok(self.entries.lock().unwrap().get(&sequence).cloned())
     }
     async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
+        self.head_calls.lock().unwrap().push(Instant::now());
+        if let Some(error) = self.fail_head.lock().unwrap().pop() {
+            return Err(error);
+        }
         Ok(self
             .entries
             .lock()
@@ -1737,4 +1757,137 @@ async fn hub_identity_log_fence_cause_clears_when_held_entry_applies() {
     assert_eq!(reply.state, HubMoveState::Fenced);
     assert!(result.get("cause").is_none(), "{result}");
     assert_eq!(reply.cause, Presence::missing());
+}
+
+/// Retryable errors in `Tail::reconnect` must back off, log a warning once per
+/// distinct error code, surface `hubTailRetryError` and `hubNotReadySinceMs` in
+/// health metrics, and log recovery and clear both gauges once the tail catches up.
+#[tokio::test(start_paused = true)]
+async fn hub_identity_log_tail_logs_backs_off_and_reports_retryable_reconnect_errors() {
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let (_scratch, mut tail) = tail(0).await;
+    let first = signed(&tail, 1, 1, A, part(1, 1)).await;
+    put(&tail, &first);
+    assert!(tail.apply(first).await.unwrap());
+    let next = signed(&tail, 2, 2, B, member(B)).await;
+    put(&tail, &next);
+    let health = tail.health.clone();
+    let transport = tail.link.transport.clone();
+    let store = tail.sql.test_store();
+    Hub::new(crate::log_client::SubcConnector::default(), health.clone()).activate();
+    // Popped from the back: fail twice with `hub_unavailable`, then succeed.
+    *transport.fail_head.lock().unwrap() = vec![
+        HandlerError::new("hub_unavailable", "simulated hub head timeout"),
+        HandlerError::new("hub_unavailable", "simulated hub head timeout"),
+    ];
+    transport.head_calls.lock().unwrap().clear();
+
+    let feed = feed_of(health.clone(), next);
+    let task = tokio::spawn(tail.run(feed));
+    wait_until(|| transport.head_calls.lock().unwrap().len() == 1).await;
+    let mut during = json!({});
+    health.hub.report(&mut during);
+    assert_eq!(
+        during["hubTailRetryError"],
+        json!({
+            "phase": "reconnect",
+            "code": "hub_unavailable",
+            "cause": "simulated hub head timeout"
+        })
+    );
+    assert!(during["hubNotReadySinceMs"].is_i64(), "{during}");
+
+    wait_until(|| store.identity_log_status().unwrap().last_applied_position == 2).await;
+    wait_until(|| health.hub_membership.load(Ordering::Acquire) == 2).await;
+
+    let mut after = json!({});
+    health.hub.report(&mut after);
+    assert!(after.get("hubTailRetryError").is_none(), "{after}");
+    assert!(after.get("hubNotReadySinceMs").is_none(), "{after}");
+
+    let calls = transport.head_calls.lock().unwrap().clone();
+    assert!(calls.len() >= 3, "{calls:?}");
+    let first = calls[1] - calls[0];
+    let second = calls[2] - calls[1];
+    assert!(
+        first >= TAIL_RETRY_MIN && first < TAIL_RETRY_MIN * 2,
+        "{first:?}"
+    );
+    assert!(
+        second >= TAIL_RETRY_MIN * 2 && second < TAIL_RETRY_MIN * 3,
+        "{second:?}"
+    );
+
+    task.abort();
+    let _ = task.await;
+    let logged = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let warns: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("tail hit a retryable error; retrying"))
+        .collect();
+    assert_eq!(
+        warns.len(),
+        1,
+        "repeat retries with the same code should log one WARN: {logged}"
+    );
+    assert!(warns[0].contains("phase=\"reconnect\""), "{}", warns[0]);
+    assert!(
+        warns[0].contains("code=\"hub_unavailable\""),
+        "{}",
+        warns[0]
+    );
+    assert!(
+        warns[0].contains("simulated hub head timeout"),
+        "{}",
+        warns[0]
+    );
+    assert!(
+        logged.contains("hub identity-log tail recovered after retryable errors"),
+        "{logged}"
+    );
+}
+
+/// If the membership scan's hub deadline expires mid-batch, entries already
+/// fetched in that batch must still checkpoint to SQLite using a fresh SQL
+/// budget so the next retry resumes past them rather than re-reading forever.
+#[tokio::test(start_paused = true)]
+async fn hub_membership_scan_checkpoints_scanned_entries_when_deadline_expires() {
+    let (_scratch, tail) = tail(0).await;
+    put(&tail, &signed(&tail, 1, 1, A, member(A)).await);
+    put(&tail, &signed(&tail, 2, 2, A, member(A)).await);
+    put(&tail, &signed(&tail, 3, 3, A, member(A)).await);
+
+    *tail.link.transport.expire_on_entry.lock().unwrap() = Some(2);
+    let expired = tail
+        .membership
+        .discover(3, Instant::now() + READ_BUDGET)
+        .await
+        .unwrap_err();
+    assert_eq!(expired.code, "hub_unavailable");
+
+    // Sequence 1 completed before sequence 2 tripped the deadline and must be
+    // durably checkpointed even though the scan deadline had already elapsed.
+    assert_eq!(
+        tail.sql.test_store().hub_membership_scan().unwrap().through,
+        1
+    );
+
+    tail.link.transport.reads.lock().unwrap().clear();
+    tail.membership
+        .discover(3, Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    assert_eq!(*tail.link.transport.reads.lock().unwrap(), [2, 3]);
+    assert_eq!(
+        tail.sql.test_store().hub_membership_scan().unwrap().through,
+        3
+    );
 }

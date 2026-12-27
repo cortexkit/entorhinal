@@ -1946,6 +1946,12 @@ impl ModuleHandler for ProjectsHandler {
         let failed = self.health.store_failed.load(Ordering::Relaxed);
         let bus_outage = self.health.local_bus.outage();
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
+        let hub_barrier_degraded = self.health.hub_membership.load(Ordering::Acquire) == 1
+            && self
+                .health
+                .hub
+                .barrier_outage()
+                .is_some_and(|(_, degraded)| degraded);
         let registry_root_unavailable = self
             .health
             .catalog
@@ -1979,6 +1985,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded("Copying shared records to a new hub.")
         } else if self.health.hub.bucket_was_reset() {
             degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
+        } else if hub_barrier_degraded {
+            degraded("Shared Fonso locations and role leases are waiting for the hub to catch up.")
         } else if registry_root_unavailable {
             degraded("The built-in package registry has no pinned operator root in this build.")
         } else if let Some(summary) =
@@ -2005,6 +2013,8 @@ impl ModuleHandler for ProjectsHandler {
             Some("hub_seeding".to_string())
         } else if self.health.hub.bucket_was_reset() {
             Some("hub_bucket_reset".to_string())
+        } else if hub_barrier_degraded {
+            Some("hub_not_ready".to_string())
         } else if registry_root_unavailable {
             Some(catalog_trust::REGISTRY_ROOT_UNAVAILABLE.into())
         } else {

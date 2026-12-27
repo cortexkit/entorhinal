@@ -42,6 +42,11 @@ const READ_BUDGET: Duration = Duration::from_secs(25);
 /// that keeps refusing the read is not asked every second.
 const KEY_RETRY_MIN: Duration = Duration::from_secs(1);
 const KEY_RETRY_MAX: Duration = Duration::from_secs(30);
+/// Retryable identity-log tail failures (reconnect or apply) back off from
+/// `TAIL_RETRY_MIN` up to `TAIL_RETRY_MAX`, logging once per distinct code and
+/// once on recovery rather than silently spinning every second.
+const TAIL_RETRY_MIN: Duration = Duration::from_secs(1);
+const TAIL_RETRY_MAX: Duration = Duration::from_secs(30);
 /// `log_state` while the tail waits to retry a failed fleet-record key read.
 /// Health reports the hub sync as degraded; nothing is fenced.
 const KEY_READ_RETRYING: u64 = 7;
@@ -1793,6 +1798,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut held = None;
         let mut replayed_for = 0;
         let mut key_retry = KEY_RETRY_MIN;
+        let mut tail_retry = TailRetry::default();
         // Whether this tail run has persisted hub_ready = 1 after catching up.
         // Reset on every new tail start; a failed SQL write keeps this false and
         // schedules a timer retry so an idle log cannot leave hub_ready at 0.
@@ -1821,16 +1827,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 // computer's own key.
                                 peer_retry = None;
                                 self.key_read_recovered(&mut key_retry);
+                                tail_retry.recovered(&self.health);
                                 if let Some(epoch) = &self.epoch { epoch.membership_changed.notify_one(); }
                             }
                             Err(error) if error.code == "join_pending" => {
                                 blocked = true;
+                                tail_retry.clear(&self.health);
                             }
                             Err(error) if public_key_read_failed(&error) => {
                                 retry_at = Some(self.key_read_retry(&mut key_retry, &error));
                             }
                             Err(error) if self.retryable(&error) => {
-                                retry_at = Some(Instant::now() + Duration::from_secs(1));
+                                retry_at = Some(tail_retry.retry(&self.health, "reconnect", &error));
                             }
                             Err(error) => { self.stop(self.sequence() + 1, error); return; }
                         }
@@ -1854,6 +1862,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         let sequence = delivery.sequence;
                         match self.apply(delivery).await {
                             Ok(committed) => {
+                                tail_retry.recovered(&self.health);
                                 if committed { feed.applied(sequence); }
                                 if held == Some(sequence) {
                                     held = None;
@@ -1863,6 +1872,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 }
                             }
                             Err(error) if matches!(error.code.as_str(), "writer_unknown" | "vouch_conflict") => {
+                                tail_retry.clear(&self.health);
                                 self.health.hub.set_log_hold(Some(&error));
                                 self.health.log_state.store(9, Ordering::Relaxed);
                                 tracing::debug!(target: "identity_log", sequence, message = error.message, "hub identity-log tail held");
@@ -1879,7 +1889,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                             Err(error) if self.retryable(&error) => {
                                 self.connected_head = None;
                                 self.snapshot = Snapshot::default();
-                                retry_at = Some(Instant::now() + Duration::from_secs(1));
+                                retry_at = Some(tail_retry.retry(&self.health, "apply", &error));
                             }
                             Err(error) => { self.stop(sequence, error); return; }
                         }
@@ -2024,6 +2034,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     fn stop(&self, sequence: u64, error: HandlerError) {
         self.set_barrier(false);
         self.health.hub.set_log_hold(None);
+        self.health.hub.set_tail_retry_error(None);
         let state = match error.code.as_str() {
             "hub_log_gap" => 4,
             "signature_invalid" | "member_episode_invalid" | "membership_discovery_unresolved" => 5,
@@ -2228,8 +2239,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let first = self.seed_bytes(1, deadline).await?;
         let fleet = install_hub::fleet_id(&first).ok_or_else(position_conflict)?;
         let keys = self.health.hub.movement.join_keys.get();
-        if let Err(error) = keys.name_current(&fleet).await {
-            tracing::debug!(target: "identity_log", code = %error.code, "fleet naming deferred");
+        match timeout_at(deadline, keys.name_current(&fleet)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::debug!(target: "identity_log", code = %error.code, "fleet naming deferred");
+            }
+            Err(_) => {
+                tracing::debug!(target: "identity_log", "fleet naming timed out; deferred");
+            }
         }
         Ok(())
     }
@@ -2329,6 +2346,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     fn set_barrier(&self, ready: bool) {
         let state = if ready { 2 } else { 1 };
         let previous = self.health.hub_membership.swap(state, Ordering::AcqRel);
+        self.health.hub.record_barrier_state(ready);
         if previous != state {
             self.health
                 .hub_membership_incarnation
@@ -2340,6 +2358,68 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 epoch.ready.notify_one();
             }
         }
+    }
+}
+
+struct TailRetry {
+    delay: Duration,
+    last_code: Option<String>,
+}
+
+impl Default for TailRetry {
+    fn default() -> Self {
+        Self {
+            delay: TAIL_RETRY_MIN,
+            last_code: None,
+        }
+    }
+}
+
+impl TailRetry {
+    fn retry(&mut self, health: &HealthGauges, phase: &str, error: &HandlerError) -> Instant {
+        let wait = self.delay;
+        self.delay = (wait * 2).min(TAIL_RETRY_MAX);
+        health.hub.set_tail_retry_error(Some((phase, error)));
+        if self.last_code.as_deref() != Some(error.code.as_str()) {
+            self.last_code = Some(error.code.clone());
+            // Name the cause `cause`: a field named `message` replaces the
+            // event's own message.
+            tracing::warn!(
+                target: "identity_log",
+                phase,
+                code = error.code,
+                cause = error.message,
+                detail = error.cause(),
+                retry_ms = wait.as_millis() as u64,
+                "hub identity-log tail hit a retryable error; retrying"
+            );
+        } else {
+            tracing::debug!(
+                target: "identity_log",
+                phase,
+                code = error.code,
+                retry_ms = wait.as_millis() as u64,
+                "hub identity-log tail still retrying"
+            );
+        }
+        Instant::now() + wait
+    }
+
+    fn recovered(&mut self, health: &HealthGauges) {
+        self.delay = TAIL_RETRY_MIN;
+        health.hub.set_tail_retry_error(None);
+        if self.last_code.take().is_some() {
+            tracing::info!(
+                target: "identity_log",
+                "hub identity-log tail recovered after retryable errors"
+            );
+        }
+    }
+
+    fn clear(&mut self, health: &HealthGauges) {
+        self.delay = TAIL_RETRY_MIN;
+        self.last_code = None;
+        health.hub.set_tail_retry_error(None);
     }
 }
 

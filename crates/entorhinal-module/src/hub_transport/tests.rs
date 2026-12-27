@@ -171,6 +171,54 @@ async fn hub_health_is_absent_for_unswitched_store_and_reads_stay_local() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hub_health_degrades_after_sixty_seconds_at_unready_barrier_and_clears_on_ready() {
+    let (dir, handler, _) = log_surface_handler("hub-barrier-health");
+    let hub = Hub::new(SubcConnector::default(), handler.health.clone());
+    hub.activate();
+    handler.health.hub_membership.store(1, Ordering::Release);
+    handler.health.hub.record_barrier_state(false);
+
+    // Brief reconnect waits stay Ok so normal hub hiccups do not flap health.
+    let initial = handler.health().await;
+    assert_eq!(initial.status, subc_client_rs::HealthStatus::Ok);
+    assert!(initial.metrics.unwrap()["hubNotReadySinceMs"].is_i64());
+
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert_eq!(
+        handler.health().await.status,
+        subc_client_rs::HealthStatus::Ok
+    );
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let degraded = handler.health().await;
+    assert_eq!(degraded.status, subc_client_rs::HealthStatus::Degraded);
+    assert_eq!(degraded.detail.as_deref(), Some("hub_not_ready"));
+    assert!(
+        degraded
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.contains("waiting for the hub")),
+        "{:?}",
+        degraded.summary
+    );
+
+    handler.health.hub_membership.store(2, Ordering::Release);
+    handler.health.hub.record_barrier_state(true);
+    let recovered = handler.health().await;
+    assert_eq!(recovered.status, subc_client_rs::HealthStatus::Ok);
+    assert_eq!(recovered.detail, None);
+    assert_eq!(recovered.summary, None);
+    assert!(recovered
+        .metrics
+        .unwrap()
+        .get("hubNotReadySinceMs")
+        .is_none());
+
+    drop(handler);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn hub_watch_and_tail_resume_their_cursor_after_transient_errors() {
     let health = Arc::new(HealthGauges::default());
     for log in [false, true] {

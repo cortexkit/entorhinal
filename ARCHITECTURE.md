@@ -168,7 +168,7 @@ A replacement notice from Connected Devices overrides local Fonso and role resid
 
 ## Health
 
-The module reports `Ok`; `Degraded` while it waits for a predecessor's lease, when the store is from another machine, when the identity log is stalled or failing, after move errors or a move task panic, when explicit connections to the local account bus have failed for at least 60 seconds (`bus_unreachable`), while seeding a new hub, when the hub's location records were reset, or when starter packages failed to install automatically (`defaultInstallFailures`); and `Failing` while the store is not open. Its metrics cover the generation, query counts and latency, `readyAfterMs`, liveness counters, identity-log state and progress, hub watches and leases, open moves, catalog polling, open watches and pending cut releases.
+The module reports `Ok`; `Degraded` while it waits for a predecessor's lease, when the store is from another machine, when the identity log is stalled or failing, after move errors or a move task panic, when explicit connections to the local account bus have failed for at least 60 seconds (`bus_unreachable`), while seeding a new hub, when the hub's location records were reset, when hub residence catch-up has stayed unready for at least 60 seconds (`hub_not_ready`), or when starter packages failed to install automatically (`defaultInstallFailures`); and `Failing` while the store is not open. Its metrics cover the generation, query counts and latency, `readyAfterMs`, liveness counters, identity-log state and progress, hub watches and leases, open moves, catalog polling, open watches and pending cut releases.
 
 A degraded or failing report uses `summary` to name the cause in one plain-language sentence; an `Ok` report has no summary.
 
