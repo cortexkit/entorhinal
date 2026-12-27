@@ -38,6 +38,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - `memory.rs`, `context.rs`: project domains and the `context.*` reads.
 - `user_profile.rs`, `store_origin.rs`: the user profile, and which machine made the store.
 - `computer_replacement.rs`: the persistent machine-local residence fence and one-time release of old Fonsos.
+- `store_restore.rs`: backup inspection, origin proof, and fenced offline placement and undo.
 - `read_connection.rs`: the WAL reader every query uses.
 - `*_tests.rs`, `*/tests.rs`: unit tests next to the code they cover. `tests/` holds integration tests (Fonso import, journal replay and golden files, git metadata, rebinding, the SQLite build, Windows ACLs, dependency sources) and their fixtures. `examples/rehearse_import.rs` rehearses the identity import on store copies.
 
@@ -48,6 +49,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - Hub identity log: `shared_write.rs` (write routing), `hub_identity_log.rs` and `hub_write.rs` (tail and writer), `catch_up.rs`, `enable.rs` and `hub_switch/snapshot.rs` (startup, enable and join), `member.rs` (machine display names).
 - Residence and roles: `hub_residence.rs` (KV watch), `claims.rs` and `roles.rs` (served operations), `role_leases.rs` (lease service), `claim_codec.rs` (claim wire types).
 - `replacement_watch.rs`: Connected Devices replacement notices, session lifecycle, and health updates for the replacement fence.
+- `restore_ops.rs`: local restore inventory and the joined-fleet retirement and residence takeover engine.
 - Fonsos: `agent_ops.rs` (writes), `agent_reads.rs` (reads and the `agent.changes` long-poll), `watches.rs` (the two watches).
 - Sessions: `sessions.rs` (registration, end, network, reads and the liveness mirror), `session_upkeep.rs` (end times and pruning).
 - Moves: `move_admission.rs`, `move_driver.rs`, `move_source.rs`, `move_receiver.rs`, `hub_moves.rs` (hub record), `move_ops.rs` (status and operator controls), `cut_release.rs`, `participant_discovery.rs` and `participant_client.rs` (agent-data participants), `door_client.rs` (engram's session door). entorhinal's own participant data lives in `catalog_move/` (package files) and `session_move/` (session bindings).

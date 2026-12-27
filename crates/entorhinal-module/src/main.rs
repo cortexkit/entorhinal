@@ -99,6 +99,7 @@ mod liveness_bus;
 mod paired_app;
 mod project_folder;
 mod replacement_watch;
+mod restore_ops;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -1616,6 +1617,9 @@ impl ProjectsHandler {
         if method == hub_membership::METHOD {
             hub_membership::admit(&admission)?;
         }
+        if method == restore_ops::HERE {
+            restore_ops::admit_here(&admission)?;
+        }
         if method == roles::TAKE {
             self.admit_role_take(key)?;
         }
@@ -2164,6 +2168,12 @@ impl ProjectsHandler {
         }
         if let Err(error) = self.admit_store_method(&request.method) {
             return error.into_outcome();
+        }
+        if request.method == restore_ops::HERE {
+            return match Box::pin(self.serve_restore_here(request.params, key, received)).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
         }
         if matches!(
             request.method.as_str(),
@@ -3708,6 +3718,7 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Check registry invariants and report inconsistencies without mutating.",
                 ),
+                management_operation(restore_ops::HERE, ManagementOperationKind::Query, "List the Fonsos and local registry data that replacement-computer restore would remove."),
                 management_operation(
                     "rebuild",
                     ManagementOperationKind::Mutate,

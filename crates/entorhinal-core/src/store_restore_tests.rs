@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::Path};
 
 use rusqlite::{
     params,
@@ -11,7 +11,11 @@ use crate::{
     mutations::tests::Fixture,
     project_removal_receipt::{Owner, Receipt, Scope},
     shared_entry::{ProjectEntry, TableChanges},
-    store_restore::{inspect_store_inventory, LiveFonso, RestoreInventory},
+    store_restore::{
+        inspect_store_inventory, inspect_store_path_readonly, stage_and_adopt_backup_store,
+        undo_restore_swap, LiveFonso, LocalOriginCheck, OfflineInspectError, OfflineRestoreError,
+        RestoreAdoption, RestoreInventory, UndoOutcome,
+    },
     RegistryStore,
 };
 
@@ -412,7 +416,7 @@ fn populated_shared_store(
     foreign_before: bool,
 ) -> Populated {
     let f = Fixture::new(label);
-    let store = f.store.clone();
+    let mut store = f.store.clone();
 
     register_project(
         &store,
@@ -544,6 +548,7 @@ fn populated_shared_store(
     store
         .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
         .unwrap();
+    store.use_sequential_ids();
     let ada = create_assistant(&store, "Ada", "create-ada", 40);
     let grace = create_assistant(&store, "Grace", "create-grace", 41);
     let linus = create_assistant(&store, "Linus", "create-linus", 42);
@@ -714,6 +719,7 @@ fn store_restore_inventory_counts_live_fonsos_and_entities() {
     let expected = RestoreInventory {
         fonsos: p.live_fonsos.clone(),
         projects: 3,
+        folder_backed_projects: 3,
         workspaces: 2,
         packages: 1,
     };
@@ -743,6 +749,16 @@ fn store_restore_inventory_counts_live_fonsos_and_entities() {
     assert_eq!(here_inv.packages, 0);
     assert_eq!(here_inv.fonsos.len(), 1);
     assert_eq!(here_inv.fonsos[0].name, "LocalOnly");
+    assert_eq!(here_inv.folder_backed_projects, 1);
+    here.store
+        .register(crate::RegisterRequest {
+            project_id: Some("pj-fedcba9876543210".into()),
+            name: "Rootless".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let rootless = here.store.restore_inventory().unwrap();
+    assert_eq!((rootless.projects, rootless.folder_backed_projects), (2, 1));
 }
 
 #[test]
@@ -793,6 +809,7 @@ fn store_restore_last_computer_clears_paths_and_preserves_shared_ids() {
         RestoreInventory {
             fonsos: p.live_fonsos.clone(),
             projects: 3,
+            folder_backed_projects: 3,
             workspaces: 2,
             packages: 1,
         }
@@ -1194,4 +1211,361 @@ fn store_restore_is_idempotent_and_restamps_new_machine_origin() {
     );
     assert!(!store.is_foreign());
     assert_verify_and_rebuild_preserve_every_table(store);
+}
+
+#[test]
+fn store_restore_origin_requires_a_post_adopt_local_create_and_no_fleet_history() {
+    let fixture = Fixture::new("store-restore-origin");
+    let store = fixture.store;
+    let check = || store.check_local_fonsos_made_here_offline().unwrap();
+    assert_eq!(check(), LocalOriginCheck::MadeHere(vec![]));
+    store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    let first = LiveFonso {
+        agent_id: create_assistant(&store, "First", "create-first", 10),
+        name: "First".into(),
+    };
+    assert_eq!(check(), LocalOriginCheck::MadeHere(vec![first.clone()]));
+    store
+        .apply_replacement_restore(OLD_MACHINE, "run-origin", false, 11)
+        .unwrap();
+    assert_eq!(check(), LocalOriginCheck::NotMadeHere(vec![first.clone()]));
+    let second = LiveFonso {
+        agent_id: create_assistant(&store, "Second", "create-second", 12),
+        name: "Second".into(),
+    };
+    assert_eq!(check(), LocalOriginCheck::NotMadeHere(vec![first.clone()]));
+    let all = store.restore_inventory().unwrap().fonsos;
+    assert!(all.contains(&second));
+    store.db.with_conn_fenced(|tx| {
+        tx.execute("UPDATE registry_journal SET origin='log' WHERE op='agent.create' AND json_extract(payload_json, '$.entry.agent_id')=?1", [&second.agent_id])?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(check(), LocalOriginCheck::NotMadeHere(all.clone()));
+    store.db.with_conn_fenced(|tx| {
+        tx.execute_batch("UPDATE registry_journal SET origin='here' WHERE origin='log'; UPDATE identity_log_state SET state='enabled'")
+    }).unwrap();
+    assert_eq!(check(), LocalOriginCheck::NotMadeHere(all));
+}
+
+#[test]
+fn store_restore_origin_accepts_local_evidence_from_before_sharing_existed() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE agent(agent_id, name, terminal_reason);
+        CREATE TABLE registry_journal(seq, op, payload_json);
+        INSERT INTO agent VALUES('agent_0123456789abcdef', 'Local', NULL);
+        INSERT INTO registry_journal VALUES(1, 'agent.create', '{\"entry\":{\"agent_id\":\"agent_0123456789abcdef\"}}');").unwrap();
+    assert_eq!(
+        crate::store_restore::check_local_fonsos_made_here_offline(&conn).unwrap(),
+        LocalOriginCheck::MadeHere(vec![LiveFonso {
+            agent_id: "agent_0123456789abcdef".into(),
+            name: "Local".into()
+        }])
+    );
+}
+
+fn backup_store(fixture: &Populated) -> std::path::PathBuf {
+    let backup = fixture._fixture.root.join("backup.db");
+    fixture
+        .store
+        .db
+        .with_conn(|conn| conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()]))
+        .unwrap();
+    backup
+}
+
+fn descriptor_at(store: &RegistryStore, dir: &Path) -> cortexkit_store::StorageDescriptor {
+    cortexkit_store::StorageDescriptor {
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: dir.join("store.db").to_str().unwrap().into(),
+        },
+        ..store.descriptor.as_ref().clone()
+    }
+}
+
+fn adoption(this_computer: bool) -> RestoreAdoption<'static> {
+    RestoreAdoption {
+        source_machine_id: OLD_MACHINE,
+        restore_run: "run-stage",
+        this_computer,
+        now_ms: 500,
+    }
+}
+
+#[test]
+fn store_restore_inspection_is_immutable_and_distinguishes_failures() {
+    let p = populated_shared_store("restore-inspect", false, false);
+    let backup = backup_store(&p);
+    let before = fs::read(&backup).unwrap();
+    let inspection = inspect_store_path_readonly(&backup).unwrap();
+    assert_eq!(inspection.schema_version, crate::SCHEMA_VERSION);
+    assert_eq!(inspection.inventory, p.store.restore_inventory().unwrap());
+    assert_eq!(
+        inspection.origin,
+        LocalOriginCheck::NotMadeHere(p.live_fonsos)
+    );
+    assert_eq!(inspection.file_bytes, before.len() as u64);
+    assert_eq!(fs::read(&backup).unwrap(), before);
+    for suffix in ["-wal", "-shm"] {
+        assert!(!backup.with_file_name(format!("backup.db{suffix}")).exists());
+    }
+    let missing = backup.with_file_name("missing.db");
+    assert_eq!(
+        inspect_store_path_readonly(&missing),
+        Err(OfflineInspectError::Missing)
+    );
+    let corrupt = backup.with_file_name("corrupt.db");
+    fs::write(&corrupt, [0; 128]).unwrap();
+    assert!(matches!(
+        inspect_store_path_readonly(&corrupt),
+        Err(OfflineInspectError::Corrupt(_))
+    ));
+    let future = backup.with_file_name("future.db");
+    fs::copy(&backup, &future).unwrap();
+    let newer = crate::SCHEMA_VERSION + 1;
+    Connection::open(&future)
+        .unwrap()
+        .execute(
+            "INSERT INTO cortexkit_schema_version (namespace, version, applied_at_unix) VALUES (?1, ?2, 0)",
+            params![crate::MIGRATION_NAMESPACE, newer],
+        )
+        .unwrap();
+    assert_eq!(
+        inspect_store_path_readonly(&future),
+        Err(OfflineInspectError::UpdateRequired {
+            found: newer,
+            supported: crate::SCHEMA_VERSION
+        })
+    );
+}
+
+#[test]
+fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
+    let p = populated_shared_store("restore-stage", false, false);
+    let backup = backup_store(&p);
+    let original = fs::read(&backup).unwrap();
+    for this_computer in [false, true] {
+        let data = p._fixture.root.join(format!("data-{this_computer}"));
+        let undo = p._fixture.root.join(format!("undo-{this_computer}"));
+        fs::create_dir(&undo).unwrap();
+        let descriptor = descriptor_at(&p.store, &data);
+        let old = if this_computer {
+            drop(RegistryStore::open(&descriptor).unwrap());
+            assert!(!data.join("store.db-wal").exists());
+            assert!(!data.join("store.db-shm").exists());
+            for entry in ["catalog", "session-moves"] {
+                fs::create_dir(data.join(entry)).unwrap();
+                fs::write(data.join(entry).join("previous"), entry).unwrap();
+            }
+            Some(fs::read(data.join("store.db")).unwrap())
+        } else {
+            None
+        };
+        let mut progress = Vec::new();
+        let inventory = stage_and_adopt_backup_store(
+            &backup,
+            &data,
+            &undo,
+            &descriptor,
+            adoption(this_computer),
+            Some(&mut |done, total| progress.push((done, total))),
+        )
+        .unwrap();
+        assert_eq!(progress.first(), Some(&(0, original.len() as u64)));
+        assert_eq!(
+            progress.last(),
+            Some(&(original.len() as u64, original.len() as u64))
+        );
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        assert_eq!(inventory.fonsos, p.live_fonsos);
+        assert_eq!(inventory.folder_backed_projects, 3);
+        assert!(fs::read_dir(data.join("catalog")).unwrap().next().is_none());
+        assert!(!data.join("store.db.restore-staging").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(data.join("store.db"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let store = RegistryStore::open(&descriptor).unwrap();
+        assert!(store.verify().unwrap().ok);
+        assert_eq!(
+            count(&store, "project_root"),
+            if this_computer { 3 } else { 0 }
+        );
+        assert_eq!(count(&store, "consent_grant"), i64::from(this_computer));
+        drop(store);
+        if let Some(old) = &old {
+            assert_eq!(fs::read(undo.join("store.db")).unwrap(), *old);
+        }
+        assert_eq!(
+            undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+            UndoOutcome::Undone
+        );
+        if let Some(old) = old {
+            assert_eq!(fs::read(data.join("store.db")).unwrap(), old);
+            for entry in ["catalog", "session-moves"] {
+                assert_eq!(
+                    fs::read_to_string(data.join(entry).join("previous")).unwrap(),
+                    entry
+                );
+            }
+        } else {
+            for entry in ["store.db", "catalog", "session-moves"] {
+                assert!(!data.join(entry).exists());
+            }
+        }
+        assert_eq!(
+            undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+            UndoOutcome::Nothing
+        );
+    }
+}
+
+#[test]
+fn store_restore_undo_leaves_empty_and_unmoved_crash_entries_alone() {
+    let fixture = Fixture::new("restore-crash");
+    let data = fixture.root.join("data");
+    let undo = fixture.root.join("undo");
+    let descriptor = descriptor_at(&fixture.store, &data);
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&undo).unwrap();
+    fs::write(data.join("store.db"), b"not opened by undo").unwrap();
+    fs::write(data.join("store.db.restore-staging"), b"staging").unwrap();
+    fs::create_dir(data.join("catalog")).unwrap();
+    fs::write(data.join("catalog/previous"), b"unmoved").unwrap();
+    assert_eq!(
+        undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+        UndoOutcome::Nothing
+    );
+    assert!(data.join("store.db.restore-staging").exists());
+
+    fs::rename(data.join("store.db"), undo.join("store.db")).unwrap();
+    fs::write(
+        undo.join("undo-marker.json"),
+        br#"{"had_live_files":true,"moved":["store.db","catalog"],"undone":false}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+        UndoOutcome::Undone
+    );
+    assert_eq!(
+        fs::read(data.join("store.db")).unwrap(),
+        b"not opened by undo"
+    );
+    assert_eq!(fs::read(data.join("catalog/previous")).unwrap(), b"unmoved");
+    assert!(!data.join("store.db.restore-staging").exists());
+    assert_eq!(
+        undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+        UndoOutcome::Nothing
+    );
+
+    fs::remove_file(undo.join("undo-marker.json")).unwrap();
+    fs::rename(data.join("store.db"), undo.join("store.db")).unwrap();
+    assert_eq!(
+        undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+        UndoOutcome::Undone
+    );
+    assert_eq!(
+        fs::read(data.join("store.db")).unwrap(),
+        b"not opened by undo"
+    );
+    assert!(data.join("catalog/previous").exists());
+}
+
+#[test]
+fn store_restore_refuses_live_sidecars_or_an_active_lease() {
+    let p = populated_shared_store("restore-in-use", false, false);
+    let backup = backup_store(&p);
+    let data = p._fixture.root.join("data");
+    let undo = p._fixture.root.join("undo");
+    let descriptor = descriptor_at(&p.store, &data);
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&undo).unwrap();
+    let stage =
+        || stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None);
+    for name in ["store.db-wal", "store.db-shm"] {
+        fs::write(data.join(name), b"writer").unwrap();
+        assert!(matches!(stage(), Err(OfflineRestoreError::InUse)));
+        assert_eq!(fs::read(data.join(name)).unwrap(), b"writer");
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let held = cortexkit_store::acquire_store_lease(&descriptor).unwrap();
+    assert!(matches!(stage(), Err(OfflineRestoreError::InUse)));
+    drop(held);
+    assert!(fs::read_dir(&undo).unwrap().next().is_none());
+    assert!(!data.join("store.db.restore-staging").exists());
+    assert!(!data.join("store.db").exists());
+}
+
+#[test]
+fn store_restore_migrates_the_staged_copy_without_upgrading_the_backup() {
+    let fixture = Fixture::new("restore-migrate-copy");
+    let source = fixture.root.join("source");
+    let data = fixture.root.join("data");
+    let undo = fixture.root.join("undo");
+    fs::create_dir(&undo).unwrap();
+    let previous_chain = &crate::MIGRATIONS[..crate::MIGRATIONS.len() - 1];
+    let previous = previous_chain.last().unwrap().version;
+    drop(
+        RegistryStore::open_with_migrations(
+            &descriptor_at(&fixture.store, &source),
+            previous_chain,
+        )
+        .unwrap(),
+    );
+    let backup = source.join("store.db");
+    let before = fs::read(&backup).unwrap();
+    assert_eq!(
+        inspect_store_path_readonly(&backup).unwrap().schema_version,
+        previous
+    );
+    stage_and_adopt_backup_store(
+        &backup,
+        &data,
+        &undo,
+        &descriptor_at(&fixture.store, &data),
+        adoption(false),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_store_path_readonly(&data.join("store.db"))
+            .unwrap()
+            .schema_version,
+        crate::SCHEMA_VERSION
+    );
+    assert_eq!(fs::read(&backup).unwrap(), before);
+}
+
+#[test]
+fn store_restore_verification_failure_never_moves_live_entries() {
+    let p = populated_shared_store("restore-verify-failure", false, false);
+    let backup = backup_store(&p);
+    Connection::open(&backup)
+        .unwrap()
+        .execute("UPDATE agent SET name='Unjournaled'", [])
+        .unwrap();
+    let data = p._fixture.root.join("data");
+    let undo = p._fixture.root.join("undo");
+    let descriptor = descriptor_at(&p.store, &data);
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&undo).unwrap();
+    fs::write(data.join("store.db"), b"original bytes").unwrap();
+    assert!(matches!(
+        stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None),
+        Err(OfflineRestoreError::ReplayMismatch)
+    ));
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), b"original bytes");
+    assert!(fs::read_dir(&undo).unwrap().next().is_none());
+    assert!(fs::read_dir(&data).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains("restore-staging")));
 }

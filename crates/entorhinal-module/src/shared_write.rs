@@ -3669,6 +3669,40 @@ impl ProjectsHandler {
         .await
     }
 
+    /// Append an ordinary retirement after restore has checked the confirmed plan
+    /// and revalidated that this computer still holds the Fonso it created.
+    #[allow(
+        dead_code,
+        reason = "joined restore is not dispatched until authorization is wired"
+    )]
+    pub(super) async fn retire_for_restore(
+        &self,
+        agent: &str,
+        request_key: String,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.admit_store_write()?;
+        self.require_not_replaced()?;
+        self.require_hub_writable()?;
+        let method = "agent.dispose".to_owned();
+        let params = json!({"agent_id":agent,"request_key":request_key});
+        let request = WireRequest {
+            method: method.clone(),
+            params: params.clone(),
+        };
+        self.hub_shared_write(
+            &request,
+            Write::Agent(method, params),
+            "direct",
+            None,
+            None,
+            deadline,
+        )
+        .await?;
+        self.commits.notify_waiters();
+        Ok(())
+    }
+
     pub(super) async fn consent_write_wait(
         &self,
         plan: entorhinal_core::agent::consent::ConsentWrite,

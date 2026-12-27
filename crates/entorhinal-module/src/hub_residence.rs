@@ -2,7 +2,7 @@
 #![allow(dead_code)] // Activated by the hub cutover coordinator.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{atomic::Ordering, Arc, Mutex, RwLock, Weak},
     time::Duration,
 };
@@ -92,6 +92,18 @@ impl Holder {
 }
 
 impl Record {
+    pub(super) fn computer(&self) -> Option<&str> {
+        self.holder.computer()
+    }
+
+    pub(super) fn archive_writer(&self) -> Option<&str> {
+        self.holder.archive_id().map(|_| self.writer.as_str())
+    }
+
+    pub(super) fn is_unmoved_create(&self) -> bool {
+        self.gen == 1 && !self.forced && self.cut_id.is_none() && self.seeded != Some(true)
+    }
+
     fn new(box_id: &str, episode: u64, generation: i64, forced: bool) -> Self {
         Self {
             v: 1,
@@ -731,7 +743,65 @@ pub(super) fn with_claim_context<R>(
 }
 
 impl Residence {
-    async fn agent_creator(
+    pub(super) fn box_id(&self) -> &str {
+        &self.box_id
+    }
+
+    pub(super) async fn restore_claim(
+        &self,
+        agent: &str,
+        deadline: Instant,
+    ) -> Result<Option<(Record, String)>, HandlerError> {
+        let cached = self.sql.cached(&key(agent), deadline).await?;
+        if !self.fresh(agent, cached.as_ref().map(|row| row.revision))
+            || cached.as_ref().is_some_and(|row| {
+                row.integrity_failed || row.accepted_revision != Some(row.revision)
+            })
+        {
+            return Err(not_ready());
+        }
+        let Some(row) = cached.filter(|row| row.body.is_some()) else {
+            return Ok(None);
+        };
+        let wire = row.value.ok_or_else(not_ready)?;
+        let record = UnverifiedRecord::parse(&key(agent), &wire)?;
+        let body = serde_json::from_value(row.body.expect("filtered residence body"))
+            .map_err(crate::invalid_params)?;
+        Ok(Some((body, record.header().entry_id.clone())))
+    }
+
+    pub(super) async fn fence_restore_retirement(
+        &self,
+        agent: &str,
+        entry_id: &str,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        // A live watch may not have processed a move that has already landed.
+        // Check the hub's current value before allowing a destructive write.
+        let key = key(agent);
+        let current = self.backend.kv_fence_entry(&key, deadline).await?;
+        if let Some(current) = current {
+            let cached = self.sql.cached(&key, deadline).await?;
+            if let Some(bytes) = current.value.filter(|bytes| {
+                cached.is_some_and(|row| {
+                    row.accepted_revision == Some(current.revision)
+                        && !row.integrity_failed
+                        && row.value.as_ref() == Some(bytes)
+                })
+            }) {
+                let record = UnverifiedRecord::parse(&key, &bytes)?;
+                if record.header().entry_id == entry_id {
+                    return Ok(());
+                }
+            }
+        }
+        Err(HandlerError::new(
+            "plan_changed",
+            "Fonso residence changed before retirement",
+        ))
+    }
+
+    pub(super) async fn agent_creator(
         &self,
         agent: &str,
         through: i64,
@@ -1269,8 +1339,8 @@ impl Residence {
         if body.holder.archive_id().is_some() && !body.valid_archive() {
             return Err(bad_record("invalid archive residence body"));
         }
-        let ordinary_first = body.gen == 1 && !body.forced && body.seeded != Some(true);
-        let mut creator = if ordinary_first {
+        let first = body.gen == 1 && body.seeded != Some(true);
+        let mut creator = if first {
             self.agent_creator(agent, i64::MAX, deadline).await?
         } else {
             None
@@ -1285,7 +1355,12 @@ impl Residence {
                     })
             });
         if arrival_head.is_some()
-            || (ordinary_first && creator.is_none() && seed.is_none())
+            || (first && creator.is_none() && (body.forced || seed.is_none()))
+            || (first
+                && body.forced
+                && creator.as_ref().is_some_and(|(holder, episode)| {
+                    self.backend.current_member(holder, accepted.applied) == Some(*episode)
+                }))
             || (body.seeded == Some(true) && seed.is_none())
             || predecessor_current
         {
@@ -1299,7 +1374,7 @@ impl Residence {
                 head
             };
             self.backend.wait_through(head, deadline).await?;
-            if ordinary_first {
+            if first {
                 let through = i64::try_from(head)
                     .ok()
                     .and_then(|head| self.base.checked_add(head))
@@ -1365,13 +1440,23 @@ impl Residence {
             ));
         }
         let valid = if body.forced {
-            body.gen > 1
-                && self_named
-                && consecutive.is_none_or(|old| {
-                    old.holder
-                        .computer()
-                        .is_some_and(|holder| !is_current(holder, old.holder_ep))
-                })
+            self_named
+                && if body.gen == 1 {
+                    // A creator may have disappeared after committing agent.create
+                    // but before publishing its first residence record.
+                    previous.is_none()
+                        && body.cut_id.is_none()
+                        && creator.as_ref().is_some_and(|(holder, episode)| {
+                            self.backend
+                                .episode_closed(holder, *episode, accepted.applied)
+                        })
+                } else {
+                    consecutive.is_none_or(|old| {
+                        old.holder
+                            .computer()
+                            .is_some_and(|holder| !is_current(holder, old.holder_ep))
+                    })
+                }
         } else if body.seeded == Some(true) {
             previous.is_none()
                 && body.holder_ep == 0
@@ -2093,6 +2178,24 @@ impl Residence {
         agent: &str,
         deadline: Instant,
     ) -> Result<(u64, Record), HandlerError> {
+        self.take_plan_for(agent, None, deadline).await
+    }
+
+    pub(super) async fn restore_take_plan(
+        &self,
+        agent: &str,
+        lost_boxes: &BTreeSet<String>,
+        deadline: Instant,
+    ) -> Result<(u64, Record), HandlerError> {
+        self.take_plan_for(agent, Some(lost_boxes), deadline).await
+    }
+
+    async fn take_plan_for(
+        &self,
+        agent: &str,
+        lost_boxes: Option<&BTreeSet<String>>,
+        deadline: Instant,
+    ) -> Result<(u64, Record), HandlerError> {
         let id = agent.to_owned();
         let Some(row) = self
             .sql
@@ -2120,11 +2223,18 @@ impl Residence {
         }
         let episode = self.backend.writer_episode(deadline).await?;
         let Some(old) = old else {
-            if self
-                .agent_creator(agent, i64::MAX, deadline)
-                .await?
-                .is_some()
-            {
+            let creator = self.agent_creator(agent, i64::MAX, deadline).await?;
+            if let Some(lost_boxes) = lost_boxes {
+                let (creator_box, creator_ep) = creator
+                    .filter(|(creator, _)| lost_boxes.contains(creator))
+                    .ok_or_else(restore_target_changed)?;
+                let applied = self.backend.applied(deadline).await?;
+                if self.backend.current_member(&creator_box, applied) == Some(creator_ep) {
+                    return Err(holder_is_member());
+                }
+                return Ok((0, Record::new(&self.box_id, episode, 1, true)));
+            }
+            if creator.is_some() {
                 return Err(HandlerError::new(
                     "claim_pending",
                     "the creating computer must write this residence",
@@ -2143,12 +2253,12 @@ impl Residence {
         let Some(holder) = body.holder.computer() else {
             return Err(HandlerError::new("agent_archived", "the Fonso is archived"));
         };
+        if lost_boxes.is_some_and(|boxes| !boxes.contains(holder)) {
+            return Err(restore_target_changed());
+        }
         let applied = self.backend.applied(deadline).await?;
         if self.backend.current_member(holder, applied) == Some(body.holder_ep) {
-            return Err(HandlerError::new(
-                "holder_is_member",
-                "move the Fonso from its current computer instead; if that computer is gone, remove it from your account and paired devices first",
-            ));
+            return Err(holder_is_member());
         }
         let next = body
             .gen
@@ -2162,6 +2272,7 @@ impl Residence {
         input: &TakeInput,
         digest: &str,
         observed: Option<(u64, Record)>,
+        lost_boxes: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let attempt = self.sql.attempt(&input.request_key, deadline).await?;
@@ -2180,7 +2291,9 @@ impl Residence {
             )
         } else {
             let (revision, approved) = observed.ok_or_else(not_ready)?;
-            let (current, record) = self.take_plan(&input.agent_id, deadline).await?;
+            let (current, record) = self
+                .take_plan_for(&input.agent_id, lost_boxes, deadline)
+                .await?;
             if revision != current || record.holder_ep != approved.holder_ep {
                 return Err(HandlerError::new(
                     "revision_moved",
@@ -2207,6 +2320,43 @@ impl Residence {
             .await?;
         encode_result(json!({"agent_id":input.agent_id,"revision":landed.position}))
     }
+
+    pub(super) async fn write_restore_take(
+        &self,
+        agent: &str,
+        request_key: String,
+        plan: (u64, Record),
+        lost_boxes: &BTreeSet<String>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let digest = hub_write::params_digest(TAKE, &json!({"agent_id":agent}))?;
+        self.write_take(
+            &TakeInput {
+                agent_id: agent.into(),
+                request_key,
+            },
+            &digest,
+            Some(plan),
+            Some(lost_boxes),
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn holder_is_member() -> HandlerError {
+    HandlerError::new(
+        "holder_is_member",
+        "move the Fonso from its current computer instead; if that computer is gone, remove it from your account and paired devices first",
+    )
+}
+
+fn restore_target_changed() -> HandlerError {
+    HandlerError::new(
+        "plan_changed",
+        "the Fonso no longer belongs to the lost computer",
+    )
 }
 
 impl ProjectsHandler {
@@ -2248,7 +2398,7 @@ impl ProjectsHandler {
             .is_some()
         {
             return service
-                .write_take(&input, &digest, None, received + BUDGET)
+                .write_take(&input, &digest, None, None, received + BUDGET)
                 .await;
         }
         let plan = service
@@ -2278,7 +2428,7 @@ impl ProjectsHandler {
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),
-            result = service.write_take(&input, &digest, Some(plan), bound.min(Instant::now() + BUDGET)) => result,
+            result = service.write_take(&input, &digest, Some(plan), None, bound.min(Instant::now() + BUDGET)) => result,
         }
     }
 }

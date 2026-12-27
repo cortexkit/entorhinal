@@ -639,10 +639,12 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 /// A store opened from the descriptor resolved by subc.
 #[derive(Clone)]
 pub struct RegistryStore {
+    // Close read-only SQLite handles before the last writer checkpoints and
+    // releases its lease so a clean shutdown removes the WAL sidecars.
+    reader: Arc<read_connection::ReadConnection>,
     db: Arc<SqliteStore>,
     descriptor: Arc<StorageDescriptor>,
     store_folder: std::path::PathBuf,
-    reader: Arc<read_connection::ReadConnection>,
     /// Whether replies carry the root-record fields and walk ancestors. Off,
     /// legacy resolution precedence is preserved and root-record fields are
     /// omitted; the shared-token worktree fallback is available in either mode.
@@ -759,6 +761,36 @@ impl RegistryStore {
         let chain_max = migrations.iter().map(|m| m.version).max().unwrap_or(0);
         legacy_sharing::probe(descriptor, path, chain_max)?;
         let db = open_sqlite(descriptor).map_err(RegistryError::Store)?;
+        Self::finish_open(descriptor, path, migrations, chain_max, flush, db)
+    }
+
+    fn open_restore_staging(
+        descriptor: &StorageDescriptor,
+        staging: &Path,
+        lease: &cortexkit_store::StoreLease,
+    ) -> Result<Self, RegistryError> {
+        let path = staging.to_str().ok_or_else(|| {
+            RegistryError::Database("restore staging path is not valid UTF-8".into())
+        })?;
+        let descriptor = StorageDescriptor {
+            backend: cortexkit_store_types::StorageBackend::Sqlite { path: path.into() },
+            ..descriptor.clone()
+        };
+        let db = lease
+            .open_scratch(staging, Default::default())
+            .map_err(RegistryError::Store)?;
+        let flush = cfg!(any(test, feature = "test-fixtures")).then_some(DriveCacheFlush::Off);
+        Self::finish_open(&descriptor, path, &MIGRATIONS, SCHEMA_VERSION, flush, db)
+    }
+
+    fn finish_open(
+        descriptor: &StorageDescriptor,
+        path: &str,
+        migrations: &[Migration],
+        chain_max: u32,
+        flush: Option<DriveCacheFlush>,
+        db: SqliteStore,
+    ) -> Result<Self, RegistryError> {
         if let Some(flush) = flush {
             db.set_drive_cache_flush(flush)
                 .map_err(RegistryError::Store)?;
