@@ -98,6 +98,8 @@ impl Fixture {
             freshness_wake: Arc::default(),
             pack_wake: Arc::default(),
             defaults_wake: Arc::default(),
+            catalog_changes: None,
+            provider_resolver: Weak::<crate::fake_daemon::FakeDaemon>::new(),
             defaults: None,
             update_work: None,
             automatic_wake: tokio::sync::Notify::new(),
@@ -1988,5 +1990,105 @@ async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
     handler.catalog_sql.wait().await;
     drop(worker);
     handler.store.lock().unwrap().take();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_signed_install_waits_for_catalog_watch_when_capability_is_missing() {
+    use crate::fake_daemon::{DaemonSnapshot, FakeDaemon, WireDaemon};
+    use crate::sessions::SubcProviderResolver;
+
+    let _clock = crate::fake_registry::hold_paused_clock();
+    let (root, descriptor) = crate::tests::scratch_descriptor("signed-install-capability");
+    let fake = FakeRegistry::start().await;
+    let mut handler = ProjectsHandler::with_runtime("signed-install-capability".into(), clock);
+    let store = RegistryStore::open(&descriptor).unwrap();
+    *handler.store.lock().unwrap() = Some(store.clone());
+    fake.serve_mail_capability_default(false, false);
+    crate::served_vectors::load_signed_install_fixture(&mut handler, &fake).await;
+
+    let consumer = crate::catalog_agent::tests::fixture_consumer_for_kind(
+        &store,
+        crate::catalog_consumer::PERSONA,
+    );
+    let provider = |ready| {
+        serde_json::json!({"module_id":"mail-test","state":"running","ready":ready,
+            "roles":[],"control_ops":[],"capabilities":{"provides":["cap-mail-address/v1"],"requires":[]}})
+    };
+    consumer.listed.lock().unwrap().push(provider(false));
+    handler.catalog_agent.consumers = consumer.clone();
+    let daemon = FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![provider(false)]));
+    let path = root.join("subc.json");
+    let _wire = WireDaemon::start(daemon.clone(), &path).await;
+    let resolver = Arc::new(SubcProviderResolver::from_args([
+        "--subc".into(),
+        path.into_os_string(),
+    ]));
+    let changes = resolver.catalog_changes().unwrap();
+    handler.provider_resolver = resolver.clone();
+    until("the daemon catalog watch did not connect", || {
+        resolver.cache_health().watch_live
+    })
+    .await;
+
+    // A preexisting failure lets the test observe the first pass finish
+    // clearing it before advancing past its retry timers.
+    let entry = store.pending_default_installs().unwrap().pop().unwrap();
+    store
+        .record_default_install_failures(&[Failure {
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            code: "no_matching_version".into(),
+        }])
+        .unwrap();
+    let worker = Arc::new(handler.catalog_poll_worker());
+    worker.listen();
+    let lane = worker.clone();
+    let task = tokio::spawn(async move { lane.run_signed_installs().await });
+    until("the first pass did not clear the old failure", || {
+        store.default_install_failures().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        store.pending_default_installs().unwrap(),
+        vec![entry.clone()]
+    );
+    let requests = fake.calls.lock().unwrap().len();
+    advance_seconds(DEFAULTS_RETRY.as_secs() + 2).await;
+    tokio::time::advance(REFUSED_PUBLISHER_RETRY).await;
+    advance_seconds(2).await;
+    assert_eq!(
+        fake.calls.lock().unwrap().len(),
+        requests,
+        "retried with a quiet live watch"
+    );
+
+    consumer.listed.lock().unwrap()[0] = provider(true);
+    daemon.restart(DaemonSnapshot::new(2, vec![], vec![provider(true)]));
+    daemon.catalog_notice(Some(2));
+    until(
+        "the readiness notification did not reach the resolver",
+        || *changes.borrow() == Some(2),
+    )
+    .await;
+    advance_seconds(DEFAULTS_SETTLE.as_secs() + 2).await;
+    until(
+        "the signed install did not wake on catalog readiness",
+        || store.catalog_install_selection().unwrap().pins.len() == 1,
+    )
+    .await;
+    let selection = store.catalog_install_selection().unwrap();
+    assert_eq!(selection.pins[0].name, entry.name);
+    assert_eq!(selection.pins[0].version, entry.version);
+    assert!(store.pending_default_installs().unwrap().is_empty());
+    assert!(store.default_install_failures().unwrap().is_empty());
+
+    task.abort();
+    task.await.unwrap_err();
+    handler.catalog_sql.wait().await;
+    resolver.stop().await;
+    drop(worker);
+    handler.store.lock().unwrap().take();
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }

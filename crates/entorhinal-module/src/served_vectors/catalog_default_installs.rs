@@ -17,10 +17,25 @@ const DIRECTORY: &str = "catalog-default-install-v1";
 const NAME: &str = "@cortexkit/persona-session";
 const SECOND: &str = "@cortexkit/persona-session-chat";
 const VERSION: &str = "1.0.1";
+const MAIL_DEFAULT: &str = "@cortexkit/persona-mail-test";
 
 const GITHUB_PERSONA: &str = "@cortexkit/persona-github";
 
 impl FakeRegistry {
+    pub(crate) fn serve_mail_capability_default(&self, withdrawn: bool, with_other: bool) {
+        let mail = (MAIL_DEFAULT, &["cap/mail.address@1"][..], withdrawn);
+        let mut releases = vec![mail];
+        if with_other {
+            releases.push((SECOND, &[], false));
+        }
+        let names = releases
+            .iter()
+            .map(|(name, _, _)| *name)
+            .collect::<Vec<_>>();
+        serve_persona_releases(self, true, releases, &json!([]));
+        signed_list(self, 2, &names);
+    }
+
     /// Serve a signed default whose persona needs a GitHub skill, so only a
     /// person can install it. Returns the path that each install attempt reads.
     pub(crate) fn serve_github_default(&self, seq: u64) -> String {
@@ -48,6 +63,20 @@ fn serve_personas_with_skills(
     names: &[&str],
     skills: &Value,
 ) {
+    serve_persona_releases(
+        fake,
+        scope_certified,
+        names.iter().map(|&name| (name, &[][..], false)),
+        skills,
+    );
+}
+
+fn serve_persona_releases<'a>(
+    fake: &FakeRegistry,
+    scope_certified: bool,
+    releases: impl IntoIterator<Item = (&'a str, &'a [&'a str], bool)>,
+    skills: &Value,
+) {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let certificate = &statements["ck-key-cert/v1"]["cases"][0]["served"];
@@ -65,14 +94,14 @@ fn serve_personas_with_skills(
     fake.serve("/v1/scopes/cortexkit/status", feed.clone());
     fake.serve("/v1/scopes/cortexkit/status?after=0", feed);
     let status_key = &vectors("status")["registry_keys"]["test-registry-2"];
-    for name in names {
+    for (name, capabilities, withdraw_default) in releases {
         let mut entries = Vec::new();
         for version in ["1.0.0", VERSION] {
             let prompt = b"A quick-session persona.\n";
             let manifest = json!({
                 "schema":"ck-package/v1","name":name,"version":version,"kind":"persona",
                 "summary":"Quick-session test persona","license":"MIT","source":"https://example.invalid/persona",
-                "requires":{"capabilities":[],"packages":{}},
+                "requires":{"capabilities":capabilities,"packages":{}},
                 "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
                 "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],"skills":skills},
             }).to_string();
@@ -96,6 +125,10 @@ fn serve_personas_with_skills(
             status["archive_sha256"] = json!(digest);
             status["publisher_key"] = publisher["fingerprint"].clone();
             status["registry_key_id"] = json!("test-registry-2");
+            if withdraw_default && version == VERSION {
+                status["state"] = json!("withdrawn");
+                status["reason"] = json!("withdrawn synthetic release");
+            }
             entries.push(json!({"version":version,"record":record["record"],"signature":record["signature"],"status":signed(status, status_key)}));
             fake.serve(
                 &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
@@ -334,6 +367,73 @@ async fn catalog_default_install_never_restores_a_manually_removed_root() {
         .await
         .unwrap();
     assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+}
+
+#[tokio::test]
+async fn catalog_default_install_missing_capability_is_silent_and_stays_pending() {
+    let mut f = Fixture::new("default-install-missing-capability").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    fake.serve_mail_capability_default(false, true);
+    poll(&f, &store).await.unwrap();
+
+    let worker = f.handler.kind_default_work();
+    worker.reconcile_signed_installs().await.unwrap();
+
+    let failures = store.default_install_failures().unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+    let report = f.handler.health().await;
+    assert_eq!(report.status, HealthStatus::Ok, "{report:?}");
+    assert_eq!(
+        report.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        0
+    );
+    let status = f.success(DIRECT, INSTALL_STATUS, json!({})).await;
+    assert!(status.get("default_install_errors").is_none(), "{status}");
+    let pending = store.pending_default_installs().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].name, MAIL_DEFAULT);
+    let recorded: bool = Connection::open(store.store_folder().join("store.db"))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM catalog_default_install_record WHERE name=?1)",
+            [MAIL_DEFAULT],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!recorded);
+    let selection = store.catalog_install_selection().unwrap();
+    assert_eq!(selection.pins.len(), 1);
+    assert_eq!(selection.pins[0].name, SECOND);
+    assert_eq!(selection.pins[0].installed_by, InstalledBy::Default);
+}
+
+#[tokio::test]
+async fn catalog_default_install_withdrawn_release_is_not_a_capability_skip() {
+    let mut f = Fixture::new("default-install-withdrawn-capability").await;
+    let fake = FakeRegistry::start().await;
+    let store = configure(&mut f.handler, &fake);
+    fake.serve_mail_capability_default(true, false);
+    poll(&f, &store).await.unwrap();
+
+    let worker = f.handler.kind_default_work();
+    worker.reconcile_signed_installs().await.unwrap();
+
+    let failures = store.default_install_failures().unwrap();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].name, MAIL_DEFAULT);
+    assert_eq!(failures[0].code, "no_matching_version");
+    let report = f.handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded, "{report:?}");
+    assert_eq!(
+        report.metrics.as_ref().unwrap()["defaultInstallFailures"],
+        1
+    );
+    let status = f.success(DIRECT, INSTALL_STATUS, json!({})).await;
+    assert_eq!(
+        status["default_install_errors"],
+        json!([{"name":MAIL_DEFAULT,"version":VERSION,"code":"no_matching_version"}])
+    );
 }
 
 #[tokio::test]
