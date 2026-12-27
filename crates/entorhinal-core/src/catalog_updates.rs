@@ -11,7 +11,7 @@ use entorhinal_catalog::{
     status::State,
     Kind,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -40,13 +40,23 @@ pub struct UpdateCandidate {
 
 pub type Release = (String, String);
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UpdateAttempt {
     pub version: String,
     pub dependencies: BTreeSet<Release>,
     /// If there are unexamined dependency versions, a failed solve cannot
     /// establish that this release is incompatible.
     pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ScopeFeedCheckpoint {
+    pub registry_url: String,
+    pub registry_incarnation: String,
+    pub feed_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    pub revocations_digest: String,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -64,6 +74,10 @@ pub struct UpdatePoll {
     #[serde(default)]
     pub checked_versions: BTreeMap<String, String>,
     pub status: Option<UpdateCheckStatus>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scope_feeds: BTreeMap<String, ScopeFeedCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -193,6 +207,56 @@ impl HeldLock {
 }
 
 impl RegistryStore {
+    pub fn catalog_update_poll_previous(&self) -> Result<Option<UpdatePoll>, RegistryError> {
+        self.read(read_poll)
+    }
+
+    pub fn catalog_update_scope_feeds(
+        &self,
+    ) -> Result<BTreeMap<String, ScopeFeedCheckpoint>, RegistryError> {
+        self.read(|conn| {
+            let mut feeds = conn.prepare(
+                "SELECT f.scope, f.registry_url, r.incarnation, f.feed_seq, f.etag
+                 FROM catalog_feed f
+                 JOIN catalog_registry r ON r.url=f.registry_url
+                 LEFT JOIN catalog_scope_map m ON m.scope=f.scope
+                 WHERE f.registry_url=COALESCE(m.registry_url,
+                     (SELECT url FROM catalog_registry WHERE is_default=1))",
+            )?;
+            // Publisher revocations are held by scope, not by publisher or
+            // registry alone. Only use them with the current mapping above.
+            let mut revocations = conn.prepare(
+                "SELECT fingerprint, compromise_from, reason FROM catalog_publisher_revocation
+                 WHERE scope=?1 ORDER BY fingerprint",
+            )?;
+            let mut rows = feeds.query([])?;
+            let mut checkpoints = BTreeMap::new();
+            while let Some(row) = rows.next()? {
+                let scope: String = row.get(0)?;
+                let mut held = revocations.query(params![scope])?;
+                let mut digest = blake3::Hasher::new();
+                while let Some(revocation) = held.next()? {
+                    for column in 0..3 {
+                        let field: String = revocation.get(column)?;
+                        digest.update(&(field.len() as u64).to_le_bytes());
+                        digest.update(field.as_bytes());
+                    }
+                }
+                checkpoints.insert(
+                    scope,
+                    ScopeFeedCheckpoint {
+                        registry_url: row.get(1)?,
+                        registry_incarnation: row.get(2)?,
+                        feed_seq: crate::sql_integer::unsigned(row, 3)?,
+                        etag: row.get(4)?,
+                        revocations_digest: digest.finalize().to_hex().to_string(),
+                    },
+                );
+            }
+            Ok(checkpoints)
+        })
+    }
+
     pub fn catalog_auto_update_offers(&self) -> Result<Vec<Offer>, RegistryError> {
         self.read(|conn| {
             let selection = crate::catalog_install_target::read(conn)?;
@@ -487,6 +551,17 @@ pub(crate) fn read_updates(
 
 type Updates = (BTreeMap<String, InstalledUpdate>, Option<UpdateCheckStatus>);
 
+fn read_poll(conn: &Connection) -> rusqlite::Result<Option<UpdatePoll>> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT snapshot FROM catalog_update_poll WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
 /// Reads the updates of every selected package, or only of `subject`. Checking
 /// whether one update can be installed resolves the whole selection again, so
 /// skip the packages nobody asked about.
@@ -496,18 +571,8 @@ fn read_updates_of(
     selection: &InstallSelection,
     subject: Option<&str>,
 ) -> rusqlite::Result<Updates> {
-    let text: Option<String> = conn
-        .query_row(
-            "SELECT snapshot FROM catalog_update_poll WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
     let mut updates = BTreeMap::new();
-    let Some(mut poll) = text
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<UpdatePoll>(text).ok())
-    else {
+    let Some(mut poll) = read_poll(conn)? else {
         return Ok((updates, None));
     };
     if let Some(status) = &mut poll.status {

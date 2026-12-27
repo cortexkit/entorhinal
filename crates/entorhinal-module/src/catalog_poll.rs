@@ -7,7 +7,7 @@ use entorhinal_core::{
     catalog_default_install::Failure, project_pack::PackIdentity, RegistryStore,
 };
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     Arc, Mutex, Weak,
@@ -17,6 +17,8 @@ use tokio::time::Instant;
 
 #[path = "catalog_poll/check.rs"]
 mod check;
+#[path = "catalog_poll/feed_delta.rs"]
+mod feed_delta;
 #[path = "catalog_poll/updates.rs"]
 mod updates;
 pub(super) use check::{UpdateChecks, CHECK_UPDATES};
@@ -305,6 +307,7 @@ struct Worker {
     update_work: Option<crate::catalog_install_target::Work>,
     automatic_wake: tokio::sync::Notify,
     checks: Arc<UpdateChecks>,
+    feed_deltas: Mutex<feed_delta::FeedDeltaLog>,
     #[cfg(test)]
     test_update_caps: Option<Vec<String>>,
     snapshots: tokio::sync::Mutex<()>,
@@ -361,9 +364,9 @@ impl Worker {
         }))
         .await
         .map_err(|e| e.code)?;
-        let statuses = self.scopes(scopes).await;
+        let (fresh_scopes, statuses) = self.scopes(scopes).await;
         let defaults = self.defaults().await;
-        let updates = self.maybe_updates(true).await.map(|_| ());
+        let updates = self.maybe_updates(true, &fresh_scopes).await.map(|_| ());
         statuses.and(defaults).and(updates)
     }
 
@@ -468,32 +471,51 @@ impl Worker {
         })
     }
 
-    async fn scopes(&self, scopes: Vec<String>) -> Result<(), Cow<'static, str>> {
+    async fn refresh_scope(&self, scope: &str) -> Result<(), Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
+        let mut trust = crate::catalog_sql::run(self.scope_trust_job(store, scope.into()))
+            .await
+            .map_err(|e| e.code)?;
+        trust.sql = self.sql.clone();
+        trust.clock = self.clock;
+        let revocations = trust.poll_scope_revocations().await.map_err(|e| e.code());
+        // The feed is applied only after the registry-key list verifies.
+        // Publisher revocations are checked even if the feed is unchanged.
+        let applied = trust.apply_scope_feed().await.map_err(|e| e.code())?;
+        if let Some(error) = applied.refusal.as_ref().or_else(|| {
+            applied
+                .results
+                .iter()
+                .find_map(|(_, result)| result.as_ref().err())
+        }) {
+            return Err(error.code.clone());
+        }
+        self.feed_deltas
+            .lock()
+            .unwrap()
+            .record(scope, trust.registry(), applied);
+        revocations
+    }
+
+    async fn scopes(
+        &self,
+        scopes: Vec<String>,
+    ) -> (BTreeSet<String>, Result<(), Cow<'static, str>>) {
+        let mut fresh = BTreeSet::new();
         let mut failure = None;
         for scope in scopes {
             self.health.catalog.scopes.fetch_add(1, Ordering::Relaxed);
-            let trust = match self.store() {
-                Some(store) => crate::catalog_sql::run(self.scope_trust_job(store, scope))
-                    .await
-                    .map_err(|e| e.code),
-                None => Err(Cow::Borrowed("store_unavailable")),
-            };
-            let result = match trust {
-                Ok(mut trust) => {
-                    trust.sql = self.sql.clone();
-                    trust.clock = self.clock;
-                    poll(&mut trust).await
+            match self.refresh_scope(&scope).await {
+                Ok(()) => {
+                    fresh.insert(scope);
                 }
-                Err(e) => Err(e),
-            };
-            if let Err(error) = result {
-                failure = Some(error);
+                Err(error) => failure = Some(error),
             }
             if let Err(error) = self.publish_statuses().await {
                 failure = Some(error);
             }
         }
-        failure.map_or(Ok(()), Err)
+        (fresh, failure.map_or(Ok(()), Err))
     }
     fn listen(&self) {
         if let Some(store) = self.store() {
@@ -868,14 +890,14 @@ impl Worker {
             } else if fast.is_due((self.clock)()) {
                 if let Ok(scopes) = fast_scopes {
                     if !scopes.is_empty() {
-                        let result = self.scopes(scopes).await;
+                        let (_, result) = self.scopes(scopes).await;
                         let ok = result.is_ok();
                         self.health.catalog.finish(result, (self.clock)());
                         fast.schedule(ok, (self.clock)());
                     }
                 }
             }
-            let next_update = match self.maybe_updates(false).await {
+            let next_update = match self.maybe_updates(false, &BTreeSet::new()).await {
                 Ok(due) => due,
                 Err(code) => {
                     tracing::warn!(code = %code, "catalog update check did not complete successfully");
@@ -901,19 +923,6 @@ impl Worker {
         }
     }
 }
-async fn poll(trust: &mut CatalogTrust) -> Result<(), Cow<'static, str>> {
-    let revocations = trust.poll_scope_revocations().await.map_err(|e| e.code());
-    // Publisher revocation lookup is independent of the status feed. The feed
-    // itself requires a clean registry-key list, which can carry compromises.
-    let applied = trust.apply_scope_feed().await.map_err(|e| e.code())?;
-    if let Some(e) = applied.refusal {
-        return Err(e.code);
-    }
-    for (_, result) in applied.results {
-        result.map_err(|e| e.code)?;
-    }
-    revocations
-}
 impl ProjectsHandler {
     #[cfg(test)]
     pub(super) async fn catalog_poll_once(&self) -> Result<(), Cow<'static, str>> {
@@ -932,7 +941,9 @@ impl ProjectsHandler {
     pub(super) async fn catalog_poll_unchecked_once(
         &self,
     ) -> Result<Option<Instant>, Cow<'static, str>> {
-        self.catalog_poll_worker().maybe_updates(false).await
+        self.catalog_poll_worker()
+            .maybe_updates(false, &BTreeSet::new())
+            .await
     }
 
     pub(super) async fn stop_catalog_poll(&self) {
@@ -996,6 +1007,7 @@ impl ProjectsHandler {
             update_work: Some(self.install_work()),
             automatic_wake: tokio::sync::Notify::new(),
             checks: self.catalog_update_checks.clone(),
+            feed_deltas: Mutex::default(),
             #[cfg(test)]
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),

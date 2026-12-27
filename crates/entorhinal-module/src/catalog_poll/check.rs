@@ -87,6 +87,7 @@ impl Worker {
     pub(super) async fn maybe_updates(
         &self,
         hourly: bool,
+        fresh_scopes: &BTreeSet<String>,
     ) -> Result<Option<Instant>, Cow<'static, str>> {
         let enabled = self.update_work.is_some();
         #[cfg(test)]
@@ -125,7 +126,7 @@ impl Worker {
         }
         drop(active);
 
-        let result = self.discover_updates().await;
+        let result = self.discover_updates(hourly, fresh_scopes).await;
         // Keep completion and admission in order: once the store notifies a
         // watch, a caller can read the finished check instead of joining it.
         let mut active = self.checks.active.lock().await;
