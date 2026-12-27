@@ -507,8 +507,16 @@
       "module_id": "prefrontal"
     },
     "reply": {
-      "code": "unknown_move",
-      "message": "no local move has that cut_id"
+      "result": {
+        "agentId": "agent_0000000000000042",
+        "cutId": "33333333333333333333333333333333",
+        "refs": [
+          {
+            "ref": "session-1",
+            "ref_kind": "session"
+          }
+        ]
+      }
     },
     "request": {
       "cutId": "33333333333333333333333333333333"

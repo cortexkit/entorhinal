@@ -236,10 +236,16 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
             "agent.move_abort",
             json!({"cut_id":cut,"request_key":"isolation"}),
         ),
-        ("agent.move_refs", json!({"cutId":cut})),
     ] {
         refuse(records, a, RELAY, op, args, "unknown_move").await;
     }
+    let refs = call(records, a, RELAY, "agent.move_refs", json!({"cutId":cut})).await;
+    assert_eq!(refs["result"]["cutId"], cut);
+    assert_eq!(refs["result"]["agentId"], AGENT);
+    assert_eq!(
+        refs["result"]["refs"],
+        json!([{"ref_kind":"session","ref":"session-1"}])
+    );
     refuse(
         records,
         a,

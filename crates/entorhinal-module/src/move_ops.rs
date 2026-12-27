@@ -106,10 +106,19 @@ impl ProjectsHandler {
     pub(super) fn move_refs(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let request: RefsRequest = parse(params)?;
         let row = self
-            .with_store(|s| s.agent_move_snapshot(request.cut_id.as_str()))?
+            .with_store(|s| s.agent_move(request.cut_id.as_str()))?
             .ok_or_else(unknown_move)?;
-        // Both checkpoint formats keep the routed refs in participants. Read
-        // that frozen set, not bindings that can change after admission.
+        // A restore row is admitted before the archive's sealed plan is
+        // unpacked into `plan.participants`. Refuse until those refs exist so
+        // callers never see `plan_malformed` on an early lookup.
+        if row.kind == Some(entorhinal_core::move_store::MoveKind::Restore)
+            && !row.plan["participants"].is_array()
+        {
+            return Err(unknown_move());
+        }
+        // Move, archive, and unpacked restore checkpoints keep the routed refs
+        // in `plan.participants`. Read that frozen set, not bindings that can
+        // change after admission.
         let plan: RefsPlan = serde_json::from_value(row.plan)
             .map_err(|e| HandlerError::new("plan_malformed", e.to_string()))?;
         let refs: std::collections::BTreeSet<_> = plan
@@ -602,6 +611,90 @@ mod tests {
         }
         assert_eq!(f.store().generation().unwrap(), generation);
         assert_eq!(f.store().agent_move(cut).unwrap().unwrap(), row);
+    }
+
+    #[tokio::test]
+    async fn move_refs_serve_archive_and_unpacked_restore_cuts_while_move_only_ops_refuse() {
+        use entorhinal_core::move_store::MoveKind;
+
+        let f = Fixture::new(Ok(()));
+        let archive_cut = "11111111111111111111111111111111";
+        let mut archive = row(archive_cut);
+        archive.kind = Some(MoveKind::Archive);
+        archive.plan["participants"] = json!([
+            {"module_id":"broca","refs":[
+                {"ref_kind":"broca-session","ref":"b-1"},
+                {"ref_kind":"agent","ref":archive_cut}
+            ],"external":[]},
+            {"module_id":"occipital","refs":[{"ref_kind":"agent","ref":archive_cut}],"external":[]},
+            {"module_id":"entorhinal","refs":[
+                {"ref_kind":PACKAGE_CLOSURE_KIND,"ref":archive_cut},
+                {"ref_kind":SESSION_BINDINGS_KIND,"ref":archive_cut}
+            ],"external":[]}
+        ]);
+        f.store().insert_agent_move(&archive).unwrap();
+
+        let reply = f.call(REFS, json!({"cutId":archive_cut}), OTHER).await;
+        assert_eq!(
+            result(reply),
+            json!({"cutId":archive_cut,"agentId":archive_cut,"refs":[
+                {"ref_kind":"broca-session","ref":"b-1"}
+            ]})
+        );
+        // Move-only read and abort must stay isolated from archive cuts.
+        assert_eq!(
+            code(f.call(STATUS, json!({"cut_id":archive_cut}), OTHER).await),
+            "unknown_move"
+        );
+        assert_eq!(
+            code(
+                f.call(
+                    ABORT,
+                    json!({"cut_id":archive_cut,"request_key":"iso-archive"}),
+                    DIRECT
+                )
+                .await
+            ),
+            "unknown_move"
+        );
+
+        let restore_early_cut = "22222222222222222222222222222222";
+        let mut restore_early = row(restore_early_cut);
+        restore_early.kind = Some(MoveKind::Restore);
+        restore_early.side = MoveSide::Receiver;
+        restore_early.plan = json!({"from":"box-a","to":"box-b","source_cut_id":archive_cut});
+        f.store().insert_agent_move(&restore_early).unwrap();
+        assert_eq!(
+            code(
+                f.call(REFS, json!({"cutId":restore_early_cut}), OTHER)
+                    .await
+            ),
+            "unknown_move"
+        );
+
+        let restore_unpacked_cut = "33333333333333333333333333333333";
+        let mut restore_unpacked = row(restore_unpacked_cut);
+        restore_unpacked.kind = Some(MoveKind::Restore);
+        restore_unpacked.side = MoveSide::Receiver;
+        restore_unpacked.plan = json!({
+            "from":"box-a",
+            "to":"box-b",
+            "source_cut_id":archive_cut,
+            "participants":[
+                {"module_id":"broca","refs":[{"ref_kind":"broca-session","ref":"b-2"}],"external":[]},
+                {"module_id":"entorhinal","refs":[{"ref_kind":SESSION_BINDINGS_KIND,"ref":restore_unpacked_cut}],"external":[]}
+            ]
+        });
+        f.store().insert_agent_move(&restore_unpacked).unwrap();
+        assert_eq!(
+            result(
+                f.call(REFS, json!({"cutId":restore_unpacked_cut}), OTHER)
+                    .await
+            ),
+            json!({"cutId":restore_unpacked_cut,"agentId":restore_unpacked_cut,"refs":[
+                {"ref_kind":"broca-session","ref":"b-2"}
+            ]})
+        );
     }
 
     #[tokio::test]
