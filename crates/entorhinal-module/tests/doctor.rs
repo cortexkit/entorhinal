@@ -161,11 +161,44 @@ fn doctor_newer_migration_version_without_header_version() {
     let f = Fixture::new();
     let conn = f.connection();
     conn.pragma_update(None, "user_version", 0).unwrap();
-    let affected = conn.execute(
-        "UPDATE cortexkit_schema_version SET version=?1 WHERE namespace='projects' AND version=?2",
-        [SCHEMA_VERSION + 1, SCHEMA_VERSION],
-    ).unwrap();
+    let affected = conn
+        .execute(
+            "UPDATE cortexkit_schema_version SET version=?1 WHERE namespace='projects' AND version=?2",
+            [SCHEMA_VERSION + 1, SCHEMA_VERSION],
+        )
+        .unwrap();
     assert_eq!(affected, 1);
+    drop(conn);
+    // With `cortexkit_schema_needed` still at SCHEMA_VERSION, the extra step is
+    // marked harmless, so both quick and full checks pass cleanly.
+    for mode in [Mode::Quick, Mode::Full] {
+        assert!(f.check(mode).findings().is_empty(), "{mode:?}");
+    }
+
+    // Raising `cortexkit_schema_needed` above SCHEMA_VERSION makes the store
+    // unreadable by this build.
+    let conn = f.connection();
+    let needed_rows = conn
+        .execute(
+            "UPDATE cortexkit_schema_needed SET version=?1 WHERE namespace='projects'",
+            [SCHEMA_VERSION + 1],
+        )
+        .unwrap();
+    assert_eq!(needed_rows, 1);
+    drop(conn);
+    for mode in [Mode::Quick, Mode::Full] {
+        let checked = f.check(mode);
+        let finding = only(&checked, "store.newer_than_program");
+        assert_eq!(
+            evidence(finding, "store_version"),
+            &EvidenceValue::Count(u64::from(SCHEMA_VERSION) + 1)
+        );
+    }
+
+    // An unmarked ahead-of-program store also fails closed.
+    let conn = f.connection();
+    conn.execute("DROP TABLE cortexkit_schema_needed", [])
+        .unwrap();
     drop(conn);
     for mode in [Mode::Quick, Mode::Full] {
         let checked = f.check(mode);

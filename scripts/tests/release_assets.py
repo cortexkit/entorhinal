@@ -361,37 +361,62 @@ Version needs section '.gnu.version_r' contains 1 entry:
                 self.assemble(self.root / "release", page=missing)
         self.assertFalse((self.root / "release").exists())
 
-    def migrations_source(self, versions, *, count=None):
+    def migrations_source(self, versions, *, count=None, harmless=()):
         source = self.root / "lib.rs"
         entries = "".join(f"    Migration {{\n        version: {version},\n        statements: SQL,\n    }},\n"
                           for version in versions)
+        if harmless:
+            harmless_entries = "".join(
+                f"    HarmlessStep {{\n        version: {version},\n        because: \"additive\",\n    }},\n"
+                for version in harmless
+            )
+            harmless_table = f"const HARMLESS_MIGRATIONS: &[HarmlessStep] = &[\n{harmless_entries}];\n"
+        else:
+            harmless_table = "const HARMLESS_MIGRATIONS: &[HarmlessStep] = &[];\n"
         source.write_text(f"const MIGRATIONS: [Migration; {len(versions) if count is None else count}] = [\n"
-                          f"{entries}];\n\nstruct Other {{\n    version: 999,\n}}\n", encoding="utf-8")
+                          f"{entries}];\n\n{harmless_table}\nstruct Other {{\n    version: 999,\n}}\n",
+                          encoding="utf-8")
         return source
 
-    def test_store_version_is_the_last_migration(self):
+    def test_store_version_is_the_last_required_migration(self):
         self.assertEqual(assets.store_versions(self.migrations_source([1, 2, 7])), {"store.db": 7})
         self.assertEqual(assets.store_versions(self.migrations_source([2147483647])), {"store.db": 2147483647})
+        self.assertEqual(
+            assets.store_versions(self.migrations_source([1, 2, 7, 8, 9], harmless=[8, 9])),
+            {"store.db": 7},
+        )
+        self.assertEqual(
+            assets.store_versions(self.migrations_source([1, 2, 7, 8, 9], harmless=[8])),
+            {"store.db": 9},
+        )
 
     def test_malformed_or_missing_store_versions_are_refused(self):
         cases = (
-            ([], None, "needs a version from 1 to 2147483647"),
-            ([0], None, "needs a version from 1 to 2147483647"),
-            ([1, 2147483648], None, "needs a version from 1 to 2147483647"),
-            ([1, "LATEST"], None, "expected 2 MIGRATIONS versions in rising order; read 1"),
-            ([1, "-2"], None, "expected 2 MIGRATIONS versions in rising order; read 1"),
-            ([1, 2], 3, "expected 3 MIGRATIONS versions in rising order; read 2"),
-            ([2, 1], None, "in rising order"),
-            ([1, 1], None, "in rising order"),
+            ([], None, (), "needs a version from 1 to 2147483647"),
+            ([0], None, (), "needs a version from 1 to 2147483647"),
+            ([1, 2147483648], None, (), "needs a version from 1 to 2147483647"),
+            ([1, "LATEST"], None, (), "expected 2 MIGRATIONS versions in rising order; read 1"),
+            ([1, "-2"], None, (), "expected 2 MIGRATIONS versions in rising order; read 1"),
+            ([1, 2], 3, (), "expected 3 MIGRATIONS versions in rising order; read 2"),
+            ([2, 1], None, (), "in rising order"),
+            ([1, 1], None, (), "in rising order"),
+            ([1, 2], None, (99,), "unknown version"),
+            ([1, 2], None, (2, 2), "malformed or duplicate HARMLESS_MIGRATIONS"),
+            ([1, 2], None, ("LATEST",), "malformed or duplicate HARMLESS_MIGRATIONS"),
+            ([1, 2], None, (1, 2), "needs at least one required migration"),
         )
-        for versions, count, message in cases:
-            with self.subTest(versions=versions, count=count):
+        for versions, count, harmless, message in cases:
+            with self.subTest(versions=versions, count=count, harmless=harmless):
                 with self.assertRaisesRegex(ValueError, message):
-                    assets.store_versions(self.migrations_source(versions, count=count))
+                    assets.store_versions(self.migrations_source(versions, count=count, harmless=harmless))
         renamed = self.root / "renamed.rs"
         renamed.write_text("const STEPS: [Migration; 0] = [\n];\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "expected one MIGRATIONS table; found 0"):
             assets.store_versions(renamed)
+        missing_harmless = self.root / "missing_harmless.rs"
+        missing_harmless.write_text("const MIGRATIONS: [Migration; 1] = [\n    Migration {\n        version: 1,\n        statements: SQL,\n    },\n];\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "expected one HARMLESS_MIGRATIONS table; found 0"):
+            assets.store_versions(missing_harmless)
 
     def test_assembly_writes_nothing_without_a_store_version(self):
         self.make_inventory()

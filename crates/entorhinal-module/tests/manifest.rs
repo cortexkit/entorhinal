@@ -6,7 +6,7 @@ use std::process::Command;
 
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, ScratchDir};
-use entorhinal_core::{recorded_schema_version, RegistryStore};
+use entorhinal_core::{check_schema_compatibility, RegistryStore, MIGRATION_CHAIN};
 
 #[test]
 fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
@@ -207,7 +207,10 @@ fn release_manifest_declares_the_store_version_this_build_writes() {
         },
     };
     drop(RegistryStore::open(&descriptor).unwrap());
-    let written = recorded_schema_version(&rusqlite::Connection::open(&path).unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let checked = check_schema_compatibility(&conn).unwrap();
+    let needed = MIGRATION_CHAIN.needed();
+    assert_eq!(checked.needed, Some(needed));
 
     // Windows Python installs often have no `python3` name.
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -227,5 +230,5 @@ fn release_manifest_declares_the_store_version_this_build_writes() {
     );
     let stores: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("assets.py stores prints JSON");
-    assert_eq!(stores, serde_json::json!({ "store.db": written }));
+    assert_eq!(stores, serde_json::json!({ "store.db": needed }));
 }

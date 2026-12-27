@@ -1387,6 +1387,22 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             ")"
         )),
     ]);
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("cortexkit_schema_needed"),
+            json!("cortexkit_schema_needed"),
+            json!(
+                "CREATE TABLE cortexkit_schema_needed (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL)"
+            ),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_cortexkit_schema_needed_1"),
+            json!("cortexkit_schema_needed"),
+            Value::Null,
+        ],
+    ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
         [
@@ -1420,6 +1436,17 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     expected_schema.sort_unstable_by(|a, b| {
         (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
     });
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT namespace, version FROM cortexkit_schema_needed"
+        ),
+        vec![vec![
+            json!("projects"),
+            json!(entorhinal_core::MIGRATION_CHAIN.needed())
+        ]],
+        "{name}: marked chain needed version"
+    );
     assert_eq!(
         rows(&conn, "SELECT * FROM session_registration_clock"),
         vec![vec![json!(1), json!(0)]],

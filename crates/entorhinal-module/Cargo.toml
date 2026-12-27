@@ -41,7 +41,7 @@ cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
 cortexkit-doctor = "0.6.0"
-cortexkit-restore = "0.1.0"
+cortexkit-restore = "0.1.4"
 rusqlite = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }

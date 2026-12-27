@@ -15,8 +15,8 @@ use cortexkit_doctor::{
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
 };
 use entorhinal_core::{
-    catalog_install_target::install_set_waiting_trust, open_immutable_store,
-    probe_registered_folder, recorded_schema_version, verify_connection, FolderPresence,
+    catalog_install_target::install_set_waiting_trust, check_schema_compatibility,
+    open_immutable_store, probe_registered_folder, verify_connection, FolderPresence,
     SCHEMA_VERSION,
 };
 use rusqlite::{Connection, ErrorCode};
@@ -170,14 +170,18 @@ fn inspect_sqlite(
     if header_version > SCHEMA_VERSION {
         return Ok(Vec::new());
     }
-    // The writer uses the namespaced migration ledger, which can be ahead
-    // even when SQLite's header user_version is zero.
-    let version = recorded_schema_version(&conn)?;
-    if version > SCHEMA_VERSION {
-        return Ok(vec![newer_store(path, version)?]);
+    // The writer uses the namespaced migration ledger and marked floor, which
+    // can be ahead even when SQLite's header user_version is zero.
+    let outcome = check_schema_compatibility(&conn)?;
+    if !outcome.can_serve() {
+        return Ok(vec![newer_store(
+            path,
+            outcome.needed.unwrap_or(outcome.migrated.recorded),
+        )?]);
     }
-    // Projection queries and replay use this build's schema and never migrate a store.
-    if version != SCHEMA_VERSION {
+    // Projection queries and replay use this build's schema and never migrate
+    // an older store. A store ahead only by harmless steps is safe to inspect.
+    if outcome.migrated.recorded < SCHEMA_VERSION {
         return Ok(Vec::new());
     }
     let roots = registered_roots(&conn)?;

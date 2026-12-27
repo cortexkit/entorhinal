@@ -1400,18 +1400,47 @@ fn store_restore_inspection_is_immutable_and_distinguishes_failures() {
         inspect_store_path_readonly(&corrupt),
         Err(OfflineInspectError::Corrupt(_))
     ));
-    let future = backup.with_file_name("future.db");
-    fs::copy(&backup, &future).unwrap();
+    // A store ahead only by harmless steps (needed <= SCHEMA_VERSION) is readable.
+    let harmless_future = backup.with_file_name("future-harmless.db");
+    fs::copy(&backup, &harmless_future).unwrap();
     let newer = crate::SCHEMA_VERSION + 1;
-    Connection::open(&future)
+    Connection::open(&harmless_future)
         .unwrap()
         .execute(
             "INSERT INTO cortexkit_schema_version (namespace, version, applied_at_unix) VALUES (?1, ?2, 0)",
             params![crate::MIGRATION_NAMESPACE, newer],
         )
         .unwrap();
+    let harmless_inspection = inspect_store_path_readonly(&harmless_future).unwrap();
+    assert_eq!(harmless_inspection.schema_version, newer);
+
+    // A store requiring a newer version refuses with UpdateRequired.
+    let future = backup.with_file_name("future.db");
+    fs::copy(&harmless_future, &future).unwrap();
+    Connection::open(&future)
+        .unwrap()
+        .execute(
+            "UPDATE cortexkit_schema_needed SET version = ?1 WHERE namespace = ?2",
+            params![newer, crate::MIGRATION_NAMESPACE],
+        )
+        .unwrap();
     assert_eq!(
         inspect_store_path_readonly(&future),
+        Err(OfflineInspectError::UpdateRequired {
+            found: newer,
+            supported: crate::SCHEMA_VERSION
+        })
+    );
+
+    // An unmarked future store (no cortexkit_schema_needed table) also fails closed.
+    let unmarked = backup.with_file_name("future-unmarked.db");
+    fs::copy(&harmless_future, &unmarked).unwrap();
+    Connection::open(&unmarked)
+        .unwrap()
+        .execute("DROP TABLE cortexkit_schema_needed", [])
+        .unwrap();
+    assert_eq!(
+        inspect_store_path_readonly(&unmarked),
         Err(OfflineInspectError::UpdateRequired {
             found: newer,
             supported: crate::SCHEMA_VERSION

@@ -253,9 +253,10 @@ impl RegistryStore {
             .map_err(RegistryError::Store)?;
         // Join previews and key-fetch copies are discarded. Keep plain fsync
         // without the extra drive-cache flush on commits and checkpoints.
-        let preview = RegistryStore::open_with_migrations_and_flush(
+        let preview = RegistryStore::open_with_marked_migrations_and_flush(
             &descriptor,
             &crate::MIGRATIONS,
+            crate::HARMLESS_MIGRATIONS,
             Some(DriveCacheFlush::Off),
         )?;
         preview

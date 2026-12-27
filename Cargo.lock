@@ -634,9 +634,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-lease"
-version = "0.1.10"
+version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "084964b697d999a77237bca132153a68e7e48a02a0612a23335f302c98863338"
+checksum = "7995aefd2a636a1b3edd7b63fd26695754f84cf2dfc2bde682deea6ae131677f"
 dependencies = [
  "fs2",
  "libc",
@@ -675,9 +675,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-restore"
-version = "0.1.0"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "438861fd74dba6c0764116edd96c62170c916e142d3f2686dd983a73bd808e0d"
+checksum = "8c72a3ab382387431548c4be58e603e8ae685b0fd3449ba89d70d81436837606"
 dependencies = [
  "cortexkit-causes",
  "serde",
@@ -750,10 +750,11 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-store"
-version = "0.5.5"
+version = "0.5.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a66373090c711823d5b4712793000d3c92137c876a5e455acb55c267ea850a5"
+checksum = "8a6922f86a6b3ded89b7ed78059bb2fc490af05682b5ab3aabbafa8152c10fce"
 dependencies = [
+ "cortexkit-causes",
  "cortexkit-lease",
  "cortexkit-store-types",
  "rusqlite",

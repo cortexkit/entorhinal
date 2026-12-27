@@ -256,8 +256,9 @@ def core_floor(dry_run):
 
 
 def store_versions(source=MIGRATIONS_SOURCE):
-    """Read the format number of each declared store from the migrations that create it.
+    """Read the minimum format number each declared store requires from Rust source.
 
+    Matches `MarkedChain::needed()` over `MIGRATIONS` and `HARMLESS_MIGRATIONS`.
     The assemble job has no Rust build to ask, and a number written here would go
     stale with the next migration.
     """
@@ -272,7 +273,24 @@ def store_versions(source=MIGRATIONS_SOURCE):
         raise ValueError(f"{source}: expected {count} MIGRATIONS versions in rising order; read {len(versions)}")
     if not versions or not 1 <= versions[0] <= versions[-1] <= MAX_STORE_VERSION:
         raise ValueError(f"{source}: {STORE_NAME} needs a version from 1 to {MAX_STORE_VERSION}")
-    return {STORE_NAME: versions[-1]}
+    harmless_tables = re.findall(
+        r"^const HARMLESS_MIGRATIONS: &\[HarmlessStep\] = &\[(?:\];|\n(.*?)^\];)", text, re.M | re.S
+    )
+    if len(harmless_tables) != 1:
+        raise ValueError(f"{source}: expected one HARMLESS_MIGRATIONS table; found {len(harmless_tables)}")
+    harmless_body = harmless_tables[0]
+    harmless_entries = re.findall(r"\bHarmlessStep\s*\{", harmless_body)
+    harmless_versions = [int(version) for version in re.findall(r"^\s*version: ([0-9]+),$", harmless_body, re.M)]
+    if len(harmless_versions) != len(harmless_entries) or len(harmless_versions) != len(set(harmless_versions)):
+        raise ValueError(f"{source}: malformed or duplicate HARMLESS_MIGRATIONS versions")
+    version_set = set(versions)
+    unknown = sorted(set(harmless_versions) - version_set)
+    if unknown:
+        raise ValueError(f"{source}: HARMLESS_MIGRATIONS names unknown version(s): {unknown}")
+    required = [version for version in versions if version not in set(harmless_versions)]
+    if not required:
+        raise ValueError(f"{source}: {STORE_NAME} needs at least one required migration")
+    return {STORE_NAME: required[-1]}
 
 
 def page_source(args):

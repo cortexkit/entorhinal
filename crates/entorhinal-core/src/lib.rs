@@ -15,7 +15,8 @@ use std::{
 use blake3::Hasher;
 use cortexkit_paths::ProjectRootId;
 use cortexkit_store::{
-    open_sqlite, DriveCacheFlush, Migration, SqliteStore, StorageDescriptor, StoreError,
+    open_sqlite, DriveCacheFlush, HarmlessStep, MarkedChain, MarkedOutcome, Migration, SqliteStore,
+    StorageDescriptor, StoreError,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
@@ -636,6 +637,25 @@ const MIGRATIONS: [Migration; 76] = [
 /// Latest registry schema version in this build.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
+/// Migration steps after which an older binary carrying `MarkedChain` can still
+/// open and serve the database. Every other step counts as needed.
+///
+/// Never add a step here after it has shipped as needed, and never mark a step
+/// that adds a fence, block, or deletion table or a journal op an older binary
+/// cannot replay.
+const HARMLESS_MIGRATIONS: &[HarmlessStep] = &[];
+
+/// The registry's marked migration chain, shared by runtime opens, read-only
+/// compatibility checks, and `release-manifest.json`'s `stores.store.db` floor.
+pub const MIGRATION_CHAIN: MarkedChain<'static> =
+    MarkedChain::new(&MIGRATIONS, HARMLESS_MIGRATIONS);
+
+/// Compare a read-only SQLite connection against this binary's marked chain
+/// without modifying the database.
+pub fn check_schema_compatibility(conn: &Connection) -> Result<MarkedOutcome, StoreError> {
+    MIGRATION_CHAIN.check(conn, MIGRATION_NAMESPACE)
+}
+
 /// A store opened from the descriptor resolved by subc.
 #[derive(Clone)]
 pub struct RegistryStore {
@@ -735,9 +755,16 @@ impl RegistryStore {
     /// Open the descriptor's sqlite database, acquire its single-writer lease, and
     /// apply the namespaced schema chain exactly once.
     pub fn open(descriptor: &StorageDescriptor) -> Result<Self, RegistryError> {
-        Self::open_with_migrations(descriptor, &MIGRATIONS)
+        let flush = cfg!(any(test, feature = "test-fixtures")).then_some(DriveCacheFlush::Off);
+        Self::open_with_marked_migrations_and_flush(
+            descriptor,
+            &MIGRATIONS,
+            HARMLESS_MIGRATIONS,
+            flush,
+        )
     }
 
+    #[cfg(test)]
     fn open_with_migrations(
         descriptor: &StorageDescriptor,
         migrations: &[Migration],
@@ -745,12 +772,13 @@ impl RegistryStore {
         // Scratch stores still use fsync; skip the extra drive-cache flush so
         // parallel tests don't saturate the disk on Apple systems.
         let flush = cfg!(any(test, feature = "test-fixtures")).then_some(DriveCacheFlush::Off);
-        Self::open_with_migrations_and_flush(descriptor, migrations, flush)
+        Self::open_with_marked_migrations_and_flush(descriptor, migrations, &[], flush)
     }
 
-    fn open_with_migrations_and_flush(
+    fn open_with_marked_migrations_and_flush(
         descriptor: &StorageDescriptor,
         migrations: &[Migration],
+        harmless: &[HarmlessStep],
         flush: Option<DriveCacheFlush>,
     ) -> Result<Self, RegistryError> {
         let cortexkit_store_types::StorageBackend::Sqlite { path } = &descriptor.backend else {
@@ -761,7 +789,7 @@ impl RegistryStore {
         let chain_max = migrations.iter().map(|m| m.version).max().unwrap_or(0);
         legacy_sharing::probe(descriptor, path, chain_max)?;
         let db = open_sqlite(descriptor).map_err(RegistryError::Store)?;
-        Self::finish_open(descriptor, path, migrations, chain_max, flush, db)
+        Self::finish_open(descriptor, path, migrations, harmless, chain_max, flush, db)
     }
 
     fn open_restore_staging(
@@ -780,13 +808,22 @@ impl RegistryStore {
             .open_scratch(staging, Default::default())
             .map_err(RegistryError::Store)?;
         let flush = cfg!(any(test, feature = "test-fixtures")).then_some(DriveCacheFlush::Off);
-        Self::finish_open(&descriptor, path, &MIGRATIONS, SCHEMA_VERSION, flush, db)
+        Self::finish_open(
+            &descriptor,
+            path,
+            &MIGRATIONS,
+            HARMLESS_MIGRATIONS,
+            SCHEMA_VERSION,
+            flush,
+            db,
+        )
     }
 
     fn finish_open(
         descriptor: &StorageDescriptor,
         path: &str,
         migrations: &[Migration],
+        harmless: &[HarmlessStep],
         chain_max: u32,
         flush: Option<DriveCacheFlush>,
         db: SqliteStore,
@@ -827,17 +864,16 @@ impl RegistryStore {
             .with_conn(project_removed::table_exists)
             .map_err(RegistryError::Store)?;
         let outcome = db
-            .migrate(MIGRATION_NAMESPACE, migrations)
+            .migrate_marked(MIGRATION_NAMESPACE, MarkedChain::new(migrations, harmless))
             .map_err(RegistryError::Store)?;
-        // A store written by a newer binary may hold tables and columns this
-        // one cannot query; serving it would answer nothing while looking up.
-        // The registry has no additive-only guarantee across its chain, so it
-        // refuses rather than guesses.
-        if outcome.store_ahead() {
+        // A store written by a newer binary may require tables or columns this
+        // binary cannot serve. Marked harmless migrations leave `needed` at or
+        // below `chain_max`; anything higher, or unmarked, is refused.
+        if !outcome.can_serve() {
             return Err(RegistryError::Database(format!(
                 "registry store is at schema version {}, ahead of this binary's highest migration {}; \
                  run a binary at or above the store's version",
-                outcome.recorded, outcome.chain_max
+                outcome.migrated.recorded, outcome.migrated.chain_max
             )));
         }
         // Whenever migration 74 creates `removed_project` (including multi-step
@@ -2473,8 +2509,13 @@ mod tests {
 
         let scratch = TestStore::new("hub-join-flush");
         let descriptor = legacy_descriptor(&scratch, "source.db");
-        let source =
-            RegistryStore::open_with_migrations_and_flush(&descriptor, &MIGRATIONS, None).unwrap();
+        let source = RegistryStore::open_with_marked_migrations_and_flush(
+            &descriptor,
+            &MIGRATIONS,
+            HARMLESS_MIGRATIONS,
+            None,
+        )
+        .unwrap();
         let dir = scratch.root.join("hub-join-op");
         fs::create_dir(&dir).unwrap();
 
@@ -2966,6 +3007,79 @@ mod tests {
             )
         );
         drop(RegistryStore::open(&descriptor).unwrap());
+    }
+
+    #[test]
+    fn marked_chain_allows_harmless_ahead_and_refuses_required_or_unmarked() {
+        let scratch = TestStore::new("marked-chain");
+        let harmless_step = SCHEMA_VERSION + 1;
+        let required_step = SCHEMA_VERSION + 2;
+
+        // 1. Opening a current store records `MIGRATION_CHAIN.needed()` in the floor table.
+        let current_desc = legacy_descriptor(&scratch, "current.db");
+        drop(RegistryStore::open(&current_desc).unwrap());
+        let conn = Connection::open(scratch.root.join("current.db")).unwrap();
+        let checked = check_schema_compatibility(&conn).unwrap();
+        assert!(checked.can_serve());
+        assert_eq!(checked.migrated.recorded, SCHEMA_VERSION);
+        assert_eq!(checked.needed, Some(MIGRATION_CHAIN.needed()));
+        drop(conn);
+
+        // 2. A newer binary that appends one harmless step lets this binary keep serving.
+        let mut with_harmless = MIGRATIONS.to_vec();
+        with_harmless.push(Migration {
+            version: harmless_step,
+            statements: "CREATE TABLE future_harmless_note (id INTEGER PRIMARY KEY);",
+        });
+        let harmless_marks = [HarmlessStep {
+            version: harmless_step,
+            because: "additive table not read by older binaries",
+        }];
+        let harmless_desc = legacy_descriptor(&scratch, "harmless.db");
+        drop(
+            RegistryStore::open_with_marked_migrations_and_flush(
+                &harmless_desc,
+                &with_harmless,
+                &harmless_marks,
+                Some(DriveCacheFlush::Off),
+            )
+            .unwrap(),
+        );
+        let reopened = RegistryStore::open(&harmless_desc).unwrap();
+        assert_eq!(reopened.generation().unwrap(), 0);
+        drop(reopened);
+
+        // 3. A newer binary that appends a required step refuses this binary.
+        let mut with_required = with_harmless.clone();
+        with_required.push(Migration {
+            version: required_step,
+            statements: "CREATE TABLE future_required_fence (id INTEGER PRIMARY KEY);",
+        });
+        let required_desc = legacy_descriptor(&scratch, "required.db");
+        drop(
+            RegistryStore::open_with_marked_migrations_and_flush(
+                &required_desc,
+                &with_required,
+                &harmless_marks,
+                Some(DriveCacheFlush::Off),
+            )
+            .unwrap(),
+        );
+        let err = RegistryStore::open(&required_desc).unwrap_err();
+        assert!(matches!(err, RegistryError::Database(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains(&format!("schema version {required_step}")),
+            "{err}"
+        );
+
+        // 4. An unmarked database ahead of this chain fails closed.
+        let unmarked_desc = legacy_descriptor(&scratch, "unmarked.db");
+        let db = open_sqlite(&unmarked_desc).unwrap();
+        db.migrate(MIGRATION_NAMESPACE, &with_harmless).unwrap();
+        drop(db);
+        let err = RegistryStore::open(&unmarked_desc).unwrap_err();
+        assert!(matches!(err, RegistryError::Database(_)), "{err}");
     }
 
     #[test]

@@ -21,7 +21,7 @@ use rusqlite::{params, Connection, OpenFlags, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    open_immutable_store, recorded_schema_version, RegistryError, RegistryStore, SCHEMA_VERSION,
+    check_schema_compatibility, open_immutable_store, RegistryError, RegistryStore, SCHEMA_VERSION,
 };
 
 /// A non-retired, non-merged Fonso (agent) as reported to restore callers.
@@ -286,13 +286,14 @@ pub fn inspect_store_path_readonly(
     }
     let corrupt = |error: rusqlite::Error| Corrupt(error.to_string());
     let conn = open_immutable_store(db_path).map_err(corrupt)?;
-    let schema_version = recorded_schema_version(&conn).map_err(corrupt)?;
-    if schema_version > SCHEMA_VERSION {
+    let outcome = check_schema_compatibility(&conn).map_err(|error| Corrupt(error.to_string()))?;
+    if !outcome.can_serve() {
         return Err(UpdateRequired {
-            found: schema_version,
+            found: outcome.needed.unwrap_or(outcome.migrated.recorded),
             supported: SCHEMA_VERSION,
         });
     }
+    let schema_version = outcome.migrated.recorded;
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .map_err(corrupt)?;
