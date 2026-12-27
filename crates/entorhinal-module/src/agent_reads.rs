@@ -2081,6 +2081,7 @@ mod tests {
             "agent.move_status",
             "agent.archive_targets",
             "agent.archive_status",
+            "agent.archives",
             "agent.restore_status",
             "agent.archive_watch",
             "agent.restore_watch",

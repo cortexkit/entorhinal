@@ -318,6 +318,9 @@ pub(super) const AGENTS: &[Verb] = &[
     verb("move", "<Fonso> --to <machine>", "\n                             ", "move an idle Fonso to another named machine"),
     verb("moves", "", "                     ", "open moves and the last 32 finished moves"),
     verb("move-abort", "<cut_id>", "        ", "request cleanup before the irreversible boundary"),
+    verb("archives", "", "                  ", "open archives and restores and the last 32 finished cuts"),
+    verb("archive-cancel", "<cut_id>", "    ", "cancel an archive before its residence swap starts"),
+    verb("restore-cancel", "<cut_id>", "    ", "cancel a restore before its residence swap starts"),
     verb("lid-close-moves", "on|off", "     ", "allow or deny engram's lid-close moves"),
 ];
 

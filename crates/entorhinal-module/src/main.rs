@@ -2836,6 +2836,7 @@ impl ProjectsHandler {
                 "move writes require the asynchronous served path",
             )),
             move_ops::STATUS => self.move_status(request.params),
+            archive_ops::ARCHIVES => self.archives(request.params),
             archive_ops::ARCHIVE_STATUS => self.archive_status(
                 request.params,
                 entorhinal_core::move_store::MoveKind::Archive,
@@ -3456,6 +3457,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (archive_ops::ARCHIVE_STATUS, PhoneOperationDetails { audience: &["app"], title: "Check Fonso archive progress", description: "Read the current progress and state of a Fonso archive on this computer." }),
     (archive_targets::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers for an archived Fonso", description: "See which computers could restore a Fonso from an archive made on this computer." }),
     (watches::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Follow Fonso archive progress", description: "Get live updates as a Fonso archive on this computer progresses until it ends." }),
+    (archive_ops::ARCHIVES, PhoneOperationDetails { audience: &["app"], title: "List Fonso archives and restores", description: "Read open local archive and restore cuts followed by the last 32 finished ones." }),
     ("agent.avatar_read", PhoneOperationDetails { audience: &["phone"], title: "View Fonso avatars", description: "Read profile pictures for up to 64 Fonsos at once." }),
     ("agent.fleet_identity", PhoneOperationDetails { audience: &["phone"], title: "List Fonsos and their placement", description: "List active Fonsos across your computers with their project and workspace placement." }),
     ("agent.fleet_identity_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso list changes", description: "Get live updates when the list of Fonsos or their placement changes." }),
@@ -3917,7 +3919,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, "Take a Fonso held on a removed computer, from Direct after Verify it's you.")
             })).chain([move_admission::MOVE, archive_ops::ARCHIVE, archive_ops::RESTORE, archive_ops::ARCHIVE_CANCEL, archive_ops::RESTORE_CANCEL].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
-            })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD, &archive_ops::ARCHIVE_STATUS, &archive_ops::RESTORE_STATUS]).map(|method| {
+            })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD, &archive_ops::ARCHIVES, &archive_ops::ARCHIVE_STATUS, &archive_ops::RESTORE_STATUS]).map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(move_ops::WRITES.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
@@ -4184,6 +4186,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.move" => "Admit an idle Fonso move to a named member, from Direct or a paired desktop or phone after Verify it's you, an orchestrator relay or enabled lid-close moves.",
         archive_ops::ARCHIVE => "Admit an archive from Direct after Verify it's you or an orchestrator relay, waiting for a running turn to end.",
         archive_ops::RESTORE => "Restore an archived Fonso from Direct after Verify it's you or an orchestrator relay.",
+        archive_ops::ARCHIVES => "Read open local archive and restore cuts followed by the last 32 finished ones.",
         archive_ops::ARCHIVE_STATUS => "Read the current state of a local archive cut.",
         archive_ops::RESTORE_STATUS => "Read the current state of a local restore cut.",
         archive_ops::ARCHIVE_CANCEL => "Cancel a local archive before its residence swap starts, without Verify it's you.",
@@ -7100,6 +7103,7 @@ mod tests {
                 "agent.archive_status",
                 "agent.archive_targets",
                 "agent.archive_watch",
+                "agent.archives",
                 "agent.for_session",
                 "agent.move",
                 "agent.move_abort",
@@ -7509,6 +7513,7 @@ mod tests {
             ("agent.move_status", "query"),
             ("agent.move_refs", "query"),
             ("agent.moves", "query"),
+            ("agent.archives", "query"),
             ("agent.move_abort", "mutate"),
             ("agent.set_lid_close_moves", "mutate"),
             (hub_move::ADMIT, "mutate"),

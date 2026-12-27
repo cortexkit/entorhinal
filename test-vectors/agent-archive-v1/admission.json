@@ -430,6 +430,110 @@
     }
   },
   {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "open_archive": {
+          "created_at_ms": 700,
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "harness": "host",
+            "kind": "waiting_for_turn",
+            "module": "runner",
+            "run_id": "run-one",
+            "session": "session-1"
+          },
+          "updated_at_ms": 700
+        },
+        "protection": "account_keys",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": false,
+            "name": "Computer A",
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archives",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "archives": [
+          {
+            "agent_id": "agent_0000000000000042",
+            "cancel_requested": false,
+            "created_at_ms": 700,
+            "cut_id": "33333333333333333333333333333333",
+            "kind": "archive",
+            "open": true,
+            "state": {
+              "harness": "host",
+              "kind": "waiting_for_turn",
+              "module": "runner",
+              "run_id": "run-one",
+              "session": "session-1"
+            },
+            "updated_at_ms": 700
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
     "computer": "A",
     "op": "agent.archive",
     "principal": {
@@ -440,9 +544,10 @@
       "code": "move_in_progress",
       "detail": {
         "cut_id": "33333333333333333333333333333333",
+        "kind": "archive",
         "step": "waiting_for_turn"
       },
-      "message": "Fonso has an open move"
+      "message": "Fonso has an open archive"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -772,6 +877,182 @@
         "ticket": "<redacted>"
       },
       "request_key": "retired"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "34343434343434343434343434343434"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive-for-restore"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "35353535353535353535353535353535"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "34343434343434343434343434343434",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "restore-on-writer"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "open_restore": {
+          "created_at_ms": 700,
+          "cut_id": "35353535353535353535353535353535",
+          "state": {
+            "kind": "taking_over"
+          },
+          "updated_at_ms": 700
+        },
+        "protection": "account_keys",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": false,
+            "name": "Computer A",
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archives",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "archives": [
+          {
+            "agent_id": "agent_0000000000000042",
+            "archive_id": "34343434343434343434343434343434",
+            "cancel_requested": false,
+            "created_at_ms": 700,
+            "cut_id": "35353535353535353535353535353535",
+            "kind": "restore",
+            "open": true,
+            "state": {
+              "kind": "taking_over"
+            },
+            "updated_at_ms": 700
+          },
+          {
+            "agent_id": "agent_0000000000000042",
+            "archive_id": "34343434343434343434343434343434",
+            "cancel_requested": false,
+            "created_at_ms": 700,
+            "cut_id": "34343434343434343434343434343434",
+            "kind": "archive",
+            "open": false,
+            "state": {
+              "kind": "done"
+            },
+            "updated_at_ms": 2880700
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "move_in_progress",
+      "detail": {
+        "cut_id": "35353535353535353535353535353535",
+        "kind": "restore",
+        "step": "picked_up"
+      },
+      "message": "Fonso has an open restore"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "34343434343434343434343434343434",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "restore-already-open"
     }
   }
 ]

@@ -37,6 +37,7 @@ use tokio::time::{timeout_at, Instant};
 
 pub(super) const ARCHIVE: &str = "agent.archive";
 pub(super) const RESTORE: &str = "agent.restore";
+pub(super) const ARCHIVES: &str = "agent.archives";
 pub(super) const ARCHIVE_STATUS: &str = "agent.archive_status";
 pub(super) const RESTORE_STATUS: &str = "agent.restore_status";
 pub(super) const ARCHIVE_CANCEL: &str = "agent.archive_cancel";
@@ -204,7 +205,7 @@ fn modules(row: &AgentMove) -> impl Iterator<Item = &str> {
         .filter_map(|participant| participant["module_id"].as_str())
 }
 
-fn cut_state(row: &AgentMove, kind: MoveKind) -> Value {
+pub(super) fn cut_state(row: &AgentMove, kind: MoveKind) -> Value {
     use MoveStep::*;
 
     let source = &row.plan["_source"];
@@ -361,6 +362,42 @@ impl ProjectsHandler {
             "unavailable",
             "the holder could not check archive protection; retry",
         ))
+    }
+
+    pub(super) fn archives(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {}
+
+        if !params.is_object() {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "expected an empty object",
+            ));
+        }
+        let Request {} = serde_json::from_value(params).map_err(super::invalid_params)?;
+        let rows = self.with_agent_store(|store| Ok(store.list_archive_cuts()?))?;
+        let archives: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let kind = row.kind?;
+                let mut cut = json!({
+                    "cut_id": row.cut_id,
+                    "kind": kind,
+                    "agent_id": row.agent_id,
+                    "state": cut_state(&row, kind),
+                    "open": !row.step.is_terminal(),
+                    "cancel_requested": row.abort_requested.is_some(),
+                    "created_at_ms": row.created_at_ms,
+                    "updated_at_ms": row.updated_at_ms,
+                });
+                if let Some(archive_id) = row.archive_id {
+                    cut["archive_id"] = json!(archive_id);
+                }
+                Some(cut)
+            })
+            .collect();
+        encode_result(json!({"archives": archives}))
     }
 
     pub(super) fn archive_status(
