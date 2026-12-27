@@ -1436,6 +1436,9 @@ impl ProjectsHandler {
             hub_sql: Arc::default(),
             hub_tail_task: Arc::default(),
             hub_shared_log: Arc::default(),
+            #[cfg(not(test))]
+            restore_run_client: Arc::new(restore_ops::SubcRestoreRunClient::new(client.clone())),
+            #[cfg(test)]
             restore_run_client: Arc::new(restore_ops::UnavailableRestoreRunClient),
             hub_switch,
             catch_up_wake: Arc::default(),

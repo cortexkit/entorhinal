@@ -32,6 +32,14 @@ MACOS_APP_REQUIRED = MACOS_APP_FILES - {f"{MACOS_APP}/Contents/CodeResources"}
 MODULE_PAGE_NAME = "module-entorhinal.md"
 MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
 MANIFEST_NAME = "release-manifest.json"
+# Declared in release-manifest.json so `ck restore` runs `ck-entorhinal restore`
+# while the module is stopped for a last-computer restore (with a backup copy
+# handed in) and while it is running for a joined-fleet restore.
+RESTORE_DECLARATION = {
+    "how": "command",
+    "how_joined": "running",
+    "copies": True,
+}
 # Every file `assemble` writes, and so every file a release publishes.
 RELEASE_FILES = frozenset(
     [f"{BINARY}-{target}.zip{suffix}" for target in TARGETS for suffix in ("", ".sha256")]
@@ -325,7 +333,11 @@ def verify_archive(path, target):
 
 def release_manifest(version, stores, floor):
     # ck setup looks for reports in --version, not in --manifest.
-    manifest: dict[str, object] = {"binaries": {BINARY: {"reports": version}}, "stores": stores}
+    manifest: dict[str, object] = {
+        "binaries": {BINARY: {"reports": version}},
+        "stores": stores,
+        "restore": dict(RESTORE_DECLARATION),
+    }
     if floor is not None:
         manifest["requires_core"] = floor
     return manifest
@@ -477,6 +489,7 @@ def main():
     commands.add_parser("parse-candidate-tag", help="read a tag message on stdin and print its candidate settings")
     commands.add_parser("check-floor")
     commands.add_parser("stores", help="print the stores object of release-manifest.json")
+    commands.add_parser("restore", help="print the restore object of release-manifest.json")
     args = parser.parse_args()
     try:
         if args.command == "pack":
@@ -499,6 +512,8 @@ def main():
             print(f"requires_core: {core_floor(dry_run=False)}")
         elif args.command == "stores":
             print(json.dumps(store_versions()))
+        elif args.command == "restore":
+            print(json.dumps(RESTORE_DECLARATION))
     except (BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"release assets: {error}\n")
 

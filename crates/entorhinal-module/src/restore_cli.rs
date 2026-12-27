@@ -35,8 +35,8 @@ use subc_protocol::{BindIdentity, RouteTarget};
 
 use crate::{
     restore_ops::{
-        comes_back_fonsos, here_now_rows, identities, RestoreRunClient, RestoreRunFetchError,
-        UnavailableRestoreRunClient, HERE, TAKE_ALL, TAKE_CHECK,
+        comes_back_fonsos, decode_restore_run_reply, here_now_rows, identities, RestoreRunClient,
+        RestoreRunFetchError, HERE, RESTORE_RUN_TIMEOUT, TAKE_ALL, TAKE_CHECK,
     },
     DEFAULT_STORAGE_NAMESPACE, MODULE_ID,
 };
@@ -67,11 +67,36 @@ trait JoinedRestoreRpc: Sync {
     async fn restore_take_all(&self, run: &str) -> Decision<JoinedTakeReply>;
 }
 
+/// Queries the local CortexKit service for the active restore run while the
+/// module itself may be stopped, using the local socket or pipe only (no TCP).
+struct LocalRestoreRunClient;
+
+#[async_trait::async_trait]
+impl RestoreRunClient for LocalRestoreRunClient {
+    async fn fetch_restore_run(
+        &self,
+        run_id: &str,
+    ) -> Result<cortexkit_restore::run::RestoreRunReply, RestoreRunFetchError> {
+        let consumer = SubcConsumer::connect_default_local(ConsumerOptions::default())
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, run = %run_id, "could not reach local service for restore.run");
+                RestoreRunFetchError::RunUnknown(format!(
+                    "could not reach the local CortexKit service: {error}"
+                ))
+            })?;
+        decode_restore_run_reply(
+            run_id,
+            consumer.restore_run(run_id, RESTORE_RUN_TIMEOUT).await,
+        )
+    }
+}
+
 struct LiveJoinedRestoreRpc;
 
 impl LiveJoinedRestoreRpc {
     async fn call(&self, method: &str, params: Value) -> Decision<Vec<u8>> {
-        let consumer = SubcConsumer::connect_default(ConsumerOptions::default())
+        let consumer = SubcConsumer::connect_default_local(ConsumerOptions::default())
             .await
             .map_err(|error| {
                 tracing::warn!(%error, method, "could not connect to request restore");
@@ -187,7 +212,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         .map(|path| path.join("cortexkit").join(MODULE_ID));
     match runtime.block_on(write_call(
         &call,
-        &UnavailableRestoreRunClient,
+        &LocalRestoreRunClient,
         &LiveJoinedRestoreRpc,
         default_data_dir,
         io::stdout().lock(),

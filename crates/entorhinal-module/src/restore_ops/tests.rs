@@ -308,3 +308,204 @@ async fn restore_take_rejects_unconfirmed_steps_and_payload_authority() {
         .await;
     }
 }
+
+/// Real wire test for `SubcRestoreRunClient`: authenticates against an
+/// in-process service stand-in, sends `restore.run` on channel 0, and verifies
+/// both authorization of a valid run and fail-closed `run_unknown` on older
+/// services (`unknown_control_op`), unknown runs, malformed replies, and
+/// unreachable connection files.
+#[tokio::test]
+async fn subc_restore_run_client_queries_service_and_fails_closed() {
+    use cortexkit_restore::run::Step;
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+    use subc_transport::{
+        authenticate_server, generate_daemon_id, generate_key, read_frame, write_atomic,
+        write_frame, ConnectionInfo, Endpoint, SCHEMA_VERSION,
+    };
+    use tokio::io::AsyncWriteExt;
+
+    let (dir, descriptor) = scratch_descriptor("restore-run-wire");
+    let _cleanup = Cleanup(dir.clone());
+    let conn_path = dir.join("subc.json");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let info = ConnectionInfo {
+        schema: SCHEMA_VERSION,
+        wire_version: None,
+        endpoints: vec![Endpoint {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+        }],
+        key: generate_key().unwrap(),
+        daemon_id: generate_daemon_id().unwrap(),
+        pid: std::process::id(),
+        daemon_ver: "0.25.51".into(),
+    };
+    write_atomic(&conn_path, &info).unwrap();
+
+    let lost = cortexkit_restore::plan::LostComputer {
+        machine_id: "synthetic-lost".into(),
+        ..Default::default()
+    };
+    let valid_reply = fixtures::reply(
+        "rr_wire_ok",
+        Step {
+            module: crate::MODULE_ID.into(),
+            phase: Phase::Check,
+            ..Default::default()
+        },
+        Some(lost),
+        true,
+        vec![],
+    );
+    let mut valid_json = serde_json::to_value(&valid_reply).unwrap();
+    valid_json["op"] = json!("restore.run");
+    let scripted: Arc<std::sync::Mutex<std::collections::VecDeque<(FrameType, Value)>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            (FrameType::Response, valid_json.clone()),
+            (
+                FrameType::Error,
+                json!({"code":"unknown_control_op","message":"unknown client control op"}),
+            ),
+            (
+                FrameType::Error,
+                json!({"code":"run_unknown","message":"no such restore run"}),
+            ),
+            (
+                FrameType::Response,
+                json!({"op":"restore.run","run":"rr_bad","state":"bogus"}),
+            ),
+        ])));
+    let seen_ops: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_scripted = scripted.clone();
+    let server_seen = seen_ops.clone();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        authenticate_server(
+            &mut stream,
+            &info.key,
+            &info.daemon_id,
+            &info.daemon_ver,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        while let Some(frame) = read_frame(&mut stream).await.unwrap() {
+            if frame.header.ty == FrameType::Goodbye {
+                break;
+            }
+            let (ty, body) = if frame.header.ty == FrameType::Ping {
+                (FrameType::Pong, vec![])
+            } else if frame.header.ty == FrameType::Request && frame.header.channel == 0 {
+                let req: Value = serde_json::from_slice(&frame.body).unwrap();
+                match req["op"].as_str().unwrap() {
+                    "server.describe" => (
+                        FrameType::Response,
+                        serde_json::to_vec(&json!({
+                            "op": "server.describe",
+                            "protocol_ver": subc_protocol::PROTOCOL_VERSION,
+                            "subc_ops": ["restore.run"],
+                            "capabilities": [],
+                            "connected_clients": 1,
+                        }))
+                        .unwrap(),
+                    ),
+                    "restore.run" => {
+                        server_seen.lock().unwrap().push(req);
+                        let (reply_ty, reply_val) = server_scripted
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .expect("scripted restore.run response");
+                        (reply_ty, serde_json::to_vec(&reply_val).unwrap())
+                    }
+                    other => panic!("unexpected control op: {other}"),
+                }
+            } else {
+                panic!("unexpected frame: {:?}", frame.header);
+            };
+            let response = Frame::build_with_version(
+                frame.header.ver,
+                ty,
+                Flags::new(false, Priority::Interactive, false),
+                frame.header.channel,
+                frame.header.epoch,
+                frame.header.corr,
+                body,
+            )
+            .unwrap();
+            write_frame(&mut stream, &response).await.unwrap();
+            stream.flush().await.unwrap();
+        }
+    });
+
+    let connector = Arc::new(crate::log_client::SubcConnector::from_args([
+        "ck-entorhinal".into(),
+        "--subc".into(),
+        conn_path.to_str().unwrap().into(),
+    ]));
+    let client = Arc::new(SubcRestoreRunClient::new(connector));
+
+    // 1. Valid reply authorizes `agent.restore_take_check` (never returns `run_unknown`).
+    let mut handler = ProjectsHandler::with_runtime("restore-wire-test".into(), || 700);
+    *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+    handler.with_restore_run_client(client.clone());
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    let outcome = handler
+        .handle_served_request(
+            &serde_json::to_vec(
+                &json!({"method": TAKE_CHECK, "params": {"restore_run": "rr_wire_ok"}}),
+            )
+            .unwrap(),
+            DIRECT,
+        )
+        .await;
+    // Sharing is disabled on this scratch store, so once `restore.run` passes
+    // authorization the joined handler reaches its sharing check (`hub_not_ready`).
+    assert!(
+        matches!(outcome, HandlerOutcome::Error { ref code, .. } if code == "hub_not_ready"),
+        "valid restore.run must pass run authorization instead of run_unknown: {outcome:?}"
+    );
+
+    // 2. Older service (`unknown_control_op`), unknown run, and malformed JSON
+    // all fail closed with `RunUnknown`.
+    for (run_id, expected_substring) in [
+        ("rr_old_service", "does not support restore.run"),
+        ("rr_missing", "could not confirm restore run"),
+        ("rr_bad", "reply was invalid"),
+    ] {
+        let err = client.fetch_restore_run(run_id).await.unwrap_err();
+        let RestoreRunFetchError::RunUnknown(message) = err;
+        assert!(
+            message.contains(expected_substring),
+            "run={run_id}: expected `{expected_substring}` in `{message}`"
+        );
+    }
+
+    let seen = seen_ops.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op": "restore.run", "run": "rr_wire_ok"}),
+            json!({"op": "restore.run", "run": "rr_old_service"}),
+            json!({"op": "restore.run", "run": "rr_missing"}),
+            json!({"op": "restore.run", "run": "rr_bad"}),
+        ]
+    );
+    server.abort();
+
+    // 3. Unreachable connection file fails closed with `RunUnknown`.
+    let dead_connector = Arc::new(crate::log_client::SubcConnector::from_args([
+        "ck-entorhinal".into(),
+        "--subc".into(),
+        dir.join("missing.json").to_str().unwrap().into(),
+    ]));
+    let dead_client = SubcRestoreRunClient::new(dead_connector);
+    assert!(matches!(
+        dead_client.fetch_restore_run("rr_unreachable").await,
+        Err(RestoreRunFetchError::RunUnknown(_))
+    ));
+}

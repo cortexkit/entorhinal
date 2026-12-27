@@ -1,5 +1,8 @@
 use super::{test_support::*, *};
-use crate::restore_ops::fixtures::{reply, TestRun};
+use crate::restore_ops::{
+    fixtures::{reply, TestRun},
+    UnavailableRestoreRunClient,
+};
 use cortexkit_restore::{
     answer::{read_lines, ReadOutput},
     plan::LostHere,

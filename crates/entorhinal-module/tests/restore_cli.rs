@@ -28,8 +28,16 @@ fn child(xdg: &Path) -> Command {
     child
 }
 
-fn invoke<const N: usize>(xdg: &Path, args: [OsString; N]) -> (Output, ReadOutput) {
-    let output = child(xdg).args(&args).output().unwrap();
+fn invoke_with_conn<const N: usize>(
+    xdg: &Path,
+    conn_file: Option<&Path>,
+    args: [OsString; N],
+) -> (Output, ReadOutput) {
+    let mut cmd = child(xdg);
+    if let Some(conn) = conn_file {
+        cmd.env("SUBC_CONNECTION_FILE", conn);
+    }
+    let output = cmd.args(&args).output().unwrap();
     let call = Call::parse(&args).unwrap();
     let decoded = read_lines(
         output.stdout.as_slice(),
@@ -38,6 +46,10 @@ fn invoke<const N: usize>(xdg: &Path, args: [OsString; N]) -> (Output, ReadOutpu
     )
     .unwrap_or_else(|error| panic!("{error}: {output:?}"));
     (output, decoded)
+}
+
+fn invoke<const N: usize>(xdg: &Path, args: [OsString; N]) -> (Output, ReadOutput) {
+    invoke_with_conn(xdg, None, args)
 }
 
 #[test]
@@ -141,4 +153,371 @@ fn restore_cli_binary_check_replace_verify_and_undo_preserve_newer_store() {
     assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
     let taken_back = root.join("undo/taken-back");
     assert_eq!(fs::read(taken_back.join("store.db")).unwrap(), newer);
+}
+
+#[test]
+fn restore_cli_binary_run_refuses_when_service_is_unreachable() {
+    let scratch = ScratchDir::new("rcli-unreach");
+    let root = scratch.path();
+    let data = root.join("cortexkit/entorhinal");
+    let folder = root.join("handoff");
+    let undo = root.join("undo");
+    let missing_conn = root.join("missing-subc.json");
+    support::handoff(&folder, &undo, &root.join("old-computer-path"));
+
+    let live = RegistryStore::open(&support::descriptor(&data)).unwrap();
+    support::register(&live, "pj-0123456789abcd02", &root.join("original-project"));
+    drop(live);
+    let original = fs::read(data.join("store.db")).unwrap();
+
+    for args in [
+        vec![
+            folder.as_os_str().to_owned(),
+            "--check".into(),
+            "--run".into(),
+            "rr_unreachable".into(),
+            "--json".into(),
+        ],
+        vec![
+            folder.as_os_str().to_owned(),
+            "--run".into(),
+            "rr_unreachable".into(),
+            "--json".into(),
+        ],
+    ] {
+        let mut cmd = child(root);
+        cmd.env("SUBC_CONNECTION_FILE", &missing_conn).args(&args);
+        let output = cmd.output().unwrap();
+        let call = Call::parse(&args).unwrap();
+        let decoded = read_lines(
+            output.stdout.as_slice(),
+            &call,
+            output.status.code().unwrap(),
+        )
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(decoded.answer.code, codes::RUN_UNKNOWN);
+        assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_cli_binary_run_authorizes_check_place_and_undo_over_local_socket() {
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use cortexkit_restore::{
+        plan::{HereComputer, LostHere, Plan, PlanBackup, PlanModule},
+        run::{Phase, RestoreRunReply, RunState, Step},
+    };
+    use serde_json::{json, Value};
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+    use subc_transport::{
+        authenticate_server, generate_daemon_id, generate_key, read_frame,
+        write_atomic_with_local_endpoint, write_frame, ConnectionInfo, Endpoint, LocalEndpoint,
+        SCHEMA_VERSION,
+    };
+    use tokio::io::AsyncWriteExt;
+
+    let scratch = ScratchDir::new("rcli-run");
+    let root = scratch.path();
+    let data = root.join("cortexkit/entorhinal");
+    let folder = root.join("handoff");
+    let undo = root.join("undo");
+    let original_doc = support::handoff(&folder, &undo, &root.join("old-computer-path"));
+
+    let descriptor = support::descriptor(&data);
+    let live = RegistryStore::open(&descriptor).unwrap();
+    live.apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    live.with_principal("direct")
+        .agent_mutation_with_id(
+            "agent.create",
+            json!({
+                "role": "assistant",
+                "name": "Local",
+                "tag": "local",
+                "request_key": "rcli-run-local"
+            }),
+            10,
+            Some("agent_0123456789abcdef"),
+        )
+        .unwrap();
+    support::register(&live, "pj-0123456789abcd02", &root.join("original-project"));
+    drop(live);
+    let original = fs::read(data.join("store.db")).unwrap();
+
+    let sock_path = root.join("s.sock");
+    let conn_path = root.join("subc.json");
+    let info = ConnectionInfo {
+        schema: SCHEMA_VERSION,
+        wire_version: None,
+        // connect_default_local must use local_endpoint, never this unreachable TCP port.
+        endpoints: vec![Endpoint {
+            host: "127.0.0.1".into(),
+            port: 1,
+        }],
+        key: generate_key().unwrap(),
+        daemon_id: generate_daemon_id().unwrap(),
+        pid: std::process::id(),
+        daemon_ver: "0.25.51".into(),
+    };
+    write_atomic_with_local_endpoint(
+        &conn_path,
+        &info,
+        Some(&LocalEndpoint::Unix {
+            path: sock_path.to_str().unwrap().into(),
+        }),
+    )
+    .unwrap();
+
+    let valid_step = |phase: Phase| Step {
+        module: "entorhinal".into(),
+        phase,
+        storage: Some(json!(descriptor)),
+        folder: Some(folder.canonicalize().unwrap()),
+        undo: Some(undo.canonicalize().unwrap()),
+        document_sha256: Some(original_doc.document_sha256().unwrap()),
+        ..Default::default()
+    };
+    let build_reply = |run: &str, phase: Phase, lost_here: Vec<LostHere>| {
+        let mut plan = Plan::default();
+        plan.here = HereComputer {
+            machine_id: "synthetic-replacement".into(),
+            ..Default::default()
+        };
+        plan.backup = PlanBackup {
+            account_id: "synthetic-account".into(),
+            device: "synthetic-backup-device".into(),
+            manifest_id: "synthetic-manifest".into(),
+            commit_hash: "0".repeat(64),
+            ..Default::default()
+        };
+        plan.modules.push(PlanModule {
+            module: "entorhinal".into(),
+            version: "0.1.0".into(),
+            lost_here,
+            ..Default::default()
+        });
+        RestoreRunReply {
+            op: RestoreRunReply::OP.into(),
+            run: run.into(),
+            state: RunState::Running,
+            confirmed_at_ms: Some(100),
+            plan_sha256: Some(plan.canonical_digest().unwrap()),
+            plan: Some(plan),
+            step: Some(valid_step(phase)),
+            extra: BTreeMap::new(),
+        }
+    };
+
+    let current_response: Arc<Mutex<(FrameType, Value)>> = Arc::new(Mutex::new((
+        FrameType::Response,
+        serde_json::to_value(build_reply("rr_local_ok", Phase::Check, vec![])).unwrap(),
+    )));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_response = current_response.clone();
+    let server_sock = sock_path.clone();
+    let server_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::UnixListener::bind(&server_sock).unwrap();
+            ready_tx.send(()).unwrap();
+            loop {
+                let accept = tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => res,
+                };
+                let (mut stream, _) = accept.unwrap();
+                let key = info.key.clone();
+                let daemon_id = info.daemon_id;
+                let daemon_ver = info.daemon_ver.clone();
+                let resp = server_response.clone();
+                tokio::spawn(async move {
+                    if authenticate_server(
+                        &mut stream,
+                        &key,
+                        &daemon_id,
+                        &daemon_ver,
+                        Duration::from_secs(2),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
+                    while let Ok(Some(frame)) = read_frame(&mut stream).await {
+                        if frame.header.ty == FrameType::Goodbye {
+                            break;
+                        }
+                        let (ty, body) = if frame.header.ty == FrameType::Ping {
+                            (FrameType::Pong, vec![])
+                        } else if frame.header.ty == FrameType::Request && frame.header.channel == 0
+                        {
+                            let req: Value = serde_json::from_slice(&frame.body).unwrap();
+                            match req["op"].as_str().unwrap() {
+                                "server.describe" => (
+                                    FrameType::Response,
+                                    serde_json::to_vec(&json!({
+                                        "op": "server.describe",
+                                        "protocol_ver": subc_protocol::PROTOCOL_VERSION,
+                                        "subc_ops": ["restore.run"],
+                                        "capabilities": [],
+                                        "connected_clients": 1,
+                                    }))
+                                    .unwrap(),
+                                ),
+                                "restore.run" => {
+                                    let (reply_ty, reply_val) = resp.lock().unwrap().clone();
+                                    (reply_ty, serde_json::to_vec(&reply_val).unwrap())
+                                }
+                                other => panic!("unexpected op: {other}"),
+                            }
+                        } else {
+                            break;
+                        };
+                        let response = Frame::build_with_version(
+                            frame.header.ver,
+                            ty,
+                            Flags::new(false, Priority::Interactive, false),
+                            frame.header.channel,
+                            frame.header.epoch,
+                            frame.header.corr,
+                            body,
+                        )
+                        .unwrap();
+                        if write_frame(&mut stream, &response).await.is_err() {
+                            break;
+                        }
+                        let _ = stream.flush().await;
+                    }
+                });
+            }
+        });
+    });
+    ready_rx.recv().unwrap();
+
+    // 1. --check --run refuses `plan_changed` if a local Fonso is missing from `lost_here`.
+    let folder_arg = folder.as_os_str().to_owned();
+    let (output, plan_changed) = invoke_with_conn(
+        root,
+        Some(&conn_path),
+        [
+            folder_arg.clone(),
+            "--check".into(),
+            "--run".into(),
+            "rr_local_ok".into(),
+            "--json".into(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(plan_changed.answer.code, codes::PLAN_CHANGED);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+
+    let local_loss = LostHere::from_all(
+        What::FONSOS,
+        vec!["agent_0123456789abcdef".into()],
+        Some(vec!["Local".into()]),
+    )
+    .unwrap();
+
+    // 2. --check --run succeeds over the local Unix socket once the plan includes the Fonso.
+    *current_response.lock().unwrap() = (
+        FrameType::Response,
+        serde_json::to_value(build_reply(
+            "rr_local_ok",
+            Phase::Check,
+            vec![local_loss.clone()],
+        ))
+        .unwrap(),
+    );
+    let (output, checked) = invoke_with_conn(
+        root,
+        Some(&conn_path),
+        [
+            folder_arg.clone(),
+            "--check".into(),
+            "--run".into(),
+            "rr_local_ok".into(),
+            "--json".into(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(checked.answer.result, AnswerResult::WouldPlace);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+
+    // 3. Place with --run authorizes replacing the local Fonso and project solely
+    // from the confirmed plan's `lost_here` (no --replace flag).
+    *current_response.lock().unwrap() = (
+        FrameType::Response,
+        serde_json::to_value(build_reply("rr_local_ok", Phase::Place, vec![local_loss])).unwrap(),
+    );
+    let (output, placed) = invoke_with_conn(
+        root,
+        Some(&conn_path),
+        [
+            folder_arg.clone(),
+            "--run".into(),
+            "rr_local_ok".into(),
+            "--json".into(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(placed.answer.result, AnswerResult::Placed);
+    let replaced = RegistryStore::open(&descriptor).unwrap();
+    assert_eq!(
+        replaced.enumerate(None).unwrap().projects[0].project_id,
+        "pj-0123456789abcd01"
+    );
+    drop(replaced);
+
+    // 4. --undo --run restores the original store once authorized on Phase::Undo.
+    *current_response.lock().unwrap() = (
+        FrameType::Response,
+        serde_json::to_value(build_reply("rr_local_ok", Phase::Undo, vec![])).unwrap(),
+    );
+    let (output, undone) = invoke_with_conn(
+        root,
+        Some(&conn_path),
+        [
+            "--undo".into(),
+            undo.into_os_string(),
+            "--run".into(),
+            "rr_local_ok".into(),
+            "--json".into(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(undone.answer.result, AnswerResult::Undone);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+
+    // 5. Older service answering `unknown_control_op` refuses `run_unknown`.
+    *current_response.lock().unwrap() = (
+        FrameType::Error,
+        json!({"code": "unknown_control_op", "message": "unknown client control op"}),
+    );
+    let (output, old_service) = invoke_with_conn(
+        root,
+        Some(&conn_path),
+        [
+            folder_arg,
+            "--check".into(),
+            "--run".into(),
+            "rr_old_svc".into(),
+            "--json".into(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(old_service.answer.code, codes::RUN_UNKNOWN);
+
+    let _ = stop_tx.send(());
+    server_thread.join().unwrap();
 }

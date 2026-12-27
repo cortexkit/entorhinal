@@ -231,4 +231,27 @@ fn release_manifest_declares_the_store_version_this_build_writes() {
     let stores: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("assets.py stores prints JSON");
     assert_eq!(stores, serde_json::json!({ "store.db": needed }));
+
+    let restore_output = Command::new(python)
+        .args([script, "restore"])
+        .output()
+        .expect("run scripts/release/assets.py restore");
+    assert!(
+        restore_output.status.success(),
+        "exit {:?}, stderr: {}",
+        restore_output.status,
+        String::from_utf8_lossy(&restore_output.stderr)
+    );
+    let restore_json: serde_json::Value =
+        serde_json::from_slice(&restore_output.stdout).expect("assets.py restore prints JSON");
+    let restore =
+        cortexkit_restore::manifest::RestoreMember::from_value(&restore_json, "entorhinal")
+            .expect("release-manifest.json restore block must satisfy cortexkit-restore");
+    assert_eq!(restore.how, cortexkit_restore::manifest::How::Command);
+    assert_eq!(
+        restore.how_joined,
+        Some(cortexkit_restore::manifest::How::Running)
+    );
+    assert!(restore.copies);
+    assert!(restore.after.is_empty());
 }

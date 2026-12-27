@@ -31,6 +31,10 @@ pub(crate) enum RestoreRunFetchError {
     RunUnknown(String),
 }
 
+/// How long a module or offline restore command waits for the service's
+/// `restore.run` answer before failing closed with `run_unknown`.
+pub(crate) const RESTORE_RUN_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[async_trait::async_trait]
 pub(crate) trait RestoreRunClient: Send + Sync {
     async fn fetch_restore_run(
@@ -39,8 +43,62 @@ pub(crate) trait RestoreRunClient: Send + Sync {
     ) -> Result<RestoreRunReply, RestoreRunFetchError>;
 }
 
+/// Decodes a `SubcConsumer::restore_run` result, mapping any transport, old
+/// service, or schema failure to `run_unknown` so callers never fall back to
+/// manual restore mode.
+pub(crate) fn decode_restore_run_reply(
+    run_id: &str,
+    response: Result<Value, subc_client_rs::CallError>,
+) -> Result<RestoreRunReply, RestoreRunFetchError> {
+    let value = response.map_err(|error| {
+        tracing::warn!(%error, run = %run_id, "restore.run query failed");
+        let message = if error.code() == Some("unknown_control_op") {
+            "this CortexKit service version does not support restore.run".to_string()
+        } else {
+            format!("could not confirm restore run: {error}")
+        };
+        RestoreRunFetchError::RunUnknown(message)
+    })?;
+    RestoreRunReply::from_value(value).map_err(|error| {
+        tracing::warn!(%error, run = %run_id, "restore.run reply was invalid");
+        RestoreRunFetchError::RunUnknown(format!("restore.run reply was invalid: {error}"))
+    })
+}
+
+/// Queries the supervised CortexKit service for the active restore run state.
+pub(crate) struct SubcRestoreRunClient {
+    connector: Arc<crate::log_client::SubcConnector>,
+}
+
+impl SubcRestoreRunClient {
+    pub(crate) fn new(connector: Arc<crate::log_client::SubcConnector>) -> Self {
+        Self { connector }
+    }
+}
+
+#[async_trait::async_trait]
+impl RestoreRunClient for SubcRestoreRunClient {
+    async fn fetch_restore_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RestoreRunReply, RestoreRunFetchError> {
+        let consumer = self.connector.consumer().await.map_err(|error| {
+            tracing::warn!(?error, run = %run_id, "could not connect to service for restore.run");
+            RestoreRunFetchError::RunUnknown("could not reach the CortexKit service".into())
+        })?;
+        decode_restore_run_reply(
+            run_id,
+            consumer.restore_run(run_id, RESTORE_RUN_TIMEOUT).await,
+        )
+    }
+}
+
+/// Stand-in restore-run client for tests that do not attach a service stand-in.
+/// Fails closed with `run_unknown` instead of contacting a live host service.
+#[cfg(test)]
 pub(crate) struct UnavailableRestoreRunClient;
 
+#[cfg(test)]
 #[async_trait::async_trait]
 impl RestoreRunClient for UnavailableRestoreRunClient {
     async fn fetch_restore_run(
@@ -48,7 +106,7 @@ impl RestoreRunClient for UnavailableRestoreRunClient {
         _run_id: &str,
     ) -> Result<RestoreRunReply, RestoreRunFetchError> {
         Err(RestoreRunFetchError::RunUnknown(
-            "service does not yet expose restore.run on this client".into(),
+            "service does not expose restore.run in this test harness".into(),
         ))
     }
 }

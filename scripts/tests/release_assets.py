@@ -291,12 +291,21 @@ Version needs section '.gnu.version_r' contains 1 entry:
             self.assemble(dry, dry_run=True)
         with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
             self.assemble(release)
-        # The Rust test of the same command compares this number with a real store.
+        # The Rust test compares these values with a real store and
+        # cortexkit-restore's manifest validator.
         reported = subprocess.check_output([sys.executable, assets.__file__, "stores"], text=True)
         stores = json.loads(reported)
         self.assertEqual(list(stores), ["store.db"])
         self.assertIs(type(stores["store.db"]), int)
-        manifest = {"binaries": {BINARY: {"reports": VERSION}}, "stores": stores}
+        restore = json.loads(
+            subprocess.check_output([sys.executable, assets.__file__, "restore"], text=True)
+        )
+        self.assertEqual(restore, {"how": "command", "how_joined": "running", "copies": True})
+        manifest = {
+            "binaries": {BINARY: {"reports": VERSION}},
+            "stores": stores,
+            "restore": restore,
+        }
         published = json.loads((release / "release-manifest.json").read_text())
         self.assertEqual(json.loads((dry / "release-manifest.json").read_text()), manifest)
         self.assertEqual(published, {**manifest, "requires_core": "1.2.3"})
