@@ -538,6 +538,7 @@ const SPECIAL_TABLES: &[&str] = &[
     "store_origin",
     "identity_log_state",
     "cortexkit_schema_version",
+    "cortexkit_schema_needed",
     "cortexkit_owner",
     "cortexkit_fence",
     "sqlite_sequence",

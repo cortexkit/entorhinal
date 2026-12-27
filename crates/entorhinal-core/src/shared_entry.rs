@@ -1095,6 +1095,7 @@ mod tests {
                     "identity_log_state",
                     "pending_entry",
                     "cortexkit_schema_version",
+                    "cortexkit_schema_needed",
                     "cortexkit_fence",
                     "cortexkit_owner",
                     "agent_move",
