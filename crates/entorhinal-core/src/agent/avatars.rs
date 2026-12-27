@@ -292,20 +292,29 @@ impl AvatarManifestPlan {
     }
 }
 
+// Exact display names mirror `cortexkit-avatar`'s `types()` table so presence
+// prompts match the picker labels without adding a crate dependency here.
 fn avatar_type_label(avatar_type: &str) -> String {
-    match avatar_type.strip_prefix("creature.") {
-        Some(kind) => kind
-            .split('-')
-            .map(|word| {
-                let mut word = word.to_owned();
-                if let Some(first) = word.get_mut(..1) {
+    match avatar_type {
+        "creature.classic" => "Classic".into(),
+        "creature.wild" => "Wild".into(),
+        "creature.wild-plus" => "Wild++".into(),
+        "creature.sprouts" => "Sprouts".into(),
+        "creature.pixel-critters" => "Pixel critters".into(),
+        "creature.knitted-toys" => "Knitted toys".into(),
+        "creature.small-robots" => "Small robots".into(),
+        "creature.drawn-heads" => "Drawn heads".into(),
+        "creature.folded-paper" => "Folded paper".into(),
+        _ => match avatar_type.strip_prefix("creature.") {
+            Some(kind) => {
+                let mut label = kind.replace('-', " ");
+                if let Some(first) = label.get_mut(..1) {
                     first.make_ascii_uppercase();
                 }
-                word
-            })
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => avatar_type.into(),
+                label
+            }
+            None => avatar_type.into(),
+        },
     }
 }
 
@@ -961,7 +970,7 @@ mod tests {
         let f = fixture(true);
         let id = create(&f, "Ada", "assistant", None, None);
         crate::prompt_text::fixtures::assert_prompt(
-            r#"Change the avatar of "Sample Name" to Small Robots version 2"#,
+            r#"Change the avatar of "Sample Name" to Small robots version 2"#,
             |name| {
                 let mut pending = entry(&id, "c");
                 pending["avatar_type"] = json!("creature.small-robots");
@@ -994,8 +1003,25 @@ mod tests {
         assert_eq!(plan.pending().len(), 1);
         assert_eq!(
             plan.summary().unwrap(),
-            "Change the avatar of CKCRED to Small Robots version 2"
+            "Change the avatar of CKCRED to Small robots version 2"
         );
+    }
+
+    #[test]
+    fn avatar_type_labels_match_avatar_library_names() {
+        for (avatar_type, expected) in [
+            ("creature.classic", "Classic"),
+            ("creature.wild", "Wild"),
+            ("creature.wild-plus", "Wild++"),
+            ("creature.sprouts", "Sprouts"),
+            ("creature.pixel-critters", "Pixel critters"),
+            ("creature.knitted-toys", "Knitted toys"),
+            ("creature.small-robots", "Small robots"),
+            ("creature.drawn-heads", "Drawn heads"),
+            ("creature.folded-paper", "Folded paper"),
+        ] {
+            assert_eq!(avatar_type_label(avatar_type), expected);
+        }
     }
 
     #[test]
