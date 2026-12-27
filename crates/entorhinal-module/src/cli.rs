@@ -2678,6 +2678,7 @@ fn render(command: &Command, value: &Value) {
         }
         (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
+        (Face::Agents, "take") => println!("{}", format_agent_take(value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
         (Face::Agents, "avatars") => println!("{}", format_avatar_manifest(value)),
         (Face::Agents, "retire") if value["agents"].is_array() => {
@@ -2967,6 +2968,14 @@ fn format_agents(verb: &str, value: &Value) -> String {
         None => text(&value["workspace_id"]),
     };
     format!("Fonso:     {}\nname:      {}\nrole:      {}\ntag:       {}\nproject:   {}\nworkspace: {}\nlabels:    {}", text(&value["agent_id"]), text(&value["name"]), text(&value["role"]), text(&value["tag"]), text(&value["project_id"]), workspace, value["labels"])
+}
+
+fn format_agent_take(value: &Value) -> String {
+    format!(
+        "took {} (revision {})",
+        text(&value["agent_id"]),
+        text(&value["revision"])
+    )
 }
 
 fn format_agent_moves(value: &Value) -> String {
@@ -4488,6 +4497,23 @@ mod agent_tests {
         let command = command(args);
         let (method, params) = build(&command).unwrap();
         execute_agents(caller, &command, &method, params).await
+    }
+
+    #[test]
+    fn agent_take_formats_plain_text_with_revision() {
+        assert_eq!(
+            format_agent_take(&json!({"agent_id": ID, "revision": 27})),
+            "took agent_0123456789abcdef (revision 27)"
+        );
+    }
+
+    #[test]
+    fn agent_take_help_mentions_earlier_membership() {
+        let args = ["take".to_owned(), "--help".to_owned()];
+        let help = verb_usage(Face::Agents, &args).expect("help for agents take");
+        assert!(help.contains(
+            "take residence from a removed computer or an earlier membership after you verify it's you"
+        ));
     }
 
     #[test]

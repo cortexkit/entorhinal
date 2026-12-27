@@ -1,4 +1,4 @@
-//! The watched residence projection and its two local write paths.
+//! The watched residence projection and its local write paths.
 #![allow(dead_code)] // Activated by the hub cutover coordinator.
 
 use std::{
@@ -35,6 +35,7 @@ use crate::{
 pub(super) const TAKE: &str = "agent.take";
 const CREATE: &str = "agent.create";
 const CREATE_KV: &str = "residence.create";
+const RECLAIM: &str = "residence.reclaim";
 const BUDGET: Duration = Duration::from_secs(5);
 mod moves;
 mod role_control;
@@ -357,6 +358,7 @@ pub(super) struct Residence {
     sql: HubSql,
     health: Arc<HealthGauges>,
     commits: Arc<Notify>,
+    recovery_wake: Notify,
     watched: RwLock<Watched>,
     node_overflow: Mutex<Option<crate::move_readiness::NodeOverflow>>,
     clock: fn() -> i64,
@@ -453,6 +455,7 @@ impl Runtime {
             box_id: log.box_id.to_string(),
             base: log.base,
             commits: log.commits.clone(),
+            recovery_wake: Notify::new(),
             backend: log,
             snapshot,
             health: self.health.clone(),
@@ -927,6 +930,7 @@ impl Residence {
                     }
                 },
                 Ok(()) = anchors.changed() => {
+                    self.recovery_wake.notify_one();
                     // A roster change can change whether a remote holder has a verified box ID.
                     where_changed = ready;
                     let waiting: Vec<_> = pending.extract_if(|_, entry| entry.waiting_for_anchor).collect();
@@ -970,6 +974,7 @@ impl Residence {
                 self.resync_where();
             }
             if next_ready && !ready {
+                self.recovery_wake.notify_one();
                 // The watch can catch up before the identity log does after a
                 // restart or an outage. The move that `finish_initial_watch`
                 // woke then found the hub not ready, so wake it again now.
@@ -1061,6 +1066,12 @@ impl Residence {
             pending.insert(delivery.entry.key.clone(), delivery);
         } else {
             watched.held.remove(&delivery.entry.key);
+            if residence
+                && delivery.entry.operation == Operation::Put
+                && watched.revisions.get(&key) == Some(&revision)
+            {
+                self.recovery_wake.notify_one();
+            }
             if key.starts_with("move.") {
                 if delivery.entry.operation == Operation::Put
                     && watched.revisions.get(&key) == Some(&delivery.entry.revision)
@@ -2057,11 +2068,15 @@ impl Residence {
 
     async fn recover(self: Arc<Self>) {
         let log_step = format!("{}{CREATE}", hub_write::CONTINUE);
+        let initial_delay = Duration::from_secs(1);
+        let mut retry_delay = initial_delay;
         loop {
-            let notified = self.commits.notified();
-            tokio::pin!(notified);
+            let committed = self.commits.notified();
+            let notified = self.recovery_wake.notified();
+            tokio::pin!(committed, notified);
+            committed.as_mut().enable();
             notified.as_mut().enable();
-            let unfinished = match self.recover_creates(&log_step).await {
+            let mut unfinished = match self.recover_creates(&log_step).await {
                 Ok(unfinished) => unfinished,
                 Err(error) if error.code == "store_unavailable" => return,
                 Err(error) => {
@@ -2069,12 +2084,138 @@ impl Residence {
                     true
                 }
             };
-            if unfinished {
-                tokio::select! { _ = notified => {}, _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
-            } else {
-                notified.await;
+            unfinished |= match self.recover_stale_episode_claims().await {
+                Ok(unfinished) => unfinished,
+                Err(error) if error.code == "store_unavailable" => return,
+                Err(error) => {
+                    tracing::debug!(target: "hub_residence", code = error.code, "could not recover own stale residence claims");
+                    true
+                }
+            };
+            if !unfinished {
+                retry_delay = initial_delay;
+            }
+            tokio::select! {
+                _ = committed => retry_delay = initial_delay,
+                _ = notified => retry_delay = initial_delay,
+                _ = tokio::time::sleep(retry_delay), if unfinished => {
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
+                }
             }
         }
+    }
+
+    async fn recover_stale_episode_claims(self: &Arc<Self>) -> Result<bool, HandlerError> {
+        if !self.ready() || self.health.replacement.is_active() {
+            return Ok(false);
+        }
+        let deadline = Instant::now() + BUDGET;
+        let episode = self.backend.writer_episode(deadline).await?;
+        if episode == 0 {
+            return Ok(false);
+        }
+        let applied = self.backend.applied(deadline).await?;
+        if self.backend.current_member(&self.box_id, applied) != Some(episode) {
+            return Ok(false);
+        }
+
+        let residence = self.clone();
+        let candidates = self
+            .sql
+            .run(deadline, "stale_residence_claims", move |store| {
+                if store
+                    .active_replacement()
+                    .is_some_and(|r| r.is_fence_active())
+                {
+                    return Ok(Vec::new());
+                }
+                let now = residence
+                    .health
+                    .hub
+                    .movement
+                    .clock_ms(store, (residence.clock)())?;
+                if store.hub_move_held(now)? || store.pending_hub_join()?.is_some() {
+                    return Ok(Vec::new());
+                }
+                let open_move_agents: HashSet<_> = store
+                    .list_open_agent_moves()?
+                    .into_iter()
+                    .map(|row| row.agent_id)
+                    .collect();
+                let mut candidates = Vec::new();
+                for (agent_id, cached) in store.hub_kv_residence_rows()? {
+                    let Some(body) = cached
+                        .body
+                        .and_then(|body| serde_json::from_value::<Record>(body).ok())
+                    else {
+                        continue;
+                    };
+                    if body.v != 1
+                        || body.holder.computer() != Some(residence.box_id.as_str())
+                        || body.holder_ep >= episode
+                        || !residence.backend.episode_closed(
+                            &residence.box_id,
+                            body.holder_ep,
+                            applied,
+                        )
+                        || !residence.fresh(&agent_id, Some(cached.revision))
+                        || open_move_agents.contains(&agent_id)
+                        || !store
+                            .agent_row(&agent_id)?
+                            .is_some_and(|row| row.gone().is_none())
+                    {
+                        continue;
+                    }
+                    candidates.push((agent_id, cached.revision, body));
+                }
+                Ok(candidates)
+            })
+            .await?;
+
+        let mut unfinished = false;
+        for (agent_id, revision, body) in candidates {
+            if self.health.replacement.is_active() {
+                return Ok(false);
+            }
+            let Some(next_gen) = body.gen.checked_add(1).filter(|gen| *gen > 1) else {
+                continue;
+            };
+            let request_key = format!("auto_reclaim:{agent_id}:{episode}:{revision}");
+            let digest = hub_write::params_digest(
+                RECLAIM,
+                &json!({"agent_id": agent_id, "episode": episode, "revision": revision}),
+            )?;
+            let record = Record::new(&self.box_id, episode, next_gen, true);
+            match self
+                .backend
+                .write(
+                    &hub_write::Request {
+                        request_key: &request_key,
+                        params_digest: &digest,
+                        writer: &self.box_id,
+                        writer_ep: episode,
+                    },
+                    &record.step(RECLAIM, key(&agent_id), revision),
+                    None,
+                    None,
+                    Instant::now() + BUDGET,
+                )
+                .await
+            {
+                Ok(landed) => {
+                    tracing::info!(target: "hub_residence", agent_id, from_ep = body.holder_ep, to_ep = episode, gen = next_gen, revision = landed.position, "reclaimed own Fonso residence under current membership episode");
+                }
+                Err(error) if error.code == "store_unavailable" => return Err(error),
+                Err(error) if reclaim_revision_moved(&error, revision) => {
+                    tracing::debug!(target: "hub_residence", agent_id, revision, code = error.code, "a newer residence revision already exists");
+                }
+                Err(error) => {
+                    tracing::debug!(target: "hub_residence", agent_id, revision, code = error.code, "own residence reclaim has not settled yet");
+                    unfinished = true;
+                }
+            }
+        }
+        Ok(unfinished)
     }
 
     async fn recover_creates(&self, log_step: &str) -> Result<bool, HandlerError> {
@@ -2333,6 +2474,21 @@ impl Residence {
     }
 }
 
+fn reclaim_revision_moved(error: &HandlerError, expected: u64) -> bool {
+    // The writer cannot prove which writes landed when only the latest entry
+    // remains, but a newer revision still rules out retrying the stale write.
+    matches!(
+        error.code.as_str(),
+        "revision_moved" | "hub_write_superseded"
+    ) || (error.code == "hub_write_unsettled"
+        && error.detail.as_ref().is_some_and(|detail| {
+            detail["reason"] == "kv_history_unavailable"
+                && detail["revision"]
+                    .as_u64()
+                    .is_some_and(|revision| revision > expected)
+        }))
+}
+
 fn holder_is_member() -> HandlerError {
     HandlerError::new(
         "holder_is_member",
@@ -2581,6 +2737,7 @@ pub(crate) mod move_wake_tests {
             sql: HubSql::new(&handler.store, handler.hub_sql.clone()),
             health: handler.health.clone(),
             commits: handler.commits.clone(),
+            recovery_wake: Notify::new(),
             watched: RwLock::default(),
             node_overflow: Mutex::default(),
             clock: handler.clock,

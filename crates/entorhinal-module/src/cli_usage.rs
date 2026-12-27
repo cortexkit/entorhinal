@@ -314,7 +314,7 @@ pub(super) const AGENTS: &[Verb] = &[
     verb("repair-workspaces", "[--yes]", "   ", "preview the correction; --yes asks you to verify it's you"),
     verb("avatars", "--manifest <file> [--replace] [--yes]", "\n                             ", "preview owner-minted avatars; --yes applies after you verify it's you"),
     verb("where", "<Fonso> [--refresh]", "  ", "cached checkout claim; optionally refresh first"),
-    verb("take", "<Fonso>", "              ", "take residence from a removed computer after you verify it's you"),
+    verb("take", "<Fonso>", "              ", "take residence from a removed computer or an earlier membership after you verify it's you"),
     verb("move", "<Fonso> --to <machine>", "\n                             ", "move an idle Fonso to another named machine"),
     verb("moves", "", "                     ", "open moves and the last 32 finished moves"),
     verb("move-abort", "<cut_id>", "        ", "request cleanup before the irreversible boundary"),

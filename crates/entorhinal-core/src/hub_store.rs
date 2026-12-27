@@ -443,23 +443,25 @@ pub(crate) fn kv_cached(conn: &Connection, key: &str) -> rusqlite::Result<Option
         "SELECT revision,accepted_revision,value,body,read_at_ms,integrity_failed
            FROM hub_kv_cache WHERE key=?1",
         [key],
-        |row| {
-            let body = row.get::<_, Option<String>>(3)?;
-            Ok(HubKvCached {
-                revision: unsigned(row, 0)?,
-                accepted_revision: optional_unsigned(row, 1)?,
-                value: row.get(2)?,
-                body: body
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(decode_error)?,
-                read_at_ms: row.get(4)?,
-                integrity_failed: row.get(5)?,
-            })
-        },
+        decode_kv_cached,
     )
     .optional()
+}
+
+fn decode_kv_cached(row: &rusqlite::Row<'_>) -> rusqlite::Result<HubKvCached> {
+    let body = row.get::<_, Option<String>>(3)?;
+    Ok(HubKvCached {
+        revision: unsigned(row, 0)?,
+        accepted_revision: optional_unsigned(row, 1)?,
+        value: row.get(2)?,
+        body: body
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(decode_error)?,
+        read_at_ms: row.get(4)?,
+        integrity_failed: row.get(5)?,
+    })
 }
 
 pub(crate) fn replay_membership(
@@ -723,6 +725,26 @@ impl RegistryStore {
 
     pub fn hub_kv_cached(&self, key: &str) -> Result<Option<HubKvCached>, RegistryError> {
         self.read(|conn| kv_cached(conn, key))
+    }
+
+    pub fn hub_kv_residence_rows(&self) -> Result<Vec<(String, HubKvCached)>, RegistryError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT revision,accepted_revision,value,body,read_at_ms,integrity_failed,key
+                   FROM hub_kv_cache
+                  WHERE key LIKE 'residence.%' AND integrity_failed = 0 AND body IS NOT NULL
+                  ORDER BY key",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut residences = Vec::new();
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(6)?;
+                if let Some(agent_id) = key.strip_prefix("residence.") {
+                    residences.push((agent_id.to_owned(), decode_kv_cached(row)?));
+                }
+            }
+            Ok(residences)
+        })
     }
 
     pub fn hub_own_mint(&self) -> Result<Option<HubOwnMint>, RegistryError> {

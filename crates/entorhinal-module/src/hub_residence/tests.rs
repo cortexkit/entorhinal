@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::atomic::AtomicU64};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64},
+};
 
 use cortexkit_claustrum_client::ClaustrumCredentialResolver;
 use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
@@ -15,6 +18,8 @@ use crate::{
 use async_nats::jetstream::kv::Entry;
 use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
 use std::collections::BTreeMap;
+
+mod reclaim;
 
 impl Residence {
     pub(crate) fn kv_watch_caught_up(&self) -> bool {
@@ -70,8 +75,10 @@ struct TestBackend {
     keys: Arc<TestKeys>,
     applied: AtomicU64,
     writer_episode: AtomicU64,
+    peer_episode_closed: AtomicBool,
     writes: AtomicU64,
     reply_code: &'static str,
+    reclaim_sends: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Instant>>>,
     advertised_node: std::sync::Mutex<Option<Value>>,
     archive_write: std::sync::Mutex<Option<ArchiveWrite>>,
     restore_write: std::sync::Mutex<Option<ArchiveWrite>>,
@@ -125,7 +132,9 @@ impl Backend for TestBackend {
         watch::channel(0).1
     }
     fn episode_closed(&self, holder: &str, episode: u64, applied: u64) -> bool {
-        holder == A && episode == 0 && applied >= 2
+        episode == 0
+            && applied >= 2
+            && (holder == A || (holder == B && self.peer_episode_closed.load(Ordering::Relaxed)))
     }
     async fn applied(&self, _: Instant) -> Result<u64, HandlerError> {
         Ok(self.applied.load(Ordering::Relaxed))
@@ -189,6 +198,15 @@ impl Backend for TestBackend {
         _: Instant,
     ) -> Result<hub_write::Landed, HandlerError> {
         self.writes.fetch_add(1, Ordering::Relaxed);
+        if let Some(sends) = self
+            .reclaim_sends
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|_| step.name == RECLAIM)
+        {
+            let _ = sends.send(Instant::now());
+        }
         if step.name == "node.advertise" {
             let Payload::Record { body, .. } = &step.payload else {
                 panic!("node advertisement must be a record");
@@ -230,6 +248,12 @@ impl Backend for TestBackend {
                     position: Some(step.expected + 1),
                 });
             }
+        }
+        if self.reply_code == "kv_history_unavailable" {
+            let mut error = HandlerError::new("hub_write_unsettled", "test write reply");
+            error.detail =
+                Some(json!({"reason":"kv_history_unavailable","revision":step.expected + 1}));
+            return Err(error);
         }
         Err(HandlerError::new(self.reply_code, "test write reply"))
     }
@@ -276,8 +300,10 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             keys: Arc::new(TestKeys::new()),
             applied: AtomicU64::new(1),
             writer_episode: AtomicU64::new(0),
+            peer_episode_closed: AtomicBool::new(false),
             writes: AtomicU64::new(0),
             reply_code: "unexpected_write",
+            reclaim_sends: Default::default(),
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
@@ -290,6 +316,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
         sql: HubSql::new(&handler.store, handler.hub_sql.clone()),
         health: handler.health.clone(),
         commits: handler.commits.clone(),
+        recovery_wake: Notify::new(),
         watched: RwLock::new(Watched {
             initial: true,
             revisions: [(key, 1)].into(),
@@ -381,8 +408,10 @@ impl Fixture {
             keys: Arc::new(TestKeys::new()),
             applied: AtomicU64::new(1),
             writer_episode: AtomicU64::new(0),
+            peer_episode_closed: AtomicBool::new(false),
             writes: AtomicU64::new(0),
             reply_code,
+            reclaim_sends: Default::default(),
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
@@ -403,6 +432,7 @@ impl Fixture {
             sql: HubSql::new(&slot, Arc::default()),
             health: Arc::new(HealthGauges::default()),
             commits: Arc::new(Notify::new()),
+            recovery_wake: Notify::new(),
             watched: RwLock::default(),
             node_overflow: Mutex::default(),
             clock: || 0,
