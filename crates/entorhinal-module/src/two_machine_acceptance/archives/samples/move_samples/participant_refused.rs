@@ -158,3 +158,85 @@ pub(super) async fn run_import_participant_failed() -> MoveRecords {
     ArchiveMachine::close_all([a, b]).await;
     records
 }
+
+#[tokio::test(start_paused = true)]
+async fn import_participant_failed_forwards_causes_and_drops_oversized_detail_cleanly() {
+    use crate::move_receiver::poll_hub;
+    use cortexkit_role_agent_data::errors::ErrorBody;
+
+    let refusal_body = json!({
+        "code": "participant_failed",
+        "message": "Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.",
+        "detail": {
+            "reason": "move_provider_missing:word-guard",
+            "causes": [
+                {
+                    "code": "move_part_missing",
+                    "group": "settings",
+                    "values": {
+                        "module": {
+                            "id": "word-guard",
+                            "name": "Word Guard"
+                        },
+                        "problem": "not_installed"
+                    }
+                }
+            ]
+        }
+    });
+    let parsed: ErrorBody =
+        serde_json::from_value(refusal_body.clone()).expect("agent-data 0.5.5 accepts causes");
+    let strict = parsed
+        .participant_failed_detail()
+        .expect("strict detail skips causes")
+        .expect("detail present");
+    assert_eq!(
+        strict.reason.as_deref(),
+        Some("move_provider_missing:word-guard")
+    );
+
+    let world = World::new().await;
+    let a = world.machine(A, &["prefrontal"]);
+    let b = world.machine(B, &["prefrontal"]);
+    ready(&a, &b).await;
+    b.participants["prefrontal"].script(
+        "agent_data.import",
+        Effect::Refuse(Refusal {
+            code: refusal_body["code"].as_str().unwrap().into(),
+            message: refusal_body["message"].as_str().map(str::to_owned),
+            detail: Some(refusal_body["detail"].clone()),
+        }),
+    );
+
+    let mut records = MoveRecords::default();
+    let cut = start(&mut records, &a, "move-for-import-participant-causes").await;
+    a.drive_to(&cut, MoveStep::Published).await;
+    progress::watched_move(&b, &cut, hub_moves::State::Published).await;
+    poll_hub(&b.worker(), &b.hub).await.unwrap();
+    b.drive_to(&cut, MoveStep::Aborted).await;
+    let receiver = status(&mut records, "rx", &b, &cut, MoveStep::Aborted).await;
+    assert_eq!(receiver["detail"]["detail"], refusal_body["detail"]);
+
+    progress::watched_move(&a, &cut, hub_moves::State::Aborted).await;
+    a.drive_to(&cut, MoveStep::Aborted).await;
+    let source = status(&mut records, "tx", &a, &cut, MoveStep::Aborted).await;
+    assert_eq!(source["detail"]["detail"], refusal_body["detail"]);
+
+    // Oversized participant detail must drop the nested detail object cleanly
+    // rather than truncating mid-JSON, preserving code, op, and module_id.
+    let huge = json!({
+        "code": "participant_failed",
+        "module_id": "prefrontal",
+        "op": "agent_data.import",
+        "message": "m".repeat(2500),
+        "detail": refusal_body["detail"],
+    });
+    let bounded = entorhinal_core::move_record::bounded_detail(&huge);
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["code"], "participant_failed");
+    assert_eq!(bounded["module_id"], "prefrontal");
+    assert_eq!(bounded["op"], "agent_data.import");
+    assert!(bounded.get("detail").is_none());
+
+    ArchiveMachine::close_all([a, b]).await;
+}

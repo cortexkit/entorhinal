@@ -89,12 +89,17 @@ impl ParticipantDiscovery for SubcParticipantDiscovery {
         module_id: &str,
     ) -> Result<Arc<dyn LogTransport>, TransportError> {
         self.connector
-            .open_internal_service(participant_target(module_id), SERVICE_ID)
+            .open_internal_service_with_capabilities(
+                participant_target(module_id),
+                SERVICE_ID,
+                &[AGENT_DATA_CAUSES_CAPABILITY],
+            )
             .await
     }
 }
 
 pub(crate) const END_ACCOUNT_WAIT_CAPABILITY: &str = "end-account-wait/v1";
+pub(crate) const AGENT_DATA_CAUSES_CAPABILITY: &str = "causes/v1";
 
 pub(crate) struct Participant {
     pub(crate) module_id: String,

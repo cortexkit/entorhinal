@@ -195,14 +195,28 @@ impl SubcConnector {
         target: RouteTarget,
         activity: &'static str,
     ) -> Result<Arc<dyn LogTransport>, TransportError> {
+        self.open_internal_service_with_capabilities(target, activity, &[])
+            .await
+    }
+
+    pub(crate) async fn open_internal_service_with_capabilities(
+        &self,
+        target: RouteTarget,
+        activity: &'static str,
+        consumer_capabilities: &[&str],
+    ) -> Result<Arc<dyn LogTransport>, TransportError> {
         let consumer = self.consumer().await?;
         let identity = BindIdentity::new("ck-entorhinal", activity);
+        let options = call_options_with_capabilities(consumer_capabilities);
         // With the default CallOptions the SDK fills the omitted consumer identity
         // from SUBC_MODULE_ID and the supervisor's cached launch secret. The daemon
         // therefore authenticates reserved:entorhinal, the principal participants
         // admit, without an operator identity or a session/flow scope.
+        // Keeping the exact same options on `ServiceTransport` ensures every call
+        // reuses the route opened here instead of opening a second route without
+        // the declared consumer capabilities.
         consumer
-            .open_route(target.clone(), identity.clone(), CallOptions::default())
+            .open_route(target.clone(), identity.clone(), options.clone())
             .await
             .map_err(|error| {
                 warn_route_call_error(&target, "route.open", &error);
@@ -212,14 +226,26 @@ impl SubcConnector {
             consumer,
             target,
             identity,
+            options,
         }))
     }
+}
+
+pub(crate) fn call_options_with_capabilities(consumer_capabilities: &[&str]) -> CallOptions {
+    let mut options = CallOptions::default();
+    for capability in consumer_capabilities {
+        options = options
+            .with_consumer_capability(*capability)
+            .expect("declared consumer capability identifier is valid");
+    }
+    options
 }
 
 struct ServiceTransport {
     consumer: Arc<SubcConsumer>,
     target: RouteTarget,
     identity: BindIdentity,
+    options: CallOptions,
 }
 
 pub(crate) fn warn_call_error(module: &str, service: &str, method: &str, error: &CallError) {
@@ -284,7 +310,7 @@ impl LogTransport for ServiceTransport {
                 self.target.clone(),
                 self.identity.clone(),
                 body,
-                CallOptions::default(),
+                self.options.clone(),
             )
             .await
             .map_err(|error| {
@@ -476,5 +502,19 @@ mod cwd_tests {
             }
             other => panic!("a module error is a refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn agent_data_call_options_declare_causes_v1() {
+        let with_causes = call_options_with_capabilities(&[
+            crate::participant_discovery::AGENT_DATA_CAUSES_CAPABILITY,
+        ]);
+        assert_eq!(
+            with_causes.consumer_capabilities(),
+            vec!["causes/v1".to_owned()]
+        );
+        assert!(call_options_with_capabilities(&[])
+            .consumer_capabilities()
+            .is_empty());
     }
 }
