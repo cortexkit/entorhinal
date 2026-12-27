@@ -279,7 +279,6 @@ impl ProjectsHandler {
         }
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_grant_revokes(&self) {
         let task = self.grant_revoke_task.lock().unwrap().take();
         if let Some(task) = task {

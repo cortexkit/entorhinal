@@ -514,7 +514,6 @@ impl ProjectsHandler {
         }
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_liveness_bus(&self) {
         let task = self.liveness_bus_task.lock().unwrap().take();
         if let Some(task) = task {

@@ -294,7 +294,6 @@ impl ProjectsHandler {
         idle
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_bus_changes(&self) {
         let task = self.bus_changes_task.lock().unwrap().take();
         if let Some(task) = task {

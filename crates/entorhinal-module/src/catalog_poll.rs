@@ -935,7 +935,6 @@ impl ProjectsHandler {
         self.catalog_poll_worker().maybe_updates(false).await
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_catalog_poll(&self) {
         let task = self.catalog_poll_task.lock().unwrap().take();
         if let Some(task) = task {

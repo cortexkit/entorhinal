@@ -3172,7 +3172,6 @@ impl ProjectsHandler {
         }));
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_catalog_install_target(&self) {
         let task = self.catalog_agent.tasks.lock().unwrap().install.take();
         if let Some(task) = task {

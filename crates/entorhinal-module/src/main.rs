@@ -1701,6 +1701,41 @@ impl ProjectsHandler {
             .last_operation_ms
             .store(unix_millis(), Ordering::Relaxed);
     }
+
+    async fn stop_catch_up_task(&self) {
+        let task = self.catch_up_task.lock().unwrap().take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.stop_hub_tail().await;
+    }
+
+    async fn stop_store_tasks(&self) {
+        self.stop_replacement_watch().await;
+        self.root_maintenance_sql.wait().await;
+        self.project_folders.stop().await;
+        self.stop_liveness_bus().await;
+        self.stop_grant_revokes().await;
+        self.stop_device_removed().await;
+        self.stop_member_name_sync().await;
+        self.stop_catch_up_task().await;
+        self.stop_hub_tasks().await;
+        self.stop_move_driver().await;
+        self.stop_catalog_poll().await;
+        self.stop_catalog_browse().await;
+        self.stop_catalog_install_target().await;
+        self.stop_session_upkeep().await;
+        self.stop_bus_changes().await;
+        // The catalog poller can submit SQL through the active hub log. Drain it
+        // again after the poller has stopped so no new hub job can outlive stop.
+        self.hub_sql.wait().await;
+        // Every store install starts blocking catalog jobs (the built-in registry
+        // and the starter seed) that hold a store handle; Windows cannot delete a
+        // scratch folder while one is still open.
+        self.catalog_sql.wait().await;
+        self.served_reads.wait().await;
+    }
 }
 
 #[async_trait]
@@ -1715,23 +1750,17 @@ impl ModuleHandler for ProjectsHandler {
         // entry for log-read recovery, rather than holding a batch open at stop.
         self.draining.send_replace(true);
         self.provider_resolver.stop().await;
-        // A served read refused at its deadline still runs to completion on
-        // the blocking pool, holding a store handle. Wait for those, but no
-        // longer than the daemon allows for draining.
+        // Drain background tasks and drop the live store handle so SQLite
+        // checkpoints and removes its WAL sidecars before the module exits.
         let remaining = deadline
             .duration_since(std::time::SystemTime::now())
             .unwrap_or_default();
         let _ = tokio::time::timeout(remaining, async {
-            self.stop_replacement_watch().await;
-            tokio::join!(self.stop_folder_presence(), self.stop_member_name_sync());
-            tokio::join!(
-                self.served_reads.wait(),
-                self.stop_hub_tasks(),
-                self.project_folders.stop(),
-                self.stop_catalog_browse(),
-            );
+            self.stop_folder_presence().await;
+            self.stop_store_tasks().await;
         })
         .await;
+        let _ = self.store.lock().unwrap().take();
     }
 
     fn control_ops(&self) -> Vec<String> {
@@ -4751,38 +4780,11 @@ mod tests {
     /// blocking thread, and Windows can't delete a scratch folder while it
     /// does.
     pub(super) async fn stop_catch_up(handler: &ProjectsHandler) {
-        let task = handler.catch_up_task.lock().unwrap().take();
-        if let Some(task) = task {
-            task.abort();
-            let _ = task.await;
-        }
-        handler.stop_hub_tail().await;
+        handler.stop_catch_up_task().await;
     }
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
-        handler.stop_replacement_watch().await;
-        handler.root_maintenance_sql.wait().await;
-        handler.project_folders.stop().await;
-        handler.stop_liveness_bus().await;
-        handler.stop_grant_revokes().await;
-        handler.stop_device_removed().await;
-        handler.stop_member_name_sync().await;
-        stop_catch_up(handler).await;
-        handler.stop_hub_residence().await;
-        handler.stop_move_driver().await;
-        handler.stop_catalog_poll().await;
-        handler.stop_catalog_browse().await;
-        handler.stop_catalog_install_target().await;
-        handler.stop_session_upkeep().await;
-        handler.stop_bus_changes().await;
-        // The catalog poller can submit SQL through the active hub log. Drain it
-        // again after the poller has stopped so no new hub job can outlive stop.
-        handler.hub_sql.wait().await;
-        // Every store install starts blocking catalog jobs (the built-in registry
-        // and the starter seed) that hold a store handle; Windows cannot delete a
-        // scratch folder while one is still open.
-        handler.catalog_sql.wait().await;
-        handler.served_reads.wait().await;
+        handler.stop_store_tasks().await;
     }
 
     #[tokio::test]

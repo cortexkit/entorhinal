@@ -298,7 +298,6 @@ impl ProjectsHandler {
         }
     }
 
-    #[cfg(test)]
     pub(super) async fn stop_device_removed(&self) {
         let task = self.device_removed_task.lock().unwrap().take();
         if let Some(task) = task {
