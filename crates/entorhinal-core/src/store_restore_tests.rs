@@ -12,9 +12,11 @@ use crate::{
     project_removal_receipt::{Owner, Receipt, Scope},
     shared_entry::{ProjectEntry, TableChanges},
     store_restore::{
-        inspect_store_inventory, inspect_store_path_readonly, stage_and_adopt_backup_store,
-        undo_restore_swap, LiveFonso, LocalOriginCheck, OfflineInspectError, OfflineRestoreError,
-        RestoreAdoption, RestoreInventory, UndoOutcome,
+        check_offline_restore_lease, inspect_offline_store_here, inspect_store_inventory,
+        inspect_store_path_readonly, stage_and_adopt_backup_store,
+        stage_and_adopt_backup_store_guarded, undo_restore_swap, LiveFonso, LocalOriginCheck,
+        OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
+        RestoreInventory, UndoOutcome,
     },
     RegistryStore,
 };
@@ -1265,6 +1267,83 @@ fn store_restore_origin_accepts_local_evidence_from_before_sharing_existed() {
     );
 }
 
+#[test]
+fn store_restore_here_reads_live_wal_under_an_active_writer_lease() {
+    let fixture = Fixture::new("restore-here-wal");
+    let store = &fixture.store;
+    let data = store.store_folder();
+    let path = data.join("store.db");
+    let descriptor = descriptor_at(store, data);
+    store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    let fonso = LiveFonso {
+        agent_id: create_assistant(store, "Local", "restore-here-create", 10),
+        name: "Local".into(),
+    };
+    assert!(data.join("store.db-wal").exists());
+    assert!(matches!(
+        check_offline_restore_lease(data, &descriptor),
+        Err(OfflineRestoreError::InUse)
+    ));
+    match inspect_offline_store_here(&path) {
+        OfflineHereInspection::Local { inventory, origin } => {
+            assert_eq!(inventory, store.restore_inventory().unwrap());
+            assert_eq!(origin, LocalOriginCheck::MadeHere(vec![fonso.clone()]));
+        }
+        other => panic!("expected a local WAL snapshot, got {other:?}"),
+    }
+    store
+        .apply_replacement_restore(OLD_MACHINE, "run-origin", false, 11)
+        .unwrap();
+    assert!(
+        matches!(inspect_offline_store_here(&path), OfflineHereInspection::Local {
+        origin: LocalOriginCheck::NotMadeHere(bad), .. } if bad == vec![fonso])
+    );
+    store
+        .db
+        .with_conn_fenced(|tx| tx.execute_batch("UPDATE identity_log_state SET state='enabled'"))
+        .unwrap();
+    assert!(matches!(
+        inspect_offline_store_here(&path),
+        OfflineHereInspection::Joined
+    ));
+}
+
+#[test]
+fn store_restore_here_distinguishes_missing_corrupt_and_stopped_stores() {
+    let fixture = Fixture::new("restore-here-stopped");
+    let data = fixture.root.join("data");
+    let descriptor = descriptor_at(&fixture.store, &data);
+    let path = data.join("store.db");
+    assert!(matches!(
+        inspect_offline_store_here(&path),
+        OfflineHereInspection::Missing
+    ));
+    drop(RegistryStore::open(&descriptor).unwrap());
+    let before = fs::read(&path).unwrap();
+    assert!(
+        matches!(inspect_offline_store_here(&path), OfflineHereInspection::Local {
+        origin: LocalOriginCheck::MadeHere(fonsos), .. } if fonsos.is_empty())
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!data.join("store.db-wal").exists());
+    assert!(!data.join("store.db-shm").exists());
+    let lone_wal = data.join("store.db-wal");
+    fs::write(&lone_wal, b"unfinished WAL").unwrap();
+    assert!(matches!(
+        inspect_offline_store_here(&path),
+        OfflineHereInspection::Unreadable(_)
+    ));
+    assert!(!data.join("store.db-shm").exists());
+    assert_eq!(fs::read(&lone_wal).unwrap(), b"unfinished WAL");
+    fs::remove_file(lone_wal).unwrap();
+    fs::write(&path, [0; 128]).unwrap();
+    assert!(
+        matches!(inspect_offline_store_here(&path), OfflineHereInspection::Unreadable(reason) if !reason.is_empty())
+    );
+}
+
 fn backup_store(fixture: &Populated) -> std::path::PathBuf {
     let backup = fixture._fixture.root.join("backup.db");
     fixture
@@ -1399,6 +1478,8 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         );
         assert_eq!(count(&store, "consent_grant"), i64::from(this_computer));
         drop(store);
+        let newer = fs::read(data.join("store.db")).unwrap();
+        fs::write(data.join("engram-catalog.json"), b"new catalog").unwrap();
         if let Some(old) = &old {
             assert_eq!(fs::read(undo.join("store.db")).unwrap(), *old);
         }
@@ -1422,6 +1503,11 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         assert_eq!(
             undo_restore_swap(&data, &undo, &descriptor).unwrap(),
             UndoOutcome::Nothing
+        );
+        assert_eq!(fs::read(undo.join("taken-back/store.db")).unwrap(), newer);
+        assert_eq!(
+            fs::read(undo.join("taken-back/engram-catalog.json")).unwrap(),
+            b"new catalog"
         );
     }
 }
@@ -1501,6 +1587,44 @@ fn store_restore_refuses_live_sidecars_or_an_active_lease() {
     assert!(fs::read_dir(&undo).unwrap().next().is_none());
     assert!(!data.join("store.db.restore-staging").exists());
     assert!(!data.join("store.db").exists());
+}
+
+#[test]
+fn store_restore_guard_authorizes_under_the_lease_before_changing_either_store() {
+    let p = populated_shared_store("restore-guard", false, false);
+    let backup = backup_store(&p);
+    let data = p._fixture.root.join("data");
+    let undo = p._fixture.root.join("undo");
+    let descriptor = descriptor_at(&p.store, &data);
+    fs::create_dir(&undo).unwrap();
+    drop(RegistryStore::open(&descriptor).unwrap());
+    let original = fs::read(data.join("store.db")).unwrap();
+    let mut checked = false;
+    let result = stage_and_adopt_backup_store_guarded(
+        &backup,
+        &data,
+        &undo,
+        &descriptor,
+        adoption(false),
+        None,
+        |inspection| {
+            assert!(matches!(inspection, OfflineHereInspection::Local { .. }));
+            assert!(matches!(
+                check_offline_restore_lease(&data, &descriptor),
+                Err(OfflineRestoreError::InUse)
+            ));
+            checked = true;
+            false
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(OfflineRestoreError::DestinationRefused)
+    ));
+    assert!(checked);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+    assert!(!data.join("store.db.restore-staging").exists());
+    assert!(fs::read_dir(undo).unwrap().next().is_none());
 }
 
 #[test]
