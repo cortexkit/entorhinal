@@ -113,7 +113,7 @@ async fn restore_here_lists_local_entities_and_refuses_adopted_fonsos() {
             project_id: Some("pj-0123456789abcdef".into()),
             name: "Project".into(),
             workspace_id: Some(workspace.into()),
-            roots: vec![dir.to_str().unwrap().into()],
+            roots: vec![RegistryStore::canonical_mutation_root(dir.to_str().unwrap()).unwrap()],
             ..Default::default()
         })
         .unwrap();
