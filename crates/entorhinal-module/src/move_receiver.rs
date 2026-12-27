@@ -538,6 +538,31 @@ impl Failure {
         failure
     }
 
+    fn import(p: &wire::MoveParticipant, e: ClientError) -> Self {
+        let mut failure = Self::participant(&p.module_id, "agent_data.import", e);
+        if failure.reason == Some(MoveReason::Diverged) {
+            let reason = failure.detail["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("The destination computer already has data that is not in the copy being moved.");
+            failure.detail["reason"] = json!(reason);
+            failure.detail["state"] = json!("advanced");
+            let reference = ["ref", "sessionRef", "session_ref"]
+                .into_iter()
+                .filter_map(|key| failure.detail["detail"].get(key).and_then(Value::as_str))
+                .find(|reference| !reference.trim().is_empty())
+                .or(match p.refs.as_slice() {
+                    [reference] => Some(reference.reference.as_str()),
+                    _ => None,
+                });
+            if let Some(reference) = reference {
+                failure.detail["ref"] = json!(reference);
+            }
+        }
+        failure
+    }
+
     /// The participant and method when a `diverged` or `import` call failed.
     fn cut_call(&self) -> Option<(&str, &str)> {
         let op = self.detail["op"]
@@ -1495,7 +1520,7 @@ impl Receiver {
                     let reply = client
                         .import(&self.participant_request(row, progress, p)?)
                         .await
-                        .map_err(|e| Failure::participant(&p.module_id, &pending.op, e));
+                        .map_err(|e| Failure::import(p, e));
                     match reply {
                         Ok(reply) => {
                             progress.record_drops(&p.module_id, &reply);
@@ -1671,7 +1696,7 @@ impl Receiver {
                 progress.pending = None;
                 self.save(row, progress).await?;
             }
-            answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.import", e))?;
+            answer.map_err(|e| Failure::import(p, e))?;
             self.holds.succeeded(row, "agent_data.import", &p.module_id);
         }
         // Every binding and data reference the source carried must be one the
@@ -2256,6 +2281,90 @@ mod tests {
             "reason":null,"detail":null
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_advanced_import_reports_a_reason_and_only_names_a_known_ref() {
+        const EXPLANATION: &str = "This computer has messages missing from the cut.";
+        const FALLBACK: &str =
+            "The destination computer already has data that is not in the copy being moved.";
+        for (refs, detail, message, expected_ref, expected_reason) in [
+            (
+                &["s1"][..],
+                None,
+                Some("  This computer has messages missing from the cut.  "),
+                Some("s1"),
+                EXPLANATION,
+            ),
+            (
+                &["s1"][..],
+                Some(json!({"ref":"ref-from-refusal","sessionRef":"unused"})),
+                Some(EXPLANATION),
+                Some("ref-from-refusal"),
+                EXPLANATION,
+            ),
+            (
+                &["s1", "s2"][..],
+                Some(json!({"ref":" ","sessionRef":"s2"})),
+                Some(EXPLANATION),
+                Some("s2"),
+                EXPLANATION,
+            ),
+            (
+                &["s1", "s2"][..],
+                Some(json!({"session_ref":"s2"})),
+                Some("  "),
+                Some("s2"),
+                FALLBACK,
+            ),
+            (&["s1", "s2"][..], None, None, None, FALLBACK),
+        ] {
+            let refs: Vec<_> = refs
+                .iter()
+                .map(|reference| json!({"ref_kind":"session","ref":reference}))
+                .collect();
+            let plan = plan(json!([{"module_id":"present","refs":refs,"external":[]}]));
+            let fixture = Fixture::new(&plan);
+            let participant = Arc::new(FakeParticipant::new(&["session"], Vec::new()));
+            participant.script(
+                "agent_data.import",
+                Effect::Refuse(Refusal {
+                    code: "local_advanced".into(),
+                    detail: detail.clone(),
+                    message: message.map(str::to_owned),
+                }),
+            );
+            let mut receiver = fixture.receiver();
+            receiver.clients.insert(
+                "present".into(),
+                ParticipantClient::new(&crate::participant_discovery::Participant {
+                    module_id: "present".into(),
+                    transport: participant,
+                }),
+            );
+            let failure = receiver
+                .import_participants(&mut fixture.row.clone(), &plan, &mut Progress::default())
+                .await
+                .expect_err("local changes must stop the import");
+            assert_eq!(failure.reason, Some(MoveReason::Diverged));
+            assert_eq!(failure.detail["state"], "advanced");
+            assert_eq!(failure.detail["reason"], expected_reason);
+            assert_eq!(
+                failure.detail.get("ref").and_then(Value::as_str),
+                expected_ref
+            );
+            if expected_ref.is_none() {
+                assert!(failure.detail.get("ref").is_none());
+            }
+            assert_eq!(failure.detail["module_id"], "present");
+            assert_eq!(failure.detail["op"], "agent_data.import");
+            assert_eq!(failure.detail["code"], "local_advanced");
+            assert_eq!(failure.detail["detail"], json!(detail));
+            assert_eq!(
+                failure.detail.get("message").and_then(Value::as_str),
+                message
+            );
+        }
     }
 
     /// A receiver row and the cut's recorded stream items for one of

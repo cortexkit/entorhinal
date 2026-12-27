@@ -355,6 +355,12 @@ human-readable `reason`. Entorhinal stores and displays it with the participant
 and ref; it never interprets the text. An absent reason stays absent, and a
 malformed reason remains a participant contract violation.
 
+An `agent_data.import` refusal with `local_advanced` aborts the move with
+`reason: "diverged"`, `detail.state: "advanced"`, and `detail.reason` set to
+the participant's trimmed refusal message or a plain-language fallback if the
+message is blank or absent. `detail.ref` is omitted if the refusal names no ref
+and the import call did not carry exactly one ref.
+
 `diverged` asks whether importing would lose a local write. A participant may
 answer `at_cut` when every local write since the cut survives `import` and
 `activate` unchanged by construction, for the exact data it holds. A store that

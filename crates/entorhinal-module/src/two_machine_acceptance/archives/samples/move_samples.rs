@@ -305,6 +305,9 @@ async fn served_agent_move_v1_records_match_published_files() {
     let targets = Box::pin(paired_phone::targets()).await;
     let folder_missing = Box::pin(paired_phone::folder_missing()).await;
     let receiver_hold = Box::pin(receiver_hold::run()).await;
+    let diverged_import_local_advanced = Box::pin(diverged::run_import_local_advanced(false)).await;
+    let diverged_import_local_advanced_no_ref =
+        Box::pin(diverged::run_import_local_advanced(true)).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = ["UPDATE_VECTORS", "ENTO_WRITE_SERVED_VECTORS"]
         .iter()
@@ -331,6 +334,14 @@ async fn served_agent_move_v1_records_match_published_files() {
         ("admission.json", admission),
         ("diverged-advanced-reason.json", diverged_advanced_reason),
         ("diverged-advanced.json", diverged_advanced),
+        (
+            "diverged-import-local-advanced-no-ref.json",
+            diverged_import_local_advanced_no_ref,
+        ),
+        (
+            "diverged-import-local-advanced.json",
+            diverged_import_local_advanced,
+        ),
         ("diverged-unknown.json", diverged_unknown),
         ("folder-missing.json", folder_missing),
         ("moves-list.json", moves_list),

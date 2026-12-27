@@ -1,0 +1,52 @@
+[
+  {
+    "case": "move-for-import-local-advanced-no-ref",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-import-local-advanced-no-ref\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "receiver-status-diverged",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"reason\":\"diverged\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":4800700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":4980700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "receiver-moves-diverged",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":{\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"reason\":\"diverged\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":4800700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":4980700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "source-status-diverged",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":\"move-for-import-local-advanced-no-ref\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":5040700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "source-moves-diverged",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"code\":\"local_advanced\",\"detail\":null,\"message\":\"The destination already has messages that aren't in the chat being moved.\",\"module_id\":\"runner\",\"op\":\"agent_data.import\",\"reason\":\"The destination already has messages that aren't in the chat being moved.\",\"state\":\"advanced\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":\"move-for-import-local-advanced-no-ref\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":5040700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

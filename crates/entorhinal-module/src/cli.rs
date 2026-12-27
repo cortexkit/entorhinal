@@ -3073,13 +3073,22 @@ fn format_agent_moves(value: &Value) -> String {
             if row["reason"] == "diverged" {
                 let detail = &row["detail"];
                 if detail.is_object() {
-                    let mut line = format!(
-                        "  participant {}, ref {} ({})",
-                        text(&detail["module_id"]),
-                        text(&detail["ref"]),
-                        text(&detail["state"])
-                    );
-                    if let Some(reason) = detail["reason"].as_str() {
+                    let mut line = format!("  participant {}", text(&detail["module_id"]));
+                    if let Some(reference) = detail["ref"].as_str().filter(|s| !s.trim().is_empty())
+                    {
+                        line.push_str(", ref ");
+                        line.push_str(reference);
+                    }
+                    if let Some(state) = detail["state"].as_str().filter(|s| !s.trim().is_empty()) {
+                        line.push_str(" (");
+                        line.push_str(state);
+                        line.push(')');
+                    }
+                    if let Some(reason) = detail["reason"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| detail["message"].as_str().filter(|s| !s.trim().is_empty()))
+                    {
                         line.push_str(" — ");
                         line.push_str(reason);
                     }
@@ -5696,6 +5705,58 @@ mod agent_tests {
         assert!(rendered.contains("participant broca, ref session-1 (unknown)"));
         assert!(!rendered.contains("cut failed"));
         assert!(!rendered.contains("none"));
+    }
+
+    #[test]
+    fn agent_moves_render_local_advanced_and_legacy_diverged_without_placeholders() {
+        const EXPLANATION: &str = "This computer has messages missing from the cut.";
+        for (detail, summary, explanation) in [
+            (
+                json!({"ref":"session-1","state":"advanced","reason":EXPLANATION,"message":"unused"}),
+                "  participant broca, ref session-1 (advanced)",
+                Some(EXPLANATION),
+            ),
+            (
+                json!({"state":"advanced","reason":EXPLANATION}),
+                "  participant broca (advanced)",
+                Some(EXPLANATION),
+            ),
+            (
+                json!({"ref":"session-1","state":null,"reason":" ","message":EXPLANATION}),
+                "  participant broca, ref session-1",
+                Some(EXPLANATION),
+            ),
+            (
+                json!({"message":EXPLANATION}),
+                "  participant broca",
+                Some(EXPLANATION),
+            ),
+            (
+                json!({"ref":" ","state":"","reason":null,"message":" "}),
+                "  participant broca",
+                None,
+            ),
+        ] {
+            let mut detail = detail;
+            detail["module_id"] = json!("broca");
+            detail["op"] = json!("agent_data.import");
+            detail["code"] = json!("local_advanced");
+            let rendered = format_agent_moves(&json!({"moves":[{
+                "cut_id":"cut-1","side":"receiver","step":"aborted",
+                "agent_id":"agent-1","peer_name":"Studio","reason":"diverged","detail":detail
+            }]}));
+            let line = rendered.lines().nth(1).unwrap();
+            let suffix = line
+                .strip_prefix(summary)
+                .unwrap_or_else(|| panic!("{line}"));
+            if let Some(explanation) = explanation {
+                assert!(!suffix.starts_with([',', '(', ')']), "{line}");
+                assert!(suffix.ends_with(explanation), "{line}");
+            } else {
+                assert_eq!(suffix, "", "{line}");
+            }
+            assert!(!line.contains("ref -") && !line.contains("(-)"), "{line}");
+        }
     }
 
     #[test]
