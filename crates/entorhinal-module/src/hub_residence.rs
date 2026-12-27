@@ -1,4 +1,4 @@
-//! The watched residence projection and its local write paths.
+//! The hub-watched record of which computer holds each Fonso or role, and its local write paths.
 #![allow(dead_code)] // Activated by the hub cutover coordinator.
 
 use std::{
