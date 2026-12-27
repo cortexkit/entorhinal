@@ -1408,8 +1408,8 @@ pub(super) enum CallFailure {
         code: String,
         message: String,
     },
-    /// The message says how to add the missing project or workspace folder on
-    /// the target computer. Text output leaves out the detail; `--json` keeps it.
+    /// Text output omits machine detail when the message gives enough guidance;
+    /// `--json` keeps the detail for callers that need it.
     MissingTargetFolder {
         code: String,
         message: String,
@@ -1544,9 +1544,12 @@ pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
                         review,
                     };
                 }
-                ("project_not_checked_out" | "workspace_not_checked_out", Some(detail))
-                    if !body.message.is_empty() =>
-                {
+                (
+                    "project_not_checked_out"
+                    | "workspace_not_checked_out"
+                    | "receiver_format_unsupported",
+                    Some(detail),
+                ) if !body.message.is_empty() => {
                     return CallFailure::MissingTargetFolder {
                         code: body.code,
                         message: body.message,
@@ -6094,6 +6097,11 @@ mod agent_tests {
                 "workspace_not_checked_out",
                 "Ada's workspace Field notes has no folder on Studio yet. Set one on Studio with: ck workspaces root wk-field <folder>",
                 json!({"workspace_id":"wk-field","workspace_name":"Field notes","peer":"02".repeat(16),"peer_name":"Studio"}),
+            ),
+            (
+                "receiver_format_unsupported",
+                "Willow has an older version of Automations. Update CortexKit on Willow, then move fern-shop again.",
+                json!({"module":"basal","ref_kind":"agent","format":"basal-flows/2"}),
             ),
         ] {
             for (flags, expected) in [

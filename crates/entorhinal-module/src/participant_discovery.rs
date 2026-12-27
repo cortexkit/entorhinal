@@ -104,6 +104,7 @@ pub(crate) struct Participant {
 pub(crate) struct DiscoveredParticipants {
     pub(crate) participants: Vec<Participant>,
     pub(crate) end_account_wait: BTreeSet<String>,
+    pub(crate) display_names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -200,6 +201,15 @@ pub(crate) async fn discover_participants_with_capabilities(
 
     let mut participants = Vec::new();
     let mut end_account_wait = BTreeSet::new();
+    let mut display_names = BTreeMap::new();
+    if let Some(name) = registered
+        .get("entorhinal")
+        .and_then(|entry| entry.display_name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        display_names.insert("entorhinal".to_owned(), name.to_owned());
+    }
     for (module_id, supervisor) in required {
         let transport =
             daemon
@@ -225,6 +235,14 @@ pub(crate) async fn discover_participants_with_capabilities(
         if advertised_end_account_wait {
             end_account_wait.insert(module_id.to_owned());
         }
+        if let Some(name) = registered[module_id]
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            display_names.insert(module_id.to_owned(), name.to_owned());
+        }
         participants.push(Participant {
             module_id: module_id.into(),
             transport,
@@ -233,6 +251,7 @@ pub(crate) async fn discover_participants_with_capabilities(
     Ok(DiscoveredParticipants {
         participants,
         end_account_wait,
+        display_names,
     })
 }
 
@@ -359,6 +378,35 @@ mod tests {
                     })
                 },
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_records_nonempty_display_names_for_participants_and_entorhinal() {
+        let mut basal = participant("basal");
+        basal["display_name"] = json!("Automations");
+        let mut blank = participant("blank");
+        blank["display_name"] = json!("  ");
+        let mut entorhinal = participant("entorhinal");
+        entorhinal["display_name"] = json!("Fonsos and Projects");
+        let mut other = participant("other");
+        other["display_name"] = json!("Other");
+        let daemon = daemon(
+            vec![
+                configured("basal", true, "running"),
+                configured("blank", true, "running"),
+            ],
+            vec![basal, blank, entorhinal, other],
+        );
+        let discovered = discover_participants_with_capabilities(&daemon)
+            .await
+            .unwrap();
+        assert_eq!(
+            discovered.display_names,
+            BTreeMap::from([
+                ("basal".into(), "Automations".into()),
+                ("entorhinal".into(), "Fonsos and Projects".into()),
+            ])
         );
     }
 

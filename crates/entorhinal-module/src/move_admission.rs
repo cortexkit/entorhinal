@@ -26,7 +26,7 @@ use entorhinal_core::{
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::session_move::DATA_REFS_FORMAT;
@@ -360,7 +360,7 @@ impl ProjectsHandler {
             .ok_or_else(|| HandlerError::new("hub_not_ready", "hub move watch is not installed"))?;
         let (mut claim_version, own) = hub.move_origin(&request.agent_id).await?;
         let to = request.to.clone();
-        let (peer, peer_name) = match self
+        let (peer, peer_name, peer_has_name) = match self
             .move_sql(received, move |handler| {
                 handler.with_agent_store(|s| s.resolve_move_member(&to))
             })
@@ -369,7 +369,7 @@ impl ProjectsHandler {
             Err(error)
                 if error.code == "unknown_member" && crate::hub_membership::box_id(&request.to) =>
             {
-                (request.to.clone(), request.to.clone())
+                (request.to.clone(), request.to.clone(), false)
             }
             Err(error) if error.code == "unknown_member" => {
                 let own_box = own.clone();
@@ -380,7 +380,10 @@ impl ProjectsHandler {
                     .await?;
                 return Err(unknown_member_refusal(&request.to, known));
             }
-            result => result?,
+            result => {
+                let (peer, name) = result?;
+                (peer, name, true)
+            }
         };
         if hub.move_member(&peer).await?.is_none() {
             let own_box = own.clone();
@@ -499,7 +502,14 @@ impl ProjectsHandler {
             None => (None, None),
         };
         if let Some(node) = &target {
-            check_receiver_support(&plan, node, !data_refs.is_empty())?;
+            check_receiver_support(
+                &plan,
+                node,
+                !data_refs.is_empty(),
+                &discovered.display_names,
+                &agent.name,
+                peer_has_name.then_some(peer_name.as_str()),
+            )?;
         }
         self.move_target_folder(received, &hub, &agent, target.as_ref(), &peer, &peer_name)
             .await?;
@@ -939,11 +949,30 @@ fn check_receiver_support(
     plan: &[PlannedParticipant],
     target: &Node,
     carries_data_refs: bool,
+    display_names: &BTreeMap<String, String>,
+    agent_name: &str,
+    peer_name: Option<&str>,
 ) -> Result<(), HandlerError> {
-    let unreadable = |module: &str, kind: &str, format: &str| HandlerError {
-        code: "receiver_format_unsupported".into(),
-        message: "receiver cannot read the participant's declared format".into(),
-        detail: Some(json!({"module":module,"ref_kind":kind,"format":format})),
+    let unreadable = |module: &str, kind: &str, format: &str| {
+        let module_label = display_names
+            .get(module)
+            .map(String::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(if module == "entorhinal" {
+                "Fonsos and Projects"
+            } else {
+                module
+            });
+        let message = if let Some(name) = peer_name.map(str::trim).filter(|name| !name.is_empty()) {
+            format!("{name} has an older version of {module_label}. Update CortexKit on {name}, then move {agent_name} again.")
+        } else {
+            format!("The target computer has an older version of {module_label}. Update CortexKit on the target computer, then move {agent_name} again.")
+        };
+        HandlerError {
+            code: "receiver_format_unsupported".into(),
+            message,
+            detail: Some(json!({"module":module,"ref_kind":kind,"format":format})),
+        }
     };
     for participant in plan {
         let module = &participant.client.module_id;
@@ -2311,6 +2340,61 @@ mod tests {
         (f, agent)
     }
 
+    #[test]
+    fn receiver_format_guidance_names_computer_module_and_fonso() {
+        use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
+
+        let participant = Participant {
+            module_id: "basal".into(),
+            transport: Arc::new(FakeParticipant::new(&["agent"], vec![])),
+        };
+        let plan = vec![PlannedParticipant {
+            client: ParticipantClient::new(&participant),
+            refs: vec![AgentRef::new("agent", "fern-shop")],
+            description: DescribeReply::new(vec!["agent".into()], vec![], false).with_formats(
+                Formats::new(
+                    [("agent".into(), "basal-flows/2".into())].into(),
+                    vec!["basal-flows/2".into()],
+                ),
+            ),
+        }];
+        let target: Node = serde_json::from_value(json!({"v":1,"box":TARGET,"written_at":700,
+            "participants":[{"module":"basal","optional":false,"ref_kinds":["agent"],
+                "formats":{"writes":{"agent":"basal-flows/1"},"reads":["basal-flows/1"]}}]}))
+        .unwrap();
+        let names = BTreeMap::from([("basal".into(), "Automations".into())]);
+        let error =
+            check_receiver_support(&plan, &target, false, &names, "fern-shop", Some("Willow"))
+                .unwrap_err();
+        assert_eq!(error.code, "receiver_format_unsupported");
+        assert_eq!(error.message, "Willow has an older version of Automations. Update CortexKit on Willow, then move fern-shop again.");
+        assert_eq!(
+            error.detail,
+            Some(json!({"module":"basal","ref_kind":"agent","format":"basal-flows/2"}))
+        );
+
+        let error = check_receiver_support(
+            &plan,
+            &target,
+            false,
+            &BTreeMap::new(),
+            "fern-shop",
+            Some("  "),
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "The target computer has an older version of basal. Update CortexKit on the target computer, then move fern-shop again.");
+
+        let error = check_receiver_support(&[], &target, true, &BTreeMap::new(), "fern-shop", None)
+            .unwrap_err();
+        assert_eq!(error.message, "The target computer has an older version of Fonsos and Projects. Update CortexKit on the target computer, then move fern-shop again.");
+        assert_eq!(
+            error.detail,
+            Some(
+                json!({"module":"entorhinal","ref_kind":SESSION_BINDINGS_KIND,"format":DATA_REFS_FORMAT})
+            )
+        );
+    }
+
     #[tokio::test]
     async fn plain_move_format_mismatch_refuses_before_freeze() {
         let (f, agent) = format_move(Some("data/2"), Some("data/1")).await;
@@ -2321,10 +2405,16 @@ mod tests {
                 json!({"agent_id":agent,"to":TARGET,"request_key":"move"}),
             )
             .await;
-        let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+        let HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } = outcome
+        else {
             panic!("expected a format refusal: {outcome:?}");
         };
         assert_eq!(code, "receiver_format_unsupported");
+        assert_eq!(message, "The target computer has an older version of data. Update CortexKit on the target computer, then move ENTO again.");
         assert_eq!(
             detail,
             json!({"module":"data","ref_kind":"agent","format":"data/2"})
