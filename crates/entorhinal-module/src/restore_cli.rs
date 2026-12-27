@@ -576,6 +576,7 @@ impl OfflineCall<'_> {
     fn authorize(
         &self,
         inspection: OfflineHereInspection,
+        check_only: bool,
         replace: bool,
     ) -> Decision<Vec<HereNow>> {
         let here_now = offline_rows(inspection)?;
@@ -583,7 +584,7 @@ impl OfflineCall<'_> {
             if let Err(not_in_plan) = plan.may_delete(MODULE_ID, &here_now) {
                 return Err(Box::new(not_in_plan.refusal()));
             }
-        } else if !here_now.is_empty() && !replace {
+        } else if !check_only && !here_now.is_empty() && !replace {
             let mut answer = refused(codes::WOULD_DELETE, "The restore would replace local data. Confirm it with the replace option before continuing.");
             answer.here_now = here_now;
             return Err(answer);
@@ -621,7 +622,7 @@ impl OfflineCall<'_> {
         if db_path.exists() {
             check_offline_restore_lease(&self.data_dir, &self.descriptor).map_err(restore_error)?;
         }
-        let here_now = self.authorize(inspect_offline_store_here(&db_path), replace)?;
+        let here_now = self.authorize(inspect_offline_store_here(&db_path), check_only, replace)?;
         let inspection = inspect_store_path_readonly(&backup).map_err(backup_error)?;
         let undo = if let Some(step) = step {
             if let Some(handoff_undo) = handoff.undo.as_deref() {
@@ -666,7 +667,7 @@ impl OfflineCall<'_> {
                 adoption,
                 Some(&mut |done, total| report_progress(progress, done, Some(total))),
                 |inspection| {
-                    under_lease = self.authorize(inspection, replace);
+                    under_lease = self.authorize(inspection, false, replace);
                     under_lease.is_ok()
                 },
             );

@@ -20,7 +20,7 @@ fn child(xdg: &Path) -> Command {
     let mut child = Command::new(ckdev_binary(env!("CARGO_BIN_EXE_ck-entorhinal")));
     child.env_clear().env("XDG_DATA_HOME", xdg).arg("restore");
     #[cfg(windows)]
-    for name in ["SYSTEMROOT", "PATH"] {
+    for name in ["SYSTEMROOT", "PATH", "TEMP", "TMP"] {
         if let Some(value) = std::env::var_os(name) {
             child.env(name, value);
         }
@@ -93,6 +93,20 @@ fn restore_cli_binary_check_replace_verify_and_undo_preserve_newer_store() {
     support::register(&live, "pj-0123456789abcd02", &root.join("original-project"));
     drop(live);
     let original = fs::read(data.join("store.db")).unwrap();
+    // Manual --check previews what would be replaced without refusing would_delete.
+    let (output, check_nonempty) = invoke(
+        root,
+        [folder_arg.clone(), "--check".into(), "--json".into()],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(check_nonempty.answer.result, AnswerResult::WouldPlace);
+    assert_eq!(
+        check_nonempty.answer.here_now,
+        [HereNow::counted(What::PROJECTS, 1)]
+    );
+    assert!(check_nonempty.answer.needs_bytes.unwrap_or_default() > 0);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), original);
+
     let (output, refused) = invoke(root, [folder_arg.clone(), "--json".into()]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(refused.answer.code, codes::WOULD_DELETE);
