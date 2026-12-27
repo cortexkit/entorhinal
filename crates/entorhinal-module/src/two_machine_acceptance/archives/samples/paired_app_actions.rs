@@ -11,7 +11,7 @@ use subc_protocol::scope::{
     FederatedAttributes, FederatedPeerClass, ScopeAttributes, ScopeKind, ScopeStamp,
 };
 
-const APP: RouteKey = (69, 1);
+pub(super) const APP: RouteKey = (69, 1);
 const PEER: RouteKey = (70, 1);
 const FINGERPRINT: &str = "fed-app:test-fingerprint";
 const MOVE: &str = "agent.move";
@@ -64,7 +64,7 @@ async fn bind_as(
     handler.on_bind(&request).await;
 }
 
-async fn bind_app(machine: &ArchiveMachine) {
+pub(super) async fn bind_app(machine: &ArchiveMachine) {
     machine
         .machine
         .handler

@@ -1,3 +1,4 @@
+use super::paired_app_actions::{bind_app, APP};
 use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
@@ -212,7 +213,11 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
         call(records, a, RELAY, ARCHIVE, request).await["result"]["cut_id"],
         cut.as_str()
     );
-    refuse(
+    let archives = rediscover(records, a, "open_archive", &cut, state).await;
+    assert_eq!(archives.as_array().unwrap().len(), 1);
+    assert_eq!(archives[0]["kind"], "archive");
+    assert!(archives[0].get("archive_id").is_none());
+    let busy = refuse(
         records,
         a,
         RELAY,
@@ -221,6 +226,11 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
         "move_in_progress",
     )
     .await;
+    assert_eq!(busy["message"], "Fonso has an open archive");
+    assert_eq!(
+        busy["detail"],
+        json!({"cut_id":cut,"kind":"archive","step":"waiting_for_turn"})
+    );
     refuse(
         records,
         a,
@@ -277,6 +287,130 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
     assert_no_ticket(a, &cut);
 }
 
+async fn rediscover(
+    records: &mut Records,
+    machine: &ArchiveMachine,
+    field: &str,
+    cut: &str,
+    state: Value,
+) -> Value {
+    // The app route starts with neither the cut ID nor a progress watch.
+    bind_app(machine).await;
+    let row = machine.row(cut);
+    let targets = call(records, machine, APP, TARGETS, json!({"agent_id":AGENT})).await;
+    assert_eq!(
+        targets["result"][field],
+        json!({"cut_id":cut,"state":state,"created_at_ms":row.created_at_ms,"updated_at_ms":row.updated_at_ms})
+    );
+    let reply = call(records, machine, APP, "agent.archives", json!({})).await;
+    let archives = &reply["result"]["archives"];
+    assert_eq!(archives[0]["cut_id"], cut);
+    assert_eq!(archives[0]["state"], state);
+    assert_eq!(archives[0]["open"], true);
+    archives.clone()
+}
+
+async fn admit_for_rediscovery(records: &mut Records, a: &ArchiveMachine) -> String {
+    claim_ready(a, "held_here").await;
+    admit(
+        records,
+        a,
+        RELAY,
+        ARCHIVE,
+        archive_request("archive-for-restore"),
+        "34343434343434343434343434343434",
+    )
+    .await
+}
+
+async fn restore_on_writer(records: &mut Records, a: &ArchiveMachine, archive: &str) -> String {
+    a.drive_to(archive, MoveStep::Done).await;
+    claim_ready(a, "archived").await;
+    admit(
+        records,
+        a,
+        RELAY,
+        RESTORE,
+        restore_request(archive, "restore-on-writer"),
+        "35353535353535353535353535353535",
+    )
+    .await
+}
+
+async fn restore_rediscovery(records: &mut Records) {
+    let world = World::new().await;
+    let a = world.machine(A, SOURCE);
+    let archive = admit_for_rediscovery(records, &a).await;
+    let cut = restore_on_writer(records, &a, &archive).await;
+    let archives = rediscover(
+        records,
+        &a,
+        "open_restore",
+        &cut,
+        json!({"kind":"taking_over"}),
+    )
+    .await;
+    assert_eq!(archives.as_array().unwrap().len(), 2);
+    assert_eq!(archives[0]["kind"], "restore");
+    assert_eq!(archives[0]["archive_id"], archive);
+    assert_eq!(archives[1]["kind"], "archive");
+    assert_eq!(archives[1]["cut_id"], archive);
+    assert_eq!(archives[1]["state"], json!({"kind":"done"}));
+    assert_eq!(archives[1]["open"], false);
+    let busy = refuse(
+        records,
+        &a,
+        RELAY,
+        RESTORE,
+        restore_request(&archive, "restore-already-open"),
+        "move_in_progress",
+    )
+    .await;
+    assert_eq!(busy["message"], "Fonso has an open restore");
+    assert_eq!(
+        busy["detail"],
+        json!({"cut_id":cut,"kind":"restore","step":"picked_up"})
+    );
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
+async fn archive_ops_rediscovery_reads_a_reopened_store() {
+    for (kind, state) in [("archive", "freezing"), ("restore", "taking_over")] {
+        let world = World::new().await;
+        let mut a = world.machine(A, SOURCE);
+        let mut records = Records::default();
+        let archive = admit_for_rediscovery(&mut records, &a).await;
+        let cut = if kind == "restore" {
+            restore_on_writer(&mut records, &a, &archive).await
+        } else {
+            archive.clone()
+        };
+        a.machine.restart().await;
+        let reply = call(&mut records, &a, DIRECT, "agent.archives", json!({})).await;
+        let mut open = json!({
+            "cut_id":cut,"kind":kind,"agent_id":AGENT,"state":{"kind":state},
+            "open":true,"cancel_requested":false,"created_at_ms":700,"updated_at_ms":700,
+        });
+        if kind == "restore" {
+            open["archive_id"] = json!(archive);
+        }
+        assert_eq!(reply["result"]["archives"][0], open);
+        for invalid in [json!({"cut_id":cut}), json!([]), Value::Null] {
+            refuse(
+                &mut records,
+                &a,
+                DIRECT,
+                "agent.archives",
+                invalid,
+                "invalid_params",
+            )
+            .await;
+        }
+        ArchiveMachine::close_all([a]).await;
+    }
+}
+
 pub(super) async fn admission() -> Vec<u8> {
     let world = World::unseeded();
     let b = world.machine(B, TARGET);
@@ -319,6 +453,7 @@ pub(super) async fn admission() -> Vec<u8> {
     wait_and_cancel(&mut records, &a).await;
     durable_guards(&mut records, &world, &a).await;
     ArchiveMachine::close_all([a, b]).await;
+    Box::pin(restore_rediscovery(&mut records)).await;
     records.bytes()
 }
 

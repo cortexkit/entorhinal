@@ -941,7 +941,7 @@ impl RegistryStore {
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                     return Err(crate::session_refusal(
                         "move_in_progress",
-                        "Fonso has an open move",
+                        open_cut_message(existing),
                         Some(move_detail(existing)),
                     ));
                 }
@@ -1042,7 +1042,7 @@ impl RegistryStore {
                     if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                         return Err(crate::session_refusal(
                             "move_in_progress",
-                            "Fonso has an open move",
+                            open_cut_message(existing),
                             Some(move_detail(existing)),
                         ));
                     }
@@ -1546,6 +1546,30 @@ impl RegistryStore {
         })
     }
 
+    /// Open archive and restore cuts, followed by the last 32 finished cuts.
+    pub fn list_archive_cuts(&self) -> Result<Vec<AgentMove>, RegistryError> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {MOVE_COLUMNS} FROM agent_move
+                 WHERE kind IS NOT NULL AND step NOT IN ('released','aborted','done','taken_over')
+                 ORDER BY created_at_ms, cut_id"
+            ))?;
+            let mut rows = stmt
+                .query_map([], AgentMove::from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {MOVE_COLUMNS} FROM agent_move
+                 WHERE kind IS NOT NULL AND step IN ('released','aborted','done','taken_over')
+                 ORDER BY updated_at_ms DESC, cut_id DESC LIMIT 32"
+            ))?;
+            rows.extend(
+                stmt.query_map([], AgentMove::from_row)?
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            Ok(rows)
+        })
+    }
+
     /// Every open checkpoint of any kind: a move, archive or restore each takes
     /// the agent's one open slot and counts toward the cap.
     pub fn list_open_agent_moves(&self) -> Result<Vec<AgentMove>, RegistryError> {
@@ -1622,8 +1646,20 @@ pub(crate) fn open_moves(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Ag
     rows
 }
 
+pub(crate) fn open_cut_message(row: &AgentMove) -> &'static str {
+    match row.kind {
+        Some(MoveKind::Archive) => "Fonso has an open archive",
+        Some(MoveKind::Restore) => "Fonso has an open restore",
+        None => "Fonso has an open move",
+    }
+}
+
 pub(crate) fn move_detail(row: &AgentMove) -> Value {
-    serde_json::json!({"cut_id": row.cut_id, "side": row.side, "step": row.step})
+    let mut detail = serde_json::json!({"cut_id": row.cut_id, "side": row.side, "step": row.step});
+    if let Some(kind) = row.kind {
+        detail["kind"] = serde_json::json!(kind);
+    }
+    detail
 }
 
 /// Refuse session registration that could write past an open move's cut. Check
@@ -3187,6 +3223,93 @@ mod tests {
         row.abort_requested = None;
         row.hold = None;
         row
+    }
+
+    #[test]
+    fn archive_cuts_order_open_first_and_limit_finished_without_mixing_moves() {
+        use MoveStep::*;
+
+        let f = Fixture::new();
+        for n in 0..36 {
+            let cut = format!("finished-{n:02}");
+            let mut row = if n % 2 == 0 {
+                archive_row(&cut)
+            } else {
+                restore_row(&cut)
+            };
+            row.step = [Released, Aborted, TakenOver, Done][n % 4];
+            row.created_at_ms = 36 - n as i64;
+            row.updated_at_ms = 100 + (n / 2) as i64;
+            f.store.insert_agent_move(&row).unwrap();
+        }
+        for (mut row, created) in [
+            (archive_row("open-c"), 3),
+            (restore_row("open-b"), 2),
+            (archive_row("open-a"), 2),
+        ] {
+            row.agent_id = format!("agent-{}", row.cut_id);
+            row.created_at_ms = created;
+            row.updated_at_ms = 42 - created;
+            f.store.insert_agent_move(&row).unwrap();
+        }
+        let open = checkpoint("move-open", MoveSide::Source);
+        let mut done = checkpoint("move-done", MoveSide::Receiver);
+        done.step = Done;
+        done.updated_at_ms = 1000;
+        f.store.insert_agent_move(&open).unwrap();
+        f.store.insert_agent_move(&done).unwrap();
+
+        let cuts = f.store.list_archive_cuts().unwrap();
+        let expected = ["open-a", "open-b", "open-c"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain((4..36).rev().map(|n| format!("finished-{n:02}")))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cuts.into_iter().map(|row| row.cut_id).collect::<Vec<_>>(),
+            expected
+        );
+        let moves = f.store.moves_view().unwrap();
+        assert_eq!(moves.len(), 2);
+        assert_eq!(moves[0]["cut_id"], "move-open");
+        assert_eq!(moves[1]["cut_id"], "move-done");
+    }
+
+    #[test]
+    fn both_admissions_report_the_blocking_cut_kind_only_for_archives_and_restores() {
+        let cut = "blocking";
+        for (row, reason, detail) in [
+            (
+                archive_row(cut),
+                "archive",
+                json!({"cut_id":cut,"kind":"archive","side":"source","step":"waiting_for_turn"}),
+            ),
+            (
+                restore_row(cut),
+                "restore",
+                json!({"cut_id":cut,"kind":"restore","side":"receiver","step":"picked_up"}),
+            ),
+            (
+                checkpoint(cut, MoveSide::Source),
+                "move",
+                json!({"cut_id":cut,"side":"source","step":"preparing"}),
+            ),
+        ] {
+            let f = Fixture::new();
+            f.store.insert_agent_move(&row).unwrap();
+            for busy in [
+                f.store
+                    .admit_agent_move(&checkpoint("new-source", MoveSide::Source), &[])
+                    .unwrap_err(),
+                f.store
+                    .admit_received_move(&checkpoint("new-receiver", MoveSide::Receiver))
+                    .unwrap_err(),
+            ] {
+                assert_eq!(busy.code, "move_in_progress");
+                assert_eq!(busy.message, format!("Fonso has an open {reason}"));
+                assert_eq!(busy.detail.as_ref(), Some(&detail));
+            }
+        }
     }
 
     /// Every column migration 36 found, in a fixed order, as raw SQL values.

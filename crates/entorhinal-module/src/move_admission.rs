@@ -22,7 +22,7 @@ use entorhinal_core::{
     agent_waiting::WaitingRow,
     folder_presence,
     move_record::{MoveParticipant, MoveRef},
-    move_store::{AgentMove, MoveSide, MoveStep},
+    move_store::{AgentMove, MoveKind, MoveSide, MoveStep},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
@@ -786,10 +786,19 @@ impl ProjectsHandler {
             })
             .await?;
         if let Some(row) = rows.iter().find(|row| row.agent_id == agent_id) {
+            let mut detail = json!({"cut_id":row.cut_id,"step":row.step});
+            if let Some(kind) = row.kind {
+                detail["kind"] = json!(kind);
+            }
+            let message = match row.kind {
+                Some(MoveKind::Archive) => "Fonso has an open archive",
+                Some(MoveKind::Restore) => "Fonso has an open restore",
+                None => "Fonso has an open move",
+            };
             return Err(HandlerError {
                 code: "move_in_progress".into(),
-                message: "Fonso has an open move".into(),
-                detail: Some(json!({"cut_id":row.cut_id,"step":row.step})),
+                message: message.into(),
+                detail: Some(detail),
             });
         }
         if rows.len() >= 4 {
@@ -2084,6 +2093,49 @@ mod tests {
             kind: None,
             archive_id: None,
             protection_ticket: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn move_open_check_names_archives_and_restores_without_changing_moves() {
+        let f = Fixture::new(true).await;
+        for (i, kind, message, step, detail_kind) in [
+            (1, None, "Fonso has an open move", "preparing", None),
+            (
+                2,
+                Some(MoveKind::Archive),
+                "Fonso has an open archive",
+                "preparing",
+                Some("archive"),
+            ),
+            (
+                3,
+                Some(MoveKind::Restore),
+                "Fonso has an open restore",
+                "picked_up",
+                Some("restore"),
+            ),
+        ] {
+            let id = format!("agent_{i:016x}");
+            let mut row = existing_move(&id, &format!("{i:x}"), TARGET);
+            row.kind = kind;
+            if kind == Some(MoveKind::Restore) {
+                row.side = MoveSide::Receiver;
+                row.step = MoveStep::PickedUp;
+            }
+            f.store().insert_agent_move(&row).unwrap();
+            let error = f
+                .handler
+                .move_open_check(Instant::now(), &id)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "move_in_progress");
+            assert_eq!(error.message, message);
+            let mut detail = json!({"cut_id":row.cut_id,"step":step});
+            if let Some(kind) = detail_kind {
+                detail["kind"] = json!(kind);
+            }
+            assert_eq!(error.detail, Some(detail));
         }
     }
 

@@ -421,6 +421,23 @@ impl ProjectsHandler {
             "agent_id":agent_id,
             "targets":targets(source.as_deref(), members, waits, live),
         });
+        if let Some((row, kind)) = store
+            .list_open_agent_moves()?
+            .into_iter()
+            .filter(|row| row.agent_id == agent_id)
+            .find_map(|row| row.kind.map(|kind| (row, kind)))
+        {
+            let field = match kind {
+                MoveKind::Archive => "open_archive",
+                MoveKind::Restore => "open_restore",
+            };
+            reply[field] = json!({
+                "cut_id": row.cut_id,
+                "state": crate::archive_ops::cut_state(&row, kind),
+                "created_at_ms": row.created_at_ms,
+                "updated_at_ms": row.updated_at_ms,
+            });
+        }
         if !waiting.is_empty() && !waits {
             reply["archive_refused"] = json!({
                 "code":"agent_data_waiting",
@@ -797,10 +814,10 @@ mod tests {
             let mut row = row(cut, side, Some(kind), plan);
             row.agent_id = agent.into();
             row.archive_id = Some(archive.into());
-            if kind == MoveKind::Restore {
-                // A failed restore leaves its row behind, ended.
-                row.step = MoveStep::Aborted;
-            }
+            row.step = match kind {
+                MoveKind::Archive => MoveStep::Done,
+                MoveKind::Restore => MoveStep::Aborted,
+            };
             self.store().insert_agent_move(&row).unwrap();
         }
     }
@@ -923,6 +940,65 @@ mod tests {
                 ]},
             ]})
         );
+    }
+
+    #[tokio::test]
+    async fn archive_targets_only_reports_an_open_cut_for_the_requested_agent() {
+        let f = Fixture::new("archive-targets-open");
+        let agent = f.create().await;
+        install_observed_claim(&f.handler, &agent, A);
+        let mut archive = row(
+            &"31".repeat(16),
+            MoveSide::Source,
+            Some(MoveKind::Archive),
+            json!({"participants":[]}),
+        );
+        archive.agent_id = agent.clone();
+        archive.created_at_ms = 31;
+        archive.updated_at_ms = 45;
+
+        let mut unrelated = archive.clone();
+        unrelated.cut_id = "32".repeat(16);
+        unrelated.agent_id = "agent_0000000000000021".into();
+        f.store().insert_agent_move(&unrelated).unwrap();
+        assert!(f.targets(&agent).unwrap().get("open_archive").is_none());
+
+        f.store().insert_agent_move(&archive).unwrap();
+        let live = f.targets(&agent).unwrap();
+        assert_eq!(
+            live["open_archive"],
+            json!({"cut_id":archive.cut_id,
+            "state":{"kind":"freezing"},"created_at_ms":31,"updated_at_ms":45})
+        );
+        assert!(live.get("open_restore").is_none());
+
+        archive.archive_id = Some(archive_id());
+        archive.step = MoveStep::Done;
+        f.store().update_agent_move(&archive).unwrap();
+        f.handler.stop_hub_residence().await;
+        install_observed_archive(&f.handler, &agent);
+        let archived = f.targets(&agent).unwrap();
+        assert!(archived.get("open_archive").is_none());
+        assert!(archived.get("open_restore").is_none());
+
+        let mut restore = row(
+            &"33".repeat(16),
+            MoveSide::Receiver,
+            Some(MoveKind::Restore),
+            json!({}),
+        );
+        restore.agent_id = agent.clone();
+        restore.archive_id = Some(archive_id());
+        restore.created_at_ms = 46;
+        restore.updated_at_ms = 52;
+        f.store().insert_agent_move(&restore).unwrap();
+        let restoring = f.targets(&agent).unwrap();
+        assert_eq!(
+            restoring["open_restore"],
+            json!({"cut_id":restore.cut_id,
+            "state":{"kind":"taking_over"},"created_at_ms":46,"updated_at_ms":52})
+        );
+        assert!(restoring.get("open_archive").is_none());
     }
 
     #[tokio::test]

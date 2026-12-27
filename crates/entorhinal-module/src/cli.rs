@@ -1150,6 +1150,8 @@ fn agent_write(method: &str) -> bool {
             | "agent.move"
             | "agent.take"
             | "agent.move_abort"
+            | "agent.archive_cancel"
+            | "agent.restore_cancel"
             | "agent.set_lid_close_moves"
     )
 }
@@ -1170,6 +1172,9 @@ fn agent_method(verb: &str) -> Option<&'static str> {
         "move" => "agent.move",
         "moves" => "agent.moves",
         "move-abort" => "agent.move_abort",
+        "archives" => "agent.archives",
+        "archive-cancel" => "agent.archive_cancel",
+        "restore-cancel" => "agent.restore_cancel",
         "lid-close-moves" => "agent.set_lid_close_moves",
         _ => return None,
     })
@@ -1217,7 +1222,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
         }
     }
     let count_ok = match command.verb.as_str() {
-        "list" | "moves" | "repair-workspaces" | "avatars" => positional.is_empty(),
+        "list" | "moves" | "archives" | "repair-workspaces" | "avatars" => positional.is_empty(),
         "rename" | "tag" => positional.len() == 2,
         "retire" => !positional.is_empty(),
         "labels" if flags.contains_key("--none") => positional.len() == 1,
@@ -1255,12 +1260,14 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
             params["role"] = json!(role.replace('-', "_"));
             params["tag"] = json!(tag);
         }
-        "list" | "moves" => (),
+        "list" | "moves" | "archives" => (),
         "retire" if positional.len() > 1 => {
             method = "agent.dispose_many";
             params["agent_ids"] = json!(positional);
         }
-        "move-abort" => params["cut_id"] = json!(positional[0]),
+        "move-abort" | "archive-cancel" | "restore-cancel" => {
+            params["cut_id"] = json!(positional[0]);
+        }
         "lid-close-moves" => {
             params["enabled"] = json!(match positional[0].as_str() {
                 "on" => true,
@@ -1318,7 +1325,12 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
         params["request_key"] = json!(key);
         if !matches!(
             method,
-            "agent.move" | "agent.take" | "agent.move_abort" | "agent.set_lid_close_moves"
+            "agent.move"
+                | "agent.take"
+                | "agent.move_abort"
+                | "agent.archive_cancel"
+                | "agent.restore_cancel"
+                | "agent.set_lid_close_moves"
         ) {
             params["actor"] = json!("ck-agents");
         }
@@ -2104,7 +2116,10 @@ fn retry_args(command: &Command, params: &Value) -> Vec<String> {
         }
     } else if let Some(ids) = params["agent_ids"].as_array() {
         args.extend(ids.iter().map(text));
-    } else if command.verb == "move-abort" {
+    } else if matches!(
+        command.verb.as_str(),
+        "move-abort" | "archive-cancel" | "restore-cancel"
+    ) {
         args.push(text(&params["cut_id"]));
     } else if command.verb == "lid-close-moves" {
         args.push(
@@ -2171,7 +2186,7 @@ async fn execute_agents(
             if method == "agent.list" {
                 return list_agents(caller, params).await;
             }
-            if method == "agent.moves" {
+            if matches!(method, "agent.moves" | "agent.archives") {
                 return agent_read(caller, method, params).await;
             }
             if method == "agent.where" {
@@ -2679,6 +2694,9 @@ fn render(command: &Command, value: &Value) {
         (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
+        (Face::Agents, "archives") => println!("{}", format_archives(value)),
+        (Face::Agents, "archive-cancel") => println!("{}", format_archive_status("archive", value)),
+        (Face::Agents, "restore-cancel") => println!("{}", format_archive_status("restore", value)),
         (Face::Agents, "avatars") => println!("{}", format_avatar_manifest(value)),
         (Face::Agents, "retire") if value["agents"].is_array() => {
             println!("{}", format_retirements(value));
@@ -2967,6 +2985,61 @@ fn format_agents(verb: &str, value: &Value) -> String {
         None => text(&value["workspace_id"]),
     };
     format!("Fonso:     {}\nname:      {}\nrole:      {}\ntag:       {}\nproject:   {}\nworkspace: {}\nlabels:    {}", text(&value["agent_id"]), text(&value["name"]), text(&value["role"]), text(&value["tag"]), text(&value["project_id"]), workspace, value["labels"])
+}
+
+fn format_archive_status(kind: &str, value: &Value) -> String {
+    format!(
+        "{kind} {}  {}",
+        text(&value["cut_id"]),
+        text(&value["state"]["kind"])
+    )
+}
+
+fn format_archives(value: &Value) -> String {
+    let rows = value["archives"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return "no archives".into();
+    }
+    rows.iter()
+        .map(|row| {
+            let mut summary = format!(
+                "{}  Fonso {}",
+                format_archive_status(&text(&row["kind"]), row),
+                text(&row["agent_id"])
+            );
+            if row["open"] == true && row["cancel_requested"] == true {
+                summary.push_str(" (cancel requested)");
+            }
+            let state = &row["state"];
+            for (label, detail) in [
+                ("module", &state["module"]),
+                ("hold", &state["hold"]["code"]),
+            ] {
+                if let Some(detail) = detail.as_str() {
+                    summary.push_str(&format!("\n  {label}: {detail}"));
+                }
+            }
+            if let Some(waiting) = state["waiting_on"]
+                .as_array()
+                .filter(|items| !items.is_empty())
+            {
+                let modules = waiting.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                summary.push_str(&format!("\n  waiting on: {}", modules.join(", ")));
+            }
+            if state["kind"] == "failed" {
+                for key in ["step", "code"] {
+                    if let Some(detail) = state[key].as_str() {
+                        summary.push_str(&format!("\n  {key}: {detail}"));
+                    }
+                }
+            }
+            summary
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_agent_moves(value: &Value) -> String {
@@ -4662,6 +4735,111 @@ mod agent_tests {
         ));
     }
 
+    #[test]
+    fn archive_verbs_build_wire_shapes_and_retries() {
+        let archives = command(&["archives", "--json"]);
+        assert!(archives.json);
+        assert_eq!(
+            build(&archives).unwrap(),
+            ("agent.archives".into(), json!({}))
+        );
+        for (verb, method) in [
+            ("archive-cancel", "agent.archive_cancel"),
+            ("restore-cancel", "agent.restore_cancel"),
+        ] {
+            let cmd = command(&[verb, "cut-test"]);
+            let (actual, params) = build(&cmd).unwrap();
+            let key = params["request_key"].as_str().unwrap();
+            assert_eq!(key.len(), 32);
+            assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(actual, method);
+            assert_eq!(params, json!({"cut_id":"cut-test","request_key":key}));
+            let retry = retry_args(&cmd, &params);
+            let retry = command(&retry.iter().map(String::as_str).collect::<Vec<_>>());
+            assert_eq!(build(&retry).unwrap(), (actual, params));
+            assert_eq!(
+                build(&command(&[verb, "cut-test", "--request-key", "retry-test"])).unwrap(),
+                (
+                    method.into(),
+                    json!({"cut_id":"cut-test","request_key":"retry-test"})
+                )
+            );
+            for args in [vec![verb], vec![verb, "cut-test", "extra"]] {
+                assert!(build(&command(&args)).is_err(), "{args:?}");
+            }
+            assert!(matches!(
+                parse(
+                    Face::Agents,
+                    &[verb.into(), "cut-test".into(), "--yes".into()]
+                ),
+                Invocation::Refuse(_)
+            ));
+        }
+        for args in [
+            vec!["archives", "cut-test"],
+            vec!["archives", "--request-key", "key-test"],
+        ] {
+            assert!(build(&command(&args)).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn archive_verbs_show_scoped_help() {
+        let all = usage(Face::Agents);
+        for (verb, arguments) in [
+            ("archives", ""),
+            ("archive-cancel", " <cut_id>"),
+            ("restore-cancel", " <cut_id>"),
+        ] {
+            assert!(all.contains(&format!("{verb}{arguments}")));
+            let Invocation::Report(help) = parse(Face::Agents, &[verb.into(), "--help".into()])
+            else {
+                panic!("expected help for {verb}");
+            };
+            assert!(
+                help.contains(&format!("usage: ck agents {verb}{arguments}")),
+                "{help}"
+            );
+            assert!(help.contains("--json"));
+            assert_eq!(help.contains("--request-key"), verb != "archives");
+        }
+    }
+
+    #[test]
+    fn archive_verbs_format_summary_and_cancel_status() {
+        assert_eq!(format_archives(&json!({"archives":[]})), "no archives");
+        let reply = json!({"archives":[
+            {"cut_id":"a","kind":"archive","agent_id":"agent-a","open":true,"cancel_requested":false,
+                "state":{"kind":"writing","hold":{"op":"cut.status","code":"unavailable"}}},
+            {"cut_id":"b","kind":"restore","agent_id":"agent-b","open":true,"cancel_requested":false,
+                "state":{"kind":"releasing","waiting_on":["test-module","engram"]}},
+            {"cut_id":"c","kind":"archive","agent_id":"agent-c","open":true,"cancel_requested":false,
+                "state":{"kind":"saving","module":"test-module"}},
+            {"cut_id":"d","kind":"archive","agent_id":"agent-d","open":true,"cancel_requested":true,
+                "state":{"kind":"cancelling"}},
+            {"cut_id":"e","kind":"restore","agent_id":"agent-e","open":false,"cancel_requested":true,
+                "state":{"kind":"failed","step":"taking_over","code":"cancelled"}},
+        ]});
+        assert_eq!(
+            format_archives(&reply),
+            concat!(
+                "archive a  writing  Fonso agent-a\n  hold: unavailable\n",
+                "restore b  releasing  Fonso agent-b\n  waiting on: test-module, engram\n",
+                "archive c  saving  Fonso agent-c\n  module: test-module\n",
+                "archive d  cancelling  Fonso agent-d (cancel requested)\n",
+                "restore e  failed  Fonso agent-e\n  step: taking_over\n  code: cancelled",
+            )
+        );
+        assert_eq!(
+            format_archive_status("archive", &reply["archives"][3]),
+            "archive d  cancelling"
+        );
+        assert_eq!(
+            format_archive_status("restore", &reply["archives"][4]),
+            "restore e  failed"
+        );
+    }
+
     type ObservedCall = (String, Value, Duration);
     struct Script {
         calls: Mutex<Vec<ObservedCall>>,
@@ -5038,6 +5216,9 @@ mod agent_tests {
         for (args, method) in [
             (vec!["moves"], "agent.moves"),
             (vec!["move-abort", "cut-1"], "agent.move_abort"),
+            (vec!["archives"], "agent.archives"),
+            (vec!["archive-cancel", "cut-1"], "agent.archive_cancel"),
+            (vec!["restore-cancel", "cut-1"], "agent.restore_cancel"),
             (vec!["lid-close-moves", "on"], "agent.set_lid_close_moves"),
         ] {
             let script = Script::new(vec![Ok(json!({}))]);
