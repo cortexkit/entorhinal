@@ -2500,3 +2500,72 @@ async fn hub_restore_claim_non_consecutive_record_over_archive_follows_ordinary_
         assert!(!cached.integrity_failed, "forced: {forced}");
     }
 }
+
+#[tokio::test]
+async fn has_device_removal_intake_pauses_while_join_target_or_seeding_holds() {
+    struct StubIntake;
+    #[async_trait::async_trait]
+    impl crate::hub_epoch::RemovalIntake for StubIntake {
+        async fn deliver_batch(&self, _: &[&[u8]], _: Instant) -> Result<(), HandlerError> {
+            Ok(())
+        }
+    }
+
+    let f = Fixture::new("device-removal-join-pause", "unexpected_write");
+    let handler = ProjectsHandler::new().unwrap();
+    *handler.hub_residence.lock().unwrap() = Some(Running {
+        service: f.residence.clone(),
+        watch: tokio::spawn(std::future::pending()),
+        recovery: tokio::spawn(std::future::pending()),
+        seed: None,
+        epochs: Some((Arc::new(StubIntake), tokio::spawn(std::future::pending()))),
+    });
+    assert!(handler.has_device_removal_intake());
+
+    let target = crate::hub_join::Target {
+        hub: crate::hub_move::HubRef {
+            id: "22".repeat(32),
+            generation: 2,
+        },
+        fleet: "ff".repeat(32),
+        old_fleet: "ee".repeat(32),
+    };
+    handler.health.hub.movement.set_join_target(Some(target));
+    assert!(!handler.has_device_removal_intake());
+
+    handler.health.hub.movement.set_join_target(None);
+    assert!(handler.has_device_removal_intake());
+
+    handler
+        .health
+        .hub
+        .movement
+        .set_installed(Some("11".repeat(32)));
+    handler
+        .health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(crate::hub_move::HubRef {
+                id: "22".repeat(32),
+                generation: 2,
+            }),
+            moving: false,
+        });
+    assert!(!handler.has_device_removal_intake());
+
+    handler
+        .health
+        .hub
+        .movement
+        .set_installed(Some("22".repeat(32)));
+    assert!(handler.has_device_removal_intake());
+
+    handler
+        .health
+        .hub
+        .movement
+        .breach
+        .store(true, Ordering::Release);
+    assert!(!handler.has_device_removal_intake());
+}

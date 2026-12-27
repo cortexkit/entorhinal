@@ -149,14 +149,20 @@ struct Worker<I> {
 }
 
 impl<I: Intake> Worker<I> {
-    /// `wake` cuts a wait short when the epoch controller starts.
-    async fn run<B, F>(self, wake: &Notify, mut connect: impl FnMut() -> F)
+    /// `wake` cuts a wait short when the epoch controller starts or a roster
+    /// watch advances; `hub_changed` wakes as soon as a join or hub move ends.
+    async fn run<B, F>(self, wake: &Notify, hub_changed: &Notify, mut connect: impl FnMut() -> F)
     where
         B: Inbox,
         F: Future<Output = Result<B, String>>,
     {
         let mut backoff = INITIAL_BACKOFF;
         loop {
+            // Enable the broadcast waiter before sampling readiness so a
+            // concurrent join completion cannot slip between the check and
+            // `select!`.
+            let mut hub_wait = std::pin::pin!(hub_changed.notified());
+            hub_wait.as_mut().enable();
             if self.intake.ready() {
                 let result = async {
                     let mut inbox = connect().await?;
@@ -170,9 +176,17 @@ impl<I: Intake> Worker<I> {
                 if let Err(error) = result {
                     tracing::warn!(%error, "device removal reader will retry");
                 }
+                if !self.intake.ready() {
+                    continue;
+                }
             }
             tokio::select! {
                 _ = wake.notified() => backoff = INITIAL_BACKOFF,
+                _ = &mut hub_wait => {
+                    if self.intake.ready() {
+                        backoff = INITIAL_BACKOFF;
+                    }
+                }
                 _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(MAX_BACKOFF),
             }
         }
@@ -290,9 +304,12 @@ impl ProjectsHandler {
             let connector = SubcConnector::from_args(std::env::args_os().skip(1));
             let reachability = self.health.local_bus.clone();
             let wake = self.device_removed_wake.clone();
+            let health = self.health.clone();
             *task = Some(tokio::spawn(async move {
                 Worker { intake }
-                    .run(&wake, || BusInbox::connect(&connector, &reachability))
+                    .run(&wake, health.hub.movement.changed(), || {
+                        BusInbox::connect(&connector, &reachability)
+                    })
                     .await;
             }));
         }
@@ -563,12 +580,14 @@ mod tests {
         intake.ready.store(false, Ordering::SeqCst);
         let connects = Arc::new(AtomicUsize::new(0));
         let wake = Arc::new(Notify::new());
+        let hub_changed = Arc::new(Notify::new());
         let task = tokio::spawn({
-            let (connects, wake) = (connects.clone(), wake.clone());
+            let (connects, wake, hub_changed) =
+                (connects.clone(), wake.clone(), hub_changed.clone());
             let mut inbox = Some(inbox);
             async move {
                 worker
-                    .run(&wake, || {
+                    .run(&wake, &hub_changed, || {
                         connects.fetch_add(1, Ordering::SeqCst);
                         let inbox = inbox.take().ok_or_else(|| "bus down".to_owned());
                         async move { inbox }
@@ -586,6 +605,134 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(connects.load(Ordering::SeqCst), 1);
         assert_eq!(*log.lock().unwrap(), [Call::Remove(vec![0]), Call::Ack]);
+        task.abort();
+        let _ = task.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device_removed_pauses_during_join_and_wakes_immediately_on_hub_change() {
+        let (worker, inbox, log) = fixture(&[REMOVED], [Ok(())]);
+        let intake = worker.intake.clone();
+        intake.ready.store(false, Ordering::SeqCst);
+        let connects = Arc::new(AtomicUsize::new(0));
+        let wake = Arc::new(Notify::new());
+        let hub_changed = Arc::new(Notify::new());
+        let task = tokio::spawn({
+            let (connects, wake, hub_changed) =
+                (connects.clone(), wake.clone(), hub_changed.clone());
+            let mut inbox = Some(inbox);
+            async move {
+                worker
+                    .run(&wake, &hub_changed, || {
+                        connects.fetch_add(1, Ordering::SeqCst);
+                        let inbox = inbox.take().ok_or_else(|| "bus down".to_owned());
+                        async move { inbox }
+                    })
+                    .await;
+            }
+        });
+        // Even across an hour of waiting and unrelated movement notifications,
+        // no bus connection is opened while the hub cannot accept removals.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        hub_changed.notify_waiters();
+        tokio::time::sleep(Duration::from_secs(3000)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 0);
+        assert!(log.lock().unwrap().is_empty());
+
+        // Once the join ends, `hub_changed` wakes the reader at once without
+        // waiting out the backoff.
+        intake.ready.store(true, Ordering::SeqCst);
+        hub_changed.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        assert_eq!(*log.lock().unwrap(), [Call::Remove(vec![0]), Call::Ack]);
+        task.abort();
+        let _ = task.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device_removed_does_not_reconnect_after_mid_delivery_join_refusal() {
+        struct PausingIntake {
+            ready: AtomicBool,
+            replies: Mutex<VecDeque<Result<(), HandlerError>>>,
+            log: Log,
+        }
+
+        #[async_trait]
+        impl Intake for Arc<PausingIntake> {
+            fn ready(&self) -> bool {
+                self.ready.load(Ordering::SeqCst)
+            }
+
+            async fn remove_batch(&self, bodies: &[&[u8]], _: Instant) -> Result<(), HandlerError> {
+                self.log.lock().unwrap().push(Call::Remove(bodies.concat()));
+                let reply = self.replies.lock().unwrap().pop_front().unwrap();
+                if reply.is_err() {
+                    self.ready.store(false, Ordering::SeqCst);
+                }
+                reply
+            }
+        }
+
+        let log = Log::default();
+        let intake = Arc::new(PausingIntake {
+            ready: AtomicBool::new(true),
+            replies: Mutex::new(VecDeque::from([
+                Err(HandlerError::new("hub_not_ready", "joining another hub")),
+                Ok(()),
+            ])),
+            log: log.clone(),
+        });
+        let worker = Worker {
+            intake: intake.clone(),
+        };
+        let connects = Arc::new(AtomicUsize::new(0));
+        let wake = Arc::new(Notify::new());
+        let hub_changed = Arc::new(Notify::new());
+        let first_inbox = FakeInbox(VecDeque::from([FakeDelivery(
+            subject(REMOVED),
+            vec![0],
+            log.clone(),
+        )]));
+        let second_inbox = FakeInbox(VecDeque::from([FakeDelivery(
+            subject(REMOVED),
+            vec![0],
+            log.clone(),
+        )]));
+        let inboxes = Arc::new(Mutex::new(VecDeque::from([first_inbox, second_inbox])));
+        let task = tokio::spawn({
+            let (connects, wake, hub_changed, inboxes) = (
+                connects.clone(),
+                wake.clone(),
+                hub_changed.clone(),
+                inboxes.clone(),
+            );
+            async move {
+                worker
+                    .run(&wake, &hub_changed, || {
+                        connects.fetch_add(1, Ordering::SeqCst);
+                        let inbox = inboxes
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .ok_or_else(|| "no more inboxes".to_owned());
+                        async move { inbox }
+                    })
+                    .await;
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        assert_eq!(*log.lock().unwrap(), [Call::Remove(vec![0])]);
+
+        intake.ready.store(true, Ordering::SeqCst);
+        hub_changed.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [Call::Remove(vec![0]), Call::Remove(vec![0]), Call::Ack]
+        );
         task.abort();
         let _ = task.await;
     }

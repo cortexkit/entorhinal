@@ -528,8 +528,12 @@ impl ProjectsHandler {
         Some(intake.clone())
     }
 
+    /// Only pull queued device removals while the hub can accept shared writes.
+    /// While the hub is awaiting join confirmation, seeding, or otherwise
+    /// cannot accept shared writes, every removal refuses and would drop and
+    /// reopen the bus connection on each backoff tick.
     pub(super) fn has_device_removal_intake(&self) -> bool {
-        self.device_removal_intake().is_some()
+        self.health.hub.require_not_seeding().is_ok() && self.device_removal_intake().is_some()
     }
 
     pub(super) async fn hub_device_removed_batch(

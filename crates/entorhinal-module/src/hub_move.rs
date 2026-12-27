@@ -102,7 +102,12 @@ impl MoveState {
         }
         *target = hub;
         self.join_changes.fetch_add(1, Ordering::Release);
+        self.changed.notify_waiters();
         true
+    }
+
+    pub fn changed(&self) -> &tokio::sync::Notify {
+        &self.changed
     }
 
     pub fn join_target(&self) -> Option<crate::hub_join::Target> {
@@ -651,5 +656,31 @@ mod tests {
         assert_eq!(result["state"], json!("backfill_incomplete"));
         assert!(result.get("cause").is_none(), "{result}");
         assert!(status.cause.is_missing());
+    }
+
+    #[tokio::test]
+    async fn set_join_target_wakes_changed_waiters() {
+        let movement = MoveState::default();
+        let target = crate::hub_join::Target {
+            hub: HubRef {
+                id: "22".repeat(32),
+                generation: 2,
+            },
+            fleet: "ff".repeat(32),
+            old_fleet: "ee".repeat(32),
+        };
+        let mut wait = std::pin::pin!(movement.changed().notified());
+        wait.as_mut().enable();
+        assert!(movement.set_join_target(Some(target)));
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
+            .await
+            .expect("setting join target should notify movement.changed");
+
+        let mut wait = std::pin::pin!(movement.changed().notified());
+        wait.as_mut().enable();
+        assert!(movement.set_join_target(None));
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
+            .await
+            .expect("clearing join target should notify movement.changed");
     }
 }
