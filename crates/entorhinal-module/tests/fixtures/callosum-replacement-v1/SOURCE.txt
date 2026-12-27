@@ -1,4 +1,4 @@
-Source: shared-callo-readers/replacement-v1-pretag, the pre-release replacement/v1 fixtures from Connected Devices (Callosum).
+Source: Connected Devices (Callosum) tag replacement-vectors-v1.0 at commit c3dc90cc19eb109301bf540ddee4cd4dc145e0be.
 The upstream README.md, SHA256SUMS, and cases.json are copied verbatim.
-SHA256SUMS sha256: 4da0ec269a3963da9eeb52a6b00e739734fdcff77be03d89e2843c43f4c883d9.
+SHA256SUMS sha256: d7f8175e4846be2c100fcd3940192ce264eb2be94779fadf2ee8989c7aee2655.
 The checksum for cases.json in the vendored manifest verifies.
