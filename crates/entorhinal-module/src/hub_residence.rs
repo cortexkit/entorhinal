@@ -1339,8 +1339,8 @@ impl Residence {
         if body.holder.archive_id().is_some() && !body.valid_archive() {
             return Err(bad_record("invalid archive residence body"));
         }
-        let first = body.gen == 1 && body.seeded != Some(true);
-        let mut creator = if first {
+        let ordinary_first = body.gen == 1 && !body.forced && body.seeded != Some(true);
+        let mut creator = if ordinary_first {
             self.agent_creator(agent, i64::MAX, deadline).await?
         } else {
             None
@@ -1355,12 +1355,7 @@ impl Residence {
                     })
             });
         if arrival_head.is_some()
-            || (first && creator.is_none() && (body.forced || seed.is_none()))
-            || (first
-                && body.forced
-                && creator.as_ref().is_some_and(|(holder, episode)| {
-                    self.backend.current_member(holder, accepted.applied) == Some(*episode)
-                }))
+            || (ordinary_first && creator.is_none() && seed.is_none())
             || (body.seeded == Some(true) && seed.is_none())
             || predecessor_current
         {
@@ -1374,7 +1369,7 @@ impl Residence {
                 head
             };
             self.backend.wait_through(head, deadline).await?;
-            if first {
+            if ordinary_first {
                 let through = i64::try_from(head)
                     .ok()
                     .and_then(|head| self.base.checked_add(head))
@@ -1440,23 +1435,13 @@ impl Residence {
             ));
         }
         let valid = if body.forced {
-            self_named
-                && if body.gen == 1 {
-                    // A creator may have disappeared after committing agent.create
-                    // but before publishing its first residence record.
-                    previous.is_none()
-                        && body.cut_id.is_none()
-                        && creator.as_ref().is_some_and(|(holder, episode)| {
-                            self.backend
-                                .episode_closed(holder, *episode, accepted.applied)
-                        })
-                } else {
-                    consecutive.is_none_or(|old| {
-                        old.holder
-                            .computer()
-                            .is_some_and(|holder| !is_current(holder, old.holder_ep))
-                    })
-                }
+            body.gen > 1
+                && self_named
+                && consecutive.is_none_or(|old| {
+                    old.holder
+                        .computer()
+                        .is_some_and(|holder| !is_current(holder, old.holder_ep))
+                })
         } else if body.seeded == Some(true) {
             previous.is_none()
                 && body.holder_ep == 0
@@ -2232,7 +2217,10 @@ impl Residence {
                 if self.backend.current_member(&creator_box, applied) == Some(creator_ep) {
                     return Err(holder_is_member());
                 }
-                return Ok((0, Record::new(&self.box_id, episode, 1, true)));
+                // Use gen 2 on forced takeover of an unclaimed Fonso so older
+                // computers in the fleet (which require gen > 1 on forced takes)
+                // accept the claim without rejecting it as integrity_failed.
+                return Ok((0, Record::new(&self.box_id, episode, 2, true)));
             }
             if creator.is_some() {
                 return Err(HandlerError::new(
