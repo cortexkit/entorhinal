@@ -72,6 +72,16 @@ separate `agent.where` and `agent.move_status` replies.
   after a destination `agent_data.import` refusal with `code: "participant_failed"`,
   `detail: {"reason": "move_provider_missing:word-guard"}`, and a plain-language
   message.
+- `import-participant-failed-causes.json`: the same destination refusal when
+  the participant includes structured `causes` (negotiated via the `causes/v1`
+  consumer capability on the `agent-data` route), carrying `move_part_missing`
+  for Word Guard verbatim through `move.detail.detail.causes` on both computers.
+- `import-participant-failed-truncated.json`: receiver and source status and
+  list reads when a `participant_failed` refusal exceeds the 2048-byte hub
+  detail cap; the destination keeps its full local `detail`, while the hub
+  record (and source reads) omit the oversized nested `detail` object and
+  `message` whole (`truncated: true`) while `code`, `module_id`, and `op`
+  remain readable.
 - `diverged-advanced-reason.json`: receiver and source status and list reads after an `advanced` divergence with a participant reason.
 - `diverged-advanced.json`: receiver and source status and list reads after an `advanced` divergence without a participant reason.
 - `diverged-import-local-advanced.json`: receiver and source status and list reads

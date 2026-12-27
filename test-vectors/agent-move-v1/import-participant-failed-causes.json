@@ -1,0 +1,52 @@
+[
+  {
+    "case": "move-for-import-participant-failed-causes",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-import-participant-failed-causes\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "receiver-status-participant-failed-causes",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"reason\":\"participant_refused\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":5640700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"participant_refused\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":5820700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "receiver-moves-participant-failed-causes",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":{\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"reason\":\"participant_refused\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":5640700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"participant_refused\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":5820700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "source-status-participant-failed-causes",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"participant_refused\",\"record_version\":5,\"request_key\":\"move-for-import-participant-failed-causes\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":5880700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "source-moves-participant-failed-causes",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":{\"code\":\"participant_failed\",\"detail\":{\"causes\":[{\"code\":\"move_part_missing\",\"group\":\"settings\",\"values\":{\"module\":{\"id\":\"word-guard\",\"name\":\"Word Guard\"},\"problem\":\"not_installed\"}}],\"reason\":\"move_provider_missing:word-guard\"},\"message\":\"Word Guard isn't installed on the computer that this Fonso should go to. This Fonso's messages go through it. Install it there, then try again. The Fonso stays as it was.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.import\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"participant_refused\",\"record_version\":5,\"request_key\":\"move-for-import-participant-failed-causes\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":5880700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

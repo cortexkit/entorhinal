@@ -310,6 +310,10 @@ async fn served_agent_move_v1_records_match_published_files() {
         Box::pin(diverged::run_import_local_advanced(true)).await;
     let import_participant_failed =
         Box::pin(participant_refused::run_import_participant_failed()).await;
+    let import_participant_failed_causes =
+        Box::pin(participant_refused::run_import_participant_failed_causes()).await;
+    let import_participant_failed_truncated =
+        Box::pin(participant_refused::run_import_participant_failed_truncated()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = ["UPDATE_VECTORS", "ENTO_WRITE_SERVED_VECTORS"]
         .iter()
@@ -346,6 +350,14 @@ async fn served_agent_move_v1_records_match_published_files() {
         ),
         ("diverged-unknown.json", diverged_unknown),
         ("folder-missing.json", folder_missing),
+        (
+            "import-participant-failed-causes.json",
+            import_participant_failed_causes,
+        ),
+        (
+            "import-participant-failed-truncated.json",
+            import_participant_failed_truncated,
+        ),
         ("import-participant-failed.json", import_participant_failed),
         ("moves-list.json", moves_list),
         ("outcomes.json", outcomes),
