@@ -617,6 +617,21 @@ async fn real_time_bounded<T: Send + 'static>(
     }
 }
 
+async fn wait_until_paused(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::task::yield_now().await;
+        // Sleep briefly in real time rather than busy-spinning yield_now so
+        // blocking SQLite writes and loopback HTTP I/O get OS scheduler time
+        // on loaded CI runners without advancing virtual time.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 async fn advance_seconds_until(what: &str, max_seconds: u64, mut cond: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     for _ in 0..max_seconds {
@@ -628,17 +643,15 @@ async fn advance_seconds_until(what: &str, max_seconds: u64, mut cond: impl FnMu
             "timed out waiting for {what}"
         );
         tokio::time::advance(Duration::from_secs(1)).await;
-        // Give real socket I/O and blocking SQL jobs time to run at each second,
-        // mirroring catalog_poll_tests::advance_seconds.
+        // Give real socket I/O and blocking SQL jobs scheduler time at each
+        // virtual second without busy-spinning a single core.
         let until = std::time::Instant::now() + Duration::from_millis(20);
-        while std::time::Instant::now() < until {
+        while std::time::Instant::now() < until && !cond() {
             tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
-    assert!(
-        cond(),
-        "{what} did not happen within {max_seconds}s of virtual time"
-    );
+    wait_until_paused(what, cond).await;
 }
 
 #[tokio::test]
@@ -835,8 +848,13 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
     );
     let browse = f.handler.catalog_browse.clone();
     let task = tokio::spawn(browse.clone().run_loop(Duration::from_millis(10), HOUR));
+    // Let run_loop poll its initial sleep timer at t=0 before advancing virtual time.
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
 
-    advance_seconds_until("startup browse pass", 30, || browse.finished() >= 1).await;
+    tokio::time::advance(Duration::from_millis(10)).await;
+    wait_until_paused("startup browse pass", || browse.finished() >= 1).await;
     assert_eq!(f.browse_calls().len(), 1);
     assert!(
         !f.store()
@@ -854,9 +872,8 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
             None,
         ),
     );
-    // Let run_loop register its hourly sleep timer while the clock stands still.
-    let settle = std::time::Instant::now() + Duration::from_millis(20);
-    while std::time::Instant::now() < settle {
+    // Let run_loop register its hourly sleep timer while virtual time stands still.
+    for _ in 0..8 {
         tokio::task::yield_now().await;
     }
     let due = tokio::time::Instant::now() + HOUR;
@@ -877,7 +894,9 @@ async fn catalog_browse_hourly_loop_polls_after_startup_and_hourly_without_quick
     );
     assert_eq!(browse.finished(), 1);
 
-    advance_seconds_until("hourly browse pass", 20, || browse.finished() >= 2).await;
+    let to_due = due.saturating_duration_since(tokio::time::Instant::now());
+    tokio::time::advance(to_due).await;
+    wait_until_paused("hourly browse pass", || browse.finished() >= 2).await;
     assert!(tokio::time::Instant::now() >= due, "tick never fired early");
     assert_eq!(f.browse_calls().len(), 2);
     assert!(
