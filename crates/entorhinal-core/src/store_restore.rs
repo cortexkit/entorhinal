@@ -511,12 +511,55 @@ pub fn check_offline_restore_lease(
         })
 }
 
-fn refuse_live_sidecars(data_dir: &Path) -> Result<(), OfflineRestoreError> {
+fn live_sidecars_present(data_dir: &Path) -> io::Result<bool> {
     for name in ["store.db-wal", "store.db-shm"] {
         if entry_exists(&data_dir.join(name))? {
-            return Err(OfflineRestoreError::InUse);
+            return Ok(true);
         }
     }
+    Ok(false)
+}
+
+fn refuse_live_sidecars(data_dir: &Path) -> Result<(), OfflineRestoreError> {
+    if live_sidecars_present(data_dir)? {
+        return Err(OfflineRestoreError::InUse);
+    }
+    Ok(())
+}
+
+fn map_live_wal_error(error: rusqlite::Error) -> OfflineRestoreError {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            OfflineRestoreError::InUse
+        }
+        _ => OfflineRestoreError::Store(RegistryError::Database(error.to_string())),
+    }
+}
+
+/// Fold leftover WAL sidecars from a stopped or killed module back into
+/// `store.db` while holding the exclusive writer lease. If another process
+/// still holds `store.db` open without the lease, checkpointing reports busy
+/// or SQLite leaves the sidecars in place so `refuse_live_sidecars` still
+/// refuses `InUse`.
+fn drain_stopped_live_wal(data_dir: &Path) -> Result<(), OfflineRestoreError> {
+    let live_db = data_dir.join("store.db");
+    if !entry_exists(&live_db)? || !live_sidecars_present(data_dir)? {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(
+        &live_db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(map_live_wal_error)?;
+    conn.busy_timeout(std::time::Duration::ZERO)
+        .map_err(map_live_wal_error)?;
+    let busy: i64 = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .map_err(map_live_wal_error)?;
+    if busy != 0 {
+        return Err(OfflineRestoreError::InUse);
+    }
+    drop(conn);
     Ok(())
 }
 
@@ -569,8 +612,8 @@ fn stage_and_adopt_backup_store_inner(
 ) -> Result<RestoreInventory, OfflineRestoreError> {
     validate_layout(descriptor, data_dir)?;
     let inspection = inspect_store_path_readonly(backup_db).map_err(OfflineRestoreError::Backup)?;
-    refuse_live_sidecars(data_dir)?;
     let lease = live_lease(descriptor)?;
+    drain_stopped_live_wal(data_dir)?;
     refuse_live_sidecars(data_dir)?;
     if let Some(authorize) = authorize {
         if !authorize(inspect_offline_store_here(&data_dir.join("store.db"))) {

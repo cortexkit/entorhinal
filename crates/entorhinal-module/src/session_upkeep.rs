@@ -295,7 +295,6 @@ impl ProjectsHandler {
     /// Stop the task and wait for any blocking job still holding a store
     /// handle. Tests call this before reopening the store or deleting its
     /// folder, which Windows refuses while a file is open.
-    #[cfg(test)]
     pub(super) async fn stop_session_upkeep(&self) {
         let task = self
             .session_upkeep_task

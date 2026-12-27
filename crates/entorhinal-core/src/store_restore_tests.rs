@@ -1619,6 +1619,118 @@ fn store_restore_refuses_live_sidecars_or_an_active_lease() {
 }
 
 #[test]
+fn store_restore_drains_stopped_wal_sidecars_and_preserves_wal_data_in_undo() {
+    let p = populated_shared_store("restore-stopped-wal", false, false);
+    let backup = backup_store(&p);
+    let data = p._fixture.root.join("data");
+    let undo = p._fixture.root.join("undo");
+    let descriptor = descriptor_at(&p.store, &data);
+    fs::create_dir(&undo).unwrap();
+
+    // Create a local store in WAL mode, pin a read snapshot so a committed
+    // Fonso stays in `store.db-wal`, then snapshot the three files to simulate
+    // a stopped/killed module that exited without closing SQLite.
+    let live_dir = p._fixture.root.join("live-source");
+    let live_descriptor = descriptor_at(&p.store, &live_dir);
+    let live_store = RegistryStore::open(&live_descriptor).unwrap();
+    live_store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    let pin = rusqlite::Connection::open_with_flags(
+        live_dir.join("store.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    pin.execute_batch("BEGIN; SELECT COUNT(*) FROM project;")
+        .unwrap();
+    let wal_agent_id = create_assistant(&live_store, "WAL-ONLY", "rk-wal-only", 1_700_000_000_000);
+
+    fs::create_dir(&data).unwrap();
+    for name in ["store.db", "store.db-wal", "store.db-shm"] {
+        fs::copy(live_dir.join(name), data.join(name)).unwrap();
+    }
+    assert!(data.join("store.db-wal").metadata().unwrap().len() > 0);
+    drop(pin);
+    drop(live_store);
+
+    let mut saw_wal_fonso = false;
+    stage_and_adopt_backup_store_guarded(
+        &backup,
+        &data,
+        &undo,
+        &descriptor,
+        adoption(false),
+        None,
+        |inspection| {
+            if let OfflineHereInspection::Local { inventory, .. } = inspection {
+                saw_wal_fonso = inventory.fonsos.iter().any(|f| f.agent_id == wal_agent_id);
+            }
+            true
+        },
+    )
+    .unwrap();
+    assert!(
+        saw_wal_fonso,
+        "uncheckpointed WAL rows must be folded into store.db before authorization"
+    );
+    assert!(!data.join("store.db-wal").exists());
+    assert!(!data.join("store.db-shm").exists());
+
+    assert_eq!(
+        undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+        UndoOutcome::Undone
+    );
+    let restored_local = inspect_offline_store_here(&data.join("store.db"));
+    match restored_local {
+        OfflineHereInspection::Local { inventory, .. } => {
+            assert!(
+                inventory.fonsos.iter().any(|f| f.agent_id == wal_agent_id),
+                "undo must preserve the Fonso that had only been in store.db-wal"
+            );
+        }
+        other => panic!("expected local store after undo, got {other:?}"),
+    }
+}
+
+#[test]
+fn store_restore_refuses_in_use_when_unleased_sqlite_connection_holds_live_db() {
+    let p = populated_shared_store("restore-unleased-sqlite", false, false);
+    let backup = backup_store(&p);
+    let data = p._fixture.root.join("data");
+    let undo = p._fixture.root.join("undo");
+    let descriptor = descriptor_at(&p.store, &data);
+    fs::create_dir(&undo).unwrap();
+
+    // Open and close once so store.db exists in WAL mode, then hold only a raw
+    // SQLite WAL connection (no store lease).
+    drop(RegistryStore::open(&descriptor).unwrap());
+    let reader = rusqlite::Connection::open_with_flags(
+        data.join("store.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM project;")
+        .unwrap();
+    assert!(matches!(
+        stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None),
+        Err(OfflineRestoreError::InUse)
+    ));
+
+    // Even an idle open WAL connection still holds the shared-memory lock so SQLite
+    // keeps the sidecars and placement refuses InUse.
+    reader.execute_batch("COMMIT;").unwrap();
+    assert!(matches!(
+        stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None),
+        Err(OfflineRestoreError::InUse)
+    ));
+
+    drop(reader);
+    stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None)
+        .unwrap();
+}
+
+#[test]
 fn store_restore_guard_authorizes_under_the_lease_before_changing_either_store() {
     let p = populated_shared_store("restore-guard", false, false);
     let backup = backup_store(&p);

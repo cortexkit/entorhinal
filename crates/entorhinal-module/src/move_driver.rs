@@ -785,7 +785,6 @@ impl ProjectsHandler {
         });
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn stop_move_driver(&self) {
         let driver = self.move_driver_task.lock().unwrap().take();
         if let Some(driver) = driver {
