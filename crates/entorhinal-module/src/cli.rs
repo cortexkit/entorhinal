@@ -3144,7 +3144,32 @@ fn format_agent_moves(value: &Value) -> String {
                     ));
                 }
             }
-            if let Some(message) = row["message"].as_str() {
+            if let Some(hold) = row["hold"].as_object() {
+                let code = hold
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("waiting");
+                let mut line = match hold.get("op").and_then(Value::as_str) {
+                    Some(op) => format!("  waiting ({op}: {code})"),
+                    None => format!("  waiting ({code})"),
+                };
+                if let Some(message) = hold.get("message").and_then(Value::as_str) {
+                    line.push_str(": ");
+                    line.push_str(message);
+                }
+                lines.push(line);
+                if row["abort_requested"].is_null()
+                    && !matches!(
+                        row["step"].as_str(),
+                        Some("released" | "aborted" | "done" | "taken_over")
+                    )
+                {
+                    lines.push(format!(
+                        "  to stop this move: ck agents move-abort {}",
+                        text(&row["cut_id"])
+                    ));
+                }
+            } else if let Some(message) = row["message"].as_str() {
                 lines.push(format!("  {message}"));
             }
             lines.join("\n")
@@ -5746,6 +5771,35 @@ mod agent_tests {
         assert_eq!(
             format_agent_moves(&basal),
             "move cut-2  receiver done  Fonso agent-1  peer Desk\n  completed with losses:\n    basal: automations whose package isn't installed there 2 (stream agent-1)\n    basal: events that were still waiting 1 (stream agent-1)"
+        );
+    }
+
+    #[test]
+    fn agent_moves_formats_hold_and_abort_hint() {
+        let held = json!({"moves":[{
+            "cut_id":"cut-hold-1","side":"source","step":"published",
+            "agent_id":"agent-1","peer_name":"Desk",
+            "abort_requested":null,
+            "message":"waiting for the target machine to pick up the move",
+            "hold":{
+                "module_id":"entorhinal","op":"agent_data.import","code":"busy",
+                "message":"Plan provider demo-plugin does not advertise StepTransform on this computer yet."
+            }
+        }]});
+        let rendered = format_agent_moves(&held);
+        assert_eq!(
+            rendered,
+            "move cut-hold-1  source published  Fonso agent-1  peer Desk\n  waiting (agent_data.import: busy): Plan provider demo-plugin does not advertise StepTransform on this computer yet.\n  to stop this move: ck agents move-abort cut-hold-1"
+        );
+        let cancelling = json!({"moves":[{
+            "cut_id":"cut-hold-2","side":"receiver","step":"picked_up",
+            "agent_id":"agent-1","peer_name":"Desk",
+            "abort_requested":12345,
+            "hold":{"op":"agent_data.import","code":"busy"}
+        }]});
+        assert_eq!(
+            format_agent_moves(&cancelling),
+            "move cut-hold-2  receiver picked_up  Fonso agent-1  peer Desk\n  waiting (agent_data.import: busy)"
         );
     }
 
