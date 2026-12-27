@@ -90,6 +90,7 @@ const BUCKET: &str = "residence";
 pub(super) const BUCKET_RESET: &str = "hub_bucket_reset";
 const HUB_UNAVAILABLE: &str = "hub_unavailable";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const BARRIER_DEGRADE_AFTER: Duration = Duration::from_secs(60);
 const MAX_KV_VALUE: i32 = 16 * 1024;
 const MAX_KV_BYTES: i64 = 64 * 1024 * 1024;
 
@@ -152,6 +153,11 @@ pub(super) struct Gauges {
     pub(super) epoch_held: AtomicU64,
     log_hold: std::sync::RwLock<Option<Value>>,
     vouch_blocked_by: std::sync::RwLock<Vec<String>>,
+    /// Monotonic start and wall-clock timestamp while `hub_membership == 1`
+    /// (waiting for the hub membership barrier to catch up). Cleared when ready.
+    barrier_waiting_since: std::sync::Mutex<Option<(Instant, i64)>>,
+    /// Active retryable error from the hub identity-log tail, cleared on recovery.
+    tail_retry_error: std::sync::RwLock<Option<Value>>,
 }
 
 impl Gauges {
@@ -181,6 +187,44 @@ impl Gauges {
                 metrics["hubVouchBlockedBy"] = json!(*computers);
             }
         }
+        if let Ok(since) = self.barrier_waiting_since.try_lock() {
+            if let Some((_, since_ms)) = *since {
+                metrics["hubNotReadySinceMs"] = json!(since_ms);
+            }
+        }
+        if let Ok(retry) = self.tail_retry_error.try_read() {
+            if let Some(retry) = retry.as_ref() {
+                metrics["hubTailRetryError"] = retry.clone();
+            }
+        }
+    }
+
+    /// Record whether the hub membership barrier is ready. Tracks the first
+    /// moment a wait begins so health degrades after `BARRIER_DEGRADE_AFTER`
+    /// without flapping on brief reconnects.
+    pub(super) fn record_barrier_state(&self, ready: bool) {
+        let mut since = self.barrier_waiting_since.lock().unwrap();
+        if ready {
+            *since = None;
+        } else {
+            since.get_or_insert_with(|| (Instant::now(), crate::unix_millis()));
+        }
+    }
+
+    pub(super) fn barrier_outage(&self) -> Option<(i64, bool)> {
+        let since = self.barrier_waiting_since.lock().unwrap();
+        since.map(|(at, unix_ms)| (unix_ms, at.elapsed() >= BARRIER_DEGRADE_AFTER))
+    }
+
+    pub(super) fn set_tail_retry_error(&self, error: Option<(&str, &HandlerError)>) {
+        let value = error.map(|(phase, error)| {
+            json!({
+                "phase": phase,
+                "code": error.code,
+                "cause": error.message,
+            })
+        });
+        *self.tail_retry_error.write().unwrap() = value;
     }
 
     /// Report why the log tail is held, or clear it. Pairing directly with

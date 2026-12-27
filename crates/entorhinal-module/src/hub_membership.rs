@@ -926,10 +926,17 @@ impl<T: Transport> Membership<T> {
             }
             .await;
             if through > start {
+                // The scan deadline may already have expired while reading the
+                // batch from the hub. Give SQLite its own short budget so
+                // scanned progress checkpoints durably and the next retry
+                // advances past it instead of re-reading from `start`.
+                let checkpoint_deadline = Instant::now() + Duration::from_secs(5);
                 self.sql
-                    .run(deadline, "checkpoint_hub_membership_scan", move |store| {
-                        Ok(store.checkpoint_hub_membership_scan(through, &raw)?)
-                    })
+                    .run(
+                        checkpoint_deadline,
+                        "checkpoint_hub_membership_scan",
+                        move |store| Ok(store.checkpoint_hub_membership_scan(through, &raw)?),
+                    )
                     .await?;
                 scan.through = through;
                 scan.candidates.extend(parsed);
