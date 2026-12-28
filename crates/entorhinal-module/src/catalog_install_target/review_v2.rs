@@ -28,6 +28,7 @@ use tokio::time::{timeout_at, Instant};
 
 mod apply;
 mod approve_here;
+mod changelog;
 mod desktop_update;
 mod flow_access;
 mod grants;
@@ -38,6 +39,7 @@ use incomplete::Incomplete;
 pub(crate) use incomplete::Unchecked;
 
 pub(crate) const PREPARE: &str = "catalog.review_prepare";
+pub(crate) const PACKAGE_CHANGELOG: &str = "package.changelog";
 pub(crate) const GET: &str = "catalog.review_get";
 pub(crate) const SOURCE: &str = "catalog.review_source";
 pub(crate) const COMPARE: &str = "catalog.review_compare";
@@ -275,7 +277,7 @@ fn check_shown_by(review: &StoredReview, accepts: &Accepts) -> Result<(), Handle
     Ok(())
 }
 
-/// How one review build asks the consumers.
+/// How one review build checks the change and presents it to the app.
 #[derive(Clone, Copy)]
 pub(super) struct CheckOptions<'a> {
     pub(super) connect_ref: &'a str,
@@ -285,6 +287,8 @@ pub(super) struct CheckOptions<'a> {
     pub(super) picks: consumer_v2::AcceptedPicks,
     /// Whether that app can show optional access growth text.
     pub(super) growth_text: bool,
+    /// Whether that app can show publisher changelogs.
+    pub(super) changelog: bool,
 }
 
 /// Later checks must use the same features as preparation, or an unchanged
@@ -304,6 +308,10 @@ fn asked_picks(internal: &Value) -> consumer_v2::AcceptedPicks {
 
 fn asked_growth_text(internal: &Value) -> bool {
     asked_feature(internal, consumer_v2::FLOW_GROWTH_TEXT)
+}
+
+fn asked_changelog(internal: &Value) -> bool {
+    asked_feature(internal, PACKAGE_CHANGELOG)
 }
 
 /// What a stored review is bound to besides its visible content.
@@ -469,13 +477,20 @@ impl<T> Built<T> {
                 }
             }
         }
-        check_review_size(&review.reply())?;
+        if let Err(error) = check_review_size(&review.reply()) {
+            // Publisher notes must not push an otherwise valid review over the limit.
+            if error.code != "review_too_large" || !changelog::strip(&mut review.body) {
+                return Err(error);
+            }
+            check_review_size(&review.reply())?;
+        }
         Ok(review)
     }
 }
 
 fn digest(body: &Value, binding: &Binding, authority: &Value) -> Result<String, HandlerError> {
     let mut bound = body.clone();
+    changelog::strip(&mut bound);
     for row in bound
         .get_mut("needs")
         .and_then(Value::as_array_mut)
@@ -802,6 +817,7 @@ impl Work {
             require_known_kinds,
             picks: Default::default(),
             growth_text: false,
+            changelog: false,
         };
         self.build_review_with(change, binding, options, now, deadline)
             .await
@@ -864,6 +880,7 @@ impl Work {
                 grant: false,
             },
             growth_text: false,
+            changelog: false,
         };
         let resolved = self
             .propose_resolved(
@@ -900,6 +917,7 @@ impl Work {
             require_known_kinds,
             picks: asked,
             growth_text,
+            changelog,
         } = options;
         let removing = matches!(change, ReviewChange::Remove(_));
         let next = &proposal.selection.closure;
@@ -938,6 +956,7 @@ impl Work {
         let mut incomplete = Incomplete::default();
         let mut checked = Vec::new();
         let mut update_rows = Vec::new();
+        let mut changelog_inputs = Vec::new();
         for pin in next
             .iter()
             .filter(|pin| reached.contains(pin.name.as_str()))
@@ -954,6 +973,9 @@ impl Work {
             }
             let summary = manifest.map_or("", |m| m.summary.as_str());
             packages.push(rows.row(pin, status, before.filter(|_| status == "updated"), summary));
+            if changelog && !removing && status != "present" {
+                changelog_inputs.extend(changelog::Input::new(pin, manifest, before));
+            }
             if status == "updated" {
                 let held = before.expect("updated package was held");
                 update_rows.push(
@@ -1134,6 +1156,8 @@ impl Work {
             "proof":proof,
         });
         let digest = digest(&body, binding, &authority)?;
+        self.add_package_changelogs(change.subject(), &mut body, changelog_inputs, deadline)
+            .await;
         let mut internal = json!({"connect_ref":connect_ref,"sources":sources});
         if let Some(hire) = &binding.hire {
             internal["hire"] = hire.clone();
@@ -1141,6 +1165,9 @@ impl Work {
         let mut accepts = Vec::new();
         if growth_text {
             accepts.push(consumer_v2::FLOW_GROWTH_TEXT);
+        }
+        if changelog {
+            accepts.push(PACKAGE_CHANGELOG);
         }
         if asked.grant {
             accepts.push(PICKS_GRANT);
@@ -1417,6 +1444,9 @@ impl ProjectsHandler {
                 if !accepts.lists(consumer_v2::FLOW_GROWTH_TEXT) {
                     strip_review_growth_text(&mut reply);
                 }
+                if !accepts.lists(PACKAGE_CHANGELOG) {
+                    changelog::strip(&mut reply);
+                }
                 encode_result(reply)
             }
             SOURCE => self.review_source(params, peer.is_some(), received).await,
@@ -1426,8 +1456,17 @@ impl ProjectsHandler {
                     .await
             }
             APPLY | APPLY_CHECKED => {
-                Box::pin(self.review_apply(params, key, peer, received, method == APPLY_CHECKED))
+                let checked = method == APPLY_CHECKED;
+                Box::pin(self.review_apply(params, key, peer, received, checked))
                     .await
+                    .map_err(|mut error| {
+                        if checked && error.code == "review_changed" {
+                            if let Some(detail) = &mut error.detail {
+                                changelog::strip(detail);
+                            }
+                        }
+                        error
+                    })
             }
             STATUS => self.review_status(params, received).await,
             _ => unreachable!("review method was matched by handles"),
@@ -1494,10 +1533,15 @@ impl ProjectsHandler {
         };
         let stored = timeout_at(deadline, async {
             match &change {
-                ReviewChange::ApproveHere(_) => work
-                    .build_approval_review(&change, &binding, &connect_ref, deadline, None)
-                    .await?
-                    .store(&change, &binding, None, now),
+                ReviewChange::ApproveHere(_) => {
+                    let mut built = work
+                        .build_approval_review(&change, &binding, &connect_ref, deadline, None)
+                        .await?;
+                    if accepts.lists(PACKAGE_CHANGELOG) {
+                        built.internal["accepts"] = json!([PACKAGE_CHANGELOG]);
+                    }
+                    built.store(&change, &binding, None, now)
+                }
                 _ => work
                     .build_review_with(
                         &change,
@@ -1507,6 +1551,7 @@ impl ProjectsHandler {
                             require_known_kinds: false,
                             picks: accepts.picks(),
                             growth_text: accepts.lists(consumer_v2::FLOW_GROWTH_TEXT),
+                            changelog: accepts.lists(PACKAGE_CHANGELOG),
                         },
                         now,
                         deadline,
