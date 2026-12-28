@@ -124,8 +124,9 @@ fn catalog_review_v2_changelog_budget_prioritizes_subject() {
         names.map(|name| (name.into(), candidate.clone())).into(),
         MAX_REVIEW_CHANGELOG_BYTES,
     );
-    // At about 6 KiB per section, five sections fit. The subject gets the
-    // first place in both rounds, even though its package name sorts last.
+    // At about 6 KiB per section, five sections fit across the round-robin
+    // passes. The subject gets the first slot on every pass, even though its
+    // package name sorts last.
     for (name, count) in names.into_iter().zip([2, 1, 2]) {
         assert_eq!(selected[name].entries, candidate.entries[..count]);
         assert!(selected[name].earlier_missing);
