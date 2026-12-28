@@ -1086,6 +1086,14 @@ features are:
   with `detail.field: "card_facts.update"`, even if the app didn't opt in.
   Changes to the text change the review digest; if apply returns a replacement
   review, its text is shown only when the original review opted in.
+- `package.changelog`: publisher-supplied release notes on `packages[].changelog`
+  for added and updated packages. The object contains `source: "publisher"`,
+  `entries: [{version, changes}]` in newest-first order, and `earlier_missing`.
+  Installs show only the selected version. Updates can show several versions,
+  up to 20 per package and 32 KiB of changelog JSON across the review.
+  Missing or invalid `CHANGELOG.md` files are ignored, as are legacy files
+  referenced by a package body, such as a persona prompt named `CHANGELOG.md`.
+  Notes are display-only and do not change the review digest or access checks.
 - `picks.packages`: one pick section about several plugins. A caller without it
   gets one section for each plugin. Fonsos' install cards never accept it.
   Unlike `flow.growth_text`, this feature is sent to consumers only for reviews
@@ -1119,8 +1127,9 @@ apply refuses replacement with `review_applying`; try again after it settles.
 for a proposal's review too. If the review has a pick section with `packages` or
 `grant` and `accepts` doesn't list `picks.packages` or `picks.grant`, it refuses
 `review_requires_newer_app` with the missing name in `detail.feature`. With no
-`flow.growth_text` in `accepts`, it instead omits that optional text from the
-reply without changing the stored review or its digest.
+`flow.growth_text` in `accepts`, it omits that optional text. With no
+`package.changelog` in `accepts`, it omits publisher notes, even if prepare
+included them. Neither omission changes the stored review or its digest.
 `catalog.review_source {review_id, source_ref,
 offset?, length?}` returns `{bytes, offset, total, sha256, language,
 expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
@@ -1140,6 +1149,8 @@ permissions already prove it (see below); it does not rely on the
 daemon's operation policy, which can skip prompts at some safety levels. Paired
 Desktop's prompt still names the target and asking devices. Do not fall back
 to `catalog.review_apply` if an older computer lacks the checked operation.
+Publisher notes are never shown on approval cards. A `review_changed` reply
+from checked apply omits them; unchecked apply keeps the prepare opt-in.
 
 On a computer, `catalog.review_apply {request_key, review_id, review_digest,
 selections?, grant_containers?}` keeps its existing Verify it's you checks, including the trusted local

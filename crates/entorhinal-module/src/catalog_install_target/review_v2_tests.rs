@@ -22,6 +22,8 @@ mod agent_plugins;
 mod approve_here;
 #[path = "review_v2_tests/auto_updates.rs"]
 mod auto_updates;
+#[path = "review_v2_tests/changelog.rs"]
+mod changelog;
 #[path = "review_v2_tests/desktop_update.rs"]
 mod desktop_update;
 #[path = "review_v2_tests/flow_asks.rs"]

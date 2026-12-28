@@ -22,7 +22,7 @@ identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `plugin-update-connector-dropped.json`, `plugin-update-keeps-access.json`,
 `plugin-update-picks-note.json`, `plugin-update-picks-preselected.json`,
 `plugin-update-sign-in-added.json`, `plugin-update-sign-in-changed.json`,
-`plugin-update-tools-changed.json`, `plugin-update-url.json`, `sections.json`, `states.json`, and
+`plugin-update-tools-changed.json`, `plugin-update-url.json`, `review-changelog.json`, `sections.json`, `states.json`, and
 `update-removed-and-github.json`.
 
 These served exchanges use stand-in consumers. The
@@ -38,6 +38,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `@example/flow-watch` with `accepts: ["flow.growth_text"]`. The review includes
   `text` on the `op_added` growth entry. A `catalog.review_get` for the same
   review without `accepts` keeps the growth entry and digest, but omits `text`.
+- `review-changelog.json`: local prepare with `accepts: ["package.changelog"]`
+  shows publisher notes for an update from 1.0.0 to 1.0.3 and its updated
+  dependency. Get without the opt-in strips notes but keeps the review id and
+  digest; get with the opt-in matches the prepared reply. Prepare without the
+  opt-in never adds notes. A fresh install shows only the installed version;
+  malformed notes and a legacy persona prompt named `CHANGELOG.md` are ignored.
 - `approve-here.json`: two selected and already approved persona roots,
   `@example/persona-cto` and `@example/persona-second-root`, both require
   `@example/flow-board-tidy`. A review naming either root lists board-tidy

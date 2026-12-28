@@ -1146,6 +1146,11 @@ The review lists the dependency as `status: "updated"` with `from_version`.
 For a flow update, `accepts: ["flow.growth_text"]` opts into optional `text`
 on `flow.update.access.growth[]`. Apply rechecks use that same opt-in.
 
+`accepts: ["package.changelog"]` on `catalog.review_prepare` opts into publisher
+notes on added and updated `packages[].changelog` rows. The notes do not affect
+`review_digest`. `catalog.review_get` only returns stored notes if that request
+also opts in. `catalog.review_apply_checked` omits notes from replacement reviews.
+
 Only unscoped local `Direct` can prepare or use `change: {update: [{name,
 version}, ...]}`. The array contains 1–16 distinct installed catalog
 packages, roots or dependencies, with exact versions; other names refuse
