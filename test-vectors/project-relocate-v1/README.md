@@ -2,13 +2,13 @@
 
 A Fonso is your long-lived AI partner.
 
-These records come from the served `project.relocate_root` and `enumerate`
+These records come from the served `project.relocate_root`, `register`, and `enumerate`
 routes. Each record contains the caller, method, request parameters, operator
 prompt summaries, and reply. Successful replies contain `result`; refusals
 show `code`, `message`, and `detail`. The fixture paths are rendered under
-`/work`, and volatile file identities, epochs, revisions, incarnations, and tokens are
-replaced with stable opaque values. Check byte-exact replay on the real handler
-before normalizing the recorded examples.
+`/work`, and volatile minted project IDs, file identities, epochs, revisions,
+incarnations, and tokens are replaced with stable opaque values. Check byte-exact
+replay on the real handler before normalizing the recorded examples.
 
 | File | What it shows |
 | --- | --- |
@@ -20,6 +20,8 @@ before normalizing the recorded examples.
 | `stale-target-now-matches.json` | A changed target that now matches still refuses an old token. |
 | `different-repository.json` | A repointed Git remote refuses even when the checkout marker matches. |
 | `root-busy.json` | Unknown, active, moving, and archiving Fonsos prevent relocation. |
+| `chats-cannot-follow.json` | When Agent Coordination cannot move chats to the new folder, relocation stops before any prompt, with one cause and no chat details. |
+| `reuse-old-path-same-name.json` | A new project at the old path can reuse the name, but gets its own project ID and registration epoch. |
 | `cached-replay.json` | An exact retry returns the saved reply without another prompt, even with both paths gone. |
 | `retry-refusals.json` | A changed request, a key bound to a different operation, and a missing source after journal reset. |
 | `binding-stale.json` | A revision read while the source was unbound refuses after that source is bound. |

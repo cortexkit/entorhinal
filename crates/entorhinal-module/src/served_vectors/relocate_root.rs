@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
+    fake_daemon::{DaemonSnapshot, FakeDaemon},
     liveness_bus::Update,
     relocate_root::METHOD,
 };
@@ -32,8 +33,9 @@ impl OperatorConfirmer for Prompt {
         Ok(())
     }
 
-    async fn confirm_operation(&self, _: &str, _: RouteKey, _: &str) -> Decision {
-        panic!("a trusted local route must not be allowed to skip relocation approval")
+    async fn confirm_operation(&self, summary: &str, route: RouteKey, op: &str) -> Decision {
+        assert_eq!(op, "register", "relocation must always ask the operator");
+        self.confirm_operator(summary, route).await
     }
 }
 
@@ -52,8 +54,10 @@ impl Scenario {
             std::env::temp_dir()
         };
         let prompt = Arc::new(Prompt::default());
-        let f = Fixture::empty_in(&parent, "rel", prompt.clone());
+        let mut f = Fixture::empty_in(&parent, "rel", prompt.clone());
         f.settle_startup_jobs().await;
+        f.handler.participant_discovery =
+            Arc::new(FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![])));
         f.handler.health.origin.set_daemon(Some("ab".repeat(16)));
         f.handler.route_admissions().insert(
             APP,
@@ -169,6 +173,10 @@ impl Scenario {
     }
 
     fn publish(self, name: &str) {
+        self.publish_with_project_ids(name, &[]);
+    }
+
+    fn publish_with_project_ids(self, name: &str, project_ids: &[(&str, &str)]) {
         let mut identities = BTreeMap::new();
         published_file(
             DIR,
@@ -176,7 +184,7 @@ impl Scenario {
             self.records
                 .into_iter()
                 .map(|mut record| {
-                    normalize(&mut record, "", &self.path, &mut identities);
+                    normalize(&mut record, "", &self.path, &mut identities, project_ids);
                     format!("  {record}")
                 })
                 .collect(),
@@ -189,16 +197,17 @@ fn normalize(
     field: &str,
     path: &str,
     identities: &mut BTreeMap<(String, String), u64>,
+    project_ids: &[(&str, &str)],
 ) {
     match value {
         Value::Object(object) => {
             for (key, value) in object {
-                normalize(value, key, path, identities);
+                normalize(value, key, path, identities, project_ids);
             }
         }
         Value::Array(values) => {
             for value in values {
-                normalize(value, field, path, identities);
+                normalize(value, field, path, identities, project_ids);
             }
         }
         Value::String(value) => {
@@ -206,6 +215,14 @@ fn normalize(
                 normalize_prompt_paths(value, path);
             } else if value.contains(path) {
                 *value = value.replace(path, "/work").replace('\\', "/");
+            }
+            if field == "projectId" {
+                if let Some((_, stable)) = project_ids
+                    .iter()
+                    .find(|(actual, _)| value.as_str() == *actual)
+                {
+                    *value = (*stable).into();
+                }
             }
             let kind = match field {
                 "fileId" => "file",
@@ -251,7 +268,7 @@ fn normalize_prompt_paths(value: &mut String, path: &str) {
     // AppData\Local\Temp), folder_approval::prompt::fit replaces $HOME with ~ or
     // elides middle path components with '…'. Normalize only the temporary-dir prefix
     // ahead of the fixture's folder basenames so the recorded prompt is OS-independent.
-    for marker in [" from \"", " to \""] {
+    for marker in [" from \"", " to \"", ": \""] {
         let Some(start) = value.find(marker).map(|i| i + marker.len()) else {
             continue;
         };
@@ -378,6 +395,123 @@ async fn relocate_root_served_local_success_rewrites_idle_sessions_and_enumerate
         .get("registrationRevision")
         .is_none());
     s.publish("local-success.json");
+}
+
+#[tokio::test]
+async fn relocate_root_served_chats_cannot_follow_before_busy_check_or_prompt() {
+    let mut s = Scenario::new().await;
+    let from = s.folder("orchard");
+    let to = s.path("orchard-2027");
+    s.register(&from, true);
+    s.session(&from);
+    s.activity("active");
+    fs::rename(&from, &to).unwrap();
+
+    let running = json!({
+        "module_id": "prefrontal", "ready": true, "roles": [], "control_ops": [],
+    });
+    let mut capable = running.clone();
+    capable["capabilities"] = json!({"provides": ["project-folder-follow/v1"], "requires": []});
+    let cases = [
+        (
+            "agent-coordination-too-old",
+            DaemonSnapshot::new(1, vec![], vec![running]),
+            "Update Agent Coordination before relocating this folder.",
+            "agent_coordination_too_old",
+            "update",
+        ),
+        (
+            "agent-coordination-not-running",
+            DaemonSnapshot::new(
+                1,
+                vec![
+                    json!({"module_id": "prefrontal", "enabled": false, "state": "stopped", "live": false, "health": "ok"}),
+                ],
+                vec![],
+            ),
+            "Wait for Agent Coordination to start before relocating this folder.",
+            "agent_coordination_not_running",
+            "wait",
+        ),
+        (
+            "agents-and-projects-too-old",
+            DaemonSnapshot::new(1, vec![], vec![capable]),
+            "Update Agents and Projects before relocating this folder.",
+            "agents_and_projects_too_old",
+            "update",
+        ),
+    ];
+    for (case, snapshot, message, cause, group) in cases {
+        s.f.handler.participant_discovery = Arc::new(FakeDaemon::new(snapshot));
+        let (reply, _, prompts) = s.record(case, DIRECT, METHOD, request(&from, &to)).await;
+        assert!(prompts.is_empty(), "{case}");
+        assert_eq!(
+            reply,
+            json!({"code": "chats_cannot_follow", "message": message,
+                   "detail": {"causes": [{"code": cause, "group": group}]}}),
+            "{case}",
+        );
+    }
+    s.publish("chats-cannot-follow.json");
+}
+
+#[tokio::test]
+async fn relocate_root_served_register_reuses_old_path_without_reusing_identity() {
+    let mut s = Scenario::new().await;
+    let from = s.folder("orchard");
+    let to = s.path("orchard-2027");
+    let register = json!({"name": "Orchard", "roots": [from]});
+    let (registered, _, _) = s
+        .record("register-original", DIRECT, "register", register.clone())
+        .await;
+    let original = registered["result"]["projectId"].as_str().unwrap();
+
+    fs::rename(&from, &to).unwrap();
+    let (moved, _, prompts) = s
+        .record(
+            "relocate-original",
+            DIRECT,
+            METHOD,
+            json!({"projectId": original, "fromRoot": from, "toRoot": to}),
+        )
+        .await;
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(moved["result"]["project"]["projectId"], original);
+
+    fs::create_dir(&from).unwrap();
+    let (registered, _, _) = s
+        .record("register-new-at-old-path", DIRECT, "register", register)
+        .await;
+    let new = registered["result"]["projectId"].as_str().unwrap();
+    assert_ne!(new, original);
+
+    let (listed, _, prompts) = s
+        .record("enumerate-both-projects", DIRECT, "enumerate", json!({}))
+        .await;
+    assert!(prompts.is_empty());
+    let projects = listed["result"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    let lookup = |id: &str| projects.iter().find(|p| p["projectId"] == id).unwrap();
+    let (old_project, new_project) = (lookup(original), lookup(new));
+    assert_eq!(old_project["name"], "Orchard");
+    assert_eq!(new_project["name"], "Orchard");
+    assert_eq!(old_project["roots"], json!([to]));
+    assert_eq!(new_project["roots"], json!([from]));
+    let old_root = &old_project["rootRecords"][0];
+    let new_root = &new_project["rootRecords"][0];
+    assert_eq!(old_root["replacedRoots"], json!([from]));
+    assert!(new_root.get("replacedRoots").is_none());
+    assert!(old_root["registrationEpoch"].is_string());
+    assert!(new_root["registrationEpoch"].is_string());
+    assert_ne!(old_root["registrationEpoch"], new_root["registrationEpoch"]);
+
+    // The minted IDs depend on the fixture path, as does their order in enumerate.
+    s.records.last_mut().unwrap()["reply"]["result"]["projects"] =
+        json!([old_project, new_project]);
+    s.publish_with_project_ids(
+        "reuse-old-path-same-name.json",
+        &[(original, PROJECT), (new, "pj-0123456789abcdf0")],
+    );
 }
 
 #[tokio::test]
@@ -716,7 +850,7 @@ async fn relocate_root_served_retry_is_byte_exact_and_refusals_do_not_prompt() {
                 let mut identities = BTreeMap::new();
                 let path = &s.path;
                 move |mut record| {
-                    normalize(&mut record, "", path, &mut identities);
+                    normalize(&mut record, "", path, &mut identities, &[]);
                     format!("  {record}")
                 }
             })
