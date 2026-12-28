@@ -76,15 +76,37 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
         .movement
         .set_join_target(Some(target.clone()));
 
-    // Health summary matches detail (`hub_seeding`) rather than showing the
-    // stale bucket-reset message while a join/switch is in flight.
+    // Health summary matches detail (`hub_join_pending`) rather than showing the
+    // stale bucket-reset message or `hub_seeding` while waiting for operator
+    // confirmation on this computer.
     let report = handler.health().await;
     assert_eq!(report.status, HealthStatus::Degraded);
-    assert_eq!(report.detail.as_deref(), Some("hub_seeding"));
+    assert_eq!(report.detail.as_deref(), Some("hub_join_pending"));
     assert_eq!(
         report.summary.as_deref(),
+        Some("Joining another hub waits for your confirmation on this computer.")
+    );
+
+    // Once confirmation starts applying the join, health switches to `hub_seeding`.
+    handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(true, Ordering::Release);
+    let applying = handler.health().await;
+    assert_eq!(applying.status, HealthStatus::Degraded);
+    assert_eq!(applying.detail.as_deref(), Some("hub_seeding"));
+    assert_eq!(
+        applying.summary.as_deref(),
         Some("Copying shared records to a new hub.")
     );
+    handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(false, Ordering::Release);
 
     // Writing `wrapreq.<own_box>` onto the new target hub must not deadlock on
     // the old bucket's `bucket_reset` latch; unrelated keys and breaches still refuse.

@@ -2013,6 +2013,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded("A Fonso move between computers hit an error.")
         } else if bus_unreachable {
             degraded("This computer can't reach the local message bus.")
+        } else if self.health.hub.movement.join_waiting_confirmation() {
+            degraded("Joining another hub waits for your confirmation on this computer.")
         } else if self.health.hub.movement.seeding() {
             degraded("Copying shared records to a new hub.")
         } else if self.health.hub.bucket_was_reset() {
@@ -2039,6 +2041,10 @@ impl ModuleHandler for ProjectsHandler {
             Some("bus_unreachable".to_string())
         } else if self.health.hub.movement.breach.load(Ordering::Acquire) {
             Some("hub_invariant_breach".to_string())
+        } else if self.health.hub.movement.join_waiting_confirmation()
+            && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
+        {
+            Some("hub_join_pending".to_string())
         } else if self.health.hub.movement.seeding()
             && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
         {

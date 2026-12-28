@@ -137,6 +137,10 @@ impl MoveState {
         self.installs.load(Ordering::Acquire)
     }
 
+    pub fn join_waiting_confirmation(&self) -> bool {
+        self.join_target().is_some() && !self.join_applying.load(Ordering::Acquire)
+    }
+
     pub fn seeding(&self) -> bool {
         let connection = self.connection.lock().unwrap();
         let installed = self.installed.lock().unwrap();

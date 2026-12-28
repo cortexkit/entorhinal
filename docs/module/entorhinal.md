@@ -485,6 +485,7 @@ sentence names the cause:
 | A Fonso move between computers hit an error. | Run `ck agents moves` to see which move and why. |
 | This computer can't reach the local message bus. | The module keeps retrying. Check the health of the local message bus. |
 | The hub's Fonso locations were reset; an operator needs to re-seed the hub. | Your hub lost its record of where Fonsos live and needs to be filled again. |
+| Joining another hub waits for your confirmation on this computer. | Confirm or cancel the join in Alfonso, or run `ck hub join` / `ck hub join --cancel`. |
 | Copying shared records to a new hub. | Wait until copying finishes. |
 
 ### Common refusals
