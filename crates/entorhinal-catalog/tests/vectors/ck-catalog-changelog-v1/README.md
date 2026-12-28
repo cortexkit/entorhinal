@@ -1,5 +1,15 @@
 # Catalog package changelog v1 vectors
 
+The rules are Amendment 21 of the catalog contract. In short, for what the cases
+can't show by themselves:
+
+- **Characters an entry may not hold:** U+0000 to U+001F, U+007F to U+009F, U+061C,
+  U+200E, U+200F, U+2028 to U+202E and U+2066 to U+2069. The list is complete.
+- **A line that starts with `## `** is a heading if the section before it has an
+  entry. Any other line that isn't an entry or a single blank line between two
+  sections is refused `entry`; before the first heading it is refused `preamble`.
+- **`version_missing`** names the highest missing version.
+
 `changelog.json` covers the root `CHANGELOG.md` parser, publication policy and
 review selection/budgeting. Refusals give the complete wire object; `null` means
 success for a check and absence for a selection. The default expected package
@@ -29,7 +39,7 @@ directory, run `sha256sum -c SHA256SUMS`.
 
 ## Replay archive pairs
 
-From the Entorhinal checkout, run:
+In the repository of Agents and Projects (`entorhinal`), run:
 
 ```sh
 ENTO_WRITE_CHANGELOG_ARCHIVES=/absolute/output/path cargo nextest run --workspace --locked -E 'package(entorhinal-catalog) & test(=archives::per_kind_changelog_archive_pairs_publish_and_verify)'

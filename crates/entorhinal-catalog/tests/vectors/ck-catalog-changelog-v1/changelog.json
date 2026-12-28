@@ -52,6 +52,11 @@
     {"name":"html-open", "input":"## 1.0.3\n- <b>", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
     {"name":"html-close", "input":"## 1.0.3\n- </a>", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
     {"name":"html-comment", "input":"## 1.0.3\n- <!--", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
+    {"name":"delete-character", "input":"## 1.0.3\n- A\u007fB", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
+    {"name":"left-to-right-mark", "input":"## 1.0.3\n- A\u200eB", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
+    {"name":"right-to-left-mark", "input":"## 1.0.3\n- A\u200fB", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}},
+    {"name":"deeper-heading-after-bullet", "input":"## 1.0.3\n- A\n### B\n- C", "refusal":{"code":"changelog_invalid","field":"3","reason":"entry"}},
+    {"name":"hash-marks-without-text", "input":"## 1.0.3\n- A\n##", "refusal":{"code":"changelog_invalid","field":"3","reason":"entry"}},
     {"name":"first-line-fault", "input":"## 1.0.3\n- Early\tFault\n## not-a-version\n- Later", "refusal":{"code":"changelog_invalid","field":"2","reason":"text_not_plain"}}
   ],
   "completeness": [

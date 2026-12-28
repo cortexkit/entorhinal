@@ -24,6 +24,19 @@ const KINDS: [&str; 7] = [
 const BASE: &str = "1.0.0";
 const NEXT: &str = "1.0.1";
 const NOTES: &[u8] = b"## 1.0.1\n- Clarify the example.\n\n## 1.0.0\n- Initial release.\n";
+// Real minimal WASM module exporting `memory`, `ck_alloc`, and `ck_invoke`
+// (from cortexkit/cerebellum v0.3.0 package-v1 valid-reach sample, SHA-256
+// 29657f691bf3f5cda17c0bcfce63afd27ee2afb541d4794736e071c7a5dc2258).
+const ABILITY_WASM: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0e, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+    0x60, 0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01,
+    0x00, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x10, 0x0b, 0x07, 0x21, 0x03, 0x06, 0x6d, 0x65,
+    0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x08, 0x63, 0x6b, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00,
+    0x00, 0x09, 0x63, 0x6b, 0x5f, 0x69, 0x6e, 0x76, 0x6f, 0x6b, 0x65, 0x00, 0x01, 0x0a, 0x12, 0x02,
+    0x0b, 0x00, 0x23, 0x00, 0x23, 0x00, 0x20, 0x00, 0x6a, 0x24, 0x00, 0x0b, 0x04, 0x00, 0x42, 0x09,
+    0x0b, 0x0b, 0x0f, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x09, 0x7b, 0x22, 0x6f, 0x6b, 0x22, 0x3a, 0x7b,
+    0x7d, 0x7d,
+];
 
 struct Fixture {
     ck: Value,
@@ -51,23 +64,28 @@ impl Fixture {
                     "capability":{"tag":"ability:acme.demo_read/v1","title":"Demo reader",
                         "summary":"Read an example.","guide":"GUIDE.md"}
                 }), [
-                    ("ability.wasm", b"\0asm\x01\0\0\0".to_vec()),
+                    ("ability.wasm", ABILITY_WASM.to_vec()),
                     ("ability.json", serde_json::to_vec(&ability).unwrap()),
                     ("GUIDE.md", b"# demo_read\n\nUse read to read an example.\n".to_vec()),
                 ].into())
             }
             "flow" => ("flow-demo", json!({"manifest":"flow.json","script":"flow.js"}), [
-                ("flow.json", br#"{"format":1,"id":"acme--flow-demo","version":3,"purpose":"Test-vector flow"}"#.to_vec()),
+                ("flow.json", br#"{"format":1,"id":"acme--flow-demo","version":3,"purpose":"Test-vector flow","trigger":{"schedule":{"interval":"1h"}},"explanation":"Checks the example once an hour."}"#.to_vec()),
                 ("flow.js", b"// Test-vector flow script.\n".to_vec()),
             ].into()),
             "memory-profile" => ("memory-profile-demo", json!({"schema":"mc/memory-profile@1","role":"project",
-                "serves":["@example/domain-project"],"abstract":false}), BTreeMap::new()),
+                "abstract":false,"extends":"@cortexkit/memory-base","serves":["@example/domain-project"]}), BTreeMap::new()),
             _ => panic!("unknown fixture kind {kind}"),
+        };
+        let packages = if kind == "memory-profile" {
+            json!({"@cortexkit/memory-base": "^1"})
+        } else {
+            json!({})
         };
         let ck = json!({
             "schema":"ck-package/v1", "name":format!("@acme/{slug}"), "kind":kind, "version":version,
             "title":"Demo", "summary":"A changelog fixture.", "license":"MIT", "source":"https://example.invalid/",
-            "requires":{"capabilities":[],"packages":{}}, "body":body,
+            "requires":{"capabilities":[],"packages":packages}, "body":body,
         });
         Self { ck, members }
     }
