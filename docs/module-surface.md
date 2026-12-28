@@ -517,7 +517,7 @@ prints “nothing to seed” and does not prompt.
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
 | `rebind_root` | mutate | Rebind a replaced or unbound folder, keeping its project id; approval is still required. `root_identity_unverifiable` includes `detail: {reason, root}` when the folder or Git identity could not be verified. |
 | `remove_root` | mutate | Remove one root, retiring its binding and worker containers. Direct and the executive do not prompt; a paired desktop confirms on the asking computer. |
-| `project.relocate_root` | mutate | Replace a registered folder on this computer and approve the destination in one transaction. Direct or unclaimed paired Desktop only, with one required Verify it's you prompt. Refuses requests made as part of a flow. Advertised by `project-relocate-root/v1`. |
+| `project.relocate_root` | mutate | Replace a registered folder on this computer and approve the destination in one transaction. Direct or unclaimed paired Desktop only, with one required Verify it's you prompt. Refuses automated requests. Advertised by `project-relocate-root/v1`. |
 | `move_root_to_new_project` | mutate | Operator only, without Verify it's you: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |

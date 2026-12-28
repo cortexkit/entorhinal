@@ -321,6 +321,10 @@ async fn relocate_root_served_local_success_rewrites_idle_sessions_and_enumerate
         .await;
     assert!(prompts.is_empty());
     assert_approved_destination(&listed, &from, &to);
+    assert_eq!(
+        reply["result"]["project"]["rootRecords"][0]["registrationRevision"],
+        listed["result"]["projects"][0]["rootRecords"][0]["registrationRevision"],
+    );
     let resolved =
         s.f.success(DIRECT, "resolve", json!({"canonicalRoot":to}))
             .await;
@@ -689,4 +693,40 @@ async fn relocate_root_served_refuses_claimed_paired_app_and_flow() {
         assert!(prompts.is_empty());
         assert_eq!(reply["code"], code);
     }
+}
+
+#[tokio::test]
+async fn relocate_root_served_read_only_refusal_not_masked_by_active_prompt_and_restore_blocks() {
+    let s = Scenario::new().await;
+    let from = s.folder("orchard");
+    let to = s.folder("other");
+    s.register(&from, true);
+    s.session(&from);
+    s.activity("idle");
+
+    // Hold the confirmation slot on another route; a read-only different_target
+    // refusal must still report different_target, not confirmation_in_progress.
+    let _busy_slot = crate::agent_ops::ConfirmationGuard::take(&s.f.handler.confirmation_slot, APP)
+        .expect("slot is free");
+    let (reply, _, prompts) = s.call(DIRECT, METHOD, request(&from, &to)).await;
+    assert!(prompts.is_empty());
+    assert_eq!(reply["code"], "different_target");
+
+    // An in-flight restore checkpoint on the project's Fonso must block relocation.
+    let db = s.connection();
+    db.execute(
+        "INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms,kind,archive_id)
+         VALUES ('cut-restore',?1,'receiver','sample-peer','staged','{}',1,0,0,1,1,'restore','arch-1')",
+        params![AGENT],
+    )
+    .unwrap();
+    let moved_to = s.path("orchard-2027");
+    fs::rename(&from, &moved_to).unwrap();
+    let (reply, _, prompts) = s.call(DIRECT, METHOD, request(&from, &moved_to)).await;
+    assert!(prompts.is_empty());
+    assert_eq!(reply["code"], "root_busy");
+    assert_eq!(
+        reply["detail"]["agents"],
+        json!([{"agentId":AGENT,"name":"ORCHARD","state":"moving"}])
+    );
 }

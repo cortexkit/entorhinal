@@ -458,9 +458,26 @@ fn relocate_root_rewrites_open_session_prefixes_but_not_nested_registrations() {
         Ok(())
     }).unwrap();
     fs::rename(&from, &to).unwrap();
+    let (tx_notify, rx_notify) = std::sync::mpsc::channel();
+    f.store
+        .set_session_change_listener(std::sync::Arc::new(move |changes| {
+            let _ = tx_notify.send(changes);
+        }));
     let checked = plan(&f, request(&from, &to));
     assert_eq!(checked.busy_inputs().sessions.len(), 2);
     let success: Value = serde_json::from_slice(&commit(&f, checked).reply).unwrap();
+    assert_eq!(
+        rx_notify.try_recv().unwrap(),
+        crate::SessionChanges {
+            keys: vec![crate::SessionChangeKey {
+                agent_id: "agent_0123456789abcdef".into(),
+                harness: "codex".into(),
+                session_id: "open".into(),
+            }],
+            resync_agent: None,
+        }
+    );
+    assert!(rx_notify.try_recv().is_err());
     let rewritten = format!("{to}/apps/worker");
     assert_eq!(
         success["result"]["affectedAgents"],

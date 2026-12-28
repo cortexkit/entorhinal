@@ -143,8 +143,9 @@ ck projects relocate pj-0123456789abcdef /work/orchard /work/orchard-2027
 
 Use the old registered path and the existing, canonical new path. This replaces
 the registration, not the files. Your project ID, workspace, Fonsos, and
-project memories stay the same. Open session folders below the old path follow
-the move unless they belong to a separate registered root.
+project memories stay the same. The registry's recorded folder links for open
+sessions under the old path update to the new path unless they belong to a
+separate registered root.
 
 Verify it's you approves the new location in one step, even in trusted local
 Desktop or if you already added the destination as another root of the same

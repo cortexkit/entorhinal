@@ -89,8 +89,8 @@ impl ProjectsHandler {
             error
         })?;
 
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         let machine = self.health.origin.daemon_id().map(str::to_owned);
+        let receipt_recheck = request.clone();
         let (precheck, suffix) = self
             .served_hub_sql()
             .run(
@@ -129,6 +129,22 @@ impl ProjectsHandler {
             &self.liveness.lock().unwrap(),
         )?;
         let summary = plan.summary(&suffix)?;
+        // Take the confirmation slot only after precheck and busy validation
+        // succeed so read-only refusals are never masked by another prompt.
+        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        if receipt_recheck.request_key.is_some() {
+            if let Some(reply) = self
+                .served_hub_sql()
+                .run(
+                    Instant::now() + SQL_BOUND,
+                    "relocate_root_receipt",
+                    move |store| Ok(store.relocate_root_receipt(receipt_recheck)?),
+                )
+                .await?
+            {
+                return Ok(reply);
+            }
+        }
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }

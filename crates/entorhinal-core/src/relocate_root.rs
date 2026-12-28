@@ -726,7 +726,7 @@ fn busy_inputs(
     let mut stmt = conn.prepare(
         "SELECT DISTINCT a.agent_id,a.name,m.kind,COALESCE(a.project_id=?1 AND a.terminal_reason IS NULL,0)
          FROM agent_move m JOIN agent a ON a.agent_id=m.agent_id
-         WHERE m.step NOT IN ('released','aborted','done','taken_over') AND (m.kind IS NULL OR m.kind='archive')
+         WHERE m.step NOT IN ('released','aborted','done','taken_over')
          ORDER BY a.agent_id,m.kind",
     )?;
     let rows = stmt.query_map([&req.project_id], |r| {
@@ -734,7 +734,7 @@ fn busy_inputs(
             Checkpoint {
                 agent_id: r.get(0)?,
                 name: r.get(1)?,
-                state: if r.get::<_, Option<String>>(2)?.is_some() {
+                state: if r.get::<_, Option<String>>(2)?.as_deref() == Some("archive") {
                     "archiving"
                 } else {
                     "moving"
@@ -822,7 +822,14 @@ impl JournalWriter<'_> {
         if let Some(error) = failure {
             return Err(error);
         }
-        result.map_err(RegistryError::Store)
+        let (commit, notify) = result.map_err(RegistryError::Store)?;
+        if !notify.keys.is_empty() {
+            self.store.notify_session_changes(notify.keys);
+        }
+        for agent_id in notify.resync_agents {
+            self.store.notify_session_batch(Vec::new(), Some(agent_id));
+        }
+        Ok(commit)
     }
 
     fn relocate_in(
@@ -831,13 +838,16 @@ impl JournalWriter<'_> {
         plan: &Plan,
         now: i64,
         check_busy: impl Fn(&BusyInputs) -> Result<(), RegistryError>,
-    ) -> Result<Commit, RegistryError> {
+    ) -> Result<(Commit, SessionNotify), RegistryError> {
         let req = &plan.request;
         if let Some(reply) = req.cached(tx)? {
-            return Ok(Commit {
-                reply,
-                changed: false,
-            });
+            return Ok((
+                Commit {
+                    reply,
+                    changed: false,
+                },
+                SessionNotify::default(),
+            ));
         }
         let stale = || {
             domain(
@@ -929,7 +939,7 @@ impl JournalWriter<'_> {
             self.principal,
         )?;
         entry.apply(tx, seq, now)?;
-        let affected = rewrite_sessions(tx, req, sessions)?;
+        let (affected, notify) = rewrite_sessions(tx, req, sessions)?;
         let mut checkouts = binding::Checkouts::of(&req.to_root);
         for (root, owner) in &source.roots {
             if owner == &req.project_id && root != &req.from_root {
@@ -937,6 +947,7 @@ impl JournalWriter<'_> {
             }
         }
         let mut project = self.project_view(tx, &req.project_id, "local", None, &checkouts)?;
+        Snapshot::read(tx)?.fill(tx, std::slice::from_mut(&mut project))?;
         for record in project.root_records.iter_mut().flatten() {
             record.file_id = binding::root_file_id(&record.root).ok().flatten();
         }
@@ -953,10 +964,13 @@ impl JournalWriter<'_> {
                 params![key, req.digest(), response, now],
             )?;
         }
-        Ok(Commit {
-            reply: response.into_bytes(),
-            changed: true,
-        })
+        Ok((
+            Commit {
+                reply: response.into_bytes(),
+                changed: true,
+            },
+            notify,
+        ))
     }
 }
 
@@ -1058,12 +1072,19 @@ pub(crate) fn replay(
     entry.apply(tx, seq, now)
 }
 
+#[derive(Default)]
+struct SessionNotify {
+    keys: Vec<crate::SessionChangeKey>,
+    resync_agents: BTreeSet<String>,
+}
+
 fn rewrite_sessions(
     tx: &Transaction<'_>,
     req: &Request,
     sessions: Vec<MatchingSession>,
-) -> Result<Vec<Value>, RegistryError> {
+) -> Result<(Vec<Value>, SessionNotify), RegistryError> {
     let mut agents = BTreeMap::<String, (String, BTreeMap<String, String>)>::new();
+    let mut notify = SessionNotify::default();
     for row in sessions {
         let Some(old) = row.root else { continue };
         let Ok(suffix) = Path::new(&old).strip_prefix(&req.from_root) else {
@@ -1078,14 +1099,25 @@ fn rewrite_sessions(
             "UPDATE session_binding SET project_root=?2 WHERE rowid=?1",
             params![row.rowid, new],
         )?;
+        match (row.session.harness, row.session.session_id) {
+            (Some(harness), Some(session_id)) => notify.keys.push(crate::SessionChangeKey {
+                agent_id: row.session.agent_id.clone(),
+                harness,
+                session_id,
+            }),
+            _ => {
+                notify.resync_agents.insert(row.session.agent_id.clone());
+            }
+        }
         agents
             .entry(row.session.agent_id)
             .or_insert_with(|| (row.session.name, BTreeMap::new()))
             .1
             .insert(old, new);
     }
-    Ok(agents.into_iter().map(|(agent_id, (name, paths))| json!({
+    let affected = agents.into_iter().map(|(agent_id, (name, paths))| json!({
         "agentId": agent_id, "name": name,
         "sessionRoots": paths.into_iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>(),
-    })).collect())
+    })).collect();
+    Ok((affected, notify))
 }
