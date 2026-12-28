@@ -7582,6 +7582,7 @@ mod tests {
             cortexkit_role_agent_data::PROVIDES,
             participant_discovery::END_ACCOUNT_WAIT_CAPABILITY,
             participant_discovery::AGENT_DATA_CAUSES_CAPABILITY,
+            relocate_root::PROJECT_FOLDER_FOLLOW_CAPABILITY,
             consent::CARD_PICKS_CAPABILITY,
             consent::CARD_APPLIES_TO_CAPABILITY,
             consent::CARD_CHECK_SETTING_CAPABILITY,

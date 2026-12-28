@@ -156,6 +156,16 @@ destination matches, review it and retry with `--confirm-token <token>` from
 if one is returned, use the new token. With `root_busy`, wait for moves,
 archives, or active sessions to finish, or for session liveness to be known.
 
+In 0.1.187, relocation is available only when Agent Coordination is neither
+configured nor running on this computer. If the registry cannot verify that,
+it stops before Verify it's you with `chats_cannot_follow`. Follow the message
+to wait for Agent Coordination to start, update Agent Coordination, or update
+Agents and Projects.
+
+Your permissions and "Don't allow" rules for this project move with it.
+If you watch files or Git repositories in the old folder, set up those watches
+again for the new folder.
+
 Use `--expected-revision <rev>` with the old folder's `registrationRevision`
 from `ck projects list --json` to refuse if its registration changed, and
 `--request-key <key>` to retry the same request if its reply is lost. For the

@@ -2746,12 +2746,16 @@ fn render(command: &Command, value: &Value) {
             }
         }
         (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
-        (Face::Projects, "relocate") => println!(
-            "Relocated project {} from {} to {} and approved the folder.",
-            entorhinal_core::prompt_text::quote_verbatim(&text(&value["project"]["name"])),
-            entorhinal_core::prompt_text::quote_path(&text(&value["fromRoot"])),
-            entorhinal_core::prompt_text::quote_path(&text(&value["toRoot"])),
-        ),
+        (Face::Projects, "relocate") => {
+            println!(
+                "Relocated project {} from {} to {} and approved the folder.",
+                entorhinal_core::prompt_text::quote_verbatim(&text(&value["project"]["name"])),
+                entorhinal_core::prompt_text::quote_path(&text(&value["fromRoot"])),
+                entorhinal_core::prompt_text::quote_path(&text(&value["toRoot"])),
+            );
+            println!("Your permissions and \"Don't allow\" rules for this project move with it.");
+            println!("If you watch files or Git repositories in the old folder, set up those watches again for the new folder.");
+        }
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "take") => println!("{}", format_agent_take(value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),

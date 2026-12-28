@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 
+use cortexkit_causes::{Cause, Group};
 use entorhinal_core::{
     relocate_root::{BusyInputs, Precheck, Request},
     RegistryError,
@@ -9,7 +10,7 @@ use entorhinal_core::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
-use tokio::time::{timeout_at, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
@@ -22,7 +23,9 @@ use crate::{
 };
 
 pub(super) const METHOD: &str = entorhinal_core::relocate_root::OP;
+pub(crate) const PROJECT_FOLDER_FOLLOW_CAPABILITY: &str = "project-folder-follow/v1";
 const SQL_BOUND: Duration = Duration::from_secs(25);
+const COORDINATOR_DISCOVERY_BOUND: Duration = Duration::from_secs(5);
 
 impl ProjectsHandler {
     pub(super) async fn relocate_root(
@@ -123,6 +126,7 @@ impl ProjectsHandler {
             Precheck::Ready(plan) => plan,
             Precheck::Cached(reply) => return Ok(reply),
         };
+        self.check_coordinator_follow().await?;
         check_busy(
             plan.from_root(),
             plan.busy_inputs(),
@@ -191,6 +195,58 @@ impl ProjectsHandler {
                 },
             )
             .await
+    }
+
+    async fn check_coordinator_follow(&self) -> Result<(), HandlerError> {
+        let not_running = || {
+            chats_cannot_follow(
+                "Wait for Agent Coordination to start before relocating this folder.",
+                Cause::new("agent_coordination_not_running", Group::WAIT),
+            )
+        };
+        let (supervisor, catalog) = timeout(COORDINATOR_DISCOVERY_BOUND, async {
+            tokio::try_join!(
+                self.participant_discovery.supervisor_list(),
+                self.participant_discovery.catalog_list(),
+            )
+        })
+        .await
+        .map_err(|_| not_running())?
+        .map_err(|_| not_running())?;
+        let configured = supervisor
+            .modules
+            .iter()
+            .any(|m| m.module_id == "prefrontal");
+        let running = catalog.modules.iter().find(|m| m.module_id == "prefrontal");
+        if !configured && running.is_none() {
+            return Ok(());
+        }
+        let Some(entry) = running.filter(|entry| entry.ready) else {
+            return Err(not_running());
+        };
+        if entry.capabilities.as_ref().is_some_and(|caps| {
+            caps.provides
+                .iter()
+                .any(|cap| cap == PROJECT_FOLDER_FOLLOW_CAPABILITY)
+        }) {
+            // This version of Projects cannot reserve the folder move with Agent Coordination.
+            return Err(chats_cannot_follow(
+                "Update Agents and Projects before relocating this folder.",
+                Cause::new("agents_and_projects_too_old", Group::UPDATE),
+            ));
+        }
+        Err(chats_cannot_follow(
+            "Update Agent Coordination before relocating this folder.",
+            Cause::new("agent_coordination_too_old", Group::UPDATE),
+        ))
+    }
+}
+
+fn chats_cannot_follow(message: &str, cause: Cause) -> HandlerError {
+    HandlerError {
+        code: "chats_cannot_follow".into(),
+        message: message.into(),
+        detail: Some(json!({"causes": [cause]})),
     }
 }
 

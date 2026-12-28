@@ -534,6 +534,18 @@ the holding computer.
 
 `project.relocate_root` takes `{projectId, fromRoot, toRoot, requestKey?, expectedRegistrationRevision?, confirmToken?, actor?}` and returns `{project, fromRoot, toRoot, replacedRoots, affectedAgents}`. The source matches the stored path without following links; the destination must be an existing canonical directory. Repository ownership is never changed. Submit the source's `registrationRevision` from `enumerate` as `expectedRegistrationRevision` to refuse with `binding_stale` if the registration changed, even when it had no binding. An unproven destination returns `different_target` with a `detail.confirmToken` to submit after reviewing the folder; a changed target returns `different_target_stale`, even if it now matches. Busy sessions or Fonso moves and archives return `root_busy`. Folder-specific refusals identify the argument with `detail.which` and `detail.root`. Retry with the identical `requestKey` and inputs to recover a committed reply without prompting again.
 
+In 0.1.187, `project.relocate_root` returns `chats_cannot_follow` before Verify
+it's you if Agent Coordination is configured or running, or if daemon discovery
+cannot establish that it is absent. `detail.causes` contains one cause and no
+chat names or counts: `agent_coordination_not_running` (`wait`) if discovery
+failed or Agent Coordination is not ready, `agent_coordination_too_old`
+(`update`) if it is ready but does not advertise `project-folder-follow/v1`,
+or `agents_and_projects_too_old` (`update`) if it is ready and advertises the
+capability but Projects cannot use it yet.
+
+After a successful relocation: If you watch files or Git repositories in the
+old folder, set up those watches again for the new folder.
+
 | Root record field (`enumerate`, `resolve`) | Shape | Meaning |
 | --- | --- | --- |
 | `replacedRoots` | optional string array | Previous registered paths on this computer, oldest first, with no duplicates or current path. At most 16 entries; omitted when empty. |
