@@ -29,6 +29,15 @@ pub fn register(store: &RegistryStore, id: &str, root: &Path) {
 }
 
 pub fn handoff(folder: &Path, undo: &Path, old_root: &Path) -> Handoff {
+    handoff_with_source(folder, undo, old_root, Some("synthetic-lost"))
+}
+
+pub fn handoff_with_source(
+    folder: &Path,
+    undo: &Path,
+    old_root: &Path,
+    source_machine_id: Option<&str>,
+) -> Handoff {
     let entry_dir = folder.join("store-entry");
     let store = RegistryStore::open(&descriptor(&entry_dir)).unwrap();
     register(&store, "pj-0123456789abcd01", old_root);
@@ -45,12 +54,13 @@ pub fn handoff(folder: &Path, undo: &Path, old_root: &Path) -> Handoff {
     entry
         .formats
         .insert("store.db".into(), u64::from(SCHEMA_VERSION));
-    let handoff = Handoff::new("entorhinal", vec![entry])
-        .with_undo(undo.to_str().unwrap())
-        .with_computer(Computer {
-            machine_id: Some("synthetic-lost".into()),
+    let mut handoff = Handoff::new("entorhinal", vec![entry]).with_undo(undo.to_str().unwrap());
+    if let Some(machine_id) = source_machine_id {
+        handoff = handoff.with_computer(Computer {
+            machine_id: Some(machine_id.into()),
             ..Default::default()
         });
+    }
     handoff.write(folder).unwrap();
     handoff
 }

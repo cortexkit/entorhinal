@@ -108,3 +108,50 @@ async fn joined_restore_served_take_refuses_a_fonso_that_was_not_made_here() {
         if code == "fonso_not_made_here" && detail["ids"] == json!([cut]))
     );
 }
+
+#[tokio::test]
+async fn joined_restore_without_lost_computer_succeeds_without_taking_or_retiring_fonsos() {
+    let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let plan_for = |phase| {
+        fixtures::reply(
+            RUN,
+            Step {
+                module: crate::MODULE_ID.into(),
+                phase,
+                ..Default::default()
+            },
+            None,
+            true,
+            vec![],
+        )
+    };
+    let run = Arc::new(fixtures::TestRun(std::sync::Mutex::new(plan_for(
+        Phase::Check,
+    ))));
+    rig.b.handler.with_restore_run_client(run.clone());
+    configure(&rig, Arc::default()).await;
+    let local = append_create(&rig, &rig.b, AgentOperation::create(1, "Local".into())).await;
+    claim(&rig, &local, 0, B, record(B, B, 1, false)).await;
+    let other = append_create(&rig, &rig.a, AgentOperation::create(2, "Other".into())).await;
+    claim(&rig, &other, 0, A, record(A, A, 1, false)).await;
+    let sequence = rig.stream.info().await.unwrap().state.last_sequence;
+
+    let check = result(served(&rig, TAKE_CHECK).await);
+    assert_eq!(check["unknown_source"], json!(true));
+    assert_eq!(check["comes_back"], json!([]));
+    assert_eq!(check["here_now"], json!([]));
+
+    *run.0.lock().unwrap() = plan_for(Phase::Place);
+    let place = result(served(&rig, TAKE_ALL).await);
+    assert_eq!(place["unknown_source"], json!(true));
+    assert_eq!(place["retired"], json!([]));
+    assert_eq!(place["taken"], json!([]));
+    assert_eq!(place["already_here"], json!([]));
+    assert_eq!(place["comes_back"], json!([]));
+    assert_eq!(
+        rig.stream.info().await.unwrap().state.last_sequence,
+        sequence
+    );
+}

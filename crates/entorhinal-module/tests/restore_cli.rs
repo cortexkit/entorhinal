@@ -286,6 +286,10 @@ fn restore_cli_binary_run_authorizes_check_place_and_undo_over_local_socket() {
     };
     let build_reply = |run: &str, phase: Phase, lost_here: Vec<LostHere>| {
         let mut plan = Plan::default();
+        plan.lost = Some(cortexkit_restore::plan::LostComputer {
+            machine_id: "synthetic-lost".into(),
+            ..Default::default()
+        });
         plan.here = HereComputer {
             machine_id: "synthetic-replacement".into(),
             ..Default::default()

@@ -294,7 +294,6 @@ async fn restore_take_rejects_unconfirmed_steps_and_payload_authority() {
             vec![],
         ),
         fixtures::reply("rr_test", step(Phase::Check), Some(lost), false, vec![]),
-        fixtures::reply("rr_test", step(Phase::Check), None, true, vec![]),
     ] {
         handler
             .with_restore_run_client(Arc::new(fixtures::TestRun(std::sync::Mutex::new(refusal))));

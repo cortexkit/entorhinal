@@ -316,12 +316,28 @@ impl ProjectsHandler {
                 "The restore run is not at the requested joined step.",
             ));
         }
-        let lost = plan.lost.as_ref().ok_or_else(|| {
-            HandlerError::new(
-                codes::RUN_UNKNOWN,
-                "The restore run does not name a lost computer.",
-            )
-        })?;
+        let Some(lost) = plan.lost.as_ref() else {
+            plan.may_delete(crate::MODULE_ID, &[])
+                .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
+            return if phase == Phase::Check {
+                encode_result(json!({
+                    "comes_back": [],
+                    "here_now": [],
+                    "skipped_archived": [],
+                    "unknown_source": true,
+                }))
+            } else {
+                encode_result(json!({
+                    "retired": [],
+                    "taken": [],
+                    "already_here": [],
+                    "skipped_archived": [],
+                    "comes_back": [],
+                    "here_now": [],
+                    "unknown_source": true,
+                }))
+            };
+        };
         let check = self
             .check_joined_restore_take(&run, &lost.machine_id, deadline)
             .await?;
