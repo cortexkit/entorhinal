@@ -1,5 +1,6 @@
 //! CK catalog v1 §4.3 verification: record shape, signature, publisher trust,
 //! byte digests/length, strict archive, manifest/flow identity, then file coverage.
+use crate::changelog::{self, CHANGELOG_FILE, MEMORY_CHANGELOG_CAPABILITY};
 use crate::github_skills::{self, GithubSkillRef};
 use crate::statements::ScopeKey;
 use crate::{
@@ -369,6 +370,86 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?, false)
 }
 
+/// Reads optional publisher notes only from members already verified against the
+/// manifest. A legacy body file or bad changelog is not a source of review notes.
+pub fn extract_verified_changelog(
+    manifest: &Manifest,
+    members: &BTreeMap<String, &[u8]>,
+) -> Option<changelog::Changelog> {
+    let bytes = members.get(CHANGELOG_FILE)?;
+    if manifest_references_changelog(manifest).is_some() {
+        return None;
+    }
+    changelog::parse(bytes, &manifest.version).ok()
+}
+
+fn manifest_references_changelog(m: &Manifest) -> Option<&'static str> {
+    let paths: &[(&str, &str)] = match m.kind {
+        Kind::Skill => &[("/entry", "body.entry")],
+        Kind::Flow => &[
+            ("/manifest", "body.manifest"),
+            ("/script", "body.script"),
+            ("/module", "body.module"),
+        ],
+        Kind::Persona | Kind::Role => &[("/prompt", "body.prompt")],
+        Kind::Plugin => &[
+            ("/capability/guide", "body.capability.guide"),
+            ("/connector/manifest", "body.connector.manifest"),
+        ],
+        Kind::Ability => &[
+            ("/ability/module", "body.ability.module"),
+            ("/ability/manifest", "body.ability.manifest"),
+            ("/capability/guide", "body.capability.guide"),
+        ],
+        Kind::MemoryProfile => &[("/definition_file", "body.definition_file")],
+    };
+    if let Some((_, field)) = paths.iter().find(|(pointer, _)| {
+        m.body.pointer(pointer).and_then(Value::as_str) == Some(CHANGELOG_FILE)
+    }) {
+        return Some(field);
+    }
+    let array_ref = |key: &str, file: &str| {
+        m.body[key].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item[file].as_str() == Some(CHANGELOG_FILE))
+        })
+    };
+    match m.kind {
+        Kind::Skill if array_ref("scripts", "path") => Some("body.scripts[].path"),
+        Kind::MemoryProfile if array_ref("sections", "file") => Some("body.sections[].file"),
+        Kind::MemoryProfile if contains_changelog_path(&m.body["calibration"]) => {
+            Some("body.calibration")
+        }
+        Kind::MemoryProfile if contains_changelog_path(&m.body["calibration_files"]) => {
+            Some("body.calibration_files")
+        }
+        Kind::MemoryProfile if memory_file_ref(&m.body) => Some("body"),
+        _ => None,
+    }
+}
+
+fn contains_changelog_path(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(contains_changelog_path),
+        Value::Object(object) => object.values().any(contains_changelog_path),
+        _ => value.as_str() == Some(CHANGELOG_FILE),
+    }
+}
+
+fn memory_file_ref(value: &Value) -> bool {
+    // Memory Manager owns this open body schema. Do not treat prose or names
+    // outside a file field as references to the reserved path.
+    match value {
+        Value::Array(values) => values.iter().any(memory_file_ref),
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            ((key == "file" || key.ends_with("_file")) && contains_changelog_path(value))
+                || memory_file_ref(value)
+        }),
+        _ => false,
+    }
+}
+
 /// The flag on a refusal says whether the manifest is a plugin or a skill.
 pub(crate) fn parse_manifest_for_publish(bytes: &[u8]) -> Result<Manifest, (Refusal, bool)> {
     let value = manifest_value(bytes).map_err(|error| (error, false))?;
@@ -549,6 +630,21 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
         }
     }
     let body = m.body.as_object().ok_or_else(|| err("body"))?;
+    if publishing {
+        if let Some(field) = manifest_references_changelog(&m) {
+            return Err(err(field));
+        }
+        if m.kind == Kind::MemoryProfile
+            && paths.contains(CHANGELOG_FILE)
+            && !m
+                .requires
+                .capabilities
+                .iter()
+                .any(|c| c == MEMORY_CHANGELOG_CAPABILITY)
+        {
+            return Err(err("requires.capabilities"));
+        }
+    }
     let check_file = |v: &Value| -> Result<(), Refusal> {
         let p = v.as_str().ok_or_else(|| err("body"))?;
         if !paths.contains(p) {

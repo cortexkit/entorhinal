@@ -1,5 +1,5 @@
 //! Unsigned package checks used before asking a publisher to authorize signing.
-use crate::{archive, jcs, names, record, sha256_hex, Kind, Refusal, RefusalCode};
+use crate::{archive, changelog, jcs, names, record, sha256_hex, Kind, Refusal, RefusalCode};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,6 +132,9 @@ fn check_members(
     } else {
         None
     };
+    if let Some(bytes) = members.get(changelog::CHANGELOG_FILE) {
+        changelog::parse(bytes, &manifest.version)?;
+    }
     Ok(CheckedArchive {
         manifest,
         manifest_sha256: sha256_hex(manifest_bytes),
