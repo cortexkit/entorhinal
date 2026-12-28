@@ -59,6 +59,134 @@ pub(crate) fn replace(store: &RegistryStore, selection: InstallSelection, key: &
         .unwrap();
 }
 
+#[test]
+fn catalog_add_default_install_pin_only_lifts_compatible_dependencies() {
+    let f = Fixture::new("signed-default-compatible-dependency");
+    let store = &f.store;
+    let mut starter = pin("@cortexkit/plugin-starter");
+    starter.installed_by = InstalledBy::Default;
+    let entry = entorhinal_catalog::defaults::InstallEntry {
+        name: starter.name.clone(),
+        version: starter.version.clone(),
+    };
+    let mut before = selection(vec![pin("@cortexkit/plugin-held")]);
+    let mut dependency = pin("@cortexkit/plugin-shared").exact_pin();
+    dependency.version = "1.1.0".into();
+    dependency.root = false;
+    dependency.range = None;
+    before.closure.push(dependency);
+    replace(store, before, "initial-install");
+    let before = store.catalog_install_selection().unwrap();
+
+    // The catalog has already verified the signed list and the status.
+    let registry = "https://catalog.test";
+    store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "INSERT INTO catalog_registry VALUES(?1,1,1,'test')",
+                [registry],
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_scope_map VALUES('@cortexkit',?1)",
+                [registry],
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_defaults VALUES(?1,1,?2,'test',NULL)",
+                params![
+                    registry,
+                    json!({"defaults":{},"install":[entry]}).to_string()
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_status VALUES(?1,?2,?3,1,'then','then',0,?4,'test')",
+                params![
+                    entry.name,
+                    entry.version,
+                    registry,
+                    json!({"state":"available"}).to_string()
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.pending_default_installs().unwrap(),
+        vec![entry.clone()]
+    );
+
+    let mut next = before.clone();
+    next.closure.push(starter.exact_pin());
+    next.pins.push(starter);
+    let dependency = next.closure.iter().position(|pin| !pin.root).unwrap();
+    next.closure[dependency].version = "1.2.0".into();
+    if let PinSource::Catalog(source) = &mut next.closure[dependency].source {
+        source.archive_sha256 = "78".repeat(32);
+    }
+    let attempt = |selection, key| {
+        store
+            .with_principal("test")
+            .catalog_add_default_install_pin(request(store, selection, key), entry.clone(), 200)
+    };
+    let refused = |selection, key| {
+        let error = attempt(selection, key).unwrap_err();
+        assert!(
+            matches!(&error, RegistryError::Domain {code, ..} if code == "operator_approval_stale"),
+            "{key}: {error:?}"
+        );
+        assert_eq!(
+            store.catalog_install_selection().unwrap().closure,
+            before.closure
+        );
+    };
+    for (key, version) in [
+        ("downgrade", "1.0.0"),
+        ("major-upgrade", "2.0.0"),
+        ("same-version-swap", "1.1.0"),
+    ] {
+        let mut candidate = next.clone();
+        candidate.closure[dependency].version = version.into();
+        refused(candidate, key);
+    }
+    let mut publisher_change = next.clone();
+    if let PinSource::Catalog(source) = &mut publisher_change.closure[dependency].source {
+        source.publisher_fingerprint = "90".repeat(32);
+    }
+    refused(publisher_change, "publisher-change");
+    let mut kind_change = next.clone();
+    kind_change.closure[dependency].kind = Kind::Skill;
+    refused(kind_change, "kind-change");
+    let mut removal = next.clone();
+    removal.closure.remove(dependency);
+    refused(removal, "remove-dependency");
+    let mut root_metadata = next.clone();
+    root_metadata.pins[0].set_at_ms += 1;
+    refused(root_metadata, "edit-root-pin");
+    let mut root_release = next.clone();
+    let held = root_release
+        .closure
+        .iter_mut()
+        .find(|pin| pin.name == before.pins[0].name)
+        .unwrap();
+    held.version = "1.1.0".into();
+    held.range = Some("=1.1.0".into());
+    refused(root_release, "edit-root-closure");
+
+    let reply: Value =
+        serde_json::from_slice(&attempt(next, "compatible-upgrade").unwrap()).unwrap();
+    assert_eq!(reply["result"]["noop"], false, "{reply:?}");
+    let installed = store.catalog_install_selection().unwrap();
+    assert!(installed.pins.contains(&before.pins[0]));
+    assert!(installed
+        .pins
+        .iter()
+        .any(|pin| pin.name == entry.name && pin.installed_by == InstalledBy::Default));
+    assert!(installed
+        .closure
+        .iter()
+        .any(|pin| !pin.root && pin.name == "@cortexkit/plugin-shared" && pin.version == "1.2.0"));
+}
+
 fn apply(store: &RegistryStore, position: i64, id: &str, body: &Value, snapshot: bool) {
     store
         .apply_remote_entry(

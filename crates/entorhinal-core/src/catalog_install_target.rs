@@ -9,6 +9,7 @@ use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{
     jcs,
     record::{MemoryRole, PACKAGE_VERSION_MAX_BYTES},
+    semver::Version,
     sha256_hex, Kind,
 };
 use rusqlite::{params, Connection, Transaction};
@@ -332,6 +333,22 @@ pub struct InstallSelection {
 }
 
 impl InstallSelection {
+    /// A signed default can add one root and update compatible dependencies, but
+    /// cannot remove packages or edit any existing selected root.
+    pub fn allows_default_addition(&self, next: &Self) -> bool {
+        next.pins.len() == self.pins.len() + 1
+            && self.pins.iter().all(|pin| next.pins.contains(pin))
+            && self.leaving(next).is_empty()
+            && self.closure.iter().all(|old| {
+                next.closure.contains(old)
+                    || (!self.pins.iter().any(|root| root.name == old.name)
+                        && next
+                            .closure
+                            .iter()
+                            .any(|new| compatible_dependency(old, new)))
+            })
+    }
+
     pub fn leaving<'a>(&'a self, next: &Self) -> BTreeSet<&'a str> {
         self.closure
             .iter()
@@ -353,6 +370,22 @@ impl InstallSelection {
             .map(|pin| pin.name.as_str())
             .collect()
     }
+}
+
+fn compatible_dependency(old: &CatalogPin, new: &CatalogPin) -> bool {
+    old.name == new.name
+        && old.kind == new.kind
+        && old
+            .source
+            .catalog()
+            .zip(new.source.catalog())
+            .is_some_and(|(old, new)| old.publisher_fingerprint == new.publisher_fingerprint)
+        && old
+            .version
+            .parse::<Version>()
+            .ok()
+            .zip(new.version.parse::<Version>().ok())
+            .is_some_and(|(old, new)| new.major == old.major && new > old)
 }
 
 pub fn pack_in_use(users: Vec<Value>) -> RegistryError {
@@ -960,12 +993,7 @@ impl JournalWriter<'_> {
                             payload: json!({}),
                         });
                     }
-                    // A signed default authorizes one new root, not edits to
-                    // anything already locked by another install.
-                    if req.selection.pins.len() != old.pins.len() + 1
-                        || old.pins.iter().any(|pin| !req.selection.pins.contains(pin))
-                        || old.closure.iter().any(|pin| !req.selection.closure.contains(pin))
-                    {
+                    if !old.allows_default_addition(&req.selection) {
                         return Err(stale_confirmation());
                     }
                 }
