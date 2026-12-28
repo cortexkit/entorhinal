@@ -303,9 +303,11 @@ async fn relocate_root_served_local_success_rewrites_idle_sessions_and_enumerate
         .unwrap();
     assert!(!epoch.is_empty());
     assert_missing_source(&before, &from);
-    let (reply, _, prompts) = s
-        .record("local-relocation", DIRECT, METHOD, request(&from, &to))
-        .await;
+    let mut req = request(&from, &to);
+    req["expectedRegistrationRevision"] =
+        before["result"]["projects"][0]["rootRecords"][0]["registrationRevision"].clone();
+    req["requestKey"] = json!("relocate-local-1");
+    let (reply, _, prompts) = s.record("local-relocation", DIRECT, METHOD, req).await;
     assert_eq!(prompts.len(), 1);
     assert_eq!(
         reply["result"]["affectedAgents"],
@@ -346,7 +348,7 @@ async fn relocate_root_served_paired_single_prompt_approves_new_or_already_regis
         let to = s.path("orchard-2027");
         s.register(&from, true);
         fs::rename(&from, &to).unwrap();
-        if two_step {
+        let before = if two_step {
             s.f.handler
                 .with_store(|store| {
                     store.add_root(
@@ -361,10 +363,27 @@ async fn relocate_root_served_paired_single_prompt_approves_new_or_already_regis
             let target = &before["result"]["projects"][0]["rootRecords"][1];
             assert_eq!(target["root"], to);
             assert_eq!(target["approval"]["state"], "unapproved");
-        }
-        let (reply, _, prompts) = s
-            .record("paired-relocation", APP, METHOD, request(&from, &to))
-            .await;
+            before
+        } else {
+            let (before, _, _) = s
+                .record(
+                    "enumerate-missing-bound-source",
+                    APP,
+                    "enumerate",
+                    json!({}),
+                )
+                .await;
+            before
+        };
+        let mut req = request(&from, &to);
+        req["expectedRegistrationRevision"] =
+            before["result"]["projects"][0]["rootRecords"][0]["registrationRevision"].clone();
+        req["requestKey"] = json!(if two_step {
+            "relocate-two-step-1"
+        } else {
+            "relocate-paired-1"
+        });
+        let (reply, _, prompts) = s.record("paired-relocation", APP, METHOD, req).await;
         assert_eq!(
             prompts.len(),
             1,
@@ -420,12 +439,16 @@ async fn relocate_root_served_unbound_source_requires_confirmation() {
     assert_eq!(bindings, 0);
     assert_missing_source(&before, &from);
     let mut req = request(&from, &to);
+    req["expectedRegistrationRevision"] =
+        before["result"]["projects"][0]["rootRecords"][0]["registrationRevision"].clone();
+    req["requestKey"] = json!("relocate-unbound-1");
     let (refused, _, prompts) = s
         .record("unverified-source", DIRECT, METHOD, req.clone())
         .await;
     assert!(prompts.is_empty());
     assert_eq!(refused["code"], "different_target");
     assert_eq!(refused["detail"]["reason"], "source_unverified");
+    req["requestKey"] = json!("relocate-unbound-2");
     req["confirmToken"] = refused["detail"]["confirmToken"].clone();
     let (success, _, prompts) = s
         .record("confirmed-unverified-source", DIRECT, METHOD, req)
@@ -484,9 +507,14 @@ async fn relocate_root_served_stale_target_refuses_with_or_without_a_new_match()
         let from = s.folder("orchard");
         let to = s.folder("orchard-2027");
         s.register(&from, true);
+        let (before, _, _) = s.call(DIRECT, "enumerate", json!({})).await;
         let mut req = request(&from, &to);
+        req["expectedRegistrationRevision"] =
+            before["result"]["projects"][0]["rootRecords"][0]["registrationRevision"].clone();
+        req["requestKey"] = json!("relocate-stale-1");
         let (initial, _, _) = s.record("first-target", DIRECT, METHOD, req.clone()).await;
         assert_eq!(initial["code"], "different_target");
+        req["requestKey"] = json!("relocate-stale-2");
         req["confirmToken"] = initial["detail"]["confirmToken"].clone();
         fs::rename(&to, s.path("original-target")).unwrap();
         if matches {
@@ -607,7 +635,10 @@ async fn relocate_root_served_retry_is_byte_exact_and_refusals_do_not_prompt() {
     let to = s.path("orchard-2027");
     s.register(&from, true);
     fs::rename(&from, &to).unwrap();
+    let (before, _, _) = s.call(DIRECT, "enumerate", json!({})).await;
     let mut req = request(&from, &to);
+    req["expectedRegistrationRevision"] =
+        before["result"]["projects"][0]["rootRecords"][0]["registrationRevision"].clone();
     req["requestKey"] = json!("relocate-req-1");
     let (_, committed, prompts) = s.record("committed", DIRECT, METHOD, req.clone()).await;
     assert_eq!(prompts.len(), 1);

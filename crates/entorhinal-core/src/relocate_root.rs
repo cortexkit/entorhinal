@@ -182,10 +182,10 @@ impl Plan {
         let short_tail = format!(" from {from} to {to}{suffix}");
         let layouts = [
             (
-                "Move folder for project ",
+                "Update registered folder for project ",
                 format!(" from {from} to {to} and approve it{suffix}"),
             ),
-            ("Relocate and approve ", short_tail),
+            ("Update and approve ", short_tail),
         ];
         for (prefix, tail) in &layouts {
             let full = format!("{prefix}{}{tail}", quote_verbatim(name));

@@ -1085,6 +1085,7 @@ mod tests {
                     "registry_journal",
                     "workspace_member",
                     "project_root",
+                    "project_root_replaced",
                     "derived_root_parent",
                     "root_binding",
                     "retired_binding",
@@ -1104,8 +1105,9 @@ mod tests {
                     "agent_waiting_marker",
                     "move_setting",
                     "project_folder_job",
-                    // Saved replies of batches registered on this computer.
+                    // Saved replies of batches registered and roots relocated on this computer.
                     "register_many_receipt",
+                    "relocate_root_receipt",
                     "sqlite_sequence",
                     // Machine-local agent session and role state.
                     "session_binding",
