@@ -438,8 +438,8 @@ fn contains_changelog_path(value: &Value) -> bool {
 }
 
 fn memory_file_ref(value: &Value) -> bool {
-    // Memory Manager owns this open body schema. Do not treat prose or names
-    // outside a file field as references to the reserved path.
+    // Only file fields in this open body schema are treated as references to the
+    // reserved path; prose and names elsewhere are ignored.
     match value {
         Value::Array(values) => values.iter().any(memory_file_ref),
         Value::Object(object) => object.iter().any(|(key, value)| {
