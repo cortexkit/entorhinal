@@ -40,6 +40,49 @@ pub(crate) const V77_PROJECT_ROOT_REPLACED: &str = "
     );
 ";
 
+pub(crate) fn is_replaced_predecessor(
+    tx: &Transaction<'_>,
+    current_root: &str,
+    incoming_root: &str,
+) -> rusqlite::Result<bool> {
+    if current_root.is_empty() || incoming_root.is_empty() || current_root == incoming_root {
+        return Ok(false);
+    }
+    let current = Path::new(current_root);
+    let incoming = Path::new(incoming_root);
+    let mut stmt = tx.prepare(
+        "SELECT canonical_root, replaced_root
+         FROM project_root_replaced
+         ORDER BY length(canonical_root) DESC, ordinal ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut matched_root: Option<String> = None;
+    for row in rows {
+        let (canonical, replaced) = row?;
+        if let Some(best) = matched_root.as_deref() {
+            if canonical != best {
+                break;
+            }
+        } else {
+            if current.strip_prefix(Path::new(&canonical)).is_err() {
+                continue;
+            }
+            matched_root = Some(canonical.clone());
+        }
+        let Ok(cur_rel) = current.strip_prefix(Path::new(&canonical)) else {
+            continue;
+        };
+        if let Ok(inc_rel) = incoming.strip_prefix(Path::new(&replaced)) {
+            if inc_rel == cur_rel {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn replaced_roots(conn: &Connection, root: &str) -> rusqlite::Result<Vec<String>> {
     conn.prepare(
         "SELECT replaced_root FROM project_root_replaced WHERE canonical_root=?1 ORDER BY ordinal",

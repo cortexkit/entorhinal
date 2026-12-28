@@ -1546,7 +1546,9 @@ impl RegistryStore {
     /// caller role. So does a registration naming the binding's own runner
     /// and session id under a new reference kind and harness for the same
     /// agent: the session moved to a new host kind and kept its id. Omitting the project root keeps a recorded root on either
-    /// kind of registration; a new binding without one reads as unknown.
+    /// kind of registration; a new binding without one reads as unknown. A re-registration naming a path that
+    /// `project.relocate_root` already replaced for the binding's current folder keeps the relocated folder so
+    /// older coordinators cannot overwrite it back.
     /// The session role is independent of the registering capability: omission
     /// stores `head`, `delegated` stays on the origin during a move, and any
     /// other value refuses `invalid_request` before writing. Re-registration
@@ -1764,6 +1766,24 @@ impl RegistryStore {
             )?),
             None => None,
         };
+        // A coordinator that has not yet refreshed after `project.relocate_root`
+        // may re-register the same session carrying its old folder. Keep the
+        // relocated folder instead of reverting `session_binding.project_root`.
+        let existing_root: Option<String> = tx
+            .query_row(
+                "SELECT project_root FROM session_binding WHERE ref_kind=?1 AND ref=?2",
+                params![previous_kind, previous_ref],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let project_root = match (existing_root.as_deref(), request.project_root) {
+            (Some(current), Some(incoming))
+                if relocate_root::is_replaced_predecessor(tx, current, incoming)? =>
+            {
+                None
+            }
+            (_, incoming) => incoming,
+        };
         if let Some(key) = session_notify::key_for_ref(tx, previous_kind, previous_ref)? {
             keys.push(key);
         }
@@ -1826,7 +1846,7 @@ impl RegistryStore {
                     request.session_ref,
                     request.harness,
                     request.session_id,
-                    request.project_root,
+                    project_root,
                     registered_by,
                     request.now_ms,
                     runner,

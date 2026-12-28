@@ -607,3 +607,152 @@ fn relocate_root_summary_elides_deep_paired_paths_within_limit() {
     );
     assert!(summary.ends_with(suffix), "{summary}");
 }
+
+#[test]
+fn register_session_keeps_relocated_root_against_stale_reregistration() {
+    let f = Fixture::new("stale-reregister");
+    let first = f.dir("orchard");
+    let second = format!("{first}-v2");
+    let third = format!("{first}-v3");
+    let unrelated = f.dir("other-repo");
+    register(&f, &first, true);
+    let agent = "agent_0123456789abcdef";
+    f.store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    f.store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms)
+                 VALUES (?1,'ORCHARD','orchard','head',?2,1,1)",
+                params![agent, PROJECT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let reg = |ref_kind: &'static str,
+               session_ref: &'static str,
+               harness: &'static str,
+               session_id: &'static str,
+               root: Option<&str>,
+               now_ms: i64| {
+        f.store
+            .register_session(&crate::SessionRegistration {
+                agent_id: agent,
+                ref_kind,
+                session_ref,
+                harness,
+                session_id,
+                project_root: root,
+                registered_by: "orchestrator",
+                now_ms,
+                runner: Some("broca"),
+                role: None,
+                network: None,
+            })
+            .unwrap()
+    };
+
+    let sub_first = Path::new(&first).join("pkg").to_str().unwrap().to_owned();
+    let sub_second = Path::new(&second).join("pkg").to_str().unwrap().to_owned();
+    let sub_third = Path::new(&third).join("pkg").to_str().unwrap().to_owned();
+
+    reg(
+        "broca-session",
+        "exact-ref",
+        "broca",
+        "s-exact",
+        Some(&first),
+        10,
+    );
+    reg(
+        "broca-session",
+        "sub-ref",
+        "broca",
+        "s-sub",
+        Some(&sub_first),
+        11,
+    );
+    reg(
+        "opencode-session",
+        "host-ref",
+        "opencode",
+        "s-host",
+        Some(&first),
+        12,
+    );
+
+    // Relocate first -> second -> third, then re-register a fresh project at `first`.
+    fs::rename(&first, &second).unwrap();
+    relocate(&f, request(&first, &second));
+    fs::rename(&second, &third).unwrap();
+    relocate(&f, request(&second, &third));
+    fs::create_dir_all(&first).unwrap();
+    f.store
+        .register(serde_json::from_value(json!({"name": "ReusedPath", "roots": [first]})).unwrap())
+        .unwrap();
+
+    // Stale re-registrations naming either replaced path keep the relocated root.
+    let exact = reg(
+        "broca-session",
+        "exact-ref",
+        "broca",
+        "s-exact",
+        Some(&first),
+        20,
+    );
+    assert_eq!(exact.project_root.as_deref(), Some(third.as_str()));
+    let exact_mid = reg(
+        "broca-session",
+        "exact-ref",
+        "broca",
+        "s-exact",
+        Some(&second),
+        21,
+    );
+    assert_eq!(exact_mid.project_root.as_deref(), Some(third.as_str()));
+
+    // Subpaths under either replaced predecessor keep their relocated subpath.
+    let sub_old = reg(
+        "broca-session",
+        "sub-ref",
+        "broca",
+        "s-sub",
+        Some(&sub_first),
+        22,
+    );
+    assert_eq!(sub_old.project_root.as_deref(), Some(sub_third.as_str()));
+    let sub_mid = reg(
+        "broca-session",
+        "sub-ref",
+        "broca",
+        "s-sub",
+        Some(&sub_second),
+        23,
+    );
+    assert_eq!(sub_mid.project_root.as_deref(), Some(sub_third.as_str()));
+
+    // Same-runner host-kind migration carrying the stale path also keeps the relocated root.
+    let migrated = reg(
+        "opencode2-session",
+        "host-ref-v2",
+        "opencode2",
+        "s-host",
+        Some(&first),
+        24,
+    );
+    assert_eq!(migrated.project_root.as_deref(), Some(third.as_str()));
+
+    // A genuinely unrelated folder is not a replaced predecessor and still updates.
+    let updated = reg(
+        "broca-session",
+        "exact-ref",
+        "broca",
+        "s-exact",
+        Some(&unrelated),
+        25,
+    );
+    assert_eq!(updated.project_root.as_deref(), Some(unrelated.as_str()));
+}
