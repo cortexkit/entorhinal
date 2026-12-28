@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod bundle;
+pub mod changelog;
 pub mod defaults;
 pub mod github_skills;
 pub mod jcs;
@@ -51,6 +52,8 @@ pub enum RefusalCode {
     BodyRefMissing,
     FilesMismatch,
     FlowIdMismatch,
+    ChangelogMissing,
+    ChangelogInvalid,
     StatusInvalid,
     FeedRollback,
     StatusTerminal,
@@ -90,6 +93,8 @@ impl RefusalCode {
             Self::BodyRefMissing => "body_ref_missing",
             Self::FilesMismatch => "files_mismatch",
             Self::FlowIdMismatch => "flow_id_mismatch",
+            Self::ChangelogMissing => "changelog_missing",
+            Self::ChangelogInvalid => "changelog_invalid",
             Self::StatusInvalid => "status_invalid",
             Self::FeedRollback => "feed_rollback",
             Self::StatusTerminal => "status_terminal",
@@ -102,7 +107,7 @@ impl RefusalCode {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Refusal {
     pub code: RefusalCode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +118,38 @@ pub struct Refusal {
     pub document: Option<String>,
 }
 
+impl<'de> Deserialize<'de> for Refusal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            code: RefusalCode,
+            field: Option<String>,
+            reason: Option<RefusalReason>,
+            document: Option<String>,
+        }
+
+        let Wire {
+            code,
+            field,
+            mut reason,
+            document,
+        } = Wire::deserialize(deserializer)?;
+        // Document and changelog refusals share the wire spelling of `too_large`.
+        if code == RefusalCode::ChangelogInvalid
+            && reason == Some(RefusalReason::Document(DocumentReason::TooLarge))
+        {
+            reason = Some(RefusalReason::Changelog(ChangelogReason::TooLarge));
+        }
+        Ok(Self {
+            code,
+            field,
+            reason,
+            document,
+        })
+    }
+}
+
+pub use changelog::ChangelogReason;
 pub use plugin::Reason as DocumentReason;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +157,7 @@ pub use plugin::Reason as DocumentReason;
 pub enum RefusalReason {
     Rollback(RollbackReason),
     Document(DocumentReason),
+    Changelog(ChangelogReason),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
