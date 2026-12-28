@@ -318,8 +318,9 @@ fn relocate_root_refuses_missing_file_relative_and_symlink_destinations() {
     let f = Fixture::new("relocate-destination");
     let from = f.dir("orchard");
     register(&f, &from, true);
-    let missing = f.root.join("missing").to_str().unwrap().to_owned();
-    let file = f.root.join("file").to_str().unwrap().to_owned();
+    let base = Path::new(&from).parent().unwrap();
+    let missing = base.join("missing").to_str().unwrap().to_owned();
+    let file = base.join("file").to_str().unwrap().to_owned();
     fs::write(&file, "not a directory").unwrap();
     let check = |path: &str, code| {
         let detail = refuse(f.store.precheck_relocate_root(request(&from, path)), code);
@@ -327,11 +328,14 @@ fn relocate_root_refuses_missing_file_relative_and_symlink_destinations() {
     };
     check(&missing, "root_not_found");
     check(&file, "root_not_a_directory");
-    check(&format!("{from}/./"), "not_canonical");
+    check(
+        &format!("{from}{sep}.{sep}", sep = std::path::MAIN_SEPARATOR),
+        "not_canonical",
+    );
     check(&from, "invalid_request");
     #[cfg(unix)]
     {
-        let link = f.root.join("link").to_str().unwrap().to_owned();
+        let link = base.join("link").to_str().unwrap().to_owned();
         std::os::unix::fs::symlink(&from, &link).unwrap();
         check(&link, "not_canonical");
     }
@@ -447,8 +451,17 @@ fn relocate_root_rewrites_open_session_prefixes_but_not_nested_registrations() {
     let nested = f.dir("orchard/web");
     let to = format!("{from}-2027");
     register(&f, &from, true);
-    let worker_path = format!("{from}/apps/worker");
-    let nested_path = format!("{nested}/worker");
+    let worker_path = Path::new(&from)
+        .join("apps")
+        .join("worker")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let nested_path = Path::new(&nested)
+        .join("worker")
+        .to_str()
+        .unwrap()
+        .to_owned();
     f.store.db.with_conn_fenced(|tx| {
         tx.execute("INSERT INTO project_root(canonical_root,project_id,added_at) VALUES (?1,?2,1)", params![nested,PROJECT])?;
         tx.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES ('agent_0123456789abcdef','ORCHARD','worker','head',?1,1,1)", [PROJECT])?;
@@ -478,7 +491,12 @@ fn relocate_root_rewrites_open_session_prefixes_but_not_nested_registrations() {
         }
     );
     assert!(rx_notify.try_recv().is_err());
-    let rewritten = format!("{to}/apps/worker");
+    let rewritten = Path::new(&to)
+        .join("apps")
+        .join("worker")
+        .to_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(
         success["result"]["affectedAgents"],
         json!([{
