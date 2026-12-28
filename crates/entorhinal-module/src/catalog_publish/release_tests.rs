@@ -485,6 +485,140 @@ fn write_command_package(package: &Path, ability: &[u8]) {
     std::fs::write(package.join("ck.json"), manifest.to_string()).unwrap();
 }
 
+const VALID_CHANGELOG: &[u8] = b"## 1.0.0\n- Clarify the example instructions.\n";
+
+#[tokio::test]
+async fn catalog_publish_changelog_refusals_precede_confirmation_and_vault() {
+    use catalog::changelog::CHANGELOG_FILE;
+
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = path.join("package");
+    std::fs::create_dir(&package).unwrap();
+    let persona_body = |prompt| json!({"prompt":prompt,"capabilities":[],"skills":[],"flows":[]});
+    for (name, kind, body, packages, files, code, field, reason) in [
+        (
+            "@example/persona-notes",
+            "persona",
+            persona_body("PROMPT.md"),
+            json!({}),
+            vec![
+                (CHANGELOG_FILE, b"## 1.0.0\nUnexpected prose.\n".as_slice()),
+                ("PROMPT.md", b"Read the example.\n"),
+            ],
+            "changelog_invalid",
+            "2",
+            Some("entry"),
+        ),
+        (
+            "@example/persona-legacy",
+            "persona",
+            persona_body(CHANGELOG_FILE),
+            json!({}),
+            vec![(CHANGELOG_FILE, VALID_CHANGELOG)],
+            "manifest_invalid",
+            "body.prompt",
+            None,
+        ),
+        (
+            "@example/memory-profile-notes",
+            "memory-profile",
+            json!({"schema":"mc/memory-profile@1","role":"project","abstract":false,
+                "extends":"@example/memory-base","serves":["@example/domain-project"]}),
+            json!({"@example/memory-base":"^1"}),
+            vec![(CHANGELOG_FILE, VALID_CHANGELOG)],
+            "manifest_invalid",
+            "requires.capabilities",
+            None,
+        ),
+    ] {
+        let manifest = json!({
+            "schema":"ck-package/v1","name":name,"kind":kind,"version":"1.0.0",
+            "summary":"Example package","license":"MIT","source":"https://example.invalid/",
+            "requires":{"capabilities":[],"packages":packages},"body":body,
+            "files":files.iter().map(|(path, bytes)| json!({
+                "path":path,"sha256":catalog::sha256_hex(bytes),"bytes":bytes.len(),
+            })).collect::<Vec<_>>(),
+        });
+        for (member, bytes) in &files {
+            std::fs::write(package.join(member), bytes).unwrap();
+        }
+        std::fs::write(package.join("ck.json"), manifest.to_string()).unwrap();
+        for (method, params) in [
+            (
+                PUBLISH,
+                json!({"package_dir":package,"registry":REGISTRY,"scope":"@example"}),
+            ),
+            (PREVIEW_RELEASE, preview_params(&path)),
+            (
+                PUBLISH_RELEASE,
+                json!({"release_dir":path,"registry":REGISTRY,"scope":"@example",
+                "request_key":"invalid-changelog-release","release_digest":"0".repeat(64)}),
+            ),
+        ] {
+            let error = served(&f, method, params).await.unwrap_err();
+            assert_eq!(error.code, code, "{method} {name}: {error:?}");
+            let detail = error.detail.expect("validation detail");
+            assert_eq!(detail["field"], field, "{method} {name}: {detail}");
+            assert_eq!(
+                detail["reason"].as_str(),
+                reason,
+                "{method} {name}: {detail}"
+            );
+            assert!(f.prompt.calls.lock().unwrap().is_empty());
+            assert!(f.vault.calls.lock().unwrap().is_empty());
+            f.no_sign();
+        }
+        for (member, _) in files {
+            std::fs::remove_file(package.join(member)).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn catalog_publish_changelog_valid_notes_are_uploaded() {
+    use catalog::changelog::CHANGELOG_FILE;
+
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let release_package = add_package(&path, "01", "@example/skill-notes");
+    for package in [&f.package, &release_package] {
+        std::fs::write(package.join(CHANGELOG_FILE), VALID_CHANGELOG).unwrap();
+        let ck = package.join("ck.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&ck).unwrap()).unwrap();
+        manifest["files"].as_array_mut().unwrap().push(json!({
+            "path":CHANGELOG_FILE,"sha256":catalog::sha256_hex(VALID_CHANGELOG),"bytes":VALID_CHANGELOG.len(),
+        }));
+        std::fs::write(ck, manifest.to_string()).unwrap();
+    }
+
+    let registry = f.registry(vec![Response::Success; 2]).await;
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["result"]["packages"][0]["name"],
+        "@example/skill-notes"
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+
+    let single = served(&f, PUBLISH, f.params()).await.unwrap();
+    assert_eq!(single["result"]["record"]["name"], "@example/hello-skill");
+    let published = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap();
+    assert_eq!(statuses(&published), ["published"]);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 2);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 2);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 2);
+    for upload in uploads.iter() {
+        let members = catalog::archive::read(&upload.body).unwrap();
+        assert_eq!(members[CHANGELOG_FILE], VALID_CHANGELOG);
+    }
+}
+
 #[tokio::test]
 async fn catalog_publish_release_checks_ability_guide_and_namespace_before_vault() {
     let f = Fixture::new(FakeVault::new(), Ok(()));

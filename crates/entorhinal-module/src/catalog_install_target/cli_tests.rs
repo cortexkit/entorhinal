@@ -131,7 +131,7 @@ async fn catalog_install_target_cli_install_prepares_and_applies_review_with_pro
     assert_eq!(review["state"], "review");
     assert_eq!(
         edit,
-        &json!({"review":"v2","change":{"add":{"name":PLUGIN,"version":"1.0.0"}}})
+        &json!({"review":"v2","accepts":["package.changelog"],"change":{"add":{"name":PLUGIN,"version":"1.0.0"}}})
     );
     let (apply, approval, applied) = &calls[1];
     assert_eq!(apply, APPLY);
@@ -277,7 +277,7 @@ fn catalog_install_target_cli_update_builds_an_exact_review_request() {
     assert_eq!(method, PREPARE);
     assert_eq!(
         params,
-        json!({"review":"v2","change":{"update":{"name":PLUGIN,"version":"2.0.0"}}})
+        json!({"review":"v2","accepts":["package.changelog"],"change":{"update":{"name":PLUGIN,"version":"2.0.0"}}})
     );
     let Invocation::Report(help) = cli::parse(Face::Catalog, &["--help".into()]) else {
         panic!("expected packages help");

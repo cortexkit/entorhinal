@@ -4,7 +4,7 @@ use super::{
 };
 use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
-use crate::catalog_install_target::review_v2::{APPLY, PREPARE, SOURCE};
+use crate::catalog_install_target::review_v2::{APPLY, PACKAGE_CHANGELOG, PREPARE, SOURCE};
 use crate::catalog_install_target::SET;
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW};
 use serde_json::json;
@@ -491,6 +491,18 @@ fn write_computer_review(
                 )?;
             }
         }
+        if let Some(changelog) = row.get("changelog") {
+            writeln!(output, "    Changelog (from the publisher):")?;
+            for entry in changelog["entries"].as_array().into_iter().flatten() {
+                writeln!(output, "      {}:", text(&entry["version"]))?;
+                for change in entry["changes"].as_array().into_iter().flatten() {
+                    writeln!(output, "        - {}", text(change))?;
+                }
+            }
+            if changelog["earlier_missing"] == true {
+                writeln!(output, "      Earlier changes may be missing.")?;
+            }
+        }
     }
     if let Some(total) = review["update"]["used_by_total"].as_u64() {
         writeln!(output, "Uses affected: {total}")?;
@@ -803,7 +815,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
         }
         return Ok((
             PREPARE.into(),
-            json!({"review":"v2","change":{"update":updates}}),
+            json!({"review":"v2","accepts":[PACKAGE_CHANGELOG],"change":{"update":updates}}),
         ));
     }
     if matches!(command.verb.as_str(), "install" | "update" | "remove") {
@@ -841,7 +853,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             })?;
             return Ok((
                 PREPARE.into(),
-                json!({"review":"v2","change":{"update":{"name":name,"version":version}}}),
+                json!({"review":"v2","accepts":[PACKAGE_CHANGELOG],"change":{"update":{"name":name,"version":version}}}),
             ));
         }
         if command.verb == "install" {
@@ -851,7 +863,10 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             }
             // Prepare a v2 review so the terminal shows compact flow views
             // (summaries, warnings, and script hashes) instead of inline script text.
-            return Ok((PREPARE.into(), json!({"review":"v2","change":{"add":add}})));
+            return Ok((
+                PREPARE.into(),
+                json!({"review":"v2","accepts":[PACKAGE_CHANGELOG],"change":{"add":add}}),
+            ));
         }
         return Ok((
             SET.into(),
@@ -1241,7 +1256,7 @@ mod tests {
         assert_eq!(method, PREPARE);
         assert_eq!(
             params,
-            json!({"review":"v2","change":{"add":{"name":"@example/flow-watch","version":"1.0.0"}}})
+            json!({"review":"v2","accepts":["package.changelog"],"change":{"add":{"name":"@example/flow-watch","version":"1.0.0"}}})
         );
         let caller = FlowInstallCaller {
             calls: Mutex::default(),
@@ -1384,7 +1399,7 @@ mod tests {
         assert_eq!(method, PREPARE);
         assert_eq!(
             params,
-            json!({"review":"v2","change":{"update":[
+            json!({"review":"v2","accepts":["package.changelog"],"change":{"update":[
                 {"name":"@example/a","version":"1.2.3"},{"name":"@example/b","version":"2.0.0"}
             ]}})
         );
@@ -1437,6 +1452,96 @@ mod tests {
         }
     }
 
+    fn render_changelog_row(from: Option<&str>, notes: Option<Value>) -> String {
+        let mut row = json!({"name":"@example/skill-notes","version":"1.0.3","status":"added"});
+        if let Some(from) = from {
+            row["status"] = json!("updated");
+            row["from_version"] = json!(from);
+        }
+        if let Some(notes) = notes {
+            row["changelog"] = notes;
+        }
+        let review = json!({"packages":[row],"sections":[{"label":"Checks","text":"Ready."}]});
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn renders_single_update_changelog_with_single_line_bullets() {
+        let out = render_changelog_row(
+            Some("1.0.2"),
+            Some(json!({"source":"publisher",
+                "entries":[{"version":"1.0.3","changes":["Fix\n lists.\u{1b}[2K", "Keep headings."]}],
+                "earlier_missing":false
+            })),
+        );
+        assert!(
+            out.contains(concat!(
+                "  updated @example/skill-notes: 1.0.2 → 1.0.3\n",
+                "    Changelog (from the publisher):\n",
+                "      1.0.3:\n",
+                "        - Fix lists.[2K\n",
+                "        - Keep headings.\n",
+                "Checks:\n"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn renders_multi_version_changelog_with_missing_history_notice() {
+        let out = render_changelog_row(
+            Some("1.0.0"),
+            Some(json!({"source":"publisher","entries":[
+            {"version":"1.0.3","changes":["Clarify the summary."]},
+            {"version":"1.0.2","changes":["Fix lists."]}
+        ],"earlier_missing":true})),
+        );
+        assert!(
+            out.contains(concat!(
+                "  updated @example/skill-notes: 1.0.0 → 1.0.3\n",
+                "    Changelog (from the publisher):\n",
+                "      1.0.3:\n",
+                "        - Clarify the summary.\n",
+                "      1.0.2:\n",
+                "        - Fix lists.\n",
+                "      Earlier changes may be missing.\n",
+                "Checks:\n"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn renders_added_package_changelog() {
+        let out = render_changelog_row(
+            None,
+            Some(json!({"source":"publisher","entries":[
+            {"version":"1.0.3","changes":["Clarify the summary."]}
+        ],"earlier_missing":false})),
+        );
+        assert!(
+            out.contains(concat!(
+                "  added @example/skill-notes: 1.0.3\n",
+                "    Changelog (from the publisher):\n",
+                "      1.0.3:\n",
+                "        - Clarify the summary.\n",
+                "Checks:\n"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn omits_changelog_label_for_package_without_notes() {
+        let out = render_changelog_row(None, None);
+        assert!(
+            out.contains("  added @example/skill-notes: 1.0.3\nChecks:\n"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn catalog_install_target_cli_status_requires_computer() {
         assert_eq!(
@@ -1461,14 +1566,14 @@ mod tests {
         assert_eq!(method, PREPARE);
         assert_eq!(
             install,
-            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools","version":"1.2.3"}}})
+            json!({"review":"v2","accepts":["package.changelog"],"change":{"add":{"name":"@scope/plugin-tools","version":"1.2.3"}}})
         );
         let (method, install_latest) =
             command(&["install", "--computer", "@scope/plugin-tools"]).unwrap();
         assert_eq!(method, PREPARE);
         assert_eq!(
             install_latest,
-            json!({"review":"v2","change":{"add":{"name":"@scope/plugin-tools"}}})
+            json!({"review":"v2","accepts":["package.changelog"],"change":{"add":{"name":"@scope/plugin-tools"}}})
         );
         let (method, remove) = command(&["remove", "--computer", "@scope/plugin-tools"]).unwrap();
         assert_eq!(method, crate::catalog_install_target::SET);
