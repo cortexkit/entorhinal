@@ -172,6 +172,7 @@ impl Work {
                 false,
                 // Only the flow consumer is asked, and its picks are left out.
                 Default::default(),
+                false,
             )
             .await?;
         if let Err(reason) = &sections {

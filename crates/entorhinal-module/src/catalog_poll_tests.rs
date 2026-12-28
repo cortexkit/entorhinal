@@ -1940,6 +1940,71 @@ async fn advance_seconds(seconds: u64) {
     }
 }
 
+impl ProjectsHandler {
+    pub(crate) async fn assert_signed_install_backoff(
+        &self,
+        fake: &FakeRegistry,
+        name: &str,
+        version: &str,
+        expected: &str,
+    ) {
+        let worker = Arc::new(self.catalog_poll_worker());
+        worker.listen();
+        let package = format!("/v1/packages/{}", &name[1..]);
+        let passes = || {
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| **path == package)
+                .count()
+        };
+        let lane = worker.clone();
+        let task = tokio::spawn(async move { lane.run_signed_installs().await });
+        let refusal_recorded = || {
+            self.health
+                .catalog
+                .default_install_failures()
+                .iter()
+                .any(|failure| {
+                    failure.name == name && failure.version == version && failure.code == expected
+                })
+        };
+        until(
+            "the lane did not record its first refusal",
+            refusal_recorded,
+        )
+        .await;
+        let attempts = passes();
+        assert!(attempts > 0);
+        advance_seconds(DEFAULTS_RETRY.as_secs() + 5).await;
+        assert_eq!(
+            passes(),
+            attempts,
+            "{expected} retried on the ordinary cadence"
+        );
+        assert!(refusal_recorded(), "the original refusal code was lost");
+
+        let store = worker.store().unwrap();
+        let registry = store
+            .catalog_registry_for_scope("@cortexkit")
+            .unwrap()
+            .unwrap();
+        fake.serve_signed_default_entries(3, &[(name, version)], Some(&registry));
+        worker.defaults().await.unwrap();
+        advance_seconds(DEFAULTS_SETTLE.as_secs() + 2).await;
+        until(
+            "the new list did not promptly retry the held install",
+            || passes() > attempts,
+        )
+        .await;
+
+        task.abort();
+        task.await.unwrap_err();
+        self.catalog_sql.wait().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
     let _clock = crate::fake_registry::hold_paused_clock();
@@ -1982,7 +2047,7 @@ async fn catalog_poll_signed_install_awaiting_approval_does_not_wake_itself() {
     advance_seconds(75).await;
     assert_eq!(passes(), 2, "the refused install was retried for no reason");
     // A new certificate shows only at the registry, so ask again in the end.
-    tokio::time::advance(REFUSED_PUBLISHER_RETRY).await;
+    tokio::time::advance(WAITING_FOR_PERSON_RETRY).await;
     until("the refused install was never retried", || passes() == 3).await;
 
     task.abort();
@@ -2055,7 +2120,7 @@ async fn catalog_poll_signed_install_waits_for_catalog_watch_when_capability_is_
     );
     let requests = fake.calls.lock().unwrap().len();
     advance_seconds(DEFAULTS_RETRY.as_secs() + 2).await;
-    tokio::time::advance(REFUSED_PUBLISHER_RETRY).await;
+    tokio::time::advance(WAITING_FOR_PERSON_RETRY).await;
     advance_seconds(2).await;
     assert_eq!(
         fake.calls.lock().unwrap().len(),

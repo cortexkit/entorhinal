@@ -61,6 +61,7 @@ struct Modules {
     flow_check_replaces: std::sync::atomic::AtomicBool,
     plugin_check_replaces: std::sync::atomic::AtomicBool,
     memory_check_replaces: std::sync::atomic::AtomicBool,
+    ability_check_replaces: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
     /// The daemon's installed module list cannot be read, while the running
     /// list that capability tokens come from still can.
@@ -177,6 +178,14 @@ impl ConsumerDiscovery for Daemon {
                     && self
                         .0
                         .memory_check_replaces
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    provides.push(catalog_consumer::CHECK_REPLACES);
+                }
+                if module == "cerebellum"
+                    && self
+                        .0
+                        .ability_check_replaces
                         .load(std::sync::atomic::Ordering::Relaxed)
                 {
                     provides.push(catalog_consumer::CHECK_REPLACES);

@@ -30,11 +30,11 @@ fn same_publisher(old: &CatalogPin, new: &CatalogPin) -> bool {
         .is_some_and(|(old, new)| old.publisher_fingerprint == new.publisher_fingerprint)
 }
 
-fn plugin_keeps_access(fact: &Value) -> bool {
+fn plugin_keeps_access(fact: &Value, require_warnings: bool) -> bool {
     fact["update"]["keeps_access"] == true
-        && fact
-            .get("warnings")
-            .is_none_or(|warnings| warnings.as_array().is_some_and(Vec::is_empty))
+        && fact.get("warnings").map_or(!require_warnings, |warnings| {
+            warnings.as_array().is_some_and(Vec::is_empty)
+        })
 }
 
 fn flow_keeps_access(fact: &Value) -> bool {
@@ -57,8 +57,31 @@ impl UpdateReview {
             && changed(&self.old, next).all(|(old, new)| {
                 old.is_some_and(|old| same_publisher(old, new))
                     && self.root_certified(new)
-                    && self.keeps_access(new)
+                    && new.kind != Kind::Skill
+                    && self.keeps_access(new, false)
             })
+    }
+
+    pub(in crate::catalog_install_target) fn allows_default_lifts(
+        &self,
+        lifted: &[CatalogPin],
+    ) -> bool {
+        self.built.body["complete"] == true
+            && self.built.body.get("picks").is_none()
+            && self.built.body.get("needs").is_none()
+            && !self.manual_needs
+            && self
+                .built
+                .proposal
+                .review_detail
+                .as_ref()
+                .is_some_and(|detail| {
+                    detail
+                        .checks
+                        .iter()
+                        .all(|check| check.picks.is_none() && check.needs.is_empty())
+                })
+            && lifted.iter().all(|pin| self.keeps_access(pin, true))
     }
 
     fn root_certified(&self, pin: &CatalogPin) -> bool {
@@ -67,24 +90,25 @@ impl UpdateReview {
             .is_some_and(|(_, certified)| *certified)
     }
 
-    fn keeps_access(&self, pin: &CatalogPin) -> bool {
+    fn keeps_access(&self, pin: &CatalogPin, require_plugin_warnings: bool) -> bool {
         match pin.kind {
-            Kind::Plugin => self.every_fact(pin, plugin_keeps_access),
+            Kind::Plugin => self.every_fact(pin, |fact| {
+                plugin_keeps_access(fact, require_plugin_warnings)
+            }),
             Kind::Flow => self.every_fact(pin, flow_keeps_access),
             Kind::Ability | Kind::MemoryProfile => self
                 .no_new_asks
                 .contains(&(pin.name.clone(), pin.version.clone())),
             // These grant nothing themselves. The packages they bring in are
             // changed packages too, so each one is checked on its own.
-            Kind::Persona | Kind::Role => true,
-            Kind::Skill => false,
+            Kind::Persona | Kind::Role | Kind::Skill => true,
         }
     }
 
     /// Whether consumers returned facts about this exact release and all of
     /// them pass. A consumer that answers with plain text lists the release in
     /// its section's `packages` and proves nothing about access.
-    fn every_fact(&self, pin: &CatalogPin, passes: fn(&Value) -> bool) -> bool {
+    fn every_fact(&self, pin: &CatalogPin, passes: impl Fn(&Value) -> bool) -> bool {
         let about_pin = |row: &&Value| {
             row["package"] == pin.name.as_str() && row["version"] == pin.version.as_str()
         };

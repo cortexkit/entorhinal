@@ -51,6 +51,27 @@ impl FakeRegistry {
         signed_list(self, seq, &[GITHUB_PERSONA]);
         format!("/v1/packages/{}", &GITHUB_PERSONA[1..])
     }
+
+    pub(crate) fn serve_signed_default_entries(
+        &self,
+        seq: u64,
+        entries: &[(&str, &str)],
+        registry: Option<&str>,
+    ) {
+        let mut statement = defaults_vectors()["cases"]["with_install"]["statement"].clone();
+        if let Some(registry) = registry {
+            statement["registry"] = json!(registry);
+        }
+        statement["seq"] = json!(seq);
+        statement["install"] = json!(entries
+            .iter()
+            .map(|(name, version)| json!({"name":name,"version":version}))
+            .collect::<Vec<_>>());
+        let signed = signed(statement, &vectors("status")["registry_keys"]["root-1"]);
+        self.serve("/v1/registry/defaults", Reply::bytes(json!({
+            "schema":entorhinal_catalog::defaults::DOMAIN,"statement":signed["record"],"signature":signed["signature"],
+        }).to_string()));
+    }
 }
 
 fn serve_personas(fake: &FakeRegistry, scope_certified: bool, names: &[&str]) {
@@ -149,16 +170,7 @@ fn signed_list(fake: &FakeRegistry, seq: u64, names: &[&str]) {
 }
 
 fn signed_entries(fake: &FakeRegistry, seq: u64, entries: &[(&str, &str)]) {
-    let mut statement = defaults_vectors()["cases"]["with_install"]["statement"].clone();
-    statement["seq"] = json!(seq);
-    statement["install"] = json!(entries
-        .iter()
-        .map(|(name, version)| json!({"name":name,"version":version}))
-        .collect::<Vec<_>>());
-    let signed = signed(statement, &vectors("status")["registry_keys"]["root-1"]);
-    fake.serve("/v1/registry/defaults", Reply::bytes(json!({
-        "schema":entorhinal_catalog::defaults::DOMAIN,"statement":signed["record"],"signature":signed["signature"],
-    }).to_string()));
+    fake.serve_signed_default_entries(seq, entries, None);
 }
 
 fn configure(handler: &mut ProjectsHandler, fake: &FakeRegistry) -> RegistryStore {

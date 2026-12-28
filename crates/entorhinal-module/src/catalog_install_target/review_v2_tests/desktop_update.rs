@@ -6,6 +6,9 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_agent::CatalogPin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "desktop_update/signed_default.rs"]
+mod signed_default;
+
 const SENTRY: &str = "@cortexkit/plugin-sentry";
 const NOTES: &str = "@cortexkit/plugin-notes";
 const TOOLS: &str = "@cortexkit/plugin-tools";

@@ -167,8 +167,12 @@ pub struct Consumer {
 pub(super) type Replacements = BTreeMap<String, PreparedPackage>;
 
 impl Consumer {
+    pub(super) fn consumes(&self, kind: Kind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
     pub(super) fn checks_replacements_for(&self, kind: Kind) -> bool {
-        self.check_replaces && self.kinds.contains(&kind)
+        self.check_replaces && self.consumes(kind)
     }
 
     fn replacement<'a>(

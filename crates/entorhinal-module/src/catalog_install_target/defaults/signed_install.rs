@@ -1,4 +1,5 @@
 use super::{DefaultWork, HubPreview};
+use crate::catalog_install_target::review_v2::signed_default_review_required;
 use crate::catalog_install_target::{
     prepared_packages, Change, InstalledBy, ReviewUse, DEFAULT_CAPABILITY_MISSING, SET,
 };
@@ -25,14 +26,13 @@ impl DefaultWork {
             .map(|_| ())
     }
 
-    /// Installs the pending signed defaults. The packages in `refused`, given
-    /// by name and version, aren't tried: they stay recorded as waiting for a
-    /// person to approve their publisher. Capability skips stay pending but
-    /// unrecorded, so another computer can install them or this one can retry
-    /// when its providers change.
+    /// Installs the pending signed defaults. Packages held for a person are
+    /// not retried, and the original refusal stays recorded. Capability skips
+    /// stay pending but unrecorded, so another computer can install them or
+    /// this one can retry when its providers change.
     pub(crate) async fn reconcile_signed_installs_except(
         &self,
-        refused: &[(String, String)],
+        held: &[Failure],
         capability_skipped: &[(String, String)],
     ) -> Result<Vec<(String, String)>, HandlerError> {
         let entries = self
@@ -47,15 +47,11 @@ impl DefaultWork {
         let mut failures = Vec::new();
         let mut skipped = Vec::new();
         for entry in entries {
-            if refused
+            if let Some(failure) = held
                 .iter()
-                .any(|(name, version)| *name == entry.name && *version == entry.version)
+                .find(|failure| failure.name == entry.name && failure.version == entry.version)
             {
-                failures.push(Failure {
-                    name: entry.name,
-                    version: entry.version,
-                    code: "publisher_trust_required".into(),
-                });
+                failures.push(failure.clone());
                 continue;
             }
             if capability_skipped
@@ -278,39 +274,59 @@ impl SignedInstall {
         if old.closure.iter().any(|pin| pin.name == self.entry.name) {
             return Ok(None);
         }
-        // Refuse other publishers before asking any consumer to check the
-        // packages. This refusal repeats on every retry until a person installs
-        // the package, and consumer checks are expensive.
+        // Check the publisher of each added or updated release before opening
+        // any package consumer.
         if prepared_packages(&plan.selection, &plan.candidates)
             .iter()
             .filter(|package| !package.root_certified)
             .any(|package| {
                 package.pin.name == self.entry.name
-                    || !old
-                        .closure
-                        .iter()
-                        .any(|held| held.same_content(&package.pin))
+                    || !old.closure.iter().any(|held| {
+                        held.name == package.pin.name && held.same_content(&package.pin)
+                    })
             })
         {
             return Err(HandlerError::new(
                 "publisher_trust_required",
-                "a signed default and its new dependencies require CortexKit-certified publishers",
+                "a signed default and its new or updated dependencies require CortexKit-certified publishers",
             ));
         }
-        let (mut proposal, _) = work
-            .propose_resolved(change, (old, plan), now, None, deadline, ReviewUse::App)
-            .await?;
-        if proposal.review_detail.as_ref().is_some_and(|detail| {
-            detail
-                .checks
-                .iter()
-                .any(|check| check.picks.is_some() || !check.needs.is_empty())
-        }) {
-            return Err(HandlerError::new(
-                "install_review_required",
-                "this package requires choices or connections before installation",
-            ));
+        if !old.allows_default_addition(&plan.selection) {
+            return Err(signed_default_review_required());
         }
+        let lifted: Vec<_> = plan
+            .selection
+            .closure
+            .iter()
+            .filter(|new| {
+                old.closure
+                    .iter()
+                    .any(|held| held.name == new.name && !held.same_content(new))
+            })
+            .cloned()
+            .collect();
+        let mut proposal = if lifted.is_empty() {
+            let (proposal, _) = work
+                .propose_resolved(change, (old, plan), now, None, deadline, ReviewUse::App)
+                .await?;
+            if proposal.review_detail.as_ref().is_some_and(|detail| {
+                detail
+                    .checks
+                    .iter()
+                    .any(|check| check.picks.is_some() || !check.needs.is_empty())
+            }) {
+                return Err(signed_default_review_required());
+            }
+            proposal
+        } else {
+            let review = work
+                .build_signed_default_review(change, (old, plan), now, deadline)
+                .await?;
+            if !review.allows_default_lifts(&lifted) {
+                return Err(signed_default_review_required());
+            }
+            review.built.proposal
+        };
         let root = proposal
             .selection
             .pins

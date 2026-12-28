@@ -6,7 +6,8 @@
 //! verifies and checks the change, but never prompts or writes the selection;
 //! the review is stored in a machine-local table.
 use super::{
-    Candidates, Change, ExactUpdate, InstallAdd, InstallUpdate, Requirements, ReviewUse, Work,
+    Candidates, Change, ExactUpdate, InstallAdd, InstallSelection, InstallUpdate, Proposal,
+    ProposeFacts, Requirements, ReviewUse, SelectionPlan, Work,
 };
 use crate::catalog_consumer::{
     self,
@@ -680,6 +681,13 @@ fn reached_packages(subject: &str, requires: &super::Requirements) -> BTreeSet<S
     reached
 }
 
+pub(super) fn signed_default_review_required() -> HandlerError {
+    HandlerError::new(
+        "install_review_required",
+        "this starter package needs a person to review its changes before installation",
+    )
+}
+
 impl Work {
     #[allow(clippy::too_many_arguments)]
     async fn review_sections(
@@ -692,6 +700,7 @@ impl Work {
         deadline: Instant,
         require_known_kinds: bool,
         accepted: consumer_v2::AcceptedPicks,
+        signed_default: bool,
     ) -> Result<Result<Vec<consumer_v2::Section>, Unchecked>, HandlerError> {
         if prepared.is_empty() {
             return Ok(Ok(vec![]));
@@ -714,6 +723,20 @@ impl Work {
                     .iter()
                     .filter_map(|pkg| pkg.before.map(|before| (pkg.package.pin.kind, before)))
                     .collect();
+                // A legacy check cannot attest that an updated package keeps its
+                // existing access if it was not told what the package replaces.
+                if signed_default
+                    && replaced.iter().any(|&(kind, _)| {
+                        matches!(
+                            kind,
+                            Kind::Plugin | Kind::Flow | Kind::Ability | Kind::MemoryProfile
+                        ) && consumers.iter().any(|consumer| {
+                            consumer.consumes(kind) && !consumer.checks_replacements_for(kind)
+                        })
+                    })
+                {
+                    return Err(signed_default_review_required());
+                }
                 let mut replacements = catalog_consumer::Replacements::new();
                 self.check_replacements(&consumers, &replaced, &mut replacements)
                     .await?;
@@ -737,10 +760,11 @@ impl Work {
             Err((error, module_failure))
                 if error.code == "consumer_unavailable"
                     && !catalog_consumer::is_replaced_package_unavailable(&error)
-                    && error
-                        .detail
-                        .as_ref()
-                        .is_none_or(|d| d["reason"] != "review_v2_unsupported") =>
+                    && (signed_default
+                        || error
+                            .detail
+                            .as_ref()
+                            .is_none_or(|d| d["reason"] != "review_v2_unsupported")) =>
             {
                 Ok(Err(Unchecked::consumer_failed(&error, module_failure)))
             }
@@ -789,18 +813,12 @@ impl Work {
         &self,
         change: &ReviewChange,
         binding: &Binding,
-        options: CheckOptions<'_>,
+        mut options: CheckOptions<'_>,
         now: i64,
         deadline: Instant,
     ) -> Result<UpdateReview, HandlerError> {
-        let CheckOptions {
-            connect_ref,
-            require_known_kinds,
-            picks: mut asked,
-            growth_text,
-        } = options;
         // Permissions are of use only while Approvals can take them.
-        asked.grant = asked.grant
+        options.picks.grant = options.picks.grant
             && catalog_consumer::approvals_declares(
                 self.daemon.as_ref(),
                 catalog_consumer::APPROVALS_OPTION_GRANT,
@@ -814,15 +832,76 @@ impl Work {
             ReviewUse::V2
         };
         let work = self.for_pass();
-        let (mut proposal, facts) = work
+        let resolved = work
             .propose_detailed(
                 edit,
                 now,
-                (!removing).then_some(connect_ref),
+                (!removing).then_some(options.connect_ref),
                 deadline,
                 review_use,
             )
             .await?;
+        work.review_proposal(change, binding, options, deadline, resolved, false)
+            .await
+    }
+
+    /// Checks the exact selection that passed the signed-default publisher and
+    /// version checks, without resolving it again as an ordinary add.
+    pub(super) async fn build_signed_default_review(
+        &self,
+        change: Change,
+        resolved: (InstallSelection, SelectionPlan),
+        now: i64,
+        deadline: Instant,
+    ) -> Result<UpdateReview, HandlerError> {
+        let review = ReviewChange::Add(change.add[0].clone());
+        let connect_ref = mint_connect_ref()?;
+        let options = CheckOptions {
+            connect_ref: &connect_ref,
+            require_known_kinds: true,
+            picks: consumer_v2::AcceptedPicks {
+                packages: true,
+                grant: false,
+            },
+            growth_text: false,
+        };
+        let resolved = self
+            .propose_resolved(
+                change,
+                resolved,
+                now,
+                Some(&connect_ref),
+                deadline,
+                ReviewUse::V2,
+            )
+            .await?;
+        self.review_proposal(
+            &review,
+            &Binding::default(),
+            options,
+            deadline,
+            resolved,
+            true,
+        )
+        .await
+    }
+
+    async fn review_proposal(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        options: CheckOptions<'_>,
+        deadline: Instant,
+        (mut proposal, facts): (Proposal, ProposeFacts),
+        signed_default: bool,
+    ) -> Result<UpdateReview, HandlerError> {
+        let CheckOptions {
+            connect_ref,
+            require_known_kinds,
+            picks: asked,
+            growth_text,
+        } = options;
+        let removing = matches!(change, ReviewChange::Remove(_));
         let next = &proposal.selection.closure;
         let old = &facts.old;
         let rows = Rows {
@@ -832,10 +911,15 @@ impl Work {
         // Include each updated package and its dependencies. A shared dependency
         // can also change the closure of a root not named in the batch.
         let mut reached = reached_packages(change.subject(), &facts.requires);
-        if let ReviewChange::Update(ReviewUpdate::Roots(updates)) = change {
+        let batch = if let ReviewChange::Update(ReviewUpdate::Roots(updates)) = change {
             for update in &updates[1..] {
                 reached.extend(reached_packages(&update.name, &facts.requires));
             }
+            true
+        } else {
+            false
+        };
+        if batch || signed_default {
             reached.extend(
                 next.iter()
                     .filter(|pin| {
@@ -899,7 +983,7 @@ impl Work {
                 .iter()
                 .find(|pin| pin.name == name)
                 .expect("leaving package was held");
-            let (summary, title, first_party) = work.held_display(pin, deadline).await?;
+            let (summary, title, first_party) = self.held_display(pin, deadline).await?;
             if pin.name == change.subject() {
                 subject_title = title;
             }
@@ -941,7 +1025,7 @@ impl Work {
             .filter(|pkg| !pkg.present || pkg.package.pin.kind == Kind::Flow && facts.flow_consumer)
             .map(|pkg| pkg.package.clone())
             .collect();
-        let sections = work
+        let sections = self
             .review_sections(
                 &requested,
                 &review_packages,
@@ -954,6 +1038,7 @@ impl Work {
                 deadline,
                 require_known_kinds,
                 asked,
+                signed_default,
             )
             .await?;
         if let Err(reason) = &sections {

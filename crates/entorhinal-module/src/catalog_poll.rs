@@ -224,13 +224,19 @@ impl Gauges {
         failures
     }
 }
-// A starter package held for publisher approval waits for a person to approve
-// it, so it is not a computer fault and must not degrade health. It stays
-// recorded and is still reported by catalog.install_status.
+fn waiting_for_person(code: &str) -> bool {
+    matches!(
+        code,
+        "publisher_trust_required" | "install_review_required" | "pin_conflict"
+    )
+}
+
+// Review and pin conflicts are not computer faults. They still appear in
+// catalog.install_status so a person can act on them.
 pub(crate) fn health_default_install_failures(failures: &[Failure]) -> Vec<&Failure> {
     failures
         .iter()
-        .filter(|failure| failure.code != PUBLISHER_TRUST_REQUIRED)
+        .filter(|failure| !waiting_for_person(&failure.code))
         .collect()
 }
 
@@ -270,13 +276,9 @@ fn delay(now: i64, offset: u64, failures: u64) -> Duration {
 const DEFAULTS_SETTLE: Duration = Duration::from_secs(1);
 /// How often default installs are retried when nothing changed.
 const DEFAULTS_RETRY: Duration = Duration::from_secs(60);
-/// The code of a starter package that only a person can approve, because its
-/// publisher isn't certified by CortexKit.
-const PUBLISHER_TRUST_REQUIRED: &str = "publisher_trust_required";
-/// How often such a package is checked again when nothing changed here. Asking
-/// costs several registry requests and nearly always gets the same answer, but
-/// a new certificate is only visible at the registry.
-const REFUSED_PUBLISHER_RETRY: Duration = Duration::from_millis(HOUR_MS);
+/// Retry held installs less often when inputs have not changed. Some changes,
+/// such as a new publisher certificate, are only visible at the registry.
+const WAITING_FOR_PERSON_RETRY: Duration = Duration::from_millis(HOUR_MS);
 
 /// What decides the outcome of a default-install pass. Statuses, fetched
 /// registry keys and recorded failures are left out because a pass writes them
@@ -610,10 +612,10 @@ impl Worker {
         };
         let mut previous = None;
         // Packages of the last pass that need a person's approval. They are left
-        // alone until an input changes or `check_refused_at` comes.
-        let mut refused = Vec::<(String, String)>::new();
+        // alone until an input changes or the hourly retry comes.
+        let mut held = Vec::<Failure>::new();
         let mut capability_skipped = Vec::new();
-        let mut check_refused_at = Instant::now();
+        let mut check_held_at = Instant::now();
         let mut catalog_changes = self.catalog_changes.clone();
         let mut catalog_generation = None;
         while self.store.upgrade().is_some() {
@@ -633,42 +635,40 @@ impl Worker {
             if before.is_none() || before != previous || !watch_live {
                 capability_skipped.clear();
             }
-            if before.is_none() || before != previous || now >= check_refused_at {
-                refused.clear();
-                check_refused_at = now + REFUSED_PUBLISHER_RETRY;
+            if before.is_none() || before != previous || now >= check_held_at {
+                held.clear();
+                check_held_at = now + WAITING_FOR_PERSON_RETRY;
             }
             let mut retry_at = now + DEFAULTS_RETRY;
             if self.store().is_some() {
-                let result = Box::pin(
-                    defaults.reconcile_signed_installs_except(&refused, &capability_skipped),
-                )
-                .await;
+                let result =
+                    Box::pin(defaults.reconcile_signed_installs_except(&held, &capability_skipped))
+                        .await;
                 match result {
                     Ok(skipped) => {
                         capability_skipped = skipped;
-                        refused = self
+                        held = self
                             .health
                             .catalog
                             .default_install_failures()
                             .into_iter()
-                            .filter(|failure| failure.code == PUBLISHER_TRUST_REQUIRED)
-                            .map(|failure| (failure.name, failure.version))
+                            .filter(|failure| waiting_for_person(&failure.code))
                             .collect();
                         let only_accounted_for = before.as_ref().is_some_and(|inputs| {
                             inputs.signed.iter().all(|entry| {
-                                refused
-                                    .iter()
-                                    .chain(capability_skipped.iter().filter(|_| watch_live))
-                                    .any(|(name, version)| {
+                                held.iter().any(|failure| {
+                                    failure.name == entry.name && failure.version == entry.version
+                                }) || watch_live
+                                    && capability_skipped.iter().any(|(name, version)| {
                                         *name == entry.name && *version == entry.version
                                     })
                             })
                         });
-                        retry_at = if only_accounted_for && !refused.is_empty() {
-                            check_refused_at
+                        retry_at = if only_accounted_for && !held.is_empty() {
+                            check_held_at
                         } else if only_accounted_for && watch_live && !capability_skipped.is_empty()
                         {
-                            now + REFUSED_PUBLISHER_RETRY
+                            now + WAITING_FOR_PERSON_RETRY
                         } else {
                             Instant::now() + DEFAULTS_RETRY
                         };

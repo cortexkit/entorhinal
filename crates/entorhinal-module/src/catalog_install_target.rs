@@ -2289,8 +2289,9 @@ impl Work {
                 _ => return Err(error),
             }
         };
-        // Adding a package must not downgrade an installed dependency.
-        if requested.is_empty() {
+        // Ordinary adds cannot downgrade a dependency. Signed defaults check
+        // resolved changes separately and leave any downgrade for review.
+        if requested.is_empty() && !signed_default {
             for pin in &closure {
                 if let Some(conflict) = released.remove(&pin.name) {
                     let resolved: semver::Version =
