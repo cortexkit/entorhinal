@@ -51,6 +51,7 @@ const DERIVED: &[&str] = &[
     "derived_root_parent",
     "root_owned_remotes",
     "project_root_key",
+    "project_root_replaced",
     "project_root",
     "project",
     "workspace_root_approval",
@@ -220,6 +221,7 @@ fn rebuild_prefixes(source: &Path) -> String {
         // Check the new projections separately to keep the recorded prefix bytes.
         let newer_tables = [
             "workspace_root_approval",
+            "project_root_replaced",
             "project_pack",
             "catalog_install_pin",
             "catalog_install_lock",
@@ -1402,6 +1404,28 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("cortexkit_schema_needed"),
             Value::Null,
         ],
+    ]);
+    expected_schema.extend([
+        vec![json!("table"), json!("project_root_replaced"), json!("project_root_replaced"), json!(concat!(
+            "CREATE TABLE project_root_replaced (\n",
+            "        canonical_root TEXT NOT NULL REFERENCES project_root(canonical_root) ON DELETE CASCADE,\n",
+            "        ordinal INTEGER NOT NULL,\n",
+            "        replaced_root TEXT NOT NULL,\n",
+            "        PRIMARY KEY (canonical_root, ordinal),\n",
+            "        UNIQUE (canonical_root, replaced_root)\n",
+            "    )"
+        ))],
+        vec![json!("index"), json!("sqlite_autoindex_project_root_replaced_1"), json!("project_root_replaced"), Value::Null],
+        vec![json!("index"), json!("sqlite_autoindex_project_root_replaced_2"), json!("project_root_replaced"), Value::Null],
+        vec![json!("table"), json!("relocate_root_receipt"), json!("relocate_root_receipt"), json!(concat!(
+            "CREATE TABLE relocate_root_receipt (\n",
+            "        request_key TEXT PRIMARY KEY,\n",
+            "        request_digest TEXT NOT NULL,\n",
+            "        response_json TEXT NOT NULL,\n",
+            "        created_at INTEGER NOT NULL\n",
+            "    )"
+        ))],
+        vec![json!("index"), json!("sqlite_autoindex_relocate_root_receipt_1"), json!("relocate_root_receipt"), Value::Null],
     ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(

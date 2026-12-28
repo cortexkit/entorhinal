@@ -236,6 +236,7 @@ pub(super) const PROJECTS: &[Verb] = &[
     verb("refresh-key", "<dir>", "        ", "fill a missing repository key, preserving approval"),
     verb("attach", "<path> [--project ID] [--label L] [--yes]", "\n                           ", "preview the matched project/key; --yes asks you to verify it's you"),
     verb("remove-root", "<project> <dir>", "\n                          ", "remove one root from a project"),
+    verb("relocate", "<project-id> <from-root> <to-root> [--confirm-token <token>] [--expected-revision <rev>] [--request-key <key>]", "\n                          ", "reconnect a moved folder and approve it after you verify it's you"),
     verb("move-root", "<dir> --to-new-project <name>", "\n                          ", "move a checkout and its key into a new project"),
     verb("rebind", "<dir>", "            ", "rebind a replaced folder (approval still needed)"),
     verb("owned-remotes", "<root> <name>...", "\n                          ", "own exactly these remote names").alternatives(&[

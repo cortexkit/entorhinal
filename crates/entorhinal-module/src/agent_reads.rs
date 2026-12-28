@@ -2126,6 +2126,7 @@ mod tests {
             "agent.dispose_many",
             "register",
             "project.register_many",
+            "project.relocate_root",
             "project.folder_add",
             "project.folder_cancel",
             "assign_workspace",
@@ -2237,6 +2238,7 @@ mod tests {
             manifest["capabilities"]["provides"],
             json!([
                 "project-identity/v1",
+                "project-relocate-root/v1",
                 "agent-identity/v1",
                 "doctor/v1",
                 "bind-no-project/v1",

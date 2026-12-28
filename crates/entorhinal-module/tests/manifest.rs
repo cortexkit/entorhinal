@@ -74,6 +74,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         manifest["capabilities"]["provides"],
         serde_json::json!([
             "project-identity/v1",
+            "project-relocate-root/v1",
             "agent-identity/v1",
             "doctor/v1",
             "bind-no-project/v1",

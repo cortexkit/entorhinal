@@ -154,6 +154,7 @@ mod project_kind;
 mod project_pack;
 mod project_remove;
 mod register_many;
+mod relocate_root;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
 #[allow(dead_code)]
@@ -1038,6 +1039,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.apply_avatar_manifest",
     "register",
     register_many::METHOD,
+    relocate_root::METHOD,
     "assign_workspace",
     "set_workspace_root",
     workspace_approval::APPROVE,
@@ -1132,6 +1134,7 @@ const FOLDER_CONFIRM_OPERATIONS: &[&str] = &[
 const ALWAYS_PROMPT_FOLDER_WRITES: &[&str] = &[
     "approve_root_confirmed",
     workspace_approval::APPROVE_CONFIRMED,
+    relocate_root::METHOD,
 ];
 
 const ROUTINE_CONFIRM_OPERATIONS: &[&str] = &[
@@ -2468,6 +2471,8 @@ impl ProjectsHandler {
             self.seed_kinds(request.params, key, received).await
         } else if request.method == register_many::METHOD {
             Box::pin(self.register_many(request.params, key, received)).await
+        } else if request.method == relocate_root::METHOD {
+            Box::pin(self.relocate_root(request.params, key, received)).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH_RELEASE {
@@ -3521,6 +3526,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List past project removals and their recorded outcomes, optionally for one project." }),
     ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
     (register_many::METHOD, PhoneOperationDetails { audience: &["app"], title: "Register several projects", description: "Register up to 200 projects and create their new workspaces with one Verify it's you." }),
+    (relocate_root::METHOD, PhoneOperationDetails { audience: &["app"], title: "Locate a moved project folder", description: "Replace and approve a project's folder on this computer after Verify it's you." }),
     ("remove_root", PhoneOperationDetails { audience: &["app"], title: "Remove a root folder", description: "Remove a root folder from a project, retiring its binding and worker containers." }),
     ("resolve", PhoneOperationDetails { audience: &["app"], title: "Find the project for a folder", description: "Find which registered project and root folder contain a given folder path." }),
     ("set_workspace_root", PhoneOperationDetails { audience: &["app"], title: "Set a workspace's root folder", description: "Set and approve a workspace's folder on this computer, or clear its folder." }),
@@ -3715,6 +3721,11 @@ fn manifest() -> ModuleManifest {
                     register_many::METHOD,
                     ManagementOperationKind::Mutate,
                     "After one Verify it's you, create new workspaces and register up to 200 projects, approving roots that can be bound and reporting each entry's outcome.",
+                ),
+                management_operation(
+                    relocate_root::METHOD,
+                    ManagementOperationKind::Mutate,
+                    "Replace and approve a project's folder on this computer without changing its project identity.",
                 ),
                 management_operation(
                     project_folder::ADD,
@@ -3955,7 +3966,7 @@ fn manifest() -> ModuleManifest {
     // makes that dependency enforceable. Breaking changes to either identity
     // surface require a new capability version.
     .capabilities(Some(CapabilityDeclarations {
-        provides: vec![PROJECT_IDENTITY_CAPABILITY.to_owned(), "agent-identity/v1".to_owned(),
+        provides: vec![PROJECT_IDENTITY_CAPABILITY.to_owned(), "project-relocate-root/v1".to_owned(), "agent-identity/v1".to_owned(),
             "doctor/v1".to_owned(),
             // Route admission trusts the daemon's session metadata, not a caller-supplied project.
             BIND_NO_PROJECT_CAPABILITY.to_owned(),
@@ -7150,6 +7161,7 @@ mod tests {
                 project_remove::RECEIPTS,
                 project_remove::REMOVED,
                 register_many::METHOD,
+                relocate_root::METHOD,
                 "register",
                 "remove_root",
                 "resolve",
@@ -7236,6 +7248,7 @@ mod tests {
         for name in [
             "register",
             register_many::METHOD,
+            relocate_root::METHOD,
             "assign_workspace",
             "set_workspace_root",
             project_folder::ADD,
@@ -7481,6 +7494,7 @@ mod tests {
             value["capabilities"]["provides"],
             serde_json::json!([
                 "project-identity/v1",
+                "project-relocate-root/v1",
                 "agent-identity/v1",
                 "doctor/v1",
                 "bind-no-project/v1",

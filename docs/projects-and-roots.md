@@ -35,8 +35,9 @@ The admission rules are in [module-surface.md](module-surface.md).
 
 Exit codes for every `ck projects` and `ck workspaces` command: 0 success, 2
 transport failure, 3 refused by the registry (the message starts with the
-refusal code), 64 usage error. Directories may be relative; they are made
-canonical before they are sent. `rebind` sends a missing registered path to
+refusal code), 64 usage error. Directories may be relative. Most commands
+canonicalize them before sending them; `relocate` keeps their spelling for the
+registry to check. `rebind` sends a missing registered path to
 the registry so it can report why the folder cannot be bound.
 
 Trusted Alfonso Desktop skips Verify it's you when registering a
@@ -130,6 +131,39 @@ queried path in `canonicalRoot`, and names the main root in `worktreeOf`. Worksp
 fields follow the project, but root approval and binding fields are omitted: a
 worktree is not approved merely because its main checkout is. Missing, unreadable
 or unmatched tokens (including retired bindings) leave the path implicit.
+
+## Reconnect a moved folder
+
+After moving or renaming a project folder on disk, pick **Locate folder...** in
+Alfonso Desktop, or run:
+
+```sh
+ck projects relocate pj-0123456789abcdef /work/orchard /work/orchard-2027
+```
+
+Use the old registered path and the existing, canonical new path. This replaces
+the registration, not the files. Your project ID, workspace, Fonsos, and
+project memories stay the same. Open session folders below the old path follow
+the move unless they belong to a separate registered root.
+
+Verify it's you approves the new location in one step, even in trusted local
+Desktop or if you already added the destination as another root of the same
+project. Paired Desktop asks on the device you are using. The change is local
+and does not change repository ownership. If the registry cannot prove the
+destination matches, review it and retry with `--confirm-token <token>` from
+`different_target`. Do not reuse a stale token: review the current folder and,
+if one is returned, use the new token. With `root_busy`, wait for moves,
+archives, or active sessions to finish, or for session liveness to be known.
+
+Use `--expected-revision <rev>` with the old folder's `registrationRevision`
+from `ck projects list --json` to refuse if its registration changed, and
+`--request-key <key>` to retry the same request if its reply is lost. For the
+machine-readable success reply use `--json`.
+
+| Root record field (`enumerate`, `resolve`) | Meaning |
+| --- | --- |
+| `replacedRoots` | Previous paths for this registered folder, oldest first. It excludes the current path, keeps at most 16 distinct paths, and is omitted if empty. |
+| `registrationRevision` (`enumerate` only) | Opaque guard that identifies the registration even if the folder is missing or unbound. |
 
 ## Remove a project or workspace
 

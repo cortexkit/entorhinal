@@ -517,6 +517,7 @@ prints “nothing to seed” and does not prompt.
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
 | `rebind_root` | mutate | Rebind a replaced or unbound folder, keeping its project id; approval is still required. `root_identity_unverifiable` includes `detail: {reason, root}` when the folder or Git identity could not be verified. |
 | `remove_root` | mutate | Remove one root, retiring its binding and worker containers. Direct and the executive do not prompt; a paired desktop confirms on the asking computer. |
+| `project.relocate_root` | mutate | Replace a registered folder on this computer and approve the destination in one transaction. Direct or unclaimed paired Desktop only, with one required Verify it's you prompt. Refuses requests made as part of a flow. Advertised by `project-relocate-root/v1`. |
 | `move_root_to_new_project` | mutate | Operator only, without Verify it's you: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
@@ -530,6 +531,13 @@ A paired desktop uses the same daemon-stamped federated app route as `add_root`.
 Invalid writes are refused before prompting. Confirmation happens on the asking
 computer without a trusted-desktop shortcut. Folder paths are interpreted on
 the holding computer.
+
+`project.relocate_root` takes `{projectId, fromRoot, toRoot, requestKey?, expectedRegistrationRevision?, confirmToken?, actor?}` and returns `{project, fromRoot, toRoot, replacedRoots, affectedAgents}`. The source matches the stored path without following links; the destination must be an existing canonical directory. Repository ownership is never changed. Submit the source's `registrationRevision` from `enumerate` as `expectedRegistrationRevision` to refuse with `binding_stale` if the registration changed, even when it had no binding. An unproven destination returns `different_target` with a `detail.confirmToken` to submit after reviewing the folder; a changed target returns `different_target_stale`, even if it now matches. Busy sessions or Fonso moves and archives return `root_busy`. Folder-specific refusals identify the argument with `detail.which` and `detail.root`. Retry with the identical `requestKey` and inputs to recover a committed reply without prompting again.
+
+| Root record field (`enumerate`, `resolve`) | Shape | Meaning |
+| --- | --- | --- |
+| `replacedRoots` | optional string array | Previous registered paths on this computer, oldest first, with no duplicates or current path. At most 16 entries; omitted when empty. |
+| `registrationRevision` | string, `enumerate` only | Opaque revision of this registration, including missing or unbound folders. Use it as `expectedRegistrationRevision`; it is not the binding's `registrationEpoch`. |
 
 Project folder jobs are available only on unclaimed Direct and paired desktop
 routes, never on a flow, a paired phone, or a Fonso tool. Local Alfonso Desktop

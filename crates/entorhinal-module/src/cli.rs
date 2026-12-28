@@ -65,7 +65,7 @@ fn path_class(value: &str) -> PathClass {
     }
 }
 
-fn cli_path(value: &str, cwd: &str, mutation: bool) -> Result<String, String> {
+fn absolute_cli_path(value: &str, cwd: &str) -> Result<PathBuf, String> {
     #[cfg(windows)]
     match path_class(value) {
         PathClass::DriveRelative => {
@@ -77,11 +77,15 @@ fn cli_path(value: &str, cwd: &str, mutation: bool) -> Result<String, String> {
         PathClass::Ordinary => {}
     }
     let path = Path::new(value);
-    let joined = if path.is_absolute() {
+    Ok(if path.is_absolute() {
         path.to_path_buf()
     } else {
         Path::new(cwd).join(path)
-    };
+    })
+}
+
+fn cli_path(value: &str, cwd: &str, mutation: bool) -> Result<String, String> {
+    let joined = absolute_cli_path(value, cwd)?;
     let result = if mutation {
         let raw = joined
             .to_str()
@@ -310,6 +314,18 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 let Some(value) = rest
                     .next()
                     .filter(|value| !value.starts_with('-') && !value.is_empty())
+                else {
+                    return Invocation::Refuse(format!("{argument} needs a value"));
+                };
+                args.push(argument.clone());
+                args.push(value.clone());
+            }
+            "--confirm-token" | "--expected-revision" | "--request-key"
+                if face == Face::Projects && verb.as_deref() == Some("relocate") =>
+            {
+                let Some(value) = rest
+                    .next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
                 else {
                     return Invocation::Refuse(format!("{argument} needs a value"));
                 };
@@ -559,7 +575,7 @@ ck-entorhinal — the registry module (supervised by the subc daemon)
 This binary is the module itself; it is not an operator command. The operator
 surface is:
 
-   ck projects      list, register, resolve, remove, add-root, remove-root, move-root,
+   ck projects      list, register, resolve, remove, add-root, remove-root, move-root, relocate,
                    refresh-key, attach, owned-remotes, approve, unapprove, trust, verify, log
    ck workspaces    list, assign, remove, root, clear-root, approve, unapprove
    ck agents        create, rename, retire, tag, labels, list, show
@@ -681,6 +697,9 @@ fn build_failure_exit(message: &str) -> u8 {
 }
 
 fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
+    if command.face == Face::Projects && command.verb == "relocate" {
+        return build_relocate(&command.args, cwd);
+    }
     if command.face == Face::Projects && command.verb == "domain" {
         let [project, value] = command.args.as_slice() else {
             return Err("domain needs <project-id> <@scope/name> or <project-id> --clear".into());
@@ -1054,6 +1073,38 @@ fn most_arguments(command: &Command) -> Option<usize> {
         | (Face::Workspaces, "assign" | "root" | "set-root") => Some(2),
         _ => None,
     }
+}
+
+fn build_relocate(args: &[String], cwd: &str) -> Result<(String, Value), String> {
+    let [project, from, to, options @ ..] = args else {
+        return Err("relocate needs <project-id> <from-root> <to-root>".into());
+    };
+    // Keep the argument spelling. In particular, a link at the old location
+    // must not redirect the registration lookup, and retries may name gone paths.
+    let path = |value: &str| {
+        absolute_cli_path(value, cwd)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| format!("path_not_unicode: {value}"))
+    };
+    let mut params = json!({"projectId":project, "fromRoot":path(from)?, "toRoot":path(to)?});
+    let (pairs, extra) = options.as_chunks::<2>();
+    for [flag, value] in pairs {
+        let field = match flag.as_str() {
+            "--confirm-token" => "confirmToken",
+            "--expected-revision" => "expectedRegistrationRevision",
+            "--request-key" => "requestKey",
+            other => return Err(format!("unexpected relocate argument '{other}'")),
+        };
+        if !params[field].is_null() {
+            return Err(format!("{flag} may only be given once"));
+        }
+        params[field] = json!(value);
+    }
+    if let Some(extra) = extra.first() {
+        return Err(format!("unexpected relocate argument '{extra}'"));
+    }
+    Ok((super::relocate_root::METHOD.into(), params))
 }
 
 fn build_project_kind(args: &[String]) -> Result<(String, Value), String> {
@@ -2695,6 +2746,12 @@ fn render(command: &Command, value: &Value) {
             }
         }
         (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
+        (Face::Projects, "relocate") => println!(
+            "Relocated project {} from {} to {} and approved the folder.",
+            entorhinal_core::prompt_text::quote_verbatim(&text(&value["project"]["name"])),
+            entorhinal_core::prompt_text::quote_path(&text(&value["fromRoot"])),
+            entorhinal_core::prompt_text::quote_path(&text(&value["toRoot"])),
+        ),
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "take") => println!("{}", format_agent_take(value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
@@ -6386,6 +6443,51 @@ mod cli_transport_tests {
 #[cfg(test)]
 mod launch_path_tests {
     use super::*;
+
+    #[test]
+    fn relocate_root_cli_keeps_paths_for_retry_and_sends_all_flags() {
+        let args = [
+            "relocate",
+            "pj-0123456789abcdef",
+            "orchard/./",
+            "orchard-2027",
+            "--confirm-token",
+            "rel1:test",
+            "--expected-revision",
+            "rev1:1:00000000000000000000000000000001",
+            "--request-key",
+            "retry-1",
+            "--json",
+        ]
+        .map(str::to_owned);
+        let Invocation::Command(command) = parse(Face::Projects, &args) else {
+            panic!("expected a relocation command")
+        };
+        let (method, payload) = build_at(&command, "/work").unwrap();
+        assert!(command.json);
+        assert_eq!(method, "project.relocate_root");
+        assert_eq!(
+            payload,
+            json!({
+                "projectId":"pj-0123456789abcdef", "fromRoot":Path::new("/work").join("orchard/./"),
+                "toRoot":Path::new("/work").join("orchard-2027"), "confirmToken":"rel1:test",
+                "expectedRegistrationRevision":"rev1:1:00000000000000000000000000000001", "requestKey":"retry-1",
+            })
+        );
+        assert!(may_ask_operator(&method, &payload));
+        let Invocation::Report(help) = parse(Face::Projects, &["relocate".into(), "--help".into()])
+        else {
+            panic!("expected relocation help")
+        };
+        for flag in [
+            "--confirm-token",
+            "--expected-revision",
+            "--request-key",
+            "--json",
+        ] {
+            assert!(help.contains(flag), "missing {flag}: {help}");
+        }
+    }
 
     fn command(face: Face, verb: &str, args: &[&str]) -> Command {
         Command {
