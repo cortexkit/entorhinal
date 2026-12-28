@@ -1,7 +1,77 @@
 use super::*;
 use crate::{
-    fake_door::Effect, fake_participant::Effect as ParticipantEffect, log_client::TransportError,
+    agent_ops::{OperatorConfirmError, OperatorConfirmer},
+    fake_door::Effect,
+    fake_participant::{Effect as ParticipantEffect, FakeParticipant},
+    log_client::TransportError,
 };
+use cortexkit_role_agent_data::describe::{Formats, PREPARE_RECEIVER_READS};
+
+const FLOOR: &str = "test/v1+floor";
+
+fn archive_formats(reads: &[&str]) -> Formats {
+    Formats::new(
+        [("agent".into(), "test/v1".into())].into(),
+        reads.iter().map(|format| (*format).into()).collect(),
+    )
+}
+
+fn prepared_item(module: &str, session_ref: String, format: &str) -> Value {
+    json!({"ref_kind":"agent","ref":AGENT,"sessionRef":session_ref,
+        "stream":format!("reserved:{module}"),"endOffset":42,"digest":"a".repeat(64),
+        "format":format,"frozen":true})
+}
+
+enum ChangeDuringConfirmation {
+    Reads(Arc<FakeParticipant>),
+    Feature(Arc<FakeParticipant>),
+}
+
+#[async_trait]
+impl OperatorConfirmer for ChangeDuringConfirmation {
+    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+        match self {
+            Self::Reads(participant) => participant.set_formats(archive_formats(&[FLOOR])),
+            Self::Feature(participant) => participant.set_features(&[PREPARE_RECEIVER_READS]),
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn archive_review_refuses_read_or_feature_changes_during_confirmation() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &["entorhinal", "runner"]);
+    claim_ready(&a, "held_here").await;
+    let runner = a.participants["runner"].clone();
+    runner.set_formats(archive_formats(&["test/v1"]));
+    for (key, change) in [
+        (
+            "reads-changed",
+            ChangeDuringConfirmation::Reads(runner.clone()),
+        ),
+        (
+            "feature-changed",
+            ChangeDuringConfirmation::Feature(runner.clone()),
+        ),
+    ] {
+        a.machine.handler.operator_confirmer = Arc::new(change);
+        refuse(
+            &mut Records::default(),
+            &a,
+            DIRECT,
+            ARCHIVE,
+            archive_request(key),
+            "operator_approval_stale",
+        )
+        .await;
+    }
+    assert!(!runner
+        .wire_calls()
+        .iter()
+        .any(|(op, _)| op == "agent_data.prepare"));
+    ArchiveMachine::close_all([a]).await;
+}
 
 #[tokio::test(start_paused = true)]
 async fn archive_review_retries_startup_claim_when_membership_catches_up() {
@@ -105,6 +175,9 @@ async fn archive_review_refuses_unconfirmed_prepared_formats_before_seal() {
                     }))
                     .unwrap(),
                 );
+            } else {
+                a.participants[module]
+                    .set_formats(Formats::new(Default::default(), vec!["test/v1".into()]));
             }
             let cut = admit(
                 &mut Records::default(),
@@ -128,6 +201,184 @@ async fn archive_review_refuses_unconfirmed_prepared_formats_before_seal() {
             ArchiveMachine::close_all([a]).await;
         }
     }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn archive_review_refuses_mixed_prepared_formats_for_one_kind() {
+    drive(async {
+        let world = World::new().await;
+        let a = world.machine(A, &["entorhinal", "runner"]);
+        claim_ready(&a, "held_here").await;
+        a.participants["runner"].set_formats(archive_formats(&["test/v1", FLOOR]));
+        a.participants["runner"].set_prepare(
+            serde_json::from_value(json!({"items":[
+            prepared_item("runner", "11".repeat(16), "test/v1"),
+            prepared_item("runner", "22".repeat(16), FLOOR)
+        ],"external":[]}))
+            .unwrap(),
+        );
+        let cut = admit(
+            &mut Records::default(),
+            &a,
+            RELAY,
+            ARCHIVE,
+            archive_request("mixed-formats"),
+            "mixed",
+        )
+        .await;
+        a.drive_to(&cut, MoveStep::Aborted).await;
+        let row = a.row(&cut);
+        assert_eq!(row.reason.as_deref(), Some("archive_format_unconfirmed"));
+        assert_eq!(
+            row.detail,
+            Some(json!({"module_id":"runner","ref_kind":"agent"}))
+        );
+        assert!(a.door.archive(&cut).is_none());
+        ArchiveMachine::close_all([a]).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn archive_review_seals_prepared_formats_and_restore_checks_them_before_import() {
+    drive(async {
+        let world = World::new().await;
+        let modules = &["broca", "entorhinal", "mc"];
+        let a = world.machine(A, modules);
+        let b = world.machine(B, modules);
+        claim_ready(&a, "held_here").await;
+        for (index, module) in [(0, "broca"), (2, "mc")] {
+            a.participants[module].set_formats(archive_formats(&[FLOOR]));
+            b.participants[module].set_formats(archive_formats(&["test/v1"]));
+            let item = prepared_item(module, format!("{:032x}", index + 16), FLOOR);
+            a.participants[module].set_prepare(
+                serde_json::from_value(json!({"items":[item],"external":[]})).unwrap(),
+            );
+        }
+        a.participants["broca"].set_features(&[PREPARE_RECEIVER_READS]);
+        a.participants["mc"].script(
+            "agent_data.prepare",
+            ParticipantEffect::LoseReply(TransportError::NoReply),
+        );
+        a.participants["mc"].script(
+            "agent_data.status",
+            ParticipantEffect::FailBefore(TransportError::NoReply),
+        );
+        let mut records = Records::default();
+        let cut = admit(
+            &mut records,
+            &a,
+            RELAY,
+            ARCHIVE,
+            archive_request("prepared-format"),
+            "prepared",
+        )
+        .await;
+        a.tick(&cut).await;
+        let row = a.row(&cut);
+        let plan_ref = plan_session_ref(AGENT, &cut);
+        assert_eq!(row.step, MoveStep::Preparing);
+        assert_eq!(row.plan["_source"]["pending"]["module_id"], "mc");
+        assert_eq!(row.plan["formats"]["broca"]["agent"], FLOOR);
+        assert_eq!(row.plan["archive_writes"]["broca"]["agent"], "test/v1");
+        assert!(
+            !a.door
+                .session_calls()
+                .iter()
+                .any(|(op, p)| { op == "session.admit" && p["sessionRef"] == plan_ref }),
+            "entorhinal must not seal its plan before mc answers prepare"
+        );
+
+        a.drive_to(&cut, MoveStep::Done).await;
+        let sent = a
+            .door
+            .session_calls()
+            .into_iter()
+            .find_map(|(op, p)| (op == "session.admit" && p["sessionRef"] == plan_ref).then_some(p))
+            .unwrap();
+        let sealed: crate::session_move::restore_plan::RestorePlan = serde_json::from_slice(
+            &crate::session_move::unhex(sent["bytes"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sealed
+                .participants
+                .iter()
+                .map(|p| p.module.as_str())
+                .collect::<Vec<_>>(),
+            *modules
+        );
+        let label = a.door.archive(&cut).unwrap().archive.label;
+        for module in ["broca", "mc"] {
+            let participant = sealed
+                .participants
+                .iter()
+                .find(|p| p.module == module)
+                .unwrap();
+            assert_eq!(participant.formats.as_ref().unwrap()["agent"], FLOOR);
+            let label_entry = label
+                .participants
+                .iter()
+                .find(|p| p.module == module)
+                .unwrap();
+            assert_eq!(label_entry.format, FLOOR);
+            assert_eq!(
+                a.row(&cut).plan["archive_writes"][module]["agent"],
+                "test/v1"
+            );
+            let calls = a.participants[module].wire_calls();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|(op, _)| op == "agent_data.prepare")
+                    .count(),
+                2
+            );
+            for (op, params) in calls {
+                if op == "agent_data.prepare" && module == "broca" {
+                    assert_eq!(params.get("receiver_reads"), Some(&json!([FLOOR])));
+                } else {
+                    assert!(params.get("receiver_reads").is_none(), "{module} {op}");
+                }
+            }
+        }
+
+        claim_ready(&b, "archived").await;
+        let refused = admit(
+            &mut records,
+            &b,
+            DIRECT,
+            RESTORE,
+            restore_request(&cut, "only-original-format"),
+            "refused",
+        )
+        .await;
+        b.drive_to(&refused, MoveStep::Aborted).await;
+        assert_eq!(
+            b.row(&refused).reason.as_deref(),
+            Some("restore_runner_missing")
+        );
+        for module in ["broca", "mc"] {
+            assert!(!b.participants[module]
+                .wire_calls()
+                .iter()
+                .any(|(op, _)| op == "agent_data.import"));
+            b.participants[module].set_formats(archive_formats(&[FLOOR]));
+        }
+        let restored = admit(
+            &mut records,
+            &b,
+            DIRECT,
+            RESTORE,
+            restore_request(&cut, "prepared-format-supported"),
+            "restored",
+        )
+        .await;
+        b.drive_to(&restored, MoveStep::Done).await;
+        claim_ready(&b, "held_here").await;
+        ArchiveMachine::close_all([a, b]).await;
+    })
     .await;
 }
 

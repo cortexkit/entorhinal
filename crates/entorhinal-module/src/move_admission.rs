@@ -16,7 +16,10 @@ use super::{
     shared_write::OPERATOR_BOUND,
     HandlerError, ProjectsHandler, RouteKey,
 };
-use cortexkit_role_agent_data::{busy::BusyState, describe::PREPARE_OTHERS};
+use cortexkit_role_agent_data::{
+    busy::BusyState,
+    describe::{PREPARE_OTHERS, PREPARE_RECEIVER_READS},
+};
 use entorhinal_core::{
     agent::{AgentRow, OPERATOR_SUMMARY_LIMIT},
     agent_waiting::WaitingRow,
@@ -656,6 +659,10 @@ impl ProjectsHandler {
         if !others.is_empty() {
             move_plan["prepare_others"] = json!(others);
         }
+        let receiver_reads = prepare_receiver_reads_for_move(&plan, target.as_ref());
+        if !receiver_reads.is_empty() {
+            move_plan["prepare_receiver_reads"] = json!(receiver_reads);
+        }
         let row = AgentMove {
             cut_id: super::log_client::encode_hex(&random),
             agent_id: request.agent_id,
@@ -938,6 +945,53 @@ pub(super) fn prepare_others(plan: &[PlannedParticipant]) -> BTreeSet<String> {
                 .any(|feature| feature == PREPARE_OTHERS)
         })
         .map(|p| p.client.module_id.clone())
+        .collect()
+}
+
+pub(super) fn prepare_receiver_reads_for_move(
+    plan: &[PlannedParticipant],
+    target: Option<&Node>,
+) -> BTreeMap<String, Vec<String>> {
+    let Some(target) = target else {
+        return BTreeMap::new();
+    };
+    prepare_receiver_reads(plan, |p| {
+        let receiver = target
+            .participants
+            .iter()
+            .find(|r| r.module == p.client.module_id)?;
+        Some(receiver.formats.as_ref()?.reads.clone())
+    })
+}
+
+pub(super) fn prepare_receiver_reads_for_archive(
+    plan: &[PlannedParticipant],
+) -> BTreeMap<String, Vec<String>> {
+    prepare_receiver_reads(plan, |p| {
+        let formats = Formats::from(p.description.formats.clone()?);
+        formats.valid().then_some(formats.reads)
+    })
+}
+
+fn prepare_receiver_reads(
+    plan: &[PlannedParticipant],
+    reads_for: impl Fn(&PlannedParticipant) -> Option<Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    plan.iter()
+        .filter(|p| {
+            p.description
+                .features
+                .iter()
+                .flatten()
+                .any(|feature| feature == PREPARE_RECEIVER_READS)
+        })
+        .filter_map(|p| {
+            let mut reads = reads_for(p)?;
+            let mut seen = BTreeSet::new();
+            // An empty list still tells the participant that reads were advertised.
+            reads.retain(|read| !read.is_empty() && seen.insert(read.clone()));
+            Some((p.client.module_id.clone(), reads))
+        })
         .collect()
 }
 
@@ -2338,6 +2392,88 @@ mod tests {
         )
         .await;
         (f, agent)
+    }
+
+    #[test]
+    fn move_receiver_reads_snapshot_keeps_empty_and_omits_unknown_receivers() {
+        use cortexkit_role_agent_data::describe::DescribeReply;
+
+        let plan: Vec<_> = ["full", "empty", "unknown", "missing", "legacy"]
+            .into_iter()
+            .map(|module| {
+                let mut description = DescribeReply::new(vec!["agent".into()], vec![], false);
+                if module != "legacy" {
+                    description = description
+                        .with_features(vec![PREPARE_RECEIVER_READS.into()])
+                        .unwrap();
+                }
+                PlannedParticipant {
+                    client: ParticipantClient::new(&Participant {
+                        module_id: module.into(),
+                        transport: Arc::new(FakeParticipant::new(&["agent"], vec![])),
+                    }),
+                    refs: vec![],
+                    description,
+                }
+            })
+            .collect();
+        let target: Node = serde_json::from_value(json!({"v":1,"box":TARGET,"written_at":700,
+        "participants":[
+            {"module":"full","optional":false,"ref_kinds":["agent"],
+                "formats":{"writes":{},"reads":["test/v2","","test/v1","test/v2"]}},
+            {"module":"empty","optional":false,"ref_kinds":["agent"],
+                "formats":{"writes":{},"reads":[]}},
+            {"module":"unknown","optional":false,"ref_kinds":["agent"]},
+            {"module":"legacy","optional":false,"ref_kinds":["agent"],
+                "formats":{"writes":{},"reads":["test/v1"]}}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            json!(prepare_receiver_reads_for_move(&plan, Some(&target))),
+            json!({"empty":[],"full":["test/v2","test/v1"]})
+        );
+        assert!(prepare_receiver_reads_for_move(&plan, None).is_empty());
+    }
+
+    #[test]
+    fn archive_receiver_reads_snapshot_uses_only_valid_local_formats_and_feature() {
+        use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
+
+        let plan: Vec<_> = [
+            ("full", Some(vec!["test/v2", "test/v1", "test/v2"])),
+            ("invalid", Some(vec![""])),
+            ("empty", Some(vec![])),
+            ("unknown", None),
+            ("legacy", Some(vec!["test/v1"])),
+        ]
+        .into_iter()
+        .map(|(module, reads)| {
+            let mut description = DescribeReply::new(vec!["agent".into()], vec![], false);
+            if module != "legacy" {
+                description = description
+                    .with_features(vec![PREPARE_RECEIVER_READS.into()])
+                    .unwrap();
+            }
+            if let Some(reads) = reads {
+                description = description.with_formats(Formats::new(
+                    BTreeMap::new(),
+                    reads.into_iter().map(str::to_owned).collect(),
+                ));
+            }
+            PlannedParticipant {
+                client: ParticipantClient::new(&Participant {
+                    module_id: module.into(),
+                    transport: Arc::new(FakeParticipant::new(&["agent"], vec![])),
+                }),
+                refs: vec![],
+                description,
+            }
+        })
+        .collect();
+        assert_eq!(
+            json!(prepare_receiver_reads_for_archive(&plan)),
+            json!({"empty":[],"full":["test/v2","test/v1"]})
+        );
     }
 
     #[test]

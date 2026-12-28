@@ -8,7 +8,8 @@ use super::{
     liveness_bus::Read,
     move_admission::{
         busy_refusal, carried_data, carried_participants, check_live_ref_cap, freeze_participants,
-        move_busy, plan_move_participants, prepare_others, waiting_unsupported, BusyProbe,
+        move_busy, plan_move_participants, prepare_others, prepare_receiver_reads_for_archive,
+        waiting_unsupported, BusyProbe,
     },
     move_driver::{backoff, retry_wait, Worker},
     participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
@@ -45,7 +46,7 @@ pub(super) const RESTORE_CANCEL: &str = "agent.restore_cancel";
 
 const WAIT: &str = "_archive_wait";
 const LIVENESS: &str = "agent.session_liveness";
-type Formats = BTreeMap<String, BTreeMap<String, String>>;
+pub(super) type Formats = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +102,9 @@ struct Snapshot {
     data_refs: Vec<MoveRef>,
     participants: Vec<MoveParticipant>,
     formats: Formats,
+    archive_reads: BTreeMap<String, Vec<String>>,
     prepare_others: BTreeSet<String>,
+    prepare_receiver_reads: BTreeMap<String, Vec<String>>,
     carried: serde_json::Map<String, Value>,
     label: ArchiveLabel,
 }
@@ -128,7 +131,7 @@ fn held_here(location: AgentWhere) -> Result<AgentWhere, HandlerError> {
     }
 }
 
-fn label_participants(
+pub(super) fn label_participants(
     participants: &[MoveParticipant],
     formats: &Formats,
 ) -> Vec<ArchiveParticipant> {
@@ -583,6 +586,7 @@ impl ProjectsHandler {
                 detail: Some(json!({"module":p.client.module_id})),
             });
         }
+        let mut archive_reads = BTreeMap::new();
         let mut formats: Formats = plan
             .iter()
             .filter_map(|p| {
@@ -590,6 +594,7 @@ impl ProjectsHandler {
                 if !formats.valid() {
                     return None;
                 }
+                archive_reads.insert(p.client.module_id.clone(), formats.reads);
                 let writes: BTreeMap<_, _> = formats
                     .writes
                     .into_iter()
@@ -632,7 +637,9 @@ impl ProjectsHandler {
                 data_refs,
                 participants,
                 formats,
+                archive_reads,
                 prepare_others: prepare_others(&plan),
+                prepare_receiver_reads: prepare_receiver_reads_for_archive(&plan),
                 carried: carried_data(&waiting),
                 label,
             },
@@ -751,12 +758,19 @@ impl ProjectsHandler {
         let now = (self.clock)();
         let mut stored_plan = json!({"agent_id":request.agent_id,"from":snapshot.own,
             "claim_version":snapshot.generation,"hub_gen":snapshot.generation,
-            "participants":snapshot.participants,"formats":snapshot.formats,"label":snapshot.label});
+            "participants":snapshot.participants,"formats":snapshot.formats,
+            "archive_writes":snapshot.formats,"label":snapshot.label});
+        if !snapshot.archive_reads.is_empty() {
+            stored_plan["archive_reads"] = json!(snapshot.archive_reads);
+        }
         if !snapshot.carried.is_empty() {
             stored_plan["carried"] = Value::Object(snapshot.carried);
         }
         if !snapshot.prepare_others.is_empty() {
             stored_plan["prepare_others"] = json!(snapshot.prepare_others);
+        }
+        if !snapshot.prepare_receiver_reads.is_empty() {
+            stored_plan["prepare_receiver_reads"] = json!(snapshot.prepare_receiver_reads);
         }
         let step = match classify_busy(&busy, false)? {
             Busy::Running(entry) => {

@@ -766,6 +766,13 @@ participant and no other operation gets it. The saved plan's local
 `prepare_others` lists these modules, so a restarted source repeats the same
 request; the shared move record doesn't have it.
 
+**Receiver formats.** A participant whose `describe.features` lists
+`prepare_receiver_reads` gets `receiver_reads` on `prepare` when the matching
+participant has advertised formats. A move uses the destination node's
+`formats.reads`; an archive uses the local participant's valid `formats.reads`.
+An advertised empty list is sent as `[]`. The source saves these lists at
+admission and reuses them on retry without publishing them to the hub.
+
 Samples: [agent-data-refs-v1](../test-vectors/agent-data-refs-v1/README.md).
 
 Tests: `data_refs_export_with_the_bindings_and_leave_when_the_source_releases`,
@@ -779,10 +786,12 @@ Tests: `data_refs_export_with_the_bindings_and_leave_when_the_source_releases`,
 An archive keeps the Fonso's identity but replaces its computer residence with
 an engram archive file. `agent.archive` runs on the current holder. It waits
 for the Fonso to be idle, freezes and exports its participants, and seals the
-cut with a restore plan. The plan records the frozen refs and the write formats
-from live participant descriptions. A prepared item that does not match its
-declared format fails the archive with `archive_format_unconfirmed`. Entorhinal
-writes `session-bindings/v2` for archives, or v3 when the Fonso has data
+cut with a restore plan. Each planned ref kind must have a declared write
+format. A participant may prepare items in that format or one it declares it
+can read, but all items of the same ref kind must use the same format. Otherwise
+the archive fails with `archive_format_unconfirmed`. Entorhinal prepares last
+so its sealed restore plan and the archive label name the confirmed formats.
+Entorhinal writes `session-bindings/v2` for archives, or v3 when the Fonso has data
 references, and the plan names the one written. It reads v1, v2 and v3; ordinary
 moves still write v1 when no binding names a data holder. The package closure
 uses `package-closure/v1` for both. After engram

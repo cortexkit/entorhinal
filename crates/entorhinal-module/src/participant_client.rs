@@ -725,6 +725,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prepare_receiver_reads_vectors_preserve_empty_and_reject_invalid_requests() {
+        use cortexkit_role_agent_data::{describe::PREPARE_RECEIVER_READS, ops, vectors};
+
+        let vectors: Value = serde_json::from_str(
+            vectors::file("prepare-receiver-reads.json").expect("published receiver reads vectors"),
+        )
+        .unwrap();
+        let describe: DescribeReply = serde_json::from_value(vectors["describe"].clone()).unwrap();
+        assert_eq!(describe.features, Some(vec![PREPARE_RECEIVER_READS.into()]));
+
+        let requests = vectors["requests"].as_array().unwrap();
+        assert!(requests
+            .iter()
+            .any(|vector| vector["params"]["receiver_reads"] == json!([])));
+        for vector in requests {
+            let method = vector["method"].as_str().unwrap();
+            assert_eq!(method, ops::PREPARE);
+            let params = vector_params(vector);
+            let request = Request::decode(method, &params).unwrap();
+            assert_eq!(request.params(), params, "{}", vector["name"]);
+            round_trip_vector(&request, params, vector_reply_for(method), true).await;
+        }
+
+        let refused = vectors["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 4);
+        for vector in refused {
+            let method = vector["method"].as_str().unwrap();
+            let error = Request::decode(method, &vector_params(vector)).unwrap_err();
+            assert_eq!(
+                error.code,
+                RefusalCode::InvalidRequest,
+                "{}",
+                vector["name"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn diverged_reason_vectors_decode_and_reject_malformed_reasons() {
         use cortexkit_role_agent_data::vectors;
 

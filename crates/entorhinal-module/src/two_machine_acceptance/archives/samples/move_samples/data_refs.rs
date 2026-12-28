@@ -14,7 +14,10 @@ use crate::{
     participant_client::AgentRef,
     two_machine_acceptance::archives::samples::{self as archive_samples, failures::Prompt},
 };
-use cortexkit_role_agent_data::busy::{BusyEntry, BusyState};
+use cortexkit_role_agent_data::{
+    busy::{BusyEntry, BusyState},
+    describe::PREPARE_RECEIVER_READS,
+};
 use entorhinal_core::move_record::MoveRef;
 
 const SET: &str = "agent.set_data_refs";
@@ -395,14 +398,85 @@ async fn data_refs_unsupported_receiver_refuses_before_anyone_is_asked() {
 }
 
 #[tokio::test]
+async fn data_refs_move_replays_snapshotted_receiver_reads_and_keeps_them_off_hub() {
+    let world = World::new().await;
+    let (a, b) = computers(&world).await;
+    bind_session(&a);
+    set_parts(&a, &PARTS).await;
+    for module in [HARNESS, OPTIONAL] {
+        a.participants[module].set_features(&[PREPARE_RECEIVER_READS]);
+    }
+    a.participants[OPTIONAL].set_formats(cortexkit_role_agent_data::describe::Formats::new(
+        Default::default(),
+        vec!["test/v1".into()],
+    ));
+    advertise(&b, &a, |participants| {
+        for participant in participants {
+            let reads = &mut participant.formats.as_mut().unwrap().reads;
+            match participant.module.as_str() {
+                HARNESS => reads.insert(0, "test/v1+floor".into()),
+                OPTIONAL => reads.clear(),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    let cut = start(&mut MoveRecords::default(), &a, "receiver-reads").await;
+    let expected = json!({"harness":["test/v1+floor","test/v1"],"optional":[]});
+    assert_eq!(a.row(&cut).plan["prepare_receiver_reads"], expected);
+    a.participants[HARNESS].script(
+        "agent_data.prepare",
+        Effect::LoseReply(TransportError::NoReply),
+    );
+    a.participants[HARNESS].script(
+        "agent_data.status",
+        Effect::FailBefore(TransportError::NoReply),
+    );
+    a.tick(&cut).await;
+    assert_eq!(a.row(&cut).plan["_source"]["pending"]["module_id"], HARNESS);
+    let before_restart = calls(&a, HARNESS, "agent_data.prepare");
+    assert_eq!(before_restart.len(), 1);
+
+    advertise(&b, &a, |_| {}).await;
+    a.drive_to(&cut, MoveStep::Published).await;
+    let harness = calls(&a, HARNESS, "agent_data.prepare");
+    assert!(harness.len() > before_restart.len());
+    assert!(harness.iter().all(|request| request == &before_restart[0]));
+    for module in [HARNESS, OPTIONAL, "runner"] {
+        let prepared = calls(&a, module, "agent_data.prepare");
+        assert!(!prepared.is_empty(), "{module}");
+        for params in prepared {
+            assert_eq!(
+                params.get("receiver_reads"),
+                expected.get(module),
+                "{module}"
+            );
+        }
+        for (op, params) in a.participants[module].wire_calls() {
+            if op != "agent_data.prepare" {
+                assert!(params.get("receiver_reads").is_none(), "{module} {op}");
+            }
+        }
+    }
+    watched_move(&b, &cut, hub_moves::State::Published).await;
+    let published = json!(b.hub.watched_move(&cut).await.unwrap().unwrap().body);
+    assert!(
+        !published.to_string().contains("receiver_reads"),
+        "{published}"
+    );
+    ArchiveMachine::close_all([a, b]).await;
+}
+
+#[tokio::test]
 async fn data_refs_unknown_prepare_repeats_the_same_others_before_the_abort() {
     let world = World::new().await;
     let (a, b) = computers(&world).await;
     bind_session(&a);
     set_parts(&a, &PARTS).await;
+    let harness = &a.participants[HARNESS];
+    harness.set_features(&["prepare_others", PREPARE_RECEIVER_READS]);
     let mut records = MoveRecords::default();
     let cut = start(&mut records, &a, "move").await;
-    let harness = &a.participants[HARNESS];
     harness.script(
         "agent_data.prepare",
         Effect::LoseReply(TransportError::NoReply),
@@ -420,6 +494,12 @@ async fn data_refs_unknown_prepare_repeats_the_same_others_before_the_abort() {
     assert_eq!(prepared.len(), 2);
     assert_eq!(prepared[0], prepared[1]);
     assert!(prepared[0].get("others").is_some());
+    assert_eq!(prepared[0].get("receiver_reads"), Some(&json!(["test/v1"])));
+    for (op, params) in harness.wire_calls() {
+        if op != "agent_data.prepare" {
+            assert!(params.get("receiver_reads").is_none(), "{op}");
+        }
+    }
     assert_eq!(
         stored_parts(&a),
         owned(&PARTS),

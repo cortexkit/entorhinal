@@ -2,6 +2,7 @@
 //! and ref set recorded at admission, never a fresh daemon discovery result.
 
 use crate::{
+    archive_ops::{label_participants, Formats},
     door_client::{
         ArchiveLabel, ArchiveTicket, ArchiveWriteState, CutItem, CutRequest as DoorCut, DoorError,
         HandoffState, HubStatusReply, ReleaseOutcome, SealArchive, SealRequest, SealState,
@@ -22,6 +23,7 @@ use crate::{
 };
 use cortexkit_role_agent_data::{
     errors::{codes::BUSY, DriverAction},
+    prepare::PreparedItem,
     refs::CutId,
     release::ArchiveId,
 };
@@ -162,7 +164,13 @@ struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<ArchiveLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    formats: Option<Value>,
+    formats: Option<Formats>,
+    /// The admitted writes, kept apart from the prepared formats in `formats`
+    /// so a retry validates against the same declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_writes: Option<Formats>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    archive_reads: BTreeMap<String, Vec<String>>,
     #[serde(
         default,
         rename = "_archive_wait",
@@ -184,6 +192,9 @@ struct Plan {
     /// shared move record that older computers decode strictly.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     prepare_others: BTreeSet<String>,
+    /// Receiver formats captured at admission, not shared in the hub record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prepare_receiver_reads: BTreeMap<String, Vec<String>>,
     /// The hub move record's `waiting` list, decided just before the seal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<String>,
@@ -211,6 +222,70 @@ fn carried_item(module: &str, stream: &WaitingStream) -> CutItem {
 }
 
 impl Plan {
+    fn confirm_archive_formats(
+        &mut self,
+        participant: &MoveParticipant,
+        items: &[PreparedItem],
+    ) -> Result<(), Failure> {
+        let module = &participant.module_id;
+        let unconfirmed = |kind: &str| {
+            let mut failure = Failure::new("agent_data.prepare", "archive_format_unconfirmed");
+            failure.detail = json!({"module_id":module,"ref_kind":kind});
+            failure
+        };
+        let writes = self.archive_writes.as_ref().or(self.formats.as_ref());
+        let declared = |kind: &str| writes?.get(module)?.get(kind).map(String::as_str);
+        for reference in &participant.refs {
+            if declared(&reference.ref_kind).is_none() {
+                return Err(unconfirmed(&reference.ref_kind));
+            }
+        }
+
+        let mut prepared = BTreeMap::new();
+        for item in items {
+            let kind = item.ref_kind.as_str();
+            let format = item.format.as_str();
+            if module == "entorhinal" {
+                let expected = if kind == PLAN_KIND {
+                    Some(PLAN_FORMAT)
+                } else {
+                    declared(kind)
+                };
+                if expected != Some(format) {
+                    return Err(unconfirmed(kind));
+                }
+                continue;
+            }
+            if declared(kind) != Some(format)
+                && !self
+                    .archive_reads
+                    .get(module)
+                    .is_some_and(|reads| reads.contains(&item.format))
+            {
+                return Err(unconfirmed(kind));
+            }
+            if prepared
+                .insert(kind, format)
+                .is_some_and(|previous| previous != format)
+            {
+                return Err(unconfirmed(kind));
+            }
+        }
+
+        if !prepared.is_empty() {
+            let formats = self.formats.get_or_insert_with(BTreeMap::new);
+            formats.entry(module.clone()).or_default().extend(
+                prepared
+                    .into_iter()
+                    .map(|(kind, format)| (kind.to_owned(), format.to_owned())),
+            );
+            if let Some(label) = &mut self.label {
+                label.participants = label_participants(&self.participants, formats);
+            }
+        }
+        Ok(())
+    }
+
     fn hub_record(&self, cut: &str) -> Result<hub_moves::Move, Failure> {
         Ok(hub_moves::Move::published(
             &self.record(cut),
@@ -1051,8 +1126,14 @@ impl Source {
         participant: &MoveParticipant,
         participants: &[MoveParticipant],
         prepare_others: &BTreeSet<String>,
+        prepare_receiver_reads: &BTreeMap<String, Vec<String>>,
     ) -> Result<CutRequest, Failure> {
         let request = self.request(participant)?;
+        let request = if let Some(reads) = prepare_receiver_reads.get(&participant.module_id) {
+            request.with_receiver_reads(reads.clone())
+        } else {
+            request
+        };
         if !prepare_others.contains(&participant.module_id) {
             return Ok(request);
         }
@@ -1168,9 +1249,20 @@ impl Source {
         let mut participants = plan.participants.clone();
         participants.retain_mut(crate::move_readiness::keep_live_refs);
         let prepared_participants = plan.source.prepared.then(|| participants.clone());
-        let mut items = Vec::new();
+        let mut prepared_items = vec![Vec::new(); participants.len()];
         let cut = participants.clone();
-        for participant in &mut participants {
+        let archive = row.kind == Some(MoveKind::Archive);
+        let mut order: Vec<_> = (0..participants.len()).collect();
+        if archive {
+            // Entorhinal seals the restore plan from the checkpoint, so it
+            // must prepare after the other modules' formats are saved.
+            order.sort_by_key(|&index| participants[index].module_id == "entorhinal");
+            if plan.archive_writes.is_none() {
+                plan.archive_writes = plan.formats.clone();
+            }
+        }
+        for index in order {
+            let participant = &mut participants[index];
             if participant.carried {
                 // Its data is waiting here: the module neither prepares nor
                 // exports, and the waiting streams are sealed below.
@@ -1179,7 +1271,12 @@ impl Source {
             let client = self
                 .client(&mut plan.source, &participant.module_id)
                 .await?;
-            let request = self.prepare_request(participant, &cut, &plan.prepare_others)?;
+            let request = self.prepare_request(
+                participant,
+                &cut,
+                &plan.prepare_others,
+                &plan.prepare_receiver_reads,
+            )?;
             plan.source.pending = Some(PendingCall {
                 module_id: participant.module_id.clone(),
                 op: "agent_data.prepare".into(),
@@ -1197,38 +1294,13 @@ impl Source {
                     return Err(failure);
                 }
             };
-            if row.kind == Some(MoveKind::Archive) {
-                let declared = |kind: &str| {
-                    plan.formats
-                        .as_ref()
-                        .and_then(|formats| formats[&participant.module_id][kind].as_str())
-                };
-                let unconfirmed = participant
-                    .refs
-                    .iter()
-                    .map(|r| r.ref_kind.as_str())
-                    .find(|kind| declared(kind).is_none())
-                    .or_else(|| {
-                        reply.items.iter().find_map(|item| {
-                            let format = if participant.module_id == "entorhinal"
-                                && item.ref_kind == PLAN_KIND
-                            {
-                                Some(PLAN_FORMAT)
-                            } else {
-                                declared(&item.ref_kind)
-                            };
-                            (format != Some(item.format.as_str())).then_some(item.ref_kind.as_str())
-                        })
-                    });
-                if let Some(kind) = unconfirmed {
-                    // The participant answered and may be frozen. Cleanup can
-                    // abort it without replaying the completed prepare call.
-                    plan.source.pending = None;
-                    let mut failure =
-                        Failure::new("agent_data.prepare", "archive_format_unconfirmed");
-                    failure.detail = json!({"module_id":participant.module_id,"ref_kind":kind});
-                    return Err(failure);
-                }
+            if archive {
+                plan.confirm_archive_formats(participant, &reply.items)
+                    .inspect_err(|_| {
+                        // The participant answered and may be frozen. Cleanup can
+                        // abort it without replaying the completed prepare call.
+                        plan.source.pending = None;
+                    })?;
             }
             participant.external = reply
                 .external
@@ -1239,7 +1311,7 @@ impl Source {
                         .map_err(|_| Failure::new("agent_data.prepare", "invalid_external_ref"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            items.extend(reply.items.into_iter().map(|item| CutItem {
+            prepared_items[index].extend(reply.items.into_iter().map(|item| CutItem {
                 session_ref: item.session_ref,
                 stream: item.stream,
                 end_offset: item.end_offset,
@@ -1256,6 +1328,7 @@ impl Source {
                 return Ok(());
             }
         }
+        let mut items: Vec<_> = prepared_items.into_iter().flatten().collect();
         for participant in participants.iter().filter(|p| p.carried) {
             let carried = plan
                 .carried
@@ -1821,8 +1894,12 @@ impl Source {
         self.holds
             .succeeded(row, "agent_data.status", &pending.module_id);
         let result = if pending.op == "agent_data.prepare" {
-            let request =
-                self.prepare_request(&participant, &plan.participants, &plan.prepare_others)?;
+            let request = self.prepare_request(
+                &participant,
+                &plan.participants,
+                &plan.prepare_others,
+                &plan.prepare_receiver_reads,
+            )?;
             client.prepare(&request).await.map(|_| ())
         } else {
             client.export(&request).await.map(|_| ())
@@ -2473,7 +2550,10 @@ mod tests {
             })).unwrap();
             if archived {
                 row.kind = Some(MoveKind::Archive);
-                plan.formats = Some(json!({(vault::MODULE):{"agent":vault::FORMAT}}));
+                plan.formats = Some(BTreeMap::from([(
+                    vault::MODULE.into(),
+                    BTreeMap::from([("agent".into(), vault::FORMAT.into())]),
+                )]));
             } else {
                 plan.source.release_holder_box = Some(vault::ARCHIVE_OR_BOX.into());
             }
