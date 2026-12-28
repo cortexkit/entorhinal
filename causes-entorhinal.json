@@ -1,0 +1,11 @@
+{
+  "schema": "cortexkit.causes/v1",
+  "owner": "entorhinal",
+  "causes": [
+    {
+      "code": "fonsos_not_taken_over",
+      "group": "other",
+      "about": "The joined restore skipped taking over Fonsos because the backup did not record which computer it came from. The user can take them over under Computers."
+    }
+  ]
+}
