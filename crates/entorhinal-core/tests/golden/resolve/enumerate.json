@@ -19,6 +19,7 @@
               "value": "0000000000000000000000000000000000000000000000000000000000000003"
             },
             "registrationEpoch": "00000000000000000000000000000009",
+            "registrationRevision": "rev1:12:00000000000000000000000000000001",
             "remotes": [],
             "root": "/fixture/lone"
           }
@@ -42,6 +43,7 @@
             "identity": "replaced",
             "incarnation": null,
             "registrationEpoch": null,
+            "registrationRevision": "rev1:12:00000000000000000000000000000002",
             "remotes": [
               {
                 "name": "origin",
@@ -63,6 +65,7 @@
               "value": "0000000000000000000000000000000000000000000000000000000000000005"
             },
             "registrationEpoch": "00000000000000000000000000000006",
+            "registrationRevision": "rev1:12:00000000000000000000000000000003",
             "remotes": [
               {
                 "name": "origin",
@@ -97,6 +100,7 @@
               "value": "0000000000000000000000000000000000000000000000000000000000000007"
             },
             "registrationEpoch": "00000000000000000000000000000008",
+            "registrationRevision": "rev1:12:00000000000000000000000000000004",
             "remotes": [],
             "root": "/fixture/plain-folder"
           }

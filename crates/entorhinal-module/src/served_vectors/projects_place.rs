@@ -1093,6 +1093,22 @@ async fn project_writes_match_published_file() {
         before.as_object_mut().unwrap().remove("workspaceId"),
         Some(json!(WORKSPACE))
     );
+    for (old, new) in before["rootRecords"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(after["rootRecords"].as_array().unwrap())
+    {
+        let old_rev = old["registrationRevision"].as_str().unwrap();
+        let new_rev = new["registrationRevision"].as_str().unwrap();
+        assert_ne!(old_rev, new_rev, "the enumerate snapshot advanced");
+        assert_eq!(
+            old_rev.rsplit(':').next(),
+            new_rev.rsplit(':').next(),
+            "unplacing keeps the root registration"
+        );
+        old["registrationRevision"] = new["registrationRevision"].clone();
+    }
     assert_eq!(after, &before);
 
     let params = json!({"projectId":UNPLACED,"workspaceId":null,"requestKey":"unplace-notes"});

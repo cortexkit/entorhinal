@@ -4169,7 +4169,10 @@ mod tests {
     fn check(name: &str, text: &str, mismatches: &mut Vec<String>) {
         let path = golden_dir().join(name);
         if std::env::var("UPDATE_GOLDENS").as_deref() == Ok("1") {
-            fs::create_dir_all(golden_dir()).unwrap();
+            let path = std::env::var_os("ENTO_CORE_GOLDENS_OUTPUT")
+                .map(|output| PathBuf::from(output).join(name))
+                .unwrap_or(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
             return;
         }
@@ -4335,9 +4338,24 @@ mod tests {
             &mut mismatches,
         );
 
+        let mut listed = f.store.enumerate(None).unwrap();
+        for (index, record) in listed
+            .projects
+            .iter_mut()
+            .flat_map(|project| project.root_records.iter_mut().flatten())
+            .enumerate()
+        {
+            let (generation, _) = crate::root_revision::Revision::parse(
+                record.registration_revision.as_deref().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(generation, listed.generation);
+            // The real hash includes scratch paths and journal timestamps.
+            record.registration_revision = Some(format!("rev1:{generation}:{:032x}", index + 1));
+        }
         check(
             "enumerate.json",
-            &normalizer.apply(&f.store.enumerate(None).unwrap()),
+            &normalizer.apply(&listed),
             &mut mismatches,
         );
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

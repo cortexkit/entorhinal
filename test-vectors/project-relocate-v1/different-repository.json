@@ -1,0 +1,3 @@
+[
+  {"caller":"local","case":"repointed-origin-with-same-incarnation","method":"project.relocate_root","prompts":[],"reply":{"code":"different_repository","detail":{"newRepository":"orchard/replacement","oldRepository":"orchard/original","root":"/work/orchard-2027","which":"toRoot"},"message":"Relocating cannot change the project's repository ownership"},"request":{"fromRoot":"/work/orchard","projectId":"pj-0123456789abcdef","toRoot":"/work/orchard-2027"}}
+]

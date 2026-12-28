@@ -81,6 +81,7 @@ mod context_session_v1_4;
 mod project_remove;
 mod project_removed;
 mod register_many;
+mod relocate_root;
 
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
@@ -843,11 +844,19 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
         .join("../../test-vectors")
         .join(directory)
         .join(name);
-    let served = normalize_fixture_ids(format!("[\n{}\n]\n", records.join(",\n")));
+    let served = normalize_fixture_ids(normalize_registration_revisions(format!(
+        "[\n{}\n]\n",
+        records.join(",\n")
+    )));
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
         if std::fs::read(&path).is_ok_and(|old| old == served.as_bytes()) {
             return;
         }
+        // A remote worker can write new artifacts but not replace checked-in
+        // inputs. Only the files with changed bytes need to be copied back.
+        let path = std::env::var_os("ENTO_SERVED_VECTORS_OUTPUT")
+            .map(|output| PathBuf::from(output).join(directory).join(name))
+            .unwrap_or(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, served).unwrap();
         println!("wrote {directory}/{name}");
@@ -858,6 +867,33 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             "{name} differs from the real handler reply"
         );
     }
+}
+
+fn normalize_registration_revisions(raw: String) -> String {
+    let mut ids = std::collections::BTreeMap::new();
+    let mut normalized = String::new();
+    let mut copied = 0;
+    for (offset, _) in raw.match_indices("rev1:") {
+        let Some((generation, rest)) = raw[offset + 5..].split_once(':') else {
+            continue;
+        };
+        let Some(hash) = rest.get(..32) else { continue };
+        if generation.is_empty()
+            || !generation.bytes().all(|b| b.is_ascii_digit())
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || rest.as_bytes().get(32) != Some(&b'"')
+        {
+            continue;
+        }
+        let start = offset + 5 + generation.len() + 1;
+        let next = ids.len() + 1;
+        let sample = ids.entry(hash).or_insert(next);
+        normalized.push_str(&raw[copied..start]);
+        normalized.push_str(&format!("{sample:032x}"));
+        copied = start + 32;
+    }
+    normalized.push_str(&raw[copied..]);
+    normalized
 }
 
 #[test]
@@ -2463,11 +2499,30 @@ async fn project_resolve_v1_records_roundtrip_through_project_identity() {
             request.unwrap_or_else(|error| panic!("{label}: request decode failed: {error}"));
         }
 
-        let reply = record["reply"].clone();
+        let mut reply = record["reply"].clone();
         let decoded: pid::Outcome<R> = serde_json::from_value(reply.clone())
             .unwrap_or_else(|error| panic!("{label}: reply decode failed: {error}; reply={reply}"));
         let encoded = serde_json::to_value(decoded)
             .unwrap_or_else(|error| panic!("{label}: reply encode failed: {error}"));
+        if record["request"]["method"] == "enumerate" {
+            // The pinned project-identity reader accepts additive fields but
+            // does not model this new revision. Validate it on the wire, then
+            // check that the reader still preserves every older member.
+            let generation = reply["result"]["generation"].as_i64().unwrap();
+            let prefix = format!("rev1:{generation}:");
+            for project in reply["result"]["projects"].as_array_mut().unwrap() {
+                for root in project["rootRecords"].as_array_mut().into_iter().flatten() {
+                    let revision = root
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("registrationRevision")
+                        .unwrap();
+                    let hash = revision.as_str().unwrap().strip_prefix(&prefix).unwrap();
+                    assert_eq!(hash.len(), 32, "{label}: registration revision hash length");
+                    assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+                }
+            }
+        }
         let mut changes = Vec::new();
         changed_members(&reply, &encoded, "", &mut changes);
         // Value equality preserves member presence, including null versus absent,
