@@ -15,7 +15,7 @@ use crate::{
     RegistryStore, RemoveRootRequest,
 };
 
-mod prompt;
+pub(crate) mod prompt;
 
 #[derive(Clone)]
 pub enum FolderWrite {

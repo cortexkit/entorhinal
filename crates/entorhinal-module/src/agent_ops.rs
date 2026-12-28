@@ -1748,6 +1748,7 @@ pub(crate) mod tests {
                             | "approve_projects"
                             | "register"
                             | crate::register_many::METHOD
+                            | crate::relocate_root::METHOD
                             | "attach_root"
                             | "add_root"
                             | crate::workspace_approval::APPROVE

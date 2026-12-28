@@ -202,7 +202,9 @@ fn normalize(
             }
         }
         Value::String(value) => {
-            if value.contains(path) {
+            if field == "prompts" {
+                normalize_prompt_paths(value, path);
+            } else if value.contains(path) {
                 *value = value.replace(path, "/work").replace('\\', "/");
             }
             let kind = match field {
@@ -230,6 +232,47 @@ fn normalize(
             };
         }
         _ => {}
+    }
+}
+
+fn normalize_prompt_paths(value: &mut String, path: &str) {
+    // Windows prompt quoting doubles backslashes inside folder paths.
+    let escaped = path.replace('\\', r"\\");
+    if value.contains(&escaped) {
+        *value = value.replace(&escaped, "/work");
+    }
+    if value.contains(path) {
+        *value = value.replace(path, "/work");
+    }
+    *value = value
+        .replace(r"/work\\", "/work/")
+        .replace(r"/work\", "/work/");
+    // On hosts with longer temp directories (5-digit PIDs, /private/tmp, or Windows
+    // AppData\Local\Temp), folder_approval::prompt::fit replaces $HOME with ~ or
+    // elides middle path components with '…'. Normalize only the temporary-dir prefix
+    // ahead of the fixture's folder basenames so the recorded prompt is OS-independent.
+    for marker in [" from \"", " to \""] {
+        let Some(start) = value.find(marker).map(|i| i + marker.len()) else {
+            continue;
+        };
+        let Some(end) = value[start..].find('"').map(|i| start + i) else {
+            continue;
+        };
+        let quoted = &value[start..end];
+        let normalized_sep = quoted.replace(r"\\", "/").replace('\\', "/");
+        if normalized_sep.starts_with("/work/") {
+            if normalized_sep != quoted {
+                value.replace_range(start..end, &normalized_sep);
+            }
+            continue;
+        }
+        if normalized_sep.contains('…') || normalized_sep.starts_with("~/") {
+            if let Some((_, tail)) = normalized_sep.rsplit_once('/') {
+                if tail.starts_with("orchard") {
+                    value.replace_range(start..end, &format!("/work/{tail}"));
+                }
+            }
+        }
     }
 }
 
@@ -389,10 +432,20 @@ async fn relocate_root_served_paired_single_prompt_approves_new_or_already_regis
             1,
             "paired relocation must prompt once: {reply}"
         );
+        assert!(
+            prompts[0].chars().count() <= entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT,
+            "prompt exceeded limit: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[0].starts_with("Update registered folder for project \"Orchard\" from \""),
+            "unexpected prompt prefix: {}",
+            prompts[0]
+        );
         for field in [
             "Orchard",
-            from.as_str(),
-            to.as_str(),
+            "orchard",
+            "orchard-2027",
             "on ‹computer abababab›, asked from ‹Paired device›",
         ] {
             assert!(

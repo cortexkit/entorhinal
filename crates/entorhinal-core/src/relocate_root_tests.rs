@@ -562,3 +562,30 @@ fn relocate_root_replays_all_projections_and_remove_and_adopt_clear_history() {
         .is_empty());
     assert!(f.store.verify().unwrap().ok);
 }
+
+#[test]
+fn relocate_root_summary_elides_deep_paired_paths_within_limit() {
+    let f = Fixture::new("deep-summary");
+    let from = f.dir("users/workspace/clients/north-region/orchard-primary");
+    let to = format!("{from}-relocated-2027");
+    register(&f, &from, true);
+    fs::rename(&from, &to).unwrap();
+    let plan = plan(&f, request(&from, &to));
+    let suffix = "; on ‹Mac Studio · 1234abcd›, asked from ‹MacBook Pro›";
+    let summary = plan.summary(suffix).unwrap();
+    assert!(
+        summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT,
+        "summary exceeded limit ({}): {summary}",
+        summary.chars().count()
+    );
+    assert!(
+        summary.starts_with("Update registered folder for project \"Orchard\" from \""),
+        "unexpected prefix: {summary}"
+    );
+    assert!(summary.contains("orchard-primary"), "{summary}");
+    assert!(
+        summary.contains("orchard-primary-relocated-2027"),
+        "{summary}"
+    );
+    assert!(summary.ends_with(suffix), "{summary}");
+}

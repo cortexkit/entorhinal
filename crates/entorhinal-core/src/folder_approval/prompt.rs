@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::quote_folder;
 use crate::{agent::OPERATOR_SUMMARY_LIMIT, RegistryStore};
 
-pub(super) struct Folder<'a> {
+pub(crate) struct Folder<'a> {
     before: &'static str,
     path: &'a str,
     after: &'static str,
@@ -12,7 +12,7 @@ pub(super) struct Folder<'a> {
 }
 
 impl<'a> Folder<'a> {
-    pub(super) fn new(before: &'static str, path: &'a str, after: &'static str) -> Self {
+    pub(crate) fn new(before: &'static str, path: &'a str, after: &'static str) -> Self {
         Self {
             before,
             path,
@@ -37,7 +37,7 @@ impl<'a> Folder<'a> {
     }
 }
 
-pub(super) fn fit(prefix: &str, suffix: &str, layouts: &[Vec<Folder<'_>>]) -> Option<String> {
+pub(crate) fn fit(prefix: &str, suffix: &str, layouts: &[Vec<Folder<'_>>]) -> Option<String> {
     fit_with_home(prefix, suffix, layouts, home_paths)
 }
 
