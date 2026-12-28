@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use cortexkit_causes::{Cause, Group};
 use cortexkit_restore::{
     answer::{codes, Answer, AnswerError, AnswerResult, CountRow, HereNow, Progress},
     call::{Call, CallKind, EXIT_WRONG_CALL},
@@ -43,6 +44,11 @@ use crate::{
 
 const STORE_ENTRY: &str = "entorhinal/store";
 const ORIGIN_REFUSAL: &str = "fonso_not_made_here";
+const FONSOS_NOT_TAKEN_OVER: &str = "fonsos_not_taken_over";
+const UNKNOWN_SOURCE_CHECK_SENTENCE: &str =
+    "CortexKit doesn't know which computer this backup is from, so no Fonsos will be taken over automatically.";
+const UNKNOWN_SOURCE_PLACE_SENTENCE: &str =
+    "CortexKit doesn't know which computer this backup is from, so its Fonsos weren't taken over. Under Computers, choose the old computer and take them over here.";
 
 // Refusals travel with their structured values up to the single answer writer.
 type Decision<T> = Result<T, Box<Answer>>;
@@ -58,6 +64,8 @@ struct JoinedTakeReply {
     taken: Vec<String>,
     #[serde(default)]
     already_here: Vec<String>,
+    #[serde(default)]
+    unknown_source: bool,
 }
 
 #[async_trait::async_trait]
@@ -292,7 +300,7 @@ async fn execute_call(
             return Err(joined_refusal(codes::RUN_UNKNOWN, None));
         }
         if plan.joined {
-            return execute_joined(phase, run, joined, progress).await;
+            return execute_joined(phase, run, plan, joined, progress).await;
         }
         Some((plan, step))
     } else {
@@ -333,6 +341,7 @@ async fn execute_call(
 async fn execute_joined(
     phase: Phase,
     run: &str,
+    plan: &Plan,
     joined: &dyn JoinedRestoreRpc,
     progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
 ) -> Decision<Answer> {
@@ -354,25 +363,36 @@ async fn execute_joined(
             "No local files were replaced in a joined restore.",
         )),
         Phase::Check | Phase::Place => {
+            let unknown_source = plan.lost.is_none();
             let (mut answer, reply) = if phase == Phase::Check {
-                (
+                let reply = joined.restore_take_check(run).await?;
+                let answer = if unknown_source || reply.unknown_source {
+                    Answer::new(AnswerResult::Nothing, UNKNOWN_SOURCE_CHECK_SENTENCE)
+                } else {
                     Answer::new(
                         AnswerResult::WouldPlace,
                         "The Fonsos can be brought back from the fleet.",
-                    ),
-                    joined.restore_take_check(run).await?,
-                )
+                    )
+                };
+                (answer, reply)
             } else {
                 let reply = joined.restore_take_all(run).await?;
-                let done = (reply.taken.len() + reply.retired.len()) as u64;
-                report_progress(progress, done, Some(done));
-                (
-                    Answer::new(
-                        AnswerResult::Placed,
-                        "The Fonsos were brought back from the fleet.",
-                    ),
-                    reply,
-                )
+                if unknown_source || reply.unknown_source {
+                    let answer = Answer::new(AnswerResult::Nothing, UNKNOWN_SOURCE_PLACE_SENTENCE)
+                        .with_todo(Cause::new(FONSOS_NOT_TAKEN_OVER, Group::OTHER))
+                        .map_err(|_| joined_refusal("hub_not_ready", None))?;
+                    (answer, reply)
+                } else {
+                    let done = (reply.taken.len() + reply.retired.len()) as u64;
+                    report_progress(progress, done, Some(done));
+                    (
+                        Answer::new(
+                            AnswerResult::Placed,
+                            "The Fonsos were brought back from the fleet.",
+                        ),
+                        reply,
+                    )
+                }
             };
             answer.here_now = reply.here_now;
             answer.comes_back = reply.comes_back;
@@ -633,11 +653,28 @@ impl OfflineCall<'_> {
         }
         let handoff = Handoff::open(folder, MODULE_ID).map_err(folder_error)?;
         let document_sha256 = handoff.document_sha256().map_err(folder_error)?;
-        if let Some(step) = step {
+        if let Some((plan, step)) = self.verified {
             if step.document_sha256.as_deref() != Some(&document_sha256) {
                 return Err(refused(
                     codes::FOLDER_UNREADABLE,
                     "The backup document does not match the confirmed restore step.",
+                ));
+            }
+            let handoff_source = handoff
+                .computer
+                .as_ref()
+                .and_then(|computer| computer.machine_id.as_deref());
+            let plan_source = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
+            // Source IDs are compared only when restoring another computer's
+            // backup (`this_computer: false`): restoring this computer's own
+            // backup names this computer in `handoff.computer` while `plan.lost`
+            // is absent unless the account holds a second entry for it.
+            if handoff.this_computer != plan.this_computer
+                || (!plan.this_computer && handoff_source != plan_source)
+            {
+                return Err(refused(
+                    codes::FOLDER_UNREADABLE,
+                    "The backup source computer does not match the confirmed restore plan.",
                 ));
             }
         }
