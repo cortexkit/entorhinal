@@ -3200,6 +3200,110 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn restore_checks_an_unfinished_takeover_after_1_2_4_then_5_seconds() {
+        use crate::fake_door::Effect as DoorEffect;
+        use crate::session_move::restore_plan::{plan_session_ref, RestorePlan};
+        use entorhinal_catalog::sha256_hex;
+
+        let (mut f, handler) = published_move(json!([])).await;
+        let cut = f.row.cut_id.clone();
+        let source_cut = "11111111111111111111111111111111";
+        let mut row = f.worker.row(&cut).await.unwrap();
+        let to = row.plan["to"].clone();
+        row.kind = Some(MoveKind::Restore);
+        row.archive_id = Some(source_cut.into());
+        row.plan = json!({"source_cut_id": source_cut, "to": to});
+        f.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .update_agent_move(&row)
+            .unwrap();
+
+        let door = FakeDoor::new([0xaa; 16]);
+        f.worker.door = door.client();
+        door.script(
+            "cut.takeover",
+            DoorEffect::Reply(json!({"takeover":"in_progress","sessionRef":null,"code":null})),
+        );
+        let pending = || {
+            DoorEffect::Reply(json!({"state":"sealed",
+                "takeover":{"state":"in_progress","sessionRef":null,"code":null}}))
+        };
+        let mut receiver = f.receiver();
+        for (check, seconds) in [1, 2, 4, 5, 5].into_iter().enumerate() {
+            if check > 0 {
+                door.script("cut.status", pending());
+            }
+            let delay = receiver.tick().await.unwrap();
+            assert_eq!(delay, Some(Duration::from_secs(seconds)), "check {check}");
+            let row = f.worker.row(&cut).await.unwrap();
+            assert_eq!(row.step, Step::PickedUp);
+            assert!(row.hold.is_none());
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+
+        // The count is not stored, so a restarted receiver checks soon again.
+        door.script("cut.status", pending());
+        let mut restarted = f.receiver();
+        assert_eq!(
+            restarted.tick().await.unwrap(),
+            Some(Duration::from_secs(1))
+        );
+
+        // A finished takeover freezes the restore plan immediately and forgets the count.
+        let plan_bytes = serde_json::to_vec(&RestorePlan {
+            v: 1,
+            agent_id: row.agent_id.clone(),
+            pin_digest: None,
+            participants: Vec::new(),
+        })
+        .unwrap();
+        let plan_ref = plan_session_ref(&row.agent_id, source_cut);
+        let plan_digest = sha256_hex(&plan_bytes);
+        door.script(
+            "cut.status",
+            DoorEffect::Reply(json!({"state":"sealed",
+                "takeover":{"state":"taken","sessionRef":null,"code":null}})),
+        );
+        door.script(
+            "cut.read",
+            DoorEffect::Reply(json!({
+                "items": [{
+                    "sessionRef": plan_ref,
+                    "stream": "reserved:entorhinal",
+                    "endOffset": plan_bytes.len(),
+                    "digest": plan_digest,
+                }],
+                "author": "00000000000000000000000000000000",
+            })),
+        );
+        let plan_hex: String = plan_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        door.script(
+            "session.read",
+            DoorEffect::Reply(json!({
+                "sourceCutId": source_cut,
+                "fromOffset": 0,
+                "endOffset": plan_bytes.len(),
+                "streamEnd": plan_bytes.len(),
+                "digest": plan_digest,
+                "bytes": plan_hex,
+            })),
+        );
+        assert_eq!(restarted.tick().await.unwrap(), Some(Duration::ZERO));
+        assert_eq!(restarted.takeover_polls, 0);
+        let frozen = f.worker.row(&cut).await.unwrap();
+        assert!(
+            frozen.abort_requested.is_none(),
+            "{:?}",
+            frozen.abort_requested
+        );
+        assert!(frozen.plan["participants"].is_array(), "{}", frozen.plan);
+        close(handler).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn receiver_held_on_the_hub_retries_as_soon_as_the_hub_is_ready() {
         use crate::hub_residence::move_wake_tests::{disconnect, reconnect};
 

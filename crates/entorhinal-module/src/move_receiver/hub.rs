@@ -14,7 +14,7 @@ fn retryable_takeover_code(code: &str) -> bool {
 }
 /// The longest wait between checks of a cut that engram is still taking over.
 /// Nothing wakes the move when the takeover finishes.
-const TAKEOVER_POLL: Duration = Duration::from_secs(5);
+pub(super) const TAKEOVER_POLL: Duration = Duration::from_secs(5);
 
 fn conflict() -> Failure {
     let mut failure = Failure::hold("move_state_conflict", json!({"op":"hub.move"}));

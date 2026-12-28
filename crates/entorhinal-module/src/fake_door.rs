@@ -376,6 +376,9 @@ impl FakeDoor {
                 .get_mut(&(self.author.clone(), method.into()))
                 .and_then(VecDeque::pop_front);
             match &effect {
+                Some(Effect::Reply(reply)) => {
+                    return Ok(serde_json::to_vec(&json!({"result": reply})).unwrap());
+                }
                 Some(Effect::Refuse(code)) => return Err(refuse(code, None)),
                 Some(Effect::FailBefore(e)) => return Err(e.clone()),
                 _ => {}

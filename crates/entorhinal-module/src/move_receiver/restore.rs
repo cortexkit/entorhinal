@@ -351,11 +351,12 @@ impl Receiver {
     }
 
     async fn takeover_restore(
-        &self,
+        &mut self,
         row: &mut AgentMove,
         progress: &mut ReceiverProgress,
         cut: &DoorCut,
     ) -> Result<Duration, Failure> {
+        let takeover_polls = std::mem::take(&mut self.takeover_polls);
         let (state, code, detail) = if progress.restore.as_ref().unwrap().takeover_acknowledged {
             let status = self
                 .worker
@@ -455,7 +456,10 @@ impl Receiver {
                 self.save(row, progress).await?;
                 Ok(Duration::ZERO)
             }
-            TakeoverState::InProgress => Ok(POLL),
+            TakeoverState::InProgress => {
+                self.takeover_polls = takeover_polls.saturating_add(1);
+                Ok(backoff(self.takeover_polls).min(super::hub::TAKEOVER_POLL))
+            }
             TakeoverState::Failed | TakeoverState::Aborted => Err(Failure::hold(
                 code.as_deref()
                     .unwrap_or(if state == TakeoverState::Aborted {
