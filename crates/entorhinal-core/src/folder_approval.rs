@@ -94,12 +94,12 @@ impl FolderPlan {
 
 #[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub struct Checkout {
-    root_file: Option<String>,
-    git_dir: Option<(String, String)>,
-    token: Option<String>,
+    pub(crate) root_file: Option<String>,
+    pub(crate) git_dir: Option<(String, String)>,
+    pub(crate) token: Option<String>,
     reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    folder: Option<crate::workspace_approval::FolderIdentity>,
+    pub(crate) folder: Option<crate::workspace_approval::FolderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason_code: Option<binding::IdentityReason>,
 }
@@ -177,7 +177,7 @@ impl Checkout {
             && (self.token.is_none() || self.token == current.token)
     }
 
-    fn matches_binding(&self, bound: &BindingRow) -> bool {
+    pub(crate) fn matches_binding(&self, bound: &BindingRow) -> bool {
         match (&self.folder, &bound.folder) {
             (None, None) => self.token.as_ref() == Some(&bound.incarnation),
             (Some(current), Some(stored)) => {

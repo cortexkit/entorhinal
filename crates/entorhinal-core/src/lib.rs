@@ -82,10 +82,12 @@ pub mod placement;
 mod project_unplace;
 mod read_connection;
 pub mod register_many;
+pub mod relocate_root;
 pub mod remote_apply;
 pub mod retired_chats;
 pub mod role_cache;
 mod root_keys;
+mod root_revision;
 mod rootless;
 pub use rootless::PROJECT_ROOTLESS_OP;
 pub mod folder_presence;
@@ -327,7 +329,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 76] = [
+const MIGRATIONS: [Migration; 77] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -631,6 +633,10 @@ const MIGRATIONS: [Migration; 76] = [
     Migration {
         version: 76,
         statements: computer_replacement::V76_COMPUTER_REPLACEMENT,
+    },
+    Migration {
+        version: 77,
+        statements: relocate_root::V77_PROJECT_ROOT_REPLACED,
     },
 ];
 
@@ -1127,11 +1133,9 @@ impl RegistryStore {
                 }
             }
 
-            Ok(EnumerateReply {
-                workspaces,
-                projects,
-                generation: self.generation_from_connection(conn)?,
-            })
+            let revision = root_revision::Snapshot::read(conn)?;
+            revision.fill(conn, &mut projects)?;
+            Ok(EnumerateReply { workspaces, projects, generation: revision.generation })
         })
     }
 

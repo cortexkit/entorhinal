@@ -89,6 +89,7 @@ pub(crate) fn clear_local_projections(
         DELETE FROM retired_binding;
         DELETE FROM workspace_root;
         DELETE FROM root_owned_remotes;
+         DELETE FROM project_root_replaced;
         UPDATE derived_root_parent SET source_root=NULL, registration_epoch=NULL;",
     )
 }
@@ -109,6 +110,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "agent_waiting_discard",
     "project_folder_job",
     "register_many_receipt",
+    "relocate_root_receipt",
     "move_setting",
     "session_network",
     "session_binding",

@@ -31,6 +31,7 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "derived_root_parent",
     "root_owned_remotes",
     "project_root_key",
+    "project_root_replaced",
     "project_root",
     "removed_project",
     "project",

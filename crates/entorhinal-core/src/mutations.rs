@@ -2559,6 +2559,7 @@ pub(crate) fn replay(
     }
     match op {
         "attach_root" => super::root_keys::replay_attach(tx, seq, &v, now)?,
+        crate::relocate_root::OP => crate::relocate_root::replay(tx, seq, v, now)?,
         "root_key.assign" | "root_key.backfill" => super::shared_entry::replay_root_keys(tx, v)?,
         "root_key.release" => {
             let release = serde_json::from_value(v).map_err(super::shared_entry::decode_error)?;

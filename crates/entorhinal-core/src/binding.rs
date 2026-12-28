@@ -113,6 +113,12 @@ impl IdSource {
 #[serde(rename_all = "camelCase")]
 pub struct RootRecord {
     pub root: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "replacedRoots"
+    )]
+    pub replaced_roots: Vec<String>,
     pub remotes: Vec<GitRemote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remotes_error: Option<String>,
@@ -124,6 +130,9 @@ pub struct RootRecord {
     pub incarnation: Option<Incarnation>,
     /// Null unless `identity` is `bound`.
     pub registration_epoch: Option<String>,
+    /// Opaque registration guard, including for missing or unbound folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_revision: Option<String>,
     /// `bound`: the checkout on disk is the one bound.
     /// `unbound`: registered, never bound (no binding yet).
     /// `unverifiable`: the folder or checkout identity cannot be read.
@@ -944,7 +953,7 @@ pub(crate) fn github_remotes(root: &Path) -> Result<Vec<GitRemote>, String> {
         .map_err(|failure| failure.message)?
 }
 
-fn github_remotes_now(root: &Path) -> Result<Vec<GitRemote>, String> {
+pub(crate) fn github_remotes_now(root: &Path) -> Result<Vec<GitRemote>, String> {
     let Ok(common) = git_common_dir(root) else {
         return Ok(Vec::new());
     };
@@ -1136,6 +1145,7 @@ fn root_record(
     };
     Ok(RootRecord {
         root: root.to_string(),
+        replaced_roots: crate::relocate_root::replaced_roots(conn, root)?,
         remotes,
         remotes_error,
         root_key,
@@ -1145,6 +1155,7 @@ fn root_record(
             value: bound.incarnation.clone(),
         }),
         registration_epoch: binding.map(|bound| bound.epoch),
+        registration_revision: None,
         identity,
         approval,
         file_id: None,
@@ -1189,12 +1200,14 @@ fn worktree_record(
     }
     let none = |identity| RootRecord {
         root: worktree.to_string(),
+        replaced_roots: Vec::new(),
         remotes: remotes.clone(),
         remotes_error: remotes_error.clone(),
         root_key: None,
         root_key_mismatch: None,
         incarnation: None,
         registration_epoch: None,
+        registration_revision: None,
         identity,
         approval: unapproved(),
         file_id: None,
@@ -1216,6 +1229,7 @@ fn worktree_record(
     let approval = approval_for(conn, &bound.epoch)?;
     Ok(RootRecord {
         root: worktree.to_string(),
+        replaced_roots: Vec::new(),
         remotes,
         remotes_error,
         root_key: None,
@@ -1225,6 +1239,7 @@ fn worktree_record(
             value: bound.incarnation,
         }),
         registration_epoch: Some(bound.epoch),
+        registration_revision: None,
         identity: "bound",
         approval,
         file_id: None,
@@ -1300,11 +1315,11 @@ pub(crate) fn retire_project_bindings(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BindPayload {
+pub(crate) struct BindPayload {
     canonical_root: String,
     project_id: String,
     incarnation: String,
-    registration_epoch: String,
+    pub(crate) registration_epoch: String,
     /// The epoch this binding replaced, when the checkout on disk changed.
     #[serde(default)]
     replaced_epoch: Option<String>,
@@ -1316,7 +1331,7 @@ pub(crate) fn public_binding_payload(op: &str, payload: String) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(&payload) else {
         return payload;
     };
-    let binding = if op == "attach_root" {
+    let binding = if matches!(op, "attach_root" | crate::relocate_root::OP) {
         value.get_mut("binding")
     } else {
         Some(&mut value)
@@ -1352,7 +1367,7 @@ impl PreparedBinding {
         }
     }
 
-    fn payload(&self, project_id: &str, replaced_epoch: Option<String>) -> BindPayload {
+    pub(crate) fn payload(&self, project_id: &str, replaced_epoch: Option<String>) -> BindPayload {
         BindPayload {
             canonical_root: self.root.clone(),
             project_id: project_id.into(),
@@ -1446,7 +1461,11 @@ pub(crate) fn approve_in(
     Ok(Some((seq, payload)))
 }
 
-fn apply_bind(tx: &Transaction<'_>, payload: &BindPayload, seq: i64) -> rusqlite::Result<()> {
+pub(crate) fn apply_bind(
+    tx: &Transaction<'_>,
+    payload: &BindPayload,
+    seq: i64,
+) -> rusqlite::Result<()> {
     if let Some(old) = &payload.replaced_epoch {
         tx.execute(
             "INSERT INTO retired_binding (registration_epoch, canonical_root, project_id, incarnation, reason, retired_seq)
@@ -1617,7 +1636,10 @@ pub struct BindReport {
     pub outcome: String,
 }
 
-fn prepare_binding(root: &str, ids: &IdSource) -> Result<PreparedBinding, RegistryError> {
+pub(crate) fn prepare_binding(
+    root: &str,
+    ids: &IdSource,
+) -> Result<PreparedBinding, RegistryError> {
     let (disk, common) =
         read_shared_root(
             root,
@@ -2470,7 +2492,7 @@ fn apply_add_root(
 
 /// Removing a root retires its binding (and approval) and revokes every worker
 /// container attached under it, in the same journal entry.
-fn apply_remove_root(
+pub(crate) fn apply_remove_root(
     tx: &Transaction<'_>,
     request: &RemoveRootRequest,
     seq: i64,
@@ -2497,6 +2519,10 @@ fn apply_remove_root(
     tx.execute(
         "DELETE FROM project_alias WHERE old_id = ?1 AND project_id = ?2",
         params![implicit_project_id(&request.root), request.project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM project_root_replaced WHERE canonical_root = ?1",
+        [&request.root],
     )?;
     tx.execute(
         "DELETE FROM project_root WHERE canonical_root = ?1",
