@@ -1754,8 +1754,10 @@ fn mint_new_local_project_id(
         [&id],
         |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
     )?;
-    // Let the caller handle a live ID with no local folders, as it does for remote projects.
-    if !locally_rooted && (live || !project_id_was_removed(conn, &id)?) {
+    // Let the caller handle rootless registrations or a live ID with no local folders,
+    // as it does for rootless collisions and remote projects.
+    let salt_live = !roots.is_empty() && locally_rooted;
+    if !salt_live && (live || !project_id_was_removed(conn, &id)?) {
         return Ok(id);
     }
     let mut salt = 1u64;

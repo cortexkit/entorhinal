@@ -3,9 +3,9 @@
   "owner": "entorhinal",
   "causes": [
     {
-      "code": "fonsos_not_taken_over",
-      "group": "other",
-      "about": "The joined restore skipped taking over Fonsos because the backup did not record which computer it came from. The user can take them over under Computers."
+      "code": "agent_coordination_not_running",
+      "group": "wait",
+      "about": "Wait for Agent Coordination to start before relocating this folder."
     },
     {
       "code": "agent_coordination_too_old",
@@ -13,14 +13,14 @@
       "about": "Update Agent Coordination before relocating this folder."
     },
     {
-      "code": "agent_coordination_not_running",
-      "group": "wait",
-      "about": "Wait for Agent Coordination to start before relocating this folder."
-    },
-    {
       "code": "agents_and_projects_too_old",
       "group": "update",
-      "about": "Update Agents and Projects before relocating this folder."
+      "about": "Update Fonsos and Projects before relocating this folder."
+    },
+    {
+      "code": "fonsos_not_taken_over",
+      "group": "other",
+      "about": "The joined restore skipped taking over Fonsos because the backup did not record which computer it came from. The user can take them over under Computers."
     }
   ]
 }
