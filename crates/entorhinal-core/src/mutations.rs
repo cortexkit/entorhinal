@@ -1426,29 +1426,31 @@ impl super::JournalWriter<'_> {
             .iter()
             .map(|r| canonical(r))
             .collect::<Result<_, _>>()?;
-        let id = req
-            .project_id
-            .clone()
-            .unwrap_or_else(|| mint("upgrade1", &req.name, &req.roots));
         let key = req.request_key.clone();
         let actor = req.actor.clone().unwrap_or_else(|| "module".into());
-        let payload =
+        let mut payload =
             serde_json::to_value(&req).map_err(|e| domain("encode_failed", e.to_string()))?;
         self.mutation("upgrade_implicit", key.clone().as_deref(), move |tx| {
+            let alias_target = tx.query_row("SELECT project_id FROM project_alias WHERE old_id=?1", [&req.implicit_id], |r| r.get::<_, String>(0)).optional()?;
+            let id = match (req.project_id.as_deref(), alias_target.as_deref()) {
+                (Some(id), _) => id.to_owned(),
+                // A local retry follows its alias even if the first upgrade needed a salt.
+                (None, Some(target)) if owns_any_local_root(tx, target, &req.roots)? => target.to_owned(),
+                (None, _) => mint_new_local_project_id(tx, "upgrade1", &req.name, &req.roots)?,
+            };
+            payload["projectId"] = json!(id);
             crate::rootless::require_folders(tx, &id)?;
-            if let Some(target) = tx.query_row("SELECT project_id FROM project_alias WHERE old_id=?1", [&req.implicit_id], |r| r.get::<_, String>(0)).optional()? {
+            if let Some(target) = alias_target {
                 if target != id { return Err(domain("alias_conflict", target)); }
             }
             for root in &req.roots {
                 refuse_foreign_root(tx, root, &id)?;
             }
             let existing = tx.query_row("SELECT name FROM project WHERE project_id=?1", [&id], |r| r.get::<_, String>(0)).optional()?;
-            if req.project_id.is_none() && existing.is_some() && super::log_schema::log_enabled(tx)? {
-                let mut locally_owned = false;
-                for root in &req.roots {
-                    locally_owned |= tx.query_row("SELECT 1 FROM project_root WHERE canonical_root=?1 UNION ALL SELECT 1 FROM derived_root_parent WHERE canonical_parent=?1 LIMIT 1", [root], |r| r.get::<_, i64>(0)).optional()?.is_some();
-                }
-                if !locally_owned { return Err(domain("project_id_occupied", format!("{id}; use attach_root or an explicit project_id"))); }
+            if req.project_id.is_none() && existing.is_some() && super::log_schema::log_enabled(tx)?
+                && !owns_any_local_root(tx, &id, &req.roots)?
+            {
+                return Err(domain("project_id_occupied", format!("{id}; use attach_root or an explicit project_id")));
             }
             let mut changed = existing.is_none() || existing.as_ref().is_some_and(|n| n != &req.name);
             for r in &req.roots {
@@ -1721,19 +1723,44 @@ fn mint_registration_id(
     name: &str,
     roots: &[String],
 ) -> rusqlite::Result<String> {
-    let id = mint("register1", name, roots);
-    let live = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project WHERE project_id=?1
+    mint_new_local_project_id(conn, "register1", name, roots)
+}
+
+fn owns_any_local_root(conn: &Connection, id: &str, roots: &[String]) -> rusqlite::Result<bool> {
+    for root in roots {
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_root WHERE canonical_root=?1 AND project_id=?2
+                           UNION ALL SELECT 1 FROM derived_root_parent WHERE canonical_parent=?1 AND project_id=?2)",
+            params![root, id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn mint_new_local_project_id(
+    conn: &Connection,
+    domain: &str,
+    name: &str,
+    roots: &[String],
+) -> rusqlite::Result<String> {
+    let id = mint(domain, name, roots);
+    let (locally_rooted, live) = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_root WHERE project_id=?1),
+                EXISTS(SELECT 1 FROM project WHERE project_id=?1
                        UNION ALL SELECT 1 FROM project_alias WHERE old_id=?1)",
         [&id],
-        |r| r.get::<_, bool>(0),
+        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
     )?;
-    if live || !project_id_was_removed(conn, &id)? {
+    // Let the caller handle a live ID with no local folders, as it does for remote projects.
+    if !locally_rooted && (live || !project_id_was_removed(conn, &id)?) {
         return Ok(id);
     }
     let mut salt = 1u64;
     loop {
-        let candidate = mint(&format!("register1/{salt}"), name, roots);
+        let candidate = mint(&format!("{domain}/{salt}"), name, roots);
         let occupied = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM project WHERE project_id=?1
                            UNION ALL SELECT 1 FROM project_alias WHERE old_id=?1)",
@@ -3779,6 +3806,116 @@ pub(crate) mod tests {
                 ..Default::default()
             })
             .unwrap()
+    }
+
+    fn relocate_for_id_reuse(f: &Fixture, id: &str, from: &str, to: &str) {
+        use crate::relocate_root::{Precheck, Request};
+
+        f.store.bind_root(from, "test").unwrap();
+        fs::rename(from, to).unwrap();
+        let Precheck::Ready(plan) = f
+            .store
+            .precheck_relocate_root(Request {
+                project_id: id.into(),
+                from_root: from.into(),
+                to_root: to.into(),
+                request_key: None,
+                expected_registration_revision: None,
+                confirm_token: None,
+                actor: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected a relocation plan");
+        };
+        f.store
+            .with_principal("test")
+            .relocate_root(*plan, now_unix_millis(), |_| Ok(()))
+            .unwrap();
+        fs::create_dir(from).unwrap();
+    }
+
+    fn assert_project_at(f: &Fixture, id: &str, root: &str, replaced: &[&str]) {
+        let project = f
+            .store
+            .enumerate(None)
+            .unwrap()
+            .projects
+            .into_iter()
+            .find(|project| project.project_id == id)
+            .unwrap();
+        assert_eq!(project.name, "Orchard");
+        let records = project.root_records.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].root, root);
+        assert_eq!(records[0].replaced_roots, replaced);
+    }
+
+    fn assert_relocate_root_id_reuse(upgrade: bool) {
+        for sharing in [false, true] {
+            let f = Fixture::new("relocate-id-reuse");
+            if sharing {
+                f.store
+                    .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+                        tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let a = f.dir("orchard");
+            let b = format!("{a}-moved");
+            let c = format!("{a}-moved-again");
+            let write = || {
+                let reply = if upgrade {
+                    f.store.upgrade_implicit(UpgradeImplicitRequest {
+                        implicit_id: implicit_project_id(&a),
+                        name: "Orchard".into(),
+                        roots: vec![a.clone()],
+                        ..Default::default()
+                    })
+                } else {
+                    f.store.register(RegisterRequest {
+                        name: "Orchard".into(),
+                        roots: vec![a.clone()],
+                        ..Default::default()
+                    })
+                };
+                result(&reply.unwrap())["projectId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+
+            let first = write();
+            relocate_for_id_reuse(&f, &first, &a, &b);
+            let second = write();
+            assert_ne!(second, first, "sharing={sharing}");
+            let generation = f.store.generation().unwrap();
+            assert_eq!(write(), second, "sharing={sharing}");
+            assert_eq!(f.store.generation().unwrap(), generation);
+            assert_project_at(&f, &first, &b, &[&a]);
+            assert_project_at(&f, &second, &a, &[]);
+
+            relocate_for_id_reuse(&f, &second, &a, &c);
+            let third = write();
+            assert_ne!(third, first, "sharing={sharing}");
+            assert_ne!(third, second, "sharing={sharing}");
+            assert!(f.store.verify().unwrap().ok);
+            assert!(f.store.rebuild().unwrap().replay.ok);
+            assert_project_at(&f, &first, &b, &[&a]);
+            assert_project_at(&f, &second, &c, &[&a]);
+            assert_project_at(&f, &third, &a, &[]);
+        }
+    }
+
+    #[test]
+    fn relocate_root_register_salts_past_live_project_ids() {
+        assert_relocate_root_id_reuse(false);
+    }
+
+    #[test]
+    fn relocate_root_upgrade_implicit_salts_past_live_project_ids() {
+        assert_relocate_root_id_reuse(true);
     }
 
     #[test]
