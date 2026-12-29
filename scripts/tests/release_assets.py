@@ -21,7 +21,7 @@ from scripts.release import assets, third_party_notices
 REVISION = "a" * 40
 VERSION = "0.1.0"
 BINARY = "ck-entorhinal"
-TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+TARGETS = ("darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
 NOTICES = "THIRD-PARTY-NOTICES.md"
 NOTICES_BYTES = b"# Third-party notices\n\nFixture license text.\n"
 PAGE = "module-entorhinal.md"
@@ -244,7 +244,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
             if target == "linux-x64":
                 self.build_fixture()
                 expected_names = [BINARY, NOTICES]
-            elif target == "darwin-arm64":
+            elif target.startswith("darwin-"):
                 archive = self.built / f"{BINARY}-{target}.zip"
                 self.built.mkdir(parents=True, exist_ok=True)
                 app_entries = [
@@ -270,7 +270,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
             archive = self.built / f"{BINARY}-{target}.zip"
             with ZipFile(archive) as zipped:
                 self.assertEqual(zipped.namelist(), expected_names)
-                notices_member = f"CortexKit.app/Contents/Resources/{NOTICES}" if target == "darwin-arm64" else NOTICES
+                notices_member = f"CortexKit.app/Contents/Resources/{NOTICES}" if target.startswith("darwin-") else NOTICES
                 self.assertEqual(zipped.read(notices_member), NOTICES_BYTES)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
@@ -334,9 +334,17 @@ Version needs section '.gnu.version_r' contains 1 entry:
     def test_assembly_refuses_legacy_inventory_without_windows_arm64(self):
         self.make_inventory()
         for suffix in (".zip", ".zip.sha256"):
-            (self.built / f"ck-entorhinal-windows-arm64{suffix}").rename(self.built / f"ck-entorhinal-darwin-x64{suffix}")
+            (self.built / f"ck-entorhinal-windows-arm64{suffix}").rename(self.built / f"ck-entorhinal-freebsd-x64{suffix}")
         with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
-            with self.assertRaisesRegex(ValueError, "missing .*windows-arm64.*unexpected .*darwin-x64"):
+            with self.assertRaisesRegex(ValueError, "missing .*windows-arm64.*unexpected .*freebsd-x64"):
+                self.assemble(self.root / "release")
+
+    def test_assembly_refuses_five_target_inventory_without_darwin_x64(self):
+        self.make_inventory()
+        for suffix in (".zip", ".zip.sha256"):
+            (self.built / f"ck-entorhinal-darwin-x64{suffix}").unlink()
+        with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
+            with self.assertRaisesRegex(ValueError, "missing .*darwin-x64"):
                 self.assemble(self.root / "release")
 
     def test_assembly_refuses_corrupt_windows_archives(self):
@@ -441,7 +449,7 @@ class ThirdPartyNotices(unittest.TestCase):
         for triple in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
             self.assertEqual(third_party_notices.step_target(triple),
                              ["--target", f"{triple}.2.28", "--linker", "zig"])
-        for triple in ("aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
+        for triple in ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
             self.assertEqual(third_party_notices.step_target(triple), ["--target", triple])
 
     def test_runs_the_pinned_step_from_a_local_clone(self):

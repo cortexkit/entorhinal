@@ -321,66 +321,131 @@ class MacosModuleAppArchive(unittest.TestCase):
                 archive.writestr(info, content)
 
     def test_valid_macos_app_zip_passes_and_extracts_whole_bundle(self):
+        for target in ("darwin-arm64", "darwin-x64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive_path = root / f"{BINARY}-{target}.zip"
+                manifest = json.dumps({
+                    "module_id": "entorhinal",
+                    "module_version": VERSION,
+                    "registration_channel": True,
+                    "provenance": {"build_git_sha": REVISION},
+                }).replace("'", "'\"'\"'")
+                # Probe checks that Info.plist sits beside MacOS/ck-entorhinal,
+                # proving verify_target unpacked the entire CortexKit.app bundle.
+                program = (
+                    "#!/bin/sh\n"
+                    "test -f \"$(dirname \"$0\")/../Info.plist\" || exit 9\n"
+                    "case \"$1\" in\n"
+                    f"  --version) printf '%s\\n' '{BINARY} {VERSION}' ;;\n"
+                    f"  --manifest) printf '%s\\n' '{manifest}' ;;\n"
+                    "  *) exit 2 ;;\n"
+                    "esac\n"
+                ).encode()
+                entries = [
+                    ("CortexKit.app/Contents/Info.plist", b"<plist/>", stat.S_IFREG | 0o644),
+                    (f"CortexKit.app/Contents/MacOS/{BINARY}", program, stat.S_IFREG | 0o755),
+                    ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
+                    ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+                    ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
+                    ("CortexKit.app/Contents/CodeResources", b"ticket", stat.S_IFREG | 0o644),
+                ]
+                self.write_app_zip(archive_path, entries)
+                with patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}, clear=True):
+                    args = type("Args", (), {
+                        "directory": root,
+                        "target": target,
+                        "version": VERSION,
+                        "revision": REVISION,
+                    })()
+                    assets.verify_target(args)
+                self.assertTrue(archive_path.with_suffix(".zip.sha256").is_file())
+
+    def test_macos_app_zip_refuses_bare_binary_or_extra_files(self):
+        for target in ("darwin-arm64", "darwin-x64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                bare = Path(tmp) / "bare.zip"
+                self.write_app_zip(bare, [
+                    (BINARY, b"bin", stat.S_IFREG | 0o755),
+                    ("THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+                ])
+                with ZipFile(bare) as archive:
+                    with self.assertRaisesRegex(ValueError, "unexpected or empty entry"):
+                        assets.archive_member(archive, target)
+
+                missing_plist = Path(tmp) / "missing.zip"
+                self.write_app_zip(missing_plist, [
+                    (f"CortexKit.app/Contents/MacOS/{BINARY}", b"bin", stat.S_IFREG | 0o755),
+                    ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
+                    ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
+                    ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
+                ])
+                with ZipFile(missing_plist) as archive:
+                    with self.assertRaisesRegex(ValueError, "missing required app files"):
+                        assets.archive_member(archive, target)
+
+    @unittest.skipUnless(shutil.which("sh"), "needs POSIX sh")
+    def test_macos_binary_check_refuses_non_system_dylibs(self):
+        root = Path(assets.__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            archive_path = root / f"{BINARY}-darwin-arm64.zip"
+            scratch = Path(tmp)
+            fake_bin = scratch / "bin"
+            fake_bin.mkdir()
+            release_dir = scratch / "release"
+            release_dir.mkdir()
             manifest = json.dumps({
                 "module_id": "entorhinal",
                 "module_version": VERSION,
                 "registration_channel": True,
                 "provenance": {"build_git_sha": REVISION},
             }).replace("'", "'\"'\"'")
-            # Probe checks that Info.plist sits beside MacOS/ck-entorhinal,
-            # proving verify_target unpacked the entire CortexKit.app bundle.
-            program = (
+            prog = release_dir / BINARY
+            prog.write_text(
                 "#!/bin/sh\n"
-                "test -f \"$(dirname \"$0\")/../Info.plist\" || exit 9\n"
                 "case \"$1\" in\n"
                 f"  --version) printf '%s\\n' '{BINARY} {VERSION}' ;;\n"
                 f"  --manifest) printf '%s\\n' '{manifest}' ;;\n"
                 "  *) exit 2 ;;\n"
-                "esac\n"
-            ).encode()
-            entries = [
-                ("CortexKit.app/Contents/Info.plist", b"<plist/>", stat.S_IFREG | 0o644),
-                (f"CortexKit.app/Contents/MacOS/{BINARY}", program, stat.S_IFREG | 0o755),
-                ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
-                ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
-                ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
-                ("CortexKit.app/Contents/CodeResources", b"ticket", stat.S_IFREG | 0o644),
-            ]
-            self.write_app_zip(archive_path, entries)
-            with patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}, clear=True):
-                args = type("Args", (), {
-                    "directory": root,
-                    "target": "darwin-arm64",
-                    "version": VERSION,
-                    "revision": REVISION,
-                })()
-                assets.verify_target(args)
-            self.assertTrue(archive_path.with_suffix(".zip.sha256").is_file())
+                "esac\n",
+                encoding="utf-8",
+            )
+            prog.chmod(0o755)
+            # Fake uname, nm, and otool so the macOS gate runs deterministically on every OS.
+            (fake_bin / "uname").write_text("#!/bin/sh\nprintf 'Darwin\\n'\n", encoding="utf-8")
+            (fake_bin / "nm").write_text("#!/bin/sh\nprintf '0000000000000000 T _main\\n'\n", encoding="utf-8")
+            otool = fake_bin / "otool"
+            for tool in (fake_bin / "uname", fake_bin / "nm"):
+                tool.chmod(0o755)
 
-    def test_macos_app_zip_refuses_bare_binary_or_extra_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bare = Path(tmp) / "bare.zip"
-            self.write_app_zip(bare, [
-                (BINARY, b"bin", stat.S_IFREG | 0o755),
-                ("THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
-            ])
-            with ZipFile(bare) as archive:
-                with self.assertRaisesRegex(ValueError, "unexpected or empty entry"):
-                    assets.archive_member(archive, "darwin-arm64")
+            clean_otool = (
+                "#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                "ck-entorhinal:\n"
+                "\t/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0)\n"
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                "EOF\n"
+            )
+            otool.write_text(clean_otool, encoding="utf-8")
+            otool.chmod(0o755)
+            env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+            cmd = ["sh", "-c", f". ./scripts/check-release-binaries.sh && check_release_binaries '{release_dir}' '{VERSION}' '{REVISION}'"]
+            ok = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("macos dylibs: system libraries only", ok.stdout)
 
-            missing_plist = Path(tmp) / "missing.zip"
-            self.write_app_zip(missing_plist, [
-                (f"CortexKit.app/Contents/MacOS/{BINARY}", b"bin", stat.S_IFREG | 0o755),
-                ("CortexKit.app/Contents/Resources/CortexKit.icns", b"icns", stat.S_IFREG | 0o644),
-                ("CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md", b"notices", stat.S_IFREG | 0o644),
-                ("CortexKit.app/Contents/_CodeSignature/CodeResources", b"sig", stat.S_IFREG | 0o644),
-            ])
-            with ZipFile(missing_plist) as archive:
-                with self.assertRaisesRegex(ValueError, "missing required app files"):
-                    assets.archive_member(archive, "darwin-arm64")
+            brew_otool = (
+                "#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                "ck-entorhinal:\n"
+                "\t/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib (compatibility version 3.0.0)\n"
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                "EOF\n"
+            )
+            otool.write_text(brew_otool, encoding="utf-8")
+            bad = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("links non-system macOS libraries", bad.stderr)
+            self.assertIn("/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", bad.stderr)
 
 
 class CandidateReuse(unittest.TestCase):
@@ -408,7 +473,7 @@ class CandidateReuse(unittest.TestCase):
         for target in assets.TARGETS:
             path = assets.archive_path(built, target)
             with ZipFile(path, "w") as archive:
-                if target == "darwin-arm64":
+                if target.startswith("darwin-"):
                     names = sorted(assets.MACOS_APP_FILES)
                 else:
                     names = [assets.member_name(target), assets.NOTICES_NAME]
@@ -440,9 +505,9 @@ class CandidateReuse(unittest.TestCase):
     def rewrite_sidecar(self, name):
         (self.candidate / f"{name}.sha256").write_bytes(assets.checksum(self.candidate / name))
 
-    def test_digest_covers_the_sorted_checksum_list_of_all_13_files(self):
+    def test_digest_covers_the_sorted_checksum_list_of_all_15_files(self):
         names = sorted(path.name for path in self.candidate.iterdir())
-        self.assertEqual(len(names), 13)
+        self.assertEqual(len(names), 15)
         listing = "".join(
             f"{hashlib.sha256((self.candidate / name).read_bytes()).hexdigest()}  {name}\n" for name in names)
         expected = hashlib.sha256(listing.encode("ascii")).hexdigest()
@@ -524,7 +589,7 @@ class CandidateReuse(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         copied = {path.name: path.read_bytes() for path in self.output.iterdir()}
         self.assertEqual(copied, {path.name: path.read_bytes() for path in self.candidate.iterdir()})
-        self.assertEqual(len(copied), 13)
+        self.assertEqual(len(copied), 15)
 
         again = self.verify()
         self.assertEqual(again.returncode, 1)
@@ -602,8 +667,10 @@ class ReleaseWorkflow(unittest.TestCase):
     TEXT = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     CANDIDATE_JOBS = (
         "Verify release version and source",
-        "Build darwin-arm64", "Build linux-x64", "Build linux-arm64", "Build windows-x64", "Build windows-arm64",
+        "Build darwin-arm64", "Build darwin-x64", "Build linux-x64", "Build linux-arm64",
+        "Build windows-x64", "Build windows-arm64",
         "Verify notarized darwin-arm64 app starts on macOS 15",
+        "Verify notarized darwin-x64 app starts on macOS 15",
         "Verify all assets and generate the release manifest",
     )
 

@@ -18,7 +18,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 BINARY = "ck-entorhinal"
 MACOS_APP = "CortexKit.app"
-TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+TARGETS = ("darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
 NOTICES_NAME = "THIRD-PARTY-NOTICES.md"
 MACOS_APP_FILES = frozenset({
     f"{MACOS_APP}/Contents/Info.plist",
