@@ -1148,8 +1148,13 @@ impl Residence {
         };
         let old = self.sql.cached(key, deadline).await?;
         if let Some(old) = &old {
-            if revision < old.revision || (revision == old.revision && old.integrity_failed) {
+            if revision == old.revision && old.integrity_failed {
                 return Ok(());
+            }
+            if revision < old.revision {
+                return self
+                    .observe_lower_revision(key, entry, value, old, deadline)
+                    .await;
             }
             if revision == old.revision && old.accepted_revision == Some(revision) {
                 if old.value.as_deref() == Some(value)
@@ -1278,6 +1283,240 @@ impl Residence {
             }
         }
         Ok(())
+    }
+
+    async fn observe_lower_revision(
+        &self,
+        key: &str,
+        entry: &WatchedEntry,
+        value: &[u8],
+        old: &HubKvCached,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let revision = entry.revision;
+        if entry.operation != Operation::Put
+            || old.integrity_failed
+            || old.accepted_revision != Some(old.revision)
+        {
+            tracing::warn!(
+                target: "hub_residence",
+                key,
+                delivered_revision = revision,
+                cached_revision = old.revision,
+                reason = "not_accepted_put",
+                "ignoring lower hub KV revision"
+            );
+            return Ok(());
+        }
+        let (Some(old_value), Some(old_body)) = (old.value.as_deref(), old.body.as_ref()) else {
+            tracing::warn!(
+                target: "hub_residence",
+                key,
+                delivered_revision = revision,
+                cached_revision = old.revision,
+                reason = "missing_cached_body",
+                "ignoring lower hub KV revision"
+            );
+            return Ok(());
+        };
+        let Ok(prior_record) = UnverifiedRecord::parse(key, old_value) else {
+            tracing::warn!(
+                target: "hub_residence",
+                key,
+                delivered_revision = revision,
+                cached_revision = old.revision,
+                reason = "invalid_cached_record",
+                "ignoring lower hub KV revision"
+            );
+            return Ok(());
+        };
+        let prior_header = prior_record.header();
+
+        if let Some(role) = key.strip_prefix("role.") {
+            if !role_leases::valid_role(role) {
+                tracing::warn!(
+                    target: "hub_residence",
+                    key,
+                    delivered_revision = revision,
+                    cached_revision = old.revision,
+                    reason = "invalid_role_name",
+                    "ignoring lower hub KV revision"
+                );
+                return Ok(());
+            }
+            let Ok(prior) = serde_json::from_value::<role_leases::Record>(old_body.clone()) else {
+                tracing::warn!(
+                    target: "hub_residence",
+                    key,
+                    delivered_revision = revision,
+                    cached_revision = old.revision,
+                    reason = "invalid_cached_role",
+                    "ignoring lower hub KV revision"
+                );
+                return Ok(());
+            };
+            let accepted = match self.backend.verify(key, value, deadline).await {
+                Ok(accepted) => accepted,
+                Err(error) if deferred(&error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "hub_residence",
+                        key,
+                        delivered_revision = revision,
+                        cached_revision = old.revision,
+                        code = error.code,
+                        "ignoring unverified lower hub KV revision for role lease"
+                    );
+                    return Ok(());
+                }
+            };
+            let Ok(body) = serde_json::from_value::<role_leases::Record>(accepted.body.clone())
+            else {
+                tracing::warn!(
+                    target: "hub_residence",
+                    key,
+                    delivered_revision = revision,
+                    cached_revision = old.revision,
+                    reason = "invalid_role_body",
+                    "ignoring lower hub KV revision"
+                );
+                return Ok(());
+            };
+            // Only rebase a role lease when the verified record carries the
+            // exact same authority state and signer (an earlier renewal lost
+            // by an unsynced hub crash). Any change in generation, holder,
+            // episode, or signer is treated as a rollback and stays fenced.
+            if body == prior
+                && accepted.record.header().writer == prior_header.writer
+                && accepted.record.header().writer_ep == prior_header.writer_ep
+            {
+                if self
+                    .rebase_accepted(key, old.revision, revision, value, &accepted.body, deadline)
+                    .await?
+                {
+                    tracing::warn!(
+                        target: "hub_residence",
+                        key,
+                        delivered_revision = revision,
+                        cached_revision = old.revision,
+                        gen = body.gen,
+                        "rebased unchanged role lease after lower hub KV revision"
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    target: "hub_residence",
+                    key,
+                    delivered_revision = revision,
+                    cached_revision = old.revision,
+                    delivered_gen = body.gen,
+                    cached_gen = prior.gen,
+                    reason = "authority_differs",
+                    "ignoring lower hub KV revision"
+                );
+            }
+            return Ok(());
+        }
+
+        // This computer is the sole author of its own node advertisement and
+        // receiver-hold keys. Rebase them within the same membership episode so
+        // an unsynced hub crash does not wedge publish_node / publish_node_holds,
+        // while keeping peer node records and signed authority keys strictly
+        // monotonic.
+        let own_node_signal = key == crate::hub_moves::node_key(&self.box_id)
+            || key == crate::hub_moves::node_hold_key(&self.box_id);
+        if own_node_signal {
+            let accepted = match self.judge_move_signal(key, value, None, deadline).await {
+                Ok(accepted) => accepted,
+                Err(error) if deferred(&error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "hub_residence",
+                        key,
+                        delivered_revision = revision,
+                        cached_revision = old.revision,
+                        code = error.code,
+                        "ignoring unverified lower hub KV revision for own node record"
+                    );
+                    return Ok(());
+                }
+            };
+            if accepted.record.header().writer == self.box_id
+                && accepted.record.header().writer_ep == prior_header.writer_ep
+            {
+                if self
+                    .rebase_accepted(key, old.revision, revision, value, &accepted.body, deadline)
+                    .await?
+                {
+                    tracing::warn!(
+                        target: "hub_residence",
+                        key,
+                        delivered_revision = revision,
+                        cached_revision = old.revision,
+                        "rebased own node record after lower hub KV revision"
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    target: "hub_residence",
+                    key,
+                    delivered_revision = revision,
+                    cached_revision = old.revision,
+                    reason = "episode_differs",
+                    "ignoring lower hub KV revision for own node record"
+                );
+            }
+            return Ok(());
+        }
+
+        tracing::warn!(
+            target: "hub_residence",
+            key,
+            delivered_revision = revision,
+            cached_revision = old.revision,
+            "ignoring lower hub KV revision"
+        );
+        Ok(())
+    }
+
+    async fn rebase_accepted(
+        &self,
+        key: &str,
+        expected_old_revision: u64,
+        revision: u64,
+        value: &[u8],
+        body: &Value,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        let saved_key = key.to_owned();
+        let value = value.to_vec();
+        let body = body.clone();
+        let now = (self.clock)();
+        let updated = self
+            .sql
+            .run(deadline, "rebase_hub_kv", move |store| {
+                Ok(store.rebase_hub_kv(
+                    &saved_key,
+                    expected_old_revision,
+                    revision,
+                    &value,
+                    &body,
+                    now,
+                )?)
+            })
+            .await?;
+        if updated {
+            let mut watched = self.watched.write().unwrap();
+            watched.revisions.insert(key.into(), revision);
+            if key.starts_with("role.") {
+                watched
+                    .role_seen
+                    .insert(key.into(), (revision, self.role_clock_ms()));
+            }
+            drop(watched);
+            self.link.notify_waiters();
+        }
+        Ok(updated)
     }
 
     async fn refuse(

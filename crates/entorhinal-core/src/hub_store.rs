@@ -919,6 +919,51 @@ impl RegistryStore {
         .map_err(RegistryError::Store)
     }
 
+    /// Rebase an accepted `hub_kv_cache` row down to `revision` after the hub
+    /// replayed a verified lower revision and the caller proved no authority
+    /// state rolled back (for example a lost role lease renewal or this
+    /// computer's own node record after an unsynced hub power loss).
+    ///
+    /// Compare-and-swaps against `expected_old_revision` so a concurrent newer
+    /// revision is never overwritten, and never lowers `role_gen_floor`.
+    pub fn rebase_hub_kv(
+        &self,
+        key: &str,
+        expected_old_revision: u64,
+        revision: u64,
+        value: &[u8],
+        body: &Value,
+        now: i64,
+    ) -> Result<bool, RegistryError> {
+        if revision >= expected_old_revision {
+            return Ok(false);
+        }
+        self.with_where_hub_changes(|tx| {
+            let expected_old = to_i64(expected_old_revision)?;
+            let next_rev = to_i64(revision)?;
+            let updated = tx.execute(
+                "UPDATE hub_kv_cache
+                    SET revision=?3, accepted_revision=?3, value=?4, body=?5,
+                        read_at_ms=?6, integrity_failed=0
+                  WHERE key=?1 AND revision=?2 AND accepted_revision=?2 AND integrity_failed=0",
+                params![key, expected_old, next_rev, value, body.to_string(), now],
+            )? != 0;
+            if updated && (key.starts_with("node.") || key.starts_with("nodehold.")) {
+                // Drop orphaned self-advertisement and receiver-hold attempts
+                // recorded against `>= next_rev` before the hub crash so the
+                // next publish writes cleanly instead of replaying a lost write.
+                tx.execute(
+                    "DELETE FROM hub_attempt
+                      WHERE key=?1 AND expected>=?2 AND continuation IS NULL
+                        AND step IN ('node.advertise', 'nodehold.publish')",
+                    params![key, next_rev],
+                )?;
+            }
+            Ok(updated)
+        })
+        .map_err(RegistryError::Store)
+    }
+
     /// A held revision is neither accepted nor refused. Keep the last accepted
     /// value for judgement when replay or a roster change makes this one verifiable.
     pub fn hold_hub_kv(&self, key: &str, revision: u64) -> Result<(), RegistryError> {

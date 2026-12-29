@@ -19,6 +19,7 @@ use async_nats::jetstream::kv::Entry;
 use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
 use std::collections::BTreeMap;
 
+mod lower_revision;
 mod reclaim;
 
 impl Residence {
