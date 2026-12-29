@@ -54,7 +54,7 @@ impl Gauge {
         let date = chrono::DateTime::from_timestamp_millis(at_ms)
             .map(|date| format!(" on {}", date.format("%-d %B")))
             .unwrap_or_default();
-        Some(format!("This computer was replaced by another of your computers{date}. Its Fonsos work there now. To keep this one as a new computer, run ck callosum keep-as-new."))
+        Some(format!("This computer was replaced by another of your computers{date}. Its Fonsos work there now."))
     }
 }
 
@@ -213,6 +213,14 @@ impl ProjectsHandler {
             }))
             .await
             .map_err(task_error)??;
+        if matches!(transition, ReplacementTransition::NeedsKeptRejoin(_)) {
+            self.hub_shared_log.lock().unwrap().take();
+            self.watches.resync_all();
+            self.commits.notify_waiters();
+            self.start_catch_up();
+            self.wake_uninstalled_catch_up();
+            return Ok(());
+        }
         let Some(row) = row.filter(ComputerReplacement::is_fence_active) else {
             return Ok(());
         };
@@ -256,12 +264,14 @@ impl ProjectsHandler {
                 .await
                 .map_err(task_error)??;
             if released {
-                // Recreate both the log tail and KV watch. The existing-log
-                // restart path only attaches a tail, not a KV watch.
+                // Recreate both the log tail and key-value watch. The
+                // existing-log restart path only attaches a tail, not a
+                // key-value watch.
                 self.hub_shared_log.lock().unwrap().take();
                 self.watches.resync_all();
                 self.commits.notify_waiters();
                 self.start_catch_up();
+                self.wake_uninstalled_catch_up();
             }
         }
         Ok(())

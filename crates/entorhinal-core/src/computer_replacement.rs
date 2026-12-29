@@ -2,11 +2,11 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{RegistryError, RegistryStore};
 
 mod rejoin;
+pub use rejoin::KeptRejoinPlan;
 
 pub(crate) const V76_COMPUTER_REPLACEMENT: &str = "
 CREATE TABLE computer_replacement (
@@ -22,18 +22,19 @@ pub(crate) const V79_COMPUTER_REPLACEMENT_SAME_KEY: &str = "
 ALTER TABLE computer_replacement ADD COLUMN same_key INTEGER CHECK (same_key IN (0, 1));
 ALTER TABLE computer_replacement ADD COLUMN rejoin_pending INTEGER NOT NULL DEFAULT 0 CHECK (rejoin_pending IN (0, 1));
 ALTER TABLE computer_replacement ADD COLUMN kept_journal_seq INTEGER;
-ALTER TABLE computer_replacement ADD COLUMN rejoin_roots TEXT;";
+ALTER TABLE computer_replacement ADD COLUMN rejoin_roots TEXT;
+ALTER TABLE computer_replacement ADD COLUMN rejoin_target_position INTEGER;";
 
-pub(crate) const KEPT_CLEAR_TABLES: &[&str] = &[
+/// Machine-local runtime state that belongs only to the old session/hub
+/// connection and is cleared immediately when a different-key keep releases
+/// the fence. Hub history (`KEPT_HISTORY_CLEAR_TABLES`) stays intact until a
+/// verified hub preview or explicit empty-hub seed replaces it, and
+/// `role_gen_high_water` is never cleared because signed role generations
+/// must stay monotonic.
+pub(crate) const KEPT_VOLATILE_CLEAR_TABLES: &[&str] = &[
     "hub_attempt_send",
     "hub_attempt",
     "hub_local_reply",
-    "hub_log_writer",
-    "hub_log_entry",
-    "hub_anchor",
-    "hub_held_epoch",
-    "hub_committed_epoch",
-    "hub_epoch_status",
     "hub_kv_cache",
     "hub_seed_epoch_marker",
     "hub_move_admission",
@@ -42,7 +43,6 @@ pub(crate) const KEPT_CLEAR_TABLES: &[&str] = &[
     "pending_entry",
     "pending_join",
     "hub_join_result",
-    "role_gen_high_water",
     "agent_move",
     "agent_waiting",
     "agent_waiting_discard",
@@ -56,6 +56,41 @@ pub(crate) const KEPT_CLEAR_TABLES: &[&str] = &[
     "catalog_default_install_failure",
     "catalog_install_pending_proof",
 ];
+
+/// Hub log and epoch checkpoints deferred until either a verified hub preview
+/// confirms replacement history or an empty-hub seed begins a new log.
+pub(crate) const KEPT_HISTORY_CLEAR_TABLES: &[&str] = &[
+    "hub_log_writer",
+    "hub_log_entry",
+    "hub_anchor",
+    "hub_held_epoch",
+    "hub_committed_epoch",
+    "hub_epoch_status",
+];
+
+pub(crate) fn clear_kept_history_for_empty_seed(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM computer_replacement
+          WHERE id = 1 AND state = 'kept' AND same_key = 0 AND kept_handled = 1
+            AND rejoin_pending = 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !pending {
+        return Ok(());
+    }
+    for table in KEPT_HISTORY_CLEAR_TABLES {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    tx.execute(
+        "UPDATE computer_replacement
+            SET rejoin_pending = 0, kept_journal_seq = NULL,
+                rejoin_roots = NULL, rejoin_target_position = NULL
+          WHERE id = 1",
+        [],
+    )?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +140,7 @@ impl ComputerReplacement {
         }
         RegistryError::Domain {
             code: "computer_replaced".into(),
-            message: "Another computer took over these Fonsos. To use this computer as new, run ck callosum keep-as-new.".into(),
+            message: "Another computer took over these Fonsos.".into(),
             detail: Some(detail),
         }
     }
@@ -117,6 +152,11 @@ pub enum ReplacementTransition {
     Changed(ComputerReplacement),
     NeedsKeptRelease(ComputerReplacement),
     NeedsSameKeyLift(ComputerReplacement),
+    /// A pre-upgrade 0.1.186 store had already marked `kept_handled = 1`
+    /// without key provenance and left sharing disabled. Key provenance is now
+    /// known, so verified hub catch-up can inspect the matching stream before
+    /// replacing local state.
+    NeedsKeptRejoin(ComputerReplacement),
 }
 
 impl ReplacementTransition {
@@ -139,30 +179,37 @@ impl ReplacementTransition {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct KeptReleaseReport {
     pub applied: bool,
-    pub disposed_agents: usize,
 }
 
 pub(crate) fn read_replacement(conn: &Connection) -> rusqlite::Result<Option<ComputerReplacement>> {
-    conn.query_row(
+    let mut pragma = conn.prepare("PRAGMA table_info(computer_replacement)")?;
+    let has_same_key = pragma
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|name| name == "same_key");
+    let sql = if has_same_key {
         "SELECT replacement_id, replaced_by, at_ms, state, kept_handled, same_key
-         FROM computer_replacement WHERE id = 1",
-        [],
-        |row| {
-            let state = match row.get_ref(3)?.as_str()? {
-                "replaced" => ReplacementState::Replaced,
-                "kept" => ReplacementState::Kept,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            Ok(ComputerReplacement {
-                id: row.get(0)?,
-                by: row.get(1)?,
-                at_ms: row.get(2)?,
-                state,
-                kept_handled: row.get(4)?,
-                same_key: row.get(5)?,
-            })
-        },
-    )
+         FROM computer_replacement WHERE id = 1"
+    } else {
+        "SELECT replacement_id, replaced_by, at_ms, state, kept_handled, NULL
+         FROM computer_replacement WHERE id = 1"
+    };
+    conn.query_row(sql, [], |row| {
+        let state = match row.get_ref(3)?.as_str()? {
+            "replaced" => ReplacementState::Replaced,
+            "kept" => ReplacementState::Kept,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(ComputerReplacement {
+            id: row.get(0)?,
+            by: row.get(1)?,
+            at_ms: row.get(2)?,
+            state,
+            kept_handled: row.get(4)?,
+            same_key: row.get(5)?,
+        })
+    })
     .optional()
 }
 
@@ -200,6 +247,9 @@ impl RegistryStore {
                     }
                     if stored.at_ms == incoming.at_ms {
                         let before = stored.clone();
+                        let was_legacy_kept = stored.state == ReplacementState::Kept
+                            && stored.kept_handled
+                            && stored.same_key.is_none();
                         if stored.same_key.is_none() {
                             stored.same_key = Some(incoming.same_key);
                         }
@@ -212,6 +262,41 @@ impl RegistryStore {
                         }
                         let changed = before != stored;
                         if changed {
+                            if was_legacy_kept {
+                                let disabled: bool = tx.query_row(
+                                    "SELECT state = 'disabled' FROM identity_log_state WHERE id = 1",
+                                    [],
+                                    |row| row.get(0),
+                                )?;
+                                if disabled {
+                                    // Anchor post-keep mutation checks at the 0.1.186 replacement
+                                    // adopt entry so background folder updates after adopt do not
+                                    // block recovery, while locally created Fonsos or projects do.
+                                    let kept_seq: i64 = tx.query_row(
+                                        "SELECT COALESCE(
+                                             (SELECT MAX(seq) FROM registry_journal
+                                               WHERE op = 'store.adopt' AND actor = 'replacement'),
+                                             (SELECT COALESCE(MAX(seq), 0) FROM registry_journal)
+                                         )",
+                                        [],
+                                        |row| row.get(0),
+                                    )?;
+                                    tx.execute(
+                                        "UPDATE computer_replacement
+                                            SET state = ?1, same_key = ?2, kept_handled = ?3,
+                                                rejoin_pending = 1, kept_journal_seq = ?4,
+                                                rejoin_roots = NULL, rejoin_target_position = NULL
+                                          WHERE id = 1",
+                                        params![
+                                            stored.state.as_str(),
+                                            stored.same_key,
+                                            stored.kept_handled,
+                                            kept_seq,
+                                        ],
+                                    )?;
+                                    return Ok(ReplacementTransition::NeedsKeptRejoin(stored));
+                                }
+                            }
                             tx.execute(
                                 "UPDATE computer_replacement SET state = ?1, same_key = ?2,
                                      kept_handled = ?3 WHERE id = 1",
@@ -234,7 +319,8 @@ impl RegistryStore {
                      VALUES (1, ?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET
                          replacement_id = excluded.replacement_id, replaced_by = excluded.replaced_by,
                          at_ms = excluded.at_ms, state = excluded.state, same_key = excluded.same_key,
-                         kept_handled = 0, rejoin_pending = 0, kept_journal_seq = NULL, rejoin_roots = NULL",
+                         kept_handled = 0, rejoin_pending = 0, kept_journal_seq = NULL,
+                         rejoin_roots = NULL, rejoin_target_position = NULL",
                     params![row.id, row.by, row.at_ms, row.state.as_str(), row.same_key],
                 )?;
                 Ok(ReplacementTransition::for_row(row, true))
@@ -242,7 +328,8 @@ impl RegistryStore {
             .map_err(RegistryError::Store)?;
         if let ReplacementTransition::Changed(row)
         | ReplacementTransition::NeedsKeptRelease(row)
-        | ReplacementTransition::NeedsSameKeyLift(row) = &transition
+        | ReplacementTransition::NeedsSameKeyLift(row)
+        | ReplacementTransition::NeedsKeptRejoin(row) = &transition
         {
             *cached = Some(row.clone());
         }
@@ -263,7 +350,8 @@ impl RegistryStore {
                 };
                 tx.execute(
                     "UPDATE computer_replacement SET kept_handled = 1, rejoin_pending = 0,
-                     kept_journal_seq = NULL, rejoin_roots = NULL WHERE id = 1",
+                     kept_journal_seq = NULL, rejoin_roots = NULL,
+                     rejoin_target_position = NULL WHERE id = 1",
                     [],
                 )?;
                 row.kept_handled = true;
@@ -274,10 +362,7 @@ impl RegistryStore {
             return Ok(KeptReleaseReport::default());
         };
         *cached = Some(row);
-        Ok(KeptReleaseReport {
-            applied: true,
-            disposed_agents: 0,
-        })
+        Ok(KeptReleaseReport { applied: true })
     }
 
     pub fn apply_replacement_kept(
@@ -287,53 +372,47 @@ impl RegistryStore {
         now_ms: i64,
     ) -> Result<KeptReleaseReport, RegistryError> {
         let mut cached = self.replacement.write().expect("replacement lock");
-        let mut disposal_error = None;
-        let outcome = self.db.with_conn_fenced(|tx| {
-            let Some(mut row) = pending_kept(tx, replacement_id, at_ms, false)? else {
-                return Ok(None);
-            };
+        let row = self
+            .db
+            .with_conn_fenced(|tx| {
+                let Some(mut row) = pending_kept(tx, replacement_id, at_ms, false)? else {
+                    return Ok(None);
+                };
 
-            crate::store_restore::reset_identity_log(tx)?;
-            for table in KEPT_CLEAR_TABLES {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
-            }
-            crate::mutations::append(
-                tx,
-                "store.adopt",
-                &json!({"restoreMode": "same_computer"}),
-                "replacement",
-                None,
-                now_ms,
-                "entorhinal",
-            )?;
-            crate::store_restore::clear_restore_projections(tx, true)?;
-
-            let agents = live_agents_leaves_first(tx)?;
-            for id in &agents {
-                if let Err(error) = crate::agent::dispose_for_replacement(tx, self, id, now_ms) {
-                    disposal_error = Some(RegistryError::from(error));
-                    return Err(rusqlite::Error::InvalidQuery);
+                crate::store_restore::reset_identity_log(tx)?;
+                for table in KEPT_VOLATILE_CLEAR_TABLES {
+                    tx.execute(&format!("DELETE FROM {table}"), [])?;
                 }
-            }
-            tx.execute(
-                "UPDATE computer_replacement SET kept_handled = 1, rejoin_pending = 1,
-                     kept_journal_seq = (SELECT COALESCE(MAX(seq), 0) FROM registry_journal),
-                     rejoin_roots = NULL WHERE id = 1",
-                [],
-            )?;
-            row.kept_handled = true;
-            Ok(Some((row, agents.len())))
-        });
-        let Some((row, disposed_agents)) =
-            outcome.map_err(|error| disposal_error.unwrap_or(RegistryError::Store(error)))?
-        else {
+                crate::mutations::append(
+                    tx,
+                    "store.adopt",
+                    &json!({"restoreMode": "same_computer"}),
+                    "replacement",
+                    None,
+                    now_ms,
+                    "entorhinal",
+                )?;
+                crate::store_restore::clear_restore_projections(tx, true)?;
+
+                // Never emit `agent.dispose` or mark Fonsos retired here:
+                // downstream modules treat `retired` as permanent deletion.
+                // Leaving rows live while sharing is disabled reports them as
+                // unclaimed until a verified hub rejoin restores live residence.
+                tx.execute(
+                    "UPDATE computer_replacement SET kept_handled = 1, rejoin_pending = 1,
+                         kept_journal_seq = (SELECT COALESCE(MAX(seq), 0) FROM registry_journal),
+                         rejoin_roots = NULL, rejoin_target_position = NULL WHERE id = 1",
+                    [],
+                )?;
+                row.kept_handled = true;
+                Ok(Some(row))
+            })
+            .map_err(RegistryError::Store)?;
+        let Some(row) = row else {
             return Ok(KeptReleaseReport::default());
         };
         *cached = Some(row);
-        Ok(KeptReleaseReport {
-            applied: true,
-            disposed_agents,
-        })
+        Ok(KeptReleaseReport { applied: true })
     }
 }
 
@@ -352,42 +431,6 @@ fn pending_kept(
     }))
 }
 
-fn live_agents_leaves_first(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
-    let mut statement = tx
-        .prepare("SELECT agent_id, supervisor_agent_id FROM agent WHERE terminal_reason IS NULL")?;
-    let parents = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    let mut counts: BTreeMap<_, usize> = parents.keys().map(|id| (id, 0)).collect();
-    for parent in parents.values().flatten() {
-        if let Some(count) = counts.get_mut(parent) {
-            *count += 1;
-        }
-    }
-    let mut leaves: BTreeSet<_> = counts
-        .iter()
-        .filter_map(|(&id, &count)| (count == 0).then_some(id))
-        .collect();
-    let mut order = Vec::with_capacity(parents.len());
-    while let Some(id) = leaves.pop_first() {
-        order.push(id.clone());
-        if let Some(parent) = parents[id].as_ref() {
-            if let Some(count) = counts.get_mut(parent) {
-                *count -= 1;
-                if *count == 0 {
-                    leaves.insert(parent);
-                }
-            }
-        }
-    }
-    if order.len() != parents.len() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    Ok(order)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,15 +447,16 @@ mod tests {
     }
 
     #[test]
-    fn computer_replacement_clear_inventory_covers_every_fleet_table() {
+    fn computer_replacement_clear_inventory_covers_every_fleet_table_and_preserves_role_high_water()
+    {
+        assert!(!KEPT_VOLATILE_CLEAR_TABLES.contains(&"role_gen_high_water"));
+        assert!(!KEPT_HISTORY_CLEAR_TABLES.contains(&"role_gen_high_water"));
         for &table in crate::store_origin::LOCAL_TABLES {
-            if table.starts_with("hub_")
-                || table.starts_with("pending_")
-                || table == "role_gen_high_water"
-            {
+            if table.starts_with("hub_") || table.starts_with("pending_") {
                 assert!(
-                    KEPT_CLEAR_TABLES.contains(&table),
-                    "keep does not clear {table}"
+                    KEPT_VOLATILE_CLEAR_TABLES.contains(&table)
+                        || KEPT_HISTORY_CLEAR_TABLES.contains(&table),
+                    "keep inventory misses {table}"
                 );
             }
         }
@@ -444,31 +488,31 @@ mod tests {
     }
 
     #[test]
-    fn computer_replacement_kept_clears_all_old_fleet_checkpoints() {
+    fn computer_replacement_kept_clears_volatile_checkpoints_and_defers_history_until_verified_rejoin(
+    ) {
         let f = Fixture::new("replacement-fleet-checkpoints");
         let store = &f.store;
         store.db.with_conn_fenced(|tx| tx.execute_batch(
             "INSERT INTO hub_attempt(request_key,params_digest,key,expected,value,step) VALUES('request','digest','key',0,x'00','step');
              INSERT INTO hub_attempt_send VALUES('request','op',0,'process');
-             INSERT INTO hub_log_writer VALUES(1,'entry','box',0);
+             INSERT INTO hub_log_writer VALUES(1,'entry-1','box',0);
              INSERT INTO hub_log_entry VALUES(1,x'00');
              INSERT INTO hub_anchor VALUES('box','key',x'00',0);
              INSERT INTO hub_held_epoch VALUES(1,'mint','mint');
              INSERT INTO hub_committed_epoch VALUES(1,x'00','{}');
              INSERT INTO hub_epoch_status VALUES(1,1,'committed','mint',1);
              INSERT INTO pending_entry VALUES('entry',0);
-             INSERT INTO hub_join_result(hub_id,report,id_changes,done_at_ms) VALUES('hub','{}','[]',0);"
+             INSERT INTO hub_join_result(hub_id,report,id_changes,done_at_ms) VALUES('hub','{}','[]',0);
+             INSERT INTO role_gen_high_water VALUES('watch.github',9);"
         )).unwrap();
-        let tables = [
+        let volatile = ["hub_attempt_send", "pending_entry", "hub_join_result"];
+        let deferred = [
             "hub_log_writer",
             "hub_log_entry",
             "hub_anchor",
             "hub_held_epoch",
             "hub_committed_epoch",
             "hub_epoch_status",
-            "hub_attempt_send",
-            "pending_entry",
-            "hub_join_result",
         ];
         let count = |table| {
             store
@@ -479,7 +523,7 @@ mod tests {
                 })
                 .unwrap()
         };
-        for table in tables {
+        for table in volatile.into_iter().chain(deferred) {
             assert_eq!(count(table), 1, "fixture did not populate {table}");
         }
         store
@@ -491,9 +535,37 @@ mod tests {
                 .unwrap()
                 .applied
         );
-        for table in tables {
-            assert_eq!(count(table), 0, "keep left rows in {table}");
+        for table in volatile {
+            assert_eq!(count(table), 0, "keep left rows in volatile {table}");
         }
+        for table in deferred {
+            assert_eq!(
+                count(table),
+                1,
+                "keep must preserve {table} until a verified hub preview clears it"
+            );
+        }
+        let plan = store.kept_hub_rejoin_plan().unwrap().unwrap();
+        assert!(!plan.same_key);
+        assert_eq!(plan.expected_first_entry_id.as_deref(), Some("entry-1"));
+        assert!(store.prepare_kept_hub_rejoin(1).unwrap());
+        for table in deferred {
+            assert_eq!(
+                count(table),
+                0,
+                "verified rejoin prepare left rows in {table}"
+            );
+        }
+        let high_water: i64 = store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT gen FROM role_gen_high_water WHERE role='watch.github'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(high_water, 9, "role_gen_high_water must never be cleared");
     }
 
     #[test]
@@ -582,8 +654,9 @@ mod tests {
     }
 
     #[test]
-    fn computer_replacement_kept_disposes_hierarchy_leaves_first_in_the_agent_feed() {
-        let f = Fixture::new("replacement-hierarchy");
+    fn computer_replacement_kept_never_disposes_fonsos_and_allows_verified_rejoin_until_new_local_writes(
+    ) {
+        let f = Fixture::new("replacement-no-dispose");
         let store = &f.store;
         store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
@@ -619,23 +692,32 @@ mod tests {
         store.record_replacement_notice(kept.clone()).unwrap();
         assert_eq!(
             store.apply_replacement_kept("opaque", 20, 33).unwrap(),
-            KeptReleaseReport {
-                applied: true,
-                disposed_agents: 3
-            }
+            KeptReleaseReport { applied: true }
         );
-        let disposed = store.agent_changes(cursor, None).unwrap().entries;
-        assert_eq!(
-            disposed.iter().map(|e| &e.agent_id).collect::<Vec<_>>(),
-            [&hiree, &project, &workspace]
+        assert!(
+            store
+                .agent_changes(cursor, None)
+                .unwrap()
+                .entries
+                .is_empty(),
+            "kept replacement must never emit agent.dispose entries"
         );
-        for entry in &disposed {
-            assert_eq!(entry.op, "agent.dispose");
-            assert_eq!(entry.row.status, "retired");
-            assert_eq!(entry.row.terminal_at_ms, Some(33));
-            assert_eq!(entry.agent_generation, 2);
+        for id in [&workspace, &project, &hiree] {
+            assert_eq!(
+                store
+                    .agent_snapshot()
+                    .unwrap()
+                    .agents
+                    .into_iter()
+                    .find(|r| &r.agent_id == id)
+                    .unwrap()
+                    .status,
+                "live"
+            );
         }
-        // A Fonso created after the keep must survive a replay of the notice.
+        assert!(store.kept_hub_rejoin_plan().unwrap().is_some());
+
+        // A Fonso created after the keep blocks automatic rejoin and survives replay.
         let next = create("workspace_head", "Fresh", None, Some("W"), None);
         assert_eq!(
             store.record_replacement_notice(kept).unwrap(),
@@ -656,8 +738,76 @@ mod tests {
                 .status,
             "live"
         );
-        assert!(!store.prepare_kept_hub_rejoin().unwrap());
+        assert!(store.kept_hub_rejoin_plan().unwrap().is_none());
+        assert!(!store.prepare_kept_hub_rejoin(1).unwrap());
         assert!(store.verify().unwrap().ok);
         assert!(store.rebuild().unwrap().replay.ok);
+    }
+
+    #[test]
+    fn computer_replacement_legacy_01186_kept_store_schedules_rejoin_and_protects_post_keep_creations(
+    ) {
+        let f = Fixture::new("replacement-legacy-01186");
+        let store = &f.store;
+        store
+            .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+            .unwrap();
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO hub_log_writer VALUES(1,'ra-first-entry','box-ra',0);
+                     INSERT INTO computer_replacement(id,replacement_id,at_ms,state,kept_handled,same_key,rejoin_pending)
+                     VALUES(1,'ra-kept',20,'kept',1,NULL,0);",
+                )?;
+                crate::mutations::append(
+                    tx,
+                    "store.adopt",
+                    &json!({"restoreMode": "same_computer"}),
+                    "replacement",
+                    None,
+                    21,
+                    "entorhinal",
+                )?;
+                // Background root maintenance after adopt must not block recovery.
+                crate::mutations::append(
+                    tx,
+                    "folder_presence.set",
+                    &json!({}),
+                    "entorhinal",
+                    None,
+                    22,
+                    "entorhinal",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let mut incoming = notice("ra-kept", 20, ReplacementState::Kept).unwrap();
+        incoming.same_key = true;
+        assert!(matches!(
+            store.record_replacement_notice(Some(incoming)).unwrap(),
+            ReplacementTransition::NeedsKeptRejoin(row) if row.same_key == Some(true)
+        ));
+        let plan = store.kept_hub_rejoin_plan().unwrap().unwrap();
+        assert_eq!(
+            plan,
+            KeptRejoinPlan {
+                same_key: true,
+                expected_first_entry_id: Some("ra-first-entry".into()),
+            }
+        );
+
+        // Once a user registers a project after the broken 0.1.186 keep,
+        // automatic recovery refuses rather than wiping local user data.
+        store
+            .register(crate::mutations::RegisterRequest {
+                project_id: Some("pj-post-keep".into()),
+                name: "Post keep".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(store.kept_hub_rejoin_plan().unwrap().is_none());
+        assert!(!store.prepare_kept_hub_rejoin(1).unwrap());
     }
 }

@@ -1804,6 +1804,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         // schedules a timer retry so an idle log cannot leave hub_ready at 0.
         let mut hub_ready_marked = false;
         let mut hub_ready_retry_at: Option<Instant> = None;
+        let mut kept_rejoin_done = false;
+        let mut kept_rejoin_checked_at: Option<i64> = None;
         loop {
             if !self.sql.available() {
                 self.stop(self.sequence() + 1, hub_write::store_unavailable());
@@ -1977,19 +1979,29 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 _ => {}
             }
             self.update_barrier();
+            let should_check_rejoin =
+                !kept_rejoin_done && kept_rejoin_checked_at != Some(self.applied);
             if !self.caught_up() {
                 hub_ready_retry_at = None;
-            } else if !hub_ready_marked {
+            } else if !hub_ready_marked || should_check_rejoin {
                 match self
                     .sql
                     .run(Instant::now() + READ_BUDGET, "mark_hub_ready", |store| {
-                        Ok(store.mark_hub_ready()?)
+                        let marked = store.mark_hub_ready()?;
+                        let restored = store.complete_kept_hub_rejoin(crate::unix_millis())?;
+                        if restored {
+                            store.remove_kept_rejoin_backup();
+                        }
+                        let still_pending = store.kept_hub_rejoin_roots_pending()?;
+                        Ok((marked || restored, still_pending))
                     })
                     .await
                 {
-                    Ok(marked) => {
+                    Ok((marked, still_pending)) => {
                         hub_ready_marked = true;
                         hub_ready_retry_at = None;
+                        kept_rejoin_done = !still_pending;
+                        kept_rejoin_checked_at = Some(self.applied);
                         if marked {
                             self.commits.notify_waiters();
                         }

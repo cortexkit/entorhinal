@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use async_trait::async_trait;
 use entorhinal_core::{
+    computer_replacement::KeptRejoinPlan,
     hub_join::{JoinPlan, PendingJoin},
     hub_store::HubEpochSource,
 };
@@ -109,6 +110,120 @@ pub(crate) fn remove_leftover_scratch(folder: &std::path::Path) {
 }
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
+    /// Replay the current hub stream (`1..=head`) into a disposable scratch copy
+    /// before clearing local state for a kept-computer rejoin. Returns the
+    /// verified `last_applied_position` only when the snapshot, every trailing
+    /// entry, optional fleet-origin check, and full journal `verify()` succeed.
+    pub(crate) async fn verify_kept_rejoin_preview(
+        &self,
+        plan: &KeptRejoinPlan,
+        deadline: Instant,
+    ) -> Result<i64, HandlerError> {
+        let (scratch, copy) = self
+            .sql
+            .run(deadline, "kept_rejoin_preview_open", Scratch::open)
+            .await?;
+        let scratch_slot = Arc::new(Mutex::new(Some(copy.clone())));
+        let sql = self.sql.for_scratch(&scratch_slot);
+        let verified = async {
+            let isolated = Arc::new(IdentityLog::new(
+                sql.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+                self.box_id.clone(),
+                0,
+                Link {
+                    transport: self.link.transport.clone(),
+                    trust: self.link.trust.clone(),
+                    signer: self.link.signer.clone(),
+                    peers: self.link.peers.clone(),
+                    vault: self.link.vault.clone(),
+                },
+            ));
+            let head = isolated.log_head(deadline).await?;
+            if head == 0 {
+                return Err(crate::hub_switch::waiting());
+            }
+            if !Box::pin(crate::hub_switch::snapshot::transfer(
+                &isolated, None, deadline,
+            ))
+            .await?
+            {
+                return Err(crate::hub_switch::waiting());
+            }
+            if plan.same_key {
+                if let Some(expected) = plan.expected_first_entry_id.as_deref() {
+                    let preview_first = sql
+                        .run(deadline, "kept_rejoin_preview_first_entry", |store| {
+                            Ok(store.first_hub_log_entry_id()?)
+                        })
+                        .await?;
+                    if preview_first.as_deref() != Some(expected) {
+                        return Err(HandlerError::new(
+                            "hub_migration_mismatch",
+                            "hub identity log does not match this computer's previous fleet",
+                        ));
+                    }
+                }
+            }
+            let (base, applied) = sql
+                .run(deadline, "kept_rejoin_preview_cursor", |store| {
+                    Ok((
+                        store
+                            .hub_log_base()?
+                            .ok_or_else(crate::hub_switch::waiting)?,
+                        store.identity_log_status()?.last_applied_position,
+                    ))
+                })
+                .await?;
+            let mut tail = Tail {
+                link: isolated.link.clone(),
+                sql: sql.clone(),
+                health: isolated.health.clone(),
+                commits: isolated.commits.clone(),
+                base,
+                applied,
+                snapshot: Snapshot::default(),
+                membership: isolated.membership.clone(),
+                writer: isolated.writer.clone(),
+                connected_head: Some(head),
+                epoch: None,
+                highest_epoch: None,
+            };
+            tail.backfill().await?;
+            for sequence in tail.sequence() + 1..=head {
+                let bytes = tail
+                    .link
+                    .transport
+                    .log_entry(sequence, deadline)
+                    .await?
+                    .ok_or_else(crate::hub_switch::waiting)?;
+                Box::pin(tail.apply(LogDelivery { sequence, bytes })).await?;
+            }
+            let (verify, final_position) = sql
+                .run(deadline, "kept_rejoin_preview_verify", |store| {
+                    let verify = store.verify()?;
+                    let applied = store.identity_log_status()?.last_applied_position;
+                    Ok((verify, applied))
+                })
+                .await?;
+            if !verify.ok {
+                return Err(HandlerError::new(
+                    "hub_migration_mismatch",
+                    "hub rejoin preview failed registry verification",
+                ));
+            }
+            Ok(final_position)
+        }
+        .await;
+        // Close every handle to the scratch store before removing its folder.
+        drop(copy);
+        scratch_slot.lock().unwrap().take();
+        drop(scratch);
+        verified
+    }
+
     pub(crate) async fn continue_join(
         &self,
         runtime: &crate::hub_switch::Runtime,

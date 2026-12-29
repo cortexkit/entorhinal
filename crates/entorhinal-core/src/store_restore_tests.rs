@@ -1011,7 +1011,6 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
         .apply_replacement_kept("old-computer", 72, 100)
         .unwrap();
     assert!(report.applied);
-    assert_eq!(report.disposed_agents, p.live_fonsos.len());
     for (table, before) in preserved.iter().zip(before) {
         assert_eq!(
             table_snapshot(store, table),
@@ -1019,6 +1018,22 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
             "keeping this computer must preserve {table}"
         );
     }
+    assert_eq!(
+        count(store, "role_gen_high_water"),
+        1,
+        "keeping this computer must preserve role_gen_high_water"
+    );
+    assert_eq!(
+        store
+            .agent_snapshot()
+            .unwrap()
+            .agents
+            .iter()
+            .filter(|a| a.status == "live")
+            .count(),
+        p.live_fonsos.len(),
+        "keeping this computer must never retire Fonsos"
+    );
     for table in [
         "hub_membership",
         "member_name",
@@ -1031,7 +1046,6 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
         "session_binding",
         "session_network",
         "self_identity",
-        "role_gen_high_water",
     ] {
         assert_eq!(
             count(store, table),
@@ -1228,11 +1242,13 @@ fn computer_replacement_kept_rejoins_with_matching_roots_after_reopen() {
     assert!(count(&store, "agent") > 0);
     assert!(store.check_enable_preconditions(1).is_err());
     assert!(!store.complete_kept_hub_rejoin(101).unwrap());
-    assert!(store.prepare_kept_hub_rejoin().unwrap());
+    let backup = store.backup_before_kept_rejoin().unwrap().unwrap();
+    assert!(backup.exists());
+    assert!(store.prepare_kept_hub_rejoin(1).unwrap());
     drop(store);
 
     let store = RegistryStore::open(&descriptor).unwrap();
-    assert!(!store.prepare_kept_hub_rejoin().unwrap());
+    assert!(!store.prepare_kept_hub_rejoin(1).unwrap());
     store.check_enable_preconditions(1).unwrap();
     store
         .install_hub_snapshot(&snapshot, &[(part, 0)], &box_id)
@@ -1242,6 +1258,8 @@ fn computer_replacement_kept_rejoins_with_matching_roots_after_reopen() {
 
     let store = RegistryStore::open(&descriptor).unwrap();
     assert!(store.complete_kept_hub_rejoin(102).unwrap());
+    store.remove_kept_rejoin_backup();
+    assert!(!backup.exists());
     assert!(!store.complete_kept_hub_rejoin(103).unwrap());
     store.read(|conn| {
         for (root, id, epoch) in [(APP_ROOT,"pj-new-app","epoch-app-2"), (WEB_ROOT,"pj-web","epoch-web-1")] {
@@ -1254,7 +1272,7 @@ fn computer_replacement_kept_rejoins_with_matching_roots_after_reopen() {
         }
         let workspace: String = conn.query_row("SELECT root FROM workspace_root_approval WHERE workspace_id='ws-main'", [], |r| r.get(0))?;
         assert_eq!(workspace, WORK_PARENT);
-        assert!(conn.query_row("SELECT rejoin_pending=0 AND kept_journal_seq IS NULL AND rejoin_roots IS NULL FROM computer_replacement", [], |r| r.get::<_, bool>(0))?);
+        assert!(conn.query_row("SELECT rejoin_pending=0 AND kept_journal_seq IS NULL AND rejoin_roots IS NULL AND rejoin_target_position IS NULL FROM computer_replacement", [], |r| r.get::<_, bool>(0))?);
         Ok(())
     }).unwrap();
     assert_eq!(count(&store, "project_root"), 2);
@@ -1263,6 +1281,11 @@ fn computer_replacement_kept_rejoins_with_matching_roots_after_reopen() {
     assert_eq!(count(&store, "root_owned_remotes"), 1);
     assert_eq!(count(&store, "retired_binding"), 1);
     assert_eq!(count(&store, "agent"), 0);
+    assert_eq!(
+        count(&store, "role_gen_high_water"),
+        count(&p.store, "role_gen_high_water"),
+        "kept hub rejoin must preserve role_gen_high_water"
+    );
     assert_eq!(
         count(&store, "consent_grant"),
         count(&p.store, "consent_grant")
@@ -1286,7 +1309,7 @@ fn computer_replacement_kept_rejoin_does_not_discard_a_new_project() {
         })
         .unwrap();
     let before = snapshot_tables(&f.store);
-    assert!(!f.store.prepare_kept_hub_rejoin().unwrap());
+    assert!(!f.store.prepare_kept_hub_rejoin(1).unwrap());
     assert_eq!(snapshot_tables(&f.store), before);
 }
 

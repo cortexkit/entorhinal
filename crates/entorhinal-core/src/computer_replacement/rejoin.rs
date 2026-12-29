@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::{
@@ -10,41 +11,166 @@ use crate::{
     RegistryError, RegistryStore,
 };
 
+const PRE_KEPT_REJOIN_BACKUP: &str = "store.db.pre-kept-rejoin";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptRejoinPlan {
+    pub same_key: bool,
+    pub expected_first_entry_id: Option<String>,
+}
+
+const POST_KEEP_USER_OPS: &str =
+    "'register', 'upgrade_implicit', 'seed_import', 'create_workspace', 'assign_workspace', 'agent.create', 'agent.import'";
+
 impl RegistryStore {
-    /// Only call after confirming the selected hub has a snapshot to install.
-    pub fn prepare_kept_hub_rejoin(&self) -> Result<bool, RegistryError> {
+    /// Return the recovery plan when a kept computer is waiting to rejoin its
+    /// fleet and has no local user creations since the replacement event.
+    pub fn kept_hub_rejoin_plan(&self) -> Result<Option<KeptRejoinPlan>, RegistryError> {
+        self.read(|conn| {
+            let same_key: Option<bool> = conn
+                .query_row(
+                    &format!(
+                        "SELECT same_key FROM computer_replacement
+                          WHERE id=1 AND state='kept' AND same_key IS NOT NULL
+                            AND kept_handled=1 AND rejoin_pending=1 AND rejoin_roots IS NULL
+                            AND (SELECT state FROM identity_log_state WHERE id=1)='disabled'
+                            AND NOT EXISTS(SELECT 1 FROM registry_journal
+                                WHERE seq > COALESCE(kept_journal_seq, 0)
+                                  AND op IN ({POST_KEEP_USER_OPS}))"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(same_key) = same_key else {
+                return Ok(None);
+            };
+            let expected_first_entry_id = conn
+                .query_row(
+                    "SELECT entry_id FROM hub_log_writer WHERE position = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(Some(KeptRejoinPlan {
+                same_key,
+                expected_first_entry_id,
+            }))
+        })
+    }
+
+    pub fn first_hub_log_entry_id(&self) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT entry_id FROM hub_log_writer WHERE position = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
+    /// Save a consistent SQLite backup beside `store.db` before clearing local
+    /// state for a verified kept-computer hub rejoin.
+    pub fn backup_before_kept_rejoin(&self) -> Result<Option<PathBuf>, RegistryError> {
+        let folder = self.store_folder();
+        if !folder.exists() {
+            return Ok(None);
+        }
+        let target = folder.join(PRE_KEPT_REJOIN_BACKUP);
+        let temp = folder.join(format!("{PRE_KEPT_REJOIN_BACKUP}.tmp"));
+        let _ = std::fs::remove_file(&temp);
+        let temp_str = temp.to_str().ok_or_else(|| {
+            RegistryError::Database("kept rejoin backup path is not valid UTF-8".into())
+        })?;
+        self.db
+            .with_conn(|conn| conn.execute("VACUUM INTO ?1", [temp_str]))
+            .map_err(RegistryError::Store)?;
+        std::fs::rename(&temp, &target).map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            RegistryError::Database(format!("could not finalize kept rejoin backup: {error}"))
+        })?;
+        Ok(Some(target))
+    }
+
+    pub fn remove_kept_rejoin_backup(&self) {
+        let target = self.store_folder().join(PRE_KEPT_REJOIN_BACKUP);
+        match std::fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {}
+        }
+    }
+
+    /// Only call after verifying the hub history in a preview copy and saving
+    /// a backup. Preserves `role_gen_high_water` across the reset and records
+    /// `target_position` so local roots wait until the tail replays past it.
+    pub fn prepare_kept_hub_rejoin(&self, target_position: i64) -> Result<bool, RegistryError> {
         self.with_where_changes(|tx| {
             let eligible = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM computer_replacement
-                      WHERE id=1 AND state='kept' AND same_key=0 AND kept_handled=1
-                        AND rejoin_pending=1 AND rejoin_roots IS NULL
-                        AND NOT EXISTS(SELECT 1 FROM registry_journal
-                            WHERE seq > COALESCE(kept_journal_seq, 0) AND op IN (
-                                'register', 'upgrade_implicit', 'seed_import',
-                                'create_workspace', 'assign_workspace', 'agent.create', 'agent.import'
-                            )))
-                    AND NOT EXISTS(SELECT 1 FROM agent WHERE terminal_reason IS NULL)
-                    AND (SELECT state FROM identity_log_state WHERE id=1)='disabled'",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM computer_replacement
+                          WHERE id=1 AND state='kept' AND same_key IS NOT NULL
+                            AND kept_handled=1 AND rejoin_pending=1 AND rejoin_roots IS NULL
+                            AND NOT EXISTS(SELECT 1 FROM registry_journal
+                                WHERE seq > COALESCE(kept_journal_seq, 0)
+                                  AND op IN ({POST_KEEP_USER_OPS})))
+                        AND (SELECT state FROM identity_log_state WHERE id=1)='disabled'"
+                ),
                 [],
                 |row| row.get::<_, bool>(0),
             )?;
             if !eligible {
                 return Ok(false);
             }
+            let role_high_water = {
+                let mut stmt =
+                    tx.prepare("SELECT role, gen FROM role_gen_high_water ORDER BY role")?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
             let roots = ROOT_TABLES
                 .iter()
                 .copied()
                 .chain(["project_root_key"])
                 .map(|table| Ok((table.to_owned(), read_roots(tx, table)?)))
                 .collect::<rusqlite::Result<Roots>>()?;
-            // Save the paths and approvals in the same commit that removes
-            // them, so even a failed or interrupted transfer can restore them.
+            // Save local roots and the verified target position in the same
+            // commit that resets the store so crash recovery restores them
+            // only once the replayed history includes their projects.
             let payload = serde_json::to_string(&roots).map_err(decode_error)?;
-            tx.execute("UPDATE computer_replacement SET rejoin_roots=?1 WHERE id=1", [&payload])?;
+            tx.execute(
+                "UPDATE computer_replacement
+                    SET rejoin_roots = ?1, rejoin_target_position = ?2
+                  WHERE id = 1",
+                params![payload, target_position.max(0)],
+            )?;
             hub_join::reset(tx)?;
+            for (role, gen) in role_high_water {
+                tx.execute(
+                    "INSERT INTO role_gen_high_water(role, gen) VALUES(?1, ?2)
+                     ON CONFLICT(role) DO UPDATE SET gen = MAX(gen, excluded.gen)",
+                    params![role, gen],
+                )?;
+            }
             Ok(true)
         })
         .map_err(RegistryError::Store)
+    }
+
+    pub fn kept_hub_rejoin_roots_pending(&self) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM computer_replacement
+                  WHERE id = 1 AND rejoin_roots IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )
+        })
     }
 
     pub fn complete_kept_hub_rejoin(&self, now: i64) -> Result<bool, RegistryError> {
@@ -52,9 +178,11 @@ impl RegistryStore {
             let saved = tx
                 .query_row(
                     "SELECT rejoin_roots FROM computer_replacement
-                  WHERE id=1 AND state='kept' AND same_key=0 AND kept_handled=1
+                  WHERE id=1 AND state='kept' AND kept_handled=1
                     AND (rejoin_pending=1 OR rejoin_roots IS NOT NULL)
-                    AND (SELECT state FROM identity_log_state WHERE id=1)='enabled'",
+                    AND (SELECT state FROM identity_log_state WHERE id=1)='enabled'
+                    AND (SELECT last_applied_position FROM identity_log_state WHERE id=1)
+                        >= COALESCE(rejoin_target_position, 0)",
                     [],
                     |row| row.get::<_, Option<String>>(0),
                 )
@@ -81,7 +209,7 @@ impl RegistryStore {
             }
             tx.execute(
                 "UPDATE computer_replacement SET rejoin_pending=0, kept_journal_seq=NULL,
-                     rejoin_roots=NULL WHERE id=1",
+                     rejoin_roots=NULL, rejoin_target_position=NULL WHERE id=1",
                 [],
             )?;
             Ok(true)

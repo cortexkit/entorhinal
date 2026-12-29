@@ -36,7 +36,7 @@ pub use store::{
     check_vault_github_write, valid_agent_id, AgentMutationError, AgentPrecheck, AgentRow,
     OperatorApproval, PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
 };
-pub(crate) use store::{dispose_for_replacement, load_row, require_workspace};
+pub(crate) use store::{load_row, require_workspace};
 pub use supervisors::SET_OP as SET_SUPERVISOR_OP;
 pub use validate::*;
 

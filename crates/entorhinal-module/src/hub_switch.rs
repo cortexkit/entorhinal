@@ -80,6 +80,14 @@ pub(super) trait Probe: Send + Sync {
     ) -> Option<Result<bool, HandlerError>> {
         None
     }
+    #[cfg(test)]
+    async fn verify_kept_rejoin_preview(
+        &self,
+        _plan: &entorhinal_core::computer_replacement::KeptRejoinPlan,
+        _deadline: Instant,
+    ) -> Option<Result<i64, HandlerError>> {
+        None
+    }
 }
 
 struct DaemonProbe {
@@ -334,6 +342,20 @@ impl Switch {
         &self,
     ) -> BoxStream<'static, Result<Vec<PeerAnchor>, HandlerError>> {
         self.probe.peer_key_updates()
+    }
+
+    pub(super) async fn verify_kept_rejoin_preview(
+        &self,
+        runtime: &Runtime,
+        plan: &entorhinal_core::computer_replacement::KeptRejoinPlan,
+        deadline: Instant,
+    ) -> Result<i64, HandlerError> {
+        #[cfg(test)]
+        if let Some(result) = self.probe.verify_kept_rejoin_preview(plan, deadline).await {
+            return result;
+        }
+        let log = self.identity_log(runtime, 0, deadline).await?;
+        Box::pin(log.verify_kept_rejoin_preview(plan, deadline)).await
     }
 
     pub(super) async fn finish(

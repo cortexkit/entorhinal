@@ -112,7 +112,7 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
     store.approve_root(&root, "operator").unwrap();
     let trust = || {
         let mut project = serde_json::to_value(store.trust(&root).unwrap()).unwrap();
-        // The registry cursor advances when unrelated shared entries arrive.
+        // The registry generation advances when unrelated shared entries arrive.
         project.as_object_mut().unwrap().remove("generation");
         project
     };
@@ -266,6 +266,475 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
     assert!(!handler.health.replacement.is_active());
     assert!(handler.require_not_replaced().is_ok());
     assert_eq!(trust(), approved);
+    assert!(store.verify().unwrap().ok);
+    assert!(store.rebuild().unwrap().replay.ok);
+    crate::tests::stop_store_tasks(&handler).await;
+    drop(handler);
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct VerifiedRejoinHub {
+    log: Arc<IdentityLog<Positions, TestKeys>>,
+    snapshot_bytes: Vec<u8>,
+    snapshot_entry_id: String,
+    claim_key: String,
+    claim_wire: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl Probe for VerifiedRejoinHub {
+    fn activate(&self) {
+        Hub::new(
+            crate::log_client::SubcConnector::default(),
+            self.log.health.clone(),
+        )
+        .activate();
+    }
+
+    async fn head(&self, deadline: Instant) -> Result<u64, HandlerError> {
+        self.log.link.transport.log_head(deadline).await
+    }
+
+    async fn local_box(&self, _: Instant) -> Result<String, HandlerError> {
+        Ok(A.into())
+    }
+
+    async fn verify_kept_rejoin_preview(
+        &self,
+        plan: &entorhinal_core::computer_replacement::KeptRejoinPlan,
+        deadline: Instant,
+    ) -> Option<Result<i64, HandlerError>> {
+        Some(self.log.verify_kept_rejoin_preview(plan, deadline).await)
+    }
+
+    async fn transfer_snapshot(
+        &self,
+        image: Option<&entorhinal_core::enable_state::HubSnapshot>,
+        _: Instant,
+    ) -> Option<Result<bool, HandlerError>> {
+        assert!(image.is_none());
+        let snapshot = serde_json::from_slice(&self.snapshot_bytes).unwrap();
+        let envelope = RemoteEntry {
+            position: 1,
+            entry_id: self.snapshot_entry_id.clone(),
+            author: A.into(),
+            signer: "test".into(),
+            key_id: "test".into(),
+            envelope_version: 1,
+            kind: SNAPSHOT.into(),
+            entry: self.snapshot_bytes.clone(),
+        };
+        self.log
+            .sql
+            .test_store()
+            .install_hub_snapshot(&snapshot, &[(envelope, 0)], A)
+            .unwrap();
+        Some(Ok(true))
+    }
+
+    async fn start_installed(
+        &self,
+        runtime: &Runtime,
+        deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
+        let transport = self.log.link.transport.clone();
+        let entries = transport.clone();
+        *transport.tail_feed.lock().unwrap() =
+            Some(test_tail_feed(self.log.health.clone(), 1, move |cursor| {
+                let entries: Vec<_> = entries
+                    .entries
+                    .lock()
+                    .unwrap()
+                    .range((cursor + 1)..)
+                    .map(|(&sequence, bytes)| {
+                        Some(LogDelivery {
+                            sequence,
+                            bytes: bytes.clone(),
+                        })
+                    })
+                    .collect();
+                stream::iter(entries).chain(stream::pending())
+            }));
+        let key = self.claim_key.clone();
+        let wire = self.claim_wire.clone();
+        let kv = test_kv_feed(self.log.health.clone(), move || {
+            stream::iter([
+                (
+                    1,
+                    KvDelivery::Entry(WatchedEntry {
+                        key: key.clone(),
+                        revision: 1,
+                        value: wire.clone(),
+                        operation: async_nats::jetstream::kv::Operation::Put,
+                    }),
+                ),
+                (1, KvDelivery::CaughtUp),
+            ])
+            .chain(stream::pending())
+        });
+        let snapshot = self.log.sql.test_store().installed_hub_snapshot().unwrap();
+        Some(
+            runtime
+                .install_consumers(
+                    self.log.clone(),
+                    kv,
+                    Arc::new(Seeds::new(snapshot.image)),
+                    deadline,
+                )
+                .await,
+        )
+    }
+}
+
+#[tokio::test]
+async fn legacy_01186_ra_kept_store_verifies_preview_before_recovering_fonsos_and_roots() {
+    let (dir, descriptor) = crate::tests::scratch_descriptor("legacy-ra-kept-recovery");
+    let store = RegistryStore::open(&descriptor).unwrap();
+
+    // Build the hub's real multi-entry history from an empty snapshot at
+    // position 1, followed by pearfold at position 2 and pera at position 3.
+    let (_source_dir, source_desc) = crate::tests::scratch_descriptor("legacy-ra-hub-source");
+    let source = RegistryStore::open(&source_desc).unwrap();
+    source
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    source.begin_hub_enable(&"cd".repeat(16), A).unwrap();
+    let empty_plan = source.hub_enable_plan().unwrap().unwrap();
+    let snapshot_bytes = empty_plan.preimage.clone().into_bytes();
+
+    let root = dir.join("pearfold");
+    std::fs::create_dir(&root).unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .unwrap()
+        .success());
+    let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
+    let (_, before_project) = source
+        .apply_entry("fixture", "{}", "test", None, |tx| {
+            entorhinal_core::shared_entry::SharedState::capture(tx)
+        })
+        .unwrap();
+    source
+        .register(RegisterRequest {
+            project_id: Some("pj-pearfold".into()),
+            name: "pearfold".into(),
+            roots: vec![root.clone()],
+            workspace_id: Some("ws-ra".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_, project_delta) = source
+        .apply_entry("fixture", "{}", "test", None, |tx| {
+            let after = entorhinal_core::shared_entry::SharedState::capture(tx)?;
+            before_project.project_delta(&after, tx)
+        })
+        .unwrap();
+    let project_body = serde_json::to_value(&project_delta).unwrap();
+    let before_agent_seq = source.generation().unwrap();
+    let agent_reply: Value = serde_json::from_slice(
+        &source
+            .agent_mutation(
+                "agent.create",
+                json!({
+                    "role": "head",
+                    "name": "pera",
+                    "tag": "pera",
+                    "project_id": "pj-pearfold",
+                    "request_key": "create-pera",
+                }),
+                10,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let pera_id = agent_reply["result"]["agent"]["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let agent_change = source
+        .agent_changes(before_agent_seq, None)
+        .unwrap()
+        .entries
+        .into_iter()
+        .next()
+        .expect("agent.create change entry");
+    let agent_body = serde_json::to_value(&agent_change).unwrap();
+    drop(source);
+
+    // Seed the local store with the state left by a broken 0.1.186 keep:
+    // approved pearfold root, role_gen_high_water = 7, disabled
+    // identity_log_state, stale hub_log_writer pos 1, and
+    // computer_replacement(state='kept', kept_handled=1, same_key=NULL).
+    store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    store
+        .register(RegisterRequest {
+            project_id: Some("pj-pearfold".into()),
+            name: "pearfold".into(),
+            roots: vec![root.clone()],
+            workspace_id: Some("ws-ra".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store.bind_root(&root, "test").unwrap();
+    store.approve_root(&root, "operator").unwrap();
+    store.observe_role_gen("watch.github", 7).unwrap();
+    let snapshot_entry_id: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(format!("hub-snapshot-v1:{}:0", empty_plan.enable_id).as_bytes())
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    store
+        .apply_entry("fixture", "{}", "test", None, |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO hub_log_writer(position,entry_id,box,episode) VALUES(1,'{snapshot_entry_id}','{A}',0);
+                 INSERT INTO computer_replacement(id,replacement_id,at_ms,state,kept_handled,same_key,rejoin_pending)
+                 VALUES(1,'ra-kept',60,'kept',1,NULL,0);"
+            ))
+        })
+        .unwrap();
+    store
+        .apply_entry(
+            "store.adopt",
+            r#"{"restoreMode":"same_computer"}"#,
+            "replacement",
+            None,
+            |_| Ok(()),
+        )
+        .unwrap();
+    store
+        .apply_entry("folder_presence.set", "{}", "entorhinal", None, |_| Ok(()))
+        .unwrap();
+
+    let keys = Arc::new(TestKeys::new());
+    let signer = Arc::new(ClaustrumCredentialResolver::with_target(keys.clone(), 0));
+    let transport = Arc::new(Positions::default());
+    let snap_part = json!({
+        "v": 1,
+        "id": empty_plan.enable_id,
+        "part": 0,
+        "parts": 1,
+        "engram_through": 0,
+        "excluded": [],
+        "snapshot_digest": empty_plan.snapshot_digest,
+        "chunk": base64::engine::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &snapshot_bytes,
+        ),
+    });
+    let wrong_first = signed_with(
+        signer.as_ref(),
+        keys.as_ref(),
+        99,
+        (A, 0),
+        SNAPSHOT,
+        snap_part.clone(),
+        1,
+    )
+    .await;
+    transport
+        .entries
+        .lock()
+        .unwrap()
+        .insert(1, wrong_first.bytes);
+
+    let mut handler = ProjectsHandler::with_runtime(A.into(), || 700);
+    crate::install_store(
+        &handler.store,
+        &handler.health,
+        &handler.catalog_sql,
+        Ok(store.clone()),
+    );
+    let log = Arc::new(IdentityLog::new(
+        handler.hub_sql(),
+        handler.health.clone(),
+        handler.writer.clone(),
+        handler.commits.clone(),
+        A.parse().unwrap(),
+        0,
+        Link {
+            transport: transport.clone(),
+            trust: keys.clone(),
+            signer: signer.clone(),
+            vault: keys.clone(),
+            peers: Arc::new(Roster(vec![])),
+        },
+    ));
+    let claim_key = format!("residence.{pera_id}");
+    let claim = json!({"v":1,"holder":A,"holder_ep":0,"gen":1,"writer":A,"forced":false});
+    let claim_wire = fleet_record::prepare(
+        signer.as_ref(),
+        keys.as_ref(),
+        &Header {
+            kind: "residence".into(),
+            key: claim_key.clone(),
+            writer: A.into(),
+            writer_ep: 0,
+            entry_id: "bb".repeat(16),
+        },
+        &claim,
+    )
+    .await
+    .unwrap()
+    .into_bytes();
+
+    // First prove a mismatched hub stream fails preview WITHOUT resetting store.db.
+    let notice = IncomingReplacement {
+        id: "ra-kept".into(),
+        by: None,
+        at_ms: 60,
+        state: ReplacementState::Kept,
+        same_key: true,
+    };
+    let plan = match store.record_replacement_notice(Some(notice)).unwrap() {
+        entorhinal_core::computer_replacement::ReplacementTransition::NeedsKeptRejoin(_) => {
+            store.kept_hub_rejoin_plan().unwrap().unwrap()
+        }
+        other => panic!("expected NeedsKeptRejoin, got {other:?}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mismatch = log
+        .verify_kept_rejoin_preview(&plan, deadline)
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code, "hub_migration_mismatch");
+    assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+    assert_eq!(
+        serde_json::to_value(store.trust(&root).unwrap()).unwrap()["rootRecords"][0]["approval"]
+            ["state"],
+        "approved"
+    );
+
+    // Now supply the matching hub stream (snapshot pos 1 + pearfold pos 2 + pera pos 3).
+    let matching_first = fleet_record::prepare(
+        signer.as_ref(),
+        keys.as_ref(),
+        &Header {
+            kind: SNAPSHOT.into(),
+            key: LOG_KEY.into(),
+            writer: A.into(),
+            writer_ep: 0,
+            entry_id: snapshot_entry_id.clone(),
+        },
+        &snap_part,
+    )
+    .await
+    .unwrap()
+    .into_bytes();
+    let entry_2 = signed_with(
+        signer.as_ref(),
+        keys.as_ref(),
+        2,
+        (A, 0),
+        "project.shared",
+        project_body,
+        2,
+    )
+    .await;
+    let entry_3 = signed_with(
+        signer.as_ref(),
+        keys.as_ref(),
+        3,
+        (A, 0),
+        "agent.create",
+        agent_body,
+        3,
+    )
+    .await;
+    {
+        let mut entries = transport.entries.lock().unwrap();
+        entries.insert(1, matching_first);
+        entries.insert(2, entry_2.bytes);
+        entries.insert(3, entry_3.bytes);
+    }
+
+    assert_eq!(
+        log.verify_kept_rejoin_preview(&plan, deadline)
+            .await
+            .unwrap(),
+        3
+    );
+
+    handler.hub_switch = Some(Switch::with_probe(Arc::new(VerifiedRejoinHub {
+        log,
+        snapshot_bytes,
+        snapshot_entry_id,
+        claim_key,
+        claim_wire,
+    })));
+    handler.start_catch_up();
+    let deadline_wait = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = store.identity_log_status().unwrap();
+        let hub_ready = store
+            .catalog_install_generation_snapshot()
+            .unwrap()
+            .hub
+            .hub_ready;
+        let trust = serde_json::to_value(store.trust(&root).unwrap()).unwrap();
+        let approved = trust["rootRecords"]
+            .as_array()
+            .and_then(|rows| rows.first())
+            .and_then(|row| row["approval"]["state"].as_str())
+            == Some("approved");
+        if status.last_applied_position == 3 && hub_ready && approved {
+            break;
+        }
+        if Instant::now() >= deadline_wait {
+            let tail_starts = transport.tail_starts.lock().unwrap().clone();
+            let tail_state = handler
+                .hub_tail_task
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|task| task.is_finished());
+            panic!(
+                "legacy ra recovery did not converge: status={status:?} hub_ready={hub_ready} \
+                 trust={trust} replacement={:?} plan={:?} base={:?} \
+                 tail_starts={tail_starts:?} tail_finished={tail_state:?} \
+                 log_state={} log_error={} switch_state={}",
+                store.active_replacement(),
+                store.kept_hub_rejoin_plan(),
+                store.hub_log_base(),
+                handler.health.log_state.load(Ordering::Acquire),
+                handler.health.log_error.load(Ordering::Acquire),
+                handler.health.hub_switch_state.load(Ordering::Acquire),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // pera is back live and held here at epoch 1, pearfold kept its approval,
+    // role_gen_high_water stayed >= 7, and the temporary backup was cleaned up.
+    let pera_row = store
+        .agent_snapshot()
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|row| row.agent_id == pera_id)
+        .expect("pera restored live");
+    assert_eq!(pera_row.status, "live");
+    wait_until(|| {
+        handler.residence().is_some()
+            && serde_json::from_slice::<Value>(
+                &handler.agent_where(json!({"agent_id": pera_id})).unwrap(),
+            )
+            .unwrap()["result"]["status"]
+                == "held_here"
+    })
+    .await;
+    assert_eq!(store.role_gen_high_water("watch.github").unwrap(), 7);
+    assert!(!store
+        .store_folder()
+        .join("store.db.pre-kept-rejoin")
+        .exists());
     assert!(store.verify().unwrap().ok);
     assert!(store.rebuild().unwrap().replay.ok);
     crate::tests::stop_store_tasks(&handler).await;

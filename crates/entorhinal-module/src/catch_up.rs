@@ -365,13 +365,31 @@ impl Worker {
 
     async fn finish_nonempty_hub(&self, deadline: Instant) -> Result<(), HandlerError> {
         let sql = &self.hub_runtime.sql;
-        if sql
-            .run(deadline, "prepare_kept_hub_rejoin", |store| {
-                Ok(store.prepare_kept_hub_rejoin()?)
+        let plan = sql
+            .run(deadline, "kept_hub_rejoin_plan", |store| {
+                Ok(store.kept_hub_rejoin_plan()?)
             })
-            .await?
-        {
-            self.hub_runtime.commits.notify_waiters();
+            .await?;
+        if let Some(plan) = plan {
+            // Verify the full hub stream in a scratch copy and take a
+            // recoverable backup before touching the live store.
+            let target_position = self
+                .hub_switch
+                .verify_kept_rejoin_preview(&self.hub_runtime, &plan, deadline)
+                .await?;
+            sql.run(deadline, "backup_before_kept_rejoin", |store| {
+                store.backup_before_kept_rejoin()?;
+                Ok(())
+            })
+            .await?;
+            if sql
+                .run(deadline, "prepare_kept_hub_rejoin", move |store| {
+                    Ok(store.prepare_kept_hub_rejoin(target_position)?)
+                })
+                .await?
+            {
+                self.hub_runtime.commits.notify_waiters();
+            }
         }
         self.finish_hub_switch(deadline).await
     }
@@ -383,7 +401,11 @@ impl Worker {
             .hub_runtime
             .sql
             .run(deadline, "complete_kept_hub_rejoin", move |store| {
-                Ok(store.complete_kept_hub_rejoin(now)?)
+                let restored = store.complete_kept_hub_rejoin(now)?;
+                if restored {
+                    store.remove_kept_rejoin_backup();
+                }
+                Ok(restored)
             })
             .await?
         {
@@ -510,6 +532,14 @@ mod tests {
                 Some((rosters.recv().await?, rosters))
             })
             .boxed()
+        }
+
+        async fn verify_kept_rejoin_preview(
+            &self,
+            _: &entorhinal_core::computer_replacement::KeptRejoinPlan,
+            _: Instant,
+        ) -> Option<Result<i64, HandlerError>> {
+            Some(Ok(1))
         }
 
         async fn transfer_snapshot(

@@ -146,7 +146,7 @@ fn install(handler: &ProjectsHandler, store: RegistryStore) {
 async fn assert_health_replaced(handler: &ProjectsHandler) {
     let health = handler.health().await;
     assert_eq!(health.status, HealthStatus::Ok);
-    assert_eq!(health.summary.as_deref(), Some("This computer was replaced by another of your computers on 26 December. Its Fonsos work there now. To keep this one as a new computer, run ck callosum keep-as-new."));
+    assert_eq!(health.summary.as_deref(), Some("This computer was replaced by another of your computers on 26 December. Its Fonsos work there now."));
 }
 
 #[tokio::test]
@@ -258,11 +258,19 @@ async fn replacement_watch_replays_callosum_notices_and_fences_served_operations
     assert_eq!(health.status, HealthStatus::Ok);
     assert!(health.summary.is_none());
     assert_eq!(
-        handler
-            .agent_where(json!({"agent_id": agent}))
-            .unwrap_err()
-            .code,
-        "gone"
+        result(handler.agent_where(json!({"agent_id": agent})))["status"],
+        "unclaimed"
+    );
+    assert_eq!(
+        store
+            .agent_snapshot()
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|r| r.agent_id == agent)
+            .unwrap()
+            .status,
+        "live"
     );
     assert!(store.verify().unwrap().ok);
     stop_store_tasks(&handler).await;
@@ -316,11 +324,19 @@ async fn replacement_watch_restart_enforces_persisted_fence_and_finishes_a_pendi
     assert!(store.active_replacement().unwrap().kept_handled);
     assert!(handler.health().await.summary.is_none());
     assert_eq!(
-        handler
-            .agent_where(json!({"agent_id":agent}))
-            .unwrap_err()
-            .code,
-        "gone"
+        result(handler.agent_where(json!({"agent_id": agent})))["status"],
+        "unclaimed"
+    );
+    assert_eq!(
+        store
+            .agent_snapshot()
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|r| r.agent_id == agent)
+            .unwrap()
+            .status,
+        "live"
     );
     stop_store_tasks(&handler).await;
     drop(handler);
@@ -398,7 +414,18 @@ async fn replacement_watch_legacy_kept_waits_for_callosum_key_provenance() {
             assert_eq!(result(location)["status"], "unclaimed");
         } else {
             assert_eq!(store.identity_log_status().unwrap().state, "disabled");
-            assert_eq!(location.unwrap_err().code, "gone");
+            assert_eq!(result(location)["status"], "unclaimed");
+            assert_eq!(
+                store
+                    .agent_snapshot()
+                    .unwrap()
+                    .agents
+                    .into_iter()
+                    .find(|row| row.agent_id == agent)
+                    .unwrap()
+                    .status,
+                "live"
+            );
             time::timeout(Duration::from_secs(5), probe.0.notified())
                 .await
                 .unwrap();

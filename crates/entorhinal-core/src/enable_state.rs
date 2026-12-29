@@ -78,6 +78,7 @@ impl RegistryStore {
     /// other computers receive can't change between attempts.
     pub fn begin_hub_enable(&self, enable_id: &str, box_id: &str) -> Result<(), RegistryError> {
         self.with_where_changes(|tx| {
+            crate::computer_replacement::clear_kept_history_for_empty_seed(tx)?;
             let mut tables = hub_tables(tx)?;
             let names = tables.get_mut("member_name").expect("shared table");
             let own: Option<String> = tx.query_row("SELECT self_author FROM self_identity WHERE id=1", [], |r| r.get(0)).optional()?.flatten();
