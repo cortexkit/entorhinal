@@ -1,5 +1,7 @@
 //! Machine-local state for the hub log and KV bucket.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
@@ -478,6 +480,29 @@ pub(crate) fn replay_membership(
         params![position, kind, body.to_string()],
     )?;
     Ok(())
+}
+
+/// Only applied membership records prove membership here. Peer pairing and
+/// the discovery scan can include computers outside the installed fleet.
+pub(crate) fn active_hub_members(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    let mut statement = conn.prepare(
+        "SELECT kind,json_extract(body,'$.box_id') FROM hub_membership,identity_log_state s
+         WHERE s.id=1 AND s.state!='disabled' AND s.installed_hub_id IS NOT NULL
+           AND position > s.hub_log_base AND position <= s.last_applied_position
+           AND kind IN ('member.key','member.admitted','member.removed') ORDER BY position",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut members = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let machine: String = row.get(1)?;
+        if kind == "member.removed" {
+            members.remove(&machine);
+        } else {
+            members.insert(machine);
+        }
+    }
+    Ok(members)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

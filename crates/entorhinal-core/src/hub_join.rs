@@ -10,7 +10,9 @@ use serde_json::Value;
 use crate::{mutations::domain, shared_entry::decode_error, RegistryError, RegistryStore};
 
 mod data;
-pub(crate) use data::{public_roots_payload, replay_roots, LOCAL_ROOTS};
+pub(crate) use data::{
+    public_roots_payload, replay_roots, require_no_locally_archived_agents, LOCAL_ROOTS,
+};
 pub(crate) use data::{read_roots, Roots, ROOT_TABLES};
 pub use data::{JoinImage, JoinPlan};
 
@@ -34,6 +36,7 @@ CREATE TABLE hub_join_result (
 
 #[derive(Debug)]
 pub struct PendingJoin {
+    pub join_id: Option<String>,
     pub hub_id: String,
     pub fleet_id: String,
     pub old_fleet_id: String,
@@ -113,7 +116,7 @@ impl RegistryStore {
     pub fn pending_hub_join(&self) -> Result<Option<PendingJoin>, RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                "SELECT hub_id,fleet_id,old_fleet_id,plan,step FROM pending_join WHERE id=1",
+                "SELECT hub_id,fleet_id,old_fleet_id,plan,step,join_id FROM pending_join WHERE id=1",
                 [],
                 |row| {
                     Ok(PendingJoin {
@@ -123,6 +126,7 @@ impl RegistryStore {
                         plan: serde_json::from_str(&row.get::<_, String>(3)?)
                             .map_err(decode_error)?,
                         step: row.get(4)?,
+                        join_id: row.get(5)?,
                     })
                 },
             )
@@ -173,16 +177,25 @@ impl RegistryStore {
         old_fleet: &str,
         plan: &Value,
     ) -> Result<bool, RegistryError> {
+        let join_id = crate::hub_leave::new_id()?;
         self.db
             .with_conn_fenced(|tx| {
+                if crate::hub_leave::reserved(tx)? {
+                    return Ok(Err(crate::hub_leave::held()));
+                }
                 let count = pending_writes(tx)?;
                 if count != 0 {
                     return Ok(Err(unsettled(count)));
                 }
-                Ok(Ok(tx.execute(
-                    "INSERT INTO pending_join VALUES(1,?1,?2,?3,?4,0) ON CONFLICT(id) DO NOTHING",
-                    params![hub, fleet, old_fleet, plan.to_string()],
-                )? == 1))
+                let inserted = tx.execute(
+                    "INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step,join_id)
+                     VALUES(1,?1,?2,?3,?4,0,?5) ON CONFLICT(id) DO NOTHING",
+                    params![hub, fleet, old_fleet, plan.to_string(), join_id],
+                )? == 1;
+                if inserted {
+                    crate::hub_move::observe_switch(tx, hub)?;
+                }
+                Ok(Ok(inserted))
             })
             .map_err(RegistryError::Store)?
     }
@@ -199,9 +212,15 @@ impl RegistryStore {
     pub fn cancel_hub_join(&self) -> Result<bool, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
-                Ok(tx.execute("DELETE FROM pending_join WHERE id=1 AND step=0", [])? == 1)
+                if crate::hub_leave::reserved(tx)? {
+                    return Ok(Err(crate::hub_leave::held()));
+                }
+                Ok(Ok(tx.execute(
+                    "DELETE FROM pending_join WHERE id=1 AND step=0",
+                    [],
+                )? == 1))
             })
-            .map_err(RegistryError::Store)
+            .map_err(RegistryError::Store)?
     }
 
     pub fn reset_for_hub_join(&self, from: i64, to: i64) -> Result<(), RegistryError> {
@@ -332,7 +351,8 @@ pub(crate) fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          DELETE FROM hub_held_epoch;
          UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,
              hub_log_base=NULL,hub_ready=0,installed_hub_id=NULL,hub_move_hold_until_ms=NULL,
-             hub_move_hold_key=NULL,enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL
+              hub_move_hold_key=CASE WHEN hub_move_persistent=1 THEN hub_move_hold_key END,
+              enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL
          WHERE id=1;",
     )
 }

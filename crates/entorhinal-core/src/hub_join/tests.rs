@@ -88,7 +88,7 @@ fn hub_join_history_reads_completed_rows_in_sequence_order() {
                 [&first_hub, &changes.to_string()],
             )?;
             conn.execute(
-                "INSERT INTO pending_join VALUES(1,?1,'new','old','{}',0)",
+                "INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step) VALUES(1,?1,'new','old','{}',0)",
                 ["ef".repeat(32)],
             )?;
             Ok(())
@@ -437,10 +437,12 @@ fn hub_join_carries_agents_held_here_and_refuses_archived_or_unknown_residence()
         "Sparrow is archived on this computer. Restore Sparrow first, then join.".to_owned(),
     );
     assert_eq!(refusal(build()), expected);
-    assert_eq!(
-        refusal(capture().require_no_locally_archived_agents("box-a")),
-        expected
+    let refused = capture().require_no_locally_archived_agents("box-a");
+    assert!(
+        matches!(&refused, Err(RegistryError::Domain { detail: Some(detail), .. })
+        if detail == &json!({"agents":[{"agent_id":"agent_0000000000000002","name":"Sparrow"}]}))
     );
+    assert_eq!(refusal(refused), expected);
     // One archived by another computer stays in the old fleet, as does one
     // that moved to another computer.
     for (revision, body) in [

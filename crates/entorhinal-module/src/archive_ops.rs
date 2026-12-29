@@ -690,7 +690,14 @@ impl ProjectsHandler {
         {
             return encode_result(json!({"cut_id":row.cut_id}));
         }
-        if self.health.hub.movement.moves_held() {
+        if self.health.hub.movement.moves_held()
+            || self
+                .move_sql(received, |handler| {
+                    handler
+                        .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))
+                })
+                .await?
+        {
             return Err(super::hub_move::moving());
         }
         if let Err(error) = self.move_open_check(received, &request.agent_id).await {
@@ -732,7 +739,7 @@ impl ProjectsHandler {
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
                 result = timeout_at(deadline, self.archive_snapshot(received, &request.agent_id)) => {
                     result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?.map_err(|error| {
-                        if matches!(error.code.as_str(), "has_reports" | "agent_data_waiting") { error } else { stale() }
+                        if matches!(error.code.as_str(), "has_reports" | "agent_data_waiting" | "hub_moving") { error } else { stale() }
                     })?
                 }
             };

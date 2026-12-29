@@ -5,8 +5,11 @@ use std::sync::{
     Mutex,
 };
 
-use entorhinal_core::{hub_move::HubMoveAdmission, RegistryError, RegistryStore};
-use serde::Deserialize;
+use entorhinal_core::{
+    hub_move::{HubMoveAdmission, MoveRequest},
+    RegistryError, RegistryStore,
+};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 use tokio::time::Instant;
@@ -15,6 +18,7 @@ use crate::{HandlerError, ProjectsHandler, RouteKey};
 
 pub(super) const ADMIT: &str = "hub.admit_move";
 pub(super) const CANCEL: &str = "hub.cancel_move";
+pub(super) const COMMITTED: &str = "hub.move_committed";
 pub(super) const STATUS: &str = "hub.move_status";
 pub(super) const WRITES: &[&str] = &[ADMIT, CANCEL];
 
@@ -46,7 +50,7 @@ pub(super) struct MoveState {
     clock: Mutex<Option<ClockOrigin>>,
     changed: tokio::sync::Notify,
     installs: AtomicU64,
-    join_target: Mutex<Option<crate::hub_join::Target>>,
+    join_target: Mutex<Option<(crate::hub_join::Target, String)>>,
     pub join_keys: crate::hub_join::KeySource,
     pub join_fetch: tokio::sync::Mutex<crate::hub_join::fetch::Slot>,
     pub join_changes: AtomicU64,
@@ -79,6 +83,10 @@ impl MoveState {
         self.connection.lock().unwrap().clone()
     }
 
+    pub fn with_connection<R>(&self, f: impl FnOnce(&ConnectionState) -> R) -> R {
+        f(&self.connection.lock().unwrap())
+    }
+
     pub fn set_installed(&self, id: Option<String>) {
         let mut old = self.installed.lock().unwrap();
         if *old != id {
@@ -96,15 +104,21 @@ impl MoveState {
         self.set_installed(Some(id));
     }
 
-    pub fn set_join_target(&self, hub: Option<crate::hub_join::Target>) -> bool {
+    pub fn set_join_target(
+        &self,
+        hub: Option<crate::hub_join::Target>,
+    ) -> Result<bool, RegistryError> {
         let mut target = self.join_target.lock().unwrap();
-        if *target == hub {
-            return false;
+        if target.as_ref().map(|(target, _)| target) == hub.as_ref() {
+            return Ok(false);
         }
-        *target = hub;
+        *target = match hub {
+            Some(hub) => Some((hub, entorhinal_core::hub_leave::new_id()?)),
+            None => None,
+        };
         self.join_changes.fetch_add(1, Ordering::Release);
         self.changed.notify_waiters();
-        true
+        Ok(true)
     }
 
     pub fn changed(&self) -> &tokio::sync::Notify {
@@ -112,7 +126,31 @@ impl MoveState {
     }
 
     pub fn join_target(&self) -> Option<crate::hub_join::Target> {
-        self.join_target.lock().unwrap().clone()
+        self.join_target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(target, _)| target.clone())
+    }
+
+    fn with_join_target<R>(&self, f: impl FnOnce(Option<&str>) -> R) -> R {
+        let target = self.join_target.lock().unwrap();
+        f(target.as_ref().map(|(target, _)| target.hub.id.as_str()))
+    }
+
+    pub fn observed_join(&self) -> Option<entorhinal_core::hub_leave::ObservedJoin> {
+        self.join_target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(
+                |(target, join_id)| entorhinal_core::hub_leave::ObservedJoin {
+                    join_id: join_id.clone(),
+                    hub_id: target.hub.id.clone(),
+                    fleet_id: target.fleet.clone(),
+                    old_fleet: target.old_fleet.clone(),
+                },
+            )
     }
 
     pub fn fetches_keys_for(&self, target: &crate::hub_join::Target) -> bool {
@@ -251,6 +289,30 @@ impl MoveState {
 #[serde(deny_unknown_fields)]
 struct Admit {
     request_key: String,
+    #[serde(default, deserialize_with = "present_target")]
+    target_machine_id: Option<Option<String>>,
+}
+
+impl Admit {
+    fn for_store<'a>(&'a self, handler: &'a ProjectsHandler) -> MoveRequest<'a> {
+        MoveRequest {
+            key: &self.request_key,
+            target: self.target_machine_id.as_ref().map(Option::as_deref),
+            own: handler.health.origin.daemon_id(),
+        }
+    }
+}
+
+fn present_target<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Committed {
+    request_key: String,
+    #[serde(default)]
+    target_hub_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -277,6 +339,28 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let admission = self.admit(method, key)?;
+        if method == COMMITTED {
+            let request: Committed = crate::hub_leave::parse(params)?;
+            crate::hub_leave::check_hex(&request.request_key, 32, "request_key")?;
+            if let Some(target) = &request.target_hub_id {
+                crate::hub_leave::check_hex(target, 64, "target_hub_id")?;
+            }
+            self.move_sql(received, move |handler| {
+                handler.with_store(|store| {
+                    let now = handler.hub_move_clock_ms(store)?;
+                    handler.health.hub.movement.with_join_target(|target| {
+                        store.commit_hub_move(
+                            &request.request_key,
+                            request.target_hub_id.as_deref(),
+                            now,
+                            target,
+                        )
+                    })
+                })
+            })
+            .await?;
+            return crate::encode_result(json!({}));
+        }
         if method == CANCEL {
             let request: Cancel = serde_json::from_value(params).map_err(crate::invalid_params)?;
             if request.request_key.as_deref() == Some("") {
@@ -285,9 +369,8 @@ impl ProjectsHandler {
                     "request_key must be nonempty",
                 ));
             }
-            if matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum")
-                && request.request_key.is_none()
-            {
+            let callosum = matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum");
+            if callosum && request.request_key.is_none() {
                 return Err(HandlerError::new(
                     "invalid_request",
                     "request_key is required for callosum hub.cancel_move",
@@ -297,25 +380,34 @@ impl ProjectsHandler {
                 .move_sql(received, move |handler| {
                     handler.with_store(|store| {
                         let now = handler.hub_move_clock_ms(store)?;
-                        store.cancel_hub_move(now, request.request_key.as_deref())
+                        store.cancel_hub_move(now, request.request_key.as_deref(), callosum)
                     })
                 })
                 .await?;
             return crate::encode_result(json!({"cleared": cleared}));
         }
-        let request: Admit = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let targeting = params.get("target_machine_id").is_some();
+        let request: Admit = if targeting {
+            crate::hub_leave::parse(params)?
+        } else {
+            serde_json::from_value(params).map_err(crate::invalid_params)?
+        };
         if request.request_key.is_empty() {
             return Err(HandlerError::new(
                 "invalid_request",
                 "request_key must be nonempty",
             ));
         }
-        let precheck_key = request.request_key.clone();
+        if let Some(Some(target)) = &request.target_machine_id {
+            crate::hub_leave::check_hex(target, 32, "target_machine_id")?;
+        }
+        let request = std::sync::Arc::new(request);
+        let precheck = request.clone();
         if let Some(result) = self
             .move_sql(received, move |handler| {
                 handler.with_store(|store| {
                     let now = handler.hub_move_clock_ms(store)?;
-                    store.hub_move_admission_precheck(&precheck_key, now)
+                    store.hub_move_admission_precheck(precheck.for_store(handler), now)
                 })
             })
             .await?
@@ -354,7 +446,7 @@ impl ProjectsHandler {
             .move_sql(received, move |handler| {
                 handler.with_store(|store| {
                     let now = handler.hub_move_clock_ms(store)?;
-                    store.admit_hub_move(&request.request_key, now, live)
+                    store.admit_hub_move(request.for_store(handler), now, live)
                 })
             })
             .await?;
@@ -388,7 +480,7 @@ impl ProjectsHandler {
         let mut result = json!({
             "installed_hub_id": saved.installed_hub_id,
             "state": state,
-            "moves_held": saved.hold_until_ms.is_some() || hub.movement.moves_held(),
+            "moves_held": saved.persistent || saved.hold_until_ms.is_some() || hub.movement.moves_held(),
         });
         if let Some(until) = saved.hold_until_ms {
             result["hold_until_ms"] = json!(until);
@@ -422,6 +514,9 @@ fn admission_reply(result: HubMoveAdmission) -> Result<Vec<u8>, HandlerError> {
     match result {
         HubMoveAdmission::Admitted(until) => {
             crate::encode_result(json!({"admitted":true,"hold_until_ms":until}))
+        }
+        HubMoveAdmission::Persistent => {
+            crate::encode_result(json!({"admitted":true,"persistent":true}))
         }
         HubMoveAdmission::Held(until) => Err(HandlerError {
             code: "hub_move_held".into(),
@@ -690,14 +785,21 @@ mod tests {
                 },
                 fleet: "ff".repeat(32),
                 old_fleet: "ee".repeat(32),
-            }));
+            }))
+            .unwrap();
         let (result, status) = fixture.status();
         assert_eq!(status.state, HubMoveState::JoinPending);
         assert_eq!(result["state"], json!("join_pending"));
         assert!(result.get("cause").is_none(), "{result}");
         assert!(status.cause.is_missing());
 
-        fixture.handler.health.hub.movement.set_join_target(None);
+        fixture
+            .handler
+            .health
+            .hub
+            .movement
+            .set_join_target(None)
+            .unwrap();
         fixture
             .handler
             .with_store(|store| {
@@ -730,14 +832,14 @@ mod tests {
         };
         let mut wait = std::pin::pin!(movement.changed().notified());
         wait.as_mut().enable();
-        assert!(movement.set_join_target(Some(target)));
+        assert!(movement.set_join_target(Some(target)).unwrap());
         tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
             .await
             .expect("setting join target should notify movement.changed");
 
         let mut wait = std::pin::pin!(movement.changed().notified());
         wait.as_mut().enable();
-        assert!(movement.set_join_target(None));
+        assert!(movement.set_join_target(None).unwrap());
         tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
             .await
             .expect("clearing join target should notify movement.changed");

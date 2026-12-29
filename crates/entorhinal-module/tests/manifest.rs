@@ -90,7 +90,9 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "agent-github-identity-cas/v1",
             "workspace-expected-root/v1",
             "agent-data-refs/v1",
-            "hub-move-callosum/v1"
+            "hub-move-callosum/v1",
+            "hub-admit-target/v1",
+            "hub-leave/v1"
         ])
     );
     assert_eq!(

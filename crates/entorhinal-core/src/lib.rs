@@ -68,6 +68,7 @@ pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
 pub mod enable_state;
 pub mod hub_join;
+pub mod hub_leave;
 pub mod hub_move;
 pub mod hub_store;
 mod legacy_sharing;
@@ -329,7 +330,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 79] = [
+const MIGRATIONS: [Migration; 80] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -646,6 +647,10 @@ const MIGRATIONS: [Migration; 79] = [
         version: 79,
         statements: computer_replacement::V79_COMPUTER_REPLACEMENT_SAME_KEY,
     },
+    Migration {
+        version: 80,
+        statements: hub_leave::V80_HUB_LEAVE,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -895,6 +900,14 @@ impl RegistryStore {
         // immediately matches verify() and rebuild().
         if !had_removed_project && chain_max >= 74 {
             db.with_conn_fenced(project_removed::backfill_from_journal)
+                .map_err(RegistryError::Store)?;
+        }
+        if chain_max >= 80
+            && db
+                .with_conn(hub_leave::needs_join_id)
+                .map_err(RegistryError::Store)?
+        {
+            db.with_conn_fenced(hub_leave::backfill_join_id)
                 .map_err(RegistryError::Store)?;
         }
         if chain_max >= 38 {

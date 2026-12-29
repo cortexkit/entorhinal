@@ -1154,6 +1154,126 @@ async fn switch_to_fleet(
     keys
 }
 
+#[tokio::test]
+async fn hub_leave_finalizes_only_after_standalone_tail_returns_to_origin() {
+    Box::pin(standalone_return(false)).await;
+    Box::pin(standalone_return(true)).await;
+}
+
+async fn standalone_return(confirmed: bool) {
+    use crate::hub_leave::{FINALIZE, PREPARE, PREVIEW};
+
+    let Some(local) = IdentityRig::new_with_members(&[A]).await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    let node = &local.a;
+    seed_registry(node, A, "Standalone").await;
+    seed_registry(&fleet.b, B, "Selected fleet").await;
+    start_on_old_hub(&local).await;
+
+    let public = local.keys.public_hex();
+    let version = local.keys.key_version();
+    let key = json!({"box_id":A,"fingerprint":A,"version":version,"pub":public,
+        "history":[{"version":version,"pub":public}]});
+    let (entry, bytes) = signed(local.keys.clone(), A, LOG_SUBJECT, "member.key", key).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let head = node.leaf.log_head(deadline).await.unwrap();
+    node.leaf
+        .session()
+        .append(bytes, head, &entry, deadline)
+        .await
+        .unwrap();
+    through(&node.handler, head + 1).await;
+
+    let keys = switch_to_fleet(&local, &mut fleet, "leave-selected").await;
+    let movement = &node.handler.health.hub.movement;
+    node.handler.health.origin.set_daemon(Some(A.into()));
+    let callosum = (82, 1);
+    node.handler.route_admissions().insert(
+        callosum,
+        crate::RouteAdmission::from_bind(Some(crate::tests::reserved("callosum")), None),
+    );
+    let handler = &node.handler;
+    let call = |op, params| async move {
+        handler
+            .handle_served_request(&body(op, params), callosum)
+            .await
+    };
+    let unconfirmed = result(call(PREVIEW, json!({})).await);
+    if confirmed {
+        let store = node.handler.hub_sql().test_store();
+        assert!(store
+            .begin_hub_join(&"cd".repeat(32), &keys.new, &keys.old, &json!({}))
+            .unwrap());
+        movement.join_applying.store(true, Ordering::Release);
+    }
+    let mut prepare = result(call(PREVIEW, json!({})).await);
+    assert_eq!(prepare["join_id"] != unconfirmed["join_id"], confirmed);
+    let key = "ad".repeat(16);
+    prepare["request_key"] = json!(key);
+    let reservation = result(call(PREPARE, prepare.clone()).await);
+    assert_eq!(reservation, result(call(PREPARE, prepare).await));
+    assert_eq!(reservation["installed_hub_id"], "ab".repeat(32));
+    assert_eq!(
+        code(
+            served(
+                &node.handler,
+                hub_join::APPLY,
+                json!({"report_digest":"unused"})
+            )
+            .await
+        ),
+        "hub_move_held"
+    );
+    let finalize = json!({"request_key":key,"reservation_id":reservation["reservation_id"]});
+
+    // Reconnect the original tail while the reservation is still durable.
+    // The target's preview keys must not be dropped by reconnect itself.
+    node.handler.stop_hub_tail().await;
+    keys.state.lock().unwrap().held = vec![1];
+    keys.state.lock().unwrap().drops.clear();
+    observe_hub(node, "ab", 3);
+    activate_scoped(&node.handler, node.leaf.clone(), &keys);
+    assert_eq!(result(call(FINALIZE, finalize.clone()).await), json!({}));
+    assert_eq!(result(call(FINALIZE, finalize).await), json!({}));
+    assert_eq!(
+        keys.state.lock().unwrap().drops.as_slice(),
+        std::slice::from_ref(&keys.new)
+    );
+    assert!(keys.state.lock().unwrap().held.is_empty());
+    assert!(node
+        .handler
+        .with_store(|store| store.pending_hub_join())
+        .unwrap()
+        .is_none());
+    assert!(!movement.join_applying.load(Ordering::Acquire));
+
+    // Publish through the origin's bus, then wait for the reconnected reader
+    // to apply the entry. The original writer handle belongs to the old tail.
+    let (entry, bytes) = signed(
+        local.keys.clone(),
+        A,
+        LOG_SUBJECT,
+        "member.set_name",
+        json!({"op":"member.set_name","author":A,"display_name":"Back on origin"}),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let head = node.leaf.log_head(deadline).await.unwrap();
+    node.leaf
+        .session()
+        .append(bytes, head, &entry, deadline)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), through(&node.handler, head + 1))
+        .await
+        .expect("the original hub's tail must apply the new member name");
+    let status = move_status(node);
+    assert_eq!(status["installed_hub_id"], "ab".repeat(32));
+    assert_eq!(status["moves_held"], false);
+}
+
 async fn signed(
     keys: Arc<TestKeys>,
     writer: &str,
@@ -1847,6 +1967,25 @@ async fn key_committed_after_adoption(restart: bool) {
 fn refused(outcome: HandlerOutcome) -> (String, String) {
     match outcome {
         HandlerOutcome::Error { code, message } => (code, message),
+        HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } if matches!(
+            code.as_str(),
+            "join_archived_agents_present" | "join_agent_archived_in_fleet"
+        ) =>
+        {
+            let agents = detail["agents"].as_array().expect("archived Fonso list");
+            assert!(!agents.is_empty());
+            for agent in agents {
+                assert!(agent["agent_id"]
+                    .as_str()
+                    .is_some_and(entorhinal_core::agent::valid_agent_id));
+                assert!(message.contains(agent["name"].as_str().unwrap()));
+            }
+            (code, message)
+        }
         other => panic!("expected a refusal, got {other:?}"),
     }
 }

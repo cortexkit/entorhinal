@@ -867,7 +867,7 @@ impl RegistryStore {
                         ))
                     };
                 }
-                if crate::hub_move::active_hold(tx, hold_clock_ms)?.is_some() {
+                if crate::hub_move::hold_active(tx, hold_clock_ms)? {
                     return Err(crate::session_refusal("hub_moving", "hub is moving", None));
                 }
                 if bound_refs(tx, &row.agent_id)? != checked_refs {
@@ -1033,7 +1033,7 @@ impl RegistryStore {
                             ))
                         };
                     }
-                    if crate::hub_move::active_hold(tx, hold_clock_ms)?.is_some() {
+                    if crate::hub_move::hold_active(tx, hold_clock_ms)? {
                         return Err(crate::session_refusal("hub_moving", "hub is moving", None));
                     }
                 }
@@ -2600,6 +2600,36 @@ mod tests {
             cancelled
         );
         assert_eq!(f.store.agent_move("cut").unwrap(), Some(cancelled));
+    }
+
+    #[test]
+    fn hub_move_fences_an_archive_at_the_admission_transaction() {
+        let f = Fixture::new();
+        let store = &f.store;
+        let mut archive = checkpoint("archive-cut", MoveSide::Source);
+        archive.step = MoveStep::Preparing;
+        archive.kind = Some(MoveKind::Archive);
+        assert!(!store.hub_move_held(0).unwrap());
+        // The hub switch wins after the archive's initial precheck.
+        store
+            .admit_hub_move(
+                crate::hub_move::MoveRequest {
+                    key: "switch",
+                    target: Some(None),
+                    own: Some(HERE),
+                },
+                0,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .admit_agent_move_at(&archive, &[], i64::MAX)
+                .unwrap_err()
+                .code,
+            "hub_moving"
+        );
+        assert!(store.agent_move(&archive.cut_id).unwrap().is_none());
     }
 
     #[test]

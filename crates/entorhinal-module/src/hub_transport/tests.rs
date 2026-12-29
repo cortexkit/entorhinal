@@ -74,7 +74,8 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
         .health
         .hub
         .movement
-        .set_join_target(Some(target.clone()));
+        .set_join_target(Some(target.clone()))
+        .unwrap();
 
     // Health summary matches detail (`hub_join_pending`) rather than showing the
     // stale bucket-reset message or `hub_seeding` while waiting for operator
@@ -135,7 +136,7 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
         .movement
         .join_applying
         .store(true, Ordering::Release);
-    handler.health.hub.movement.set_join_target(None);
+    handler.health.hub.movement.set_join_target(None).unwrap();
     handler
         .health
         .hub

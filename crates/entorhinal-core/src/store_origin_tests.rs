@@ -18,6 +18,7 @@ const RESET_LOG_COLUMNS: &[&str] = &[
     "installed_hub_id",
     "hub_move_hold_until_ms",
     "hub_move_hold_key",
+    "hub_move_persistent",
 ];
 const PRESERVED_LOG_COLUMNS: &[&str] = &["id"];
 
@@ -323,6 +324,7 @@ fn non_default_log_values() -> Vec<(&'static str, rusqlite::types::Value)> {
         ("installed_hub_id", Sql::Text("installed-hub".into())),
         ("hub_move_hold_until_ms", Sql::Integer(123_456)),
         ("hub_move_hold_key", Sql::Text("hold-request".into())),
+        ("hub_move_persistent", Sql::Integer(1)),
     ]
 }
 
@@ -371,10 +373,14 @@ fn seed_hub_tables(store: &RegistryStore) {
         INSERT INTO hub_log_writer VALUES(1,'entry-hub-1','box',1);
         INSERT INTO hub_membership VALUES(1,'member_added','{}');
         INSERT INTO hub_membership_scan VALUES(1,X'0102');
-        INSERT INTO hub_move_admission VALUES('move-hub-1',999999);
+         INSERT INTO hub_move_admission(request_key,hold_until_ms) VALUES('move-hub-1',999999);
+        INSERT INTO hub_move_receipt VALUES('move-receipt-1',1,'hub-target');
+        INSERT INTO hub_move_committed_hold VALUES(1,'move-receipt-1');
+        INSERT INTO hub_leave_reservation VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
+        INSERT INTO hub_leave_receipt VALUES('leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_seed_epoch_marker VALUES(1,'hub-old',3,'mint-1');
         INSERT INTO pending_entry VALUES('pending-hub-1',12);
-        INSERT INTO pending_join VALUES(1,'hub-new','fleet-new','fleet-old','{}',2);
+         INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step) VALUES(1,'hub-new','fleet-new','fleet-old','{}',2);
         INSERT INTO role_gen_high_water VALUES('head',5);
         INSERT INTO agent_waiting_discard VALUES('agent-1','broca','session-1',100);
         INSERT INTO project_pack_resolution VALUES('pack-1','[]');

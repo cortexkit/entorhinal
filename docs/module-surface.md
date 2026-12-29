@@ -959,19 +959,50 @@ and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodie
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `hub.admit_move {request_key}` | mutate | Direct or unscoped local `reserved:callosum`, no Verify it's you | Hold new Fonso moves on this computer for 30 minutes while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`. Retrying the live hold's key returns its original deadline. A different, unused key receives `hub_move_held` with only `detail.hold_until_ms`; a previously used key whose hold ended receives `request_key_reused`. Refuses `agent_move_open` with `detail.moves` listing in-progress Fonso move IDs, or `backfill_incomplete` if this computer hasn't retained the applied hub log or the committed record of fleet membership. |
-| `hub.cancel_move {request_key?}` | mutate | Direct or unscoped local `reserved:callosum`, no Verify it's you | With a nonempty `request_key`, clear only a live hold with that key and reply `{cleared: true}`. A missing, expired, or differently keyed hold replies `{cleared: false}` without changing it. Callosum must supply `request_key`; Direct may omit it to clear unconditionally. |
-| `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?, cause?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. When `state` is `fenced` and the cause is known, `cause` is `lists_parted` (lists diverged after a common start), `bucket_reset` (hub list emptied or replaced while not seeding), `log_gap` (missing log entries), `signature_invalid` (signature or membership episode could not be verified), or `record_unreadable` (an entry could not be decoded or applied). `cause` is omitted when unclear or unknown, is never `null`, and is omitted on every non-fenced state. |
+| `hub.admit_move {request_key, target_machine_id?}` | mutate | Direct or unscoped local `reserved:callosum`, no Verify it's you | Fence new Fonso moves and archives before changing the hub. A same-fleet or legacy move without an earlier committed hold returns `{admitted: true, hold_until_ms}` for 30 minutes. A cross-fleet move or a move superseding a committed hold returns `{admitted: true, persistent: true}` instead. A matching replay of an active request returns its original reply. A used or aborted key or changed target returns `request_key_reused`. An active uncommitted hold or leave reservation returns `hub_move_held` (only a timed hold includes `detail.hold_until_ms`). May also refuse `agent_move_open` with `detail.moves` or `backfill_incomplete`. |
+| `hub.cancel_move {request_key?}` | mutate | Direct or unscoped local `reserved:callosum`, no Verify it's you | Direct can clear timed holds, optionally by key. Only Callosum can abort an uncommitted persistent hold, and only by matching key. Callosum must supply a key; an abort records that key even if admission has not arrived yet. Replies `{cleared: true}` if the hold was removed, `{cleared: false}` if no matching hold was cleared, refuses `hub_move_held` if the caller cannot cancel the active persistent hold, or `join_not_cancellable` for a committed key. |
+| `hub.move_committed {request_key, target_hub_id?}` | mutate | unscoped local `reserved:callosum` | Durably commit the matching persistent hold and reply `{}` without waiting for the bus. Supply the target hub ID when known. A committed request without a target stays held until the same key is refined to a specific target. Replaying a refinement is safe; changing or unsetting a bound target returns `request_key_reused`. An aborted key also returns `request_key_reused`. |
+| `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?, cause?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is present only for a timed hold. When `state` is `fenced` and the cause is known, `cause` is `lists_parted` (lists diverged after a common start), `bucket_reset` (hub list emptied or replaced while not seeding), `log_gap` (missing log entries), `signature_invalid` (signature or membership episode could not be verified), or `record_unreadable` (an entry could not be decoded or applied). `cause` is omitted when unclear or unknown, is never `null`, and is omitted on every non-fenced state. |
 | `hub.members {}` | query | `reserved:callosum` or `Direct`; no flow scope | Read `{members, this_machine_id?, installed_hub_id?, verified_through?, stale}` from the local cache without contacting the hub or waiting for the writer. Members are sorted by `machine_id`; each has `key: {pub?, version?, history: [{pub, version}]}`, `writer_episode`, `removed`, and `on_roster`. |
 | `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, Fonso and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only Fonsos this computer holds join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live Fonso is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. A Fonso id the selected fleet already knows is a returning Fonso (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no Fonsos staying behind joins without review and reports `done`. |
 | `hub.join_apply {report_digest}` | mutate | Direct, Verify it's you | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for a Fonso renamed during apply because a fleet computer took its name after the review. |
 | `hub.join_cancel {}` | mutate | Direct, Verify it's you | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
+| `hub.leave_preview {}` | query | unscoped local `reserved:callosum` | Read `{join_id, hub_id, installed_hub_id, fleet_id}` without writing. Requires a standalone origin and an unapplied join. If the selected fleet is not yet known, returns retryable `hub_not_ready`, not `no_join_pending`. |
+| `hub.leave_prepare {request_key, join_id, hub_id, installed_hub_id, fleet_id}` | mutate | unscoped local `reserved:callosum` | Reserve the exact preview after verifying the vault still uses the original fleet. Replies `{reservation_id, installed_hub_id}`. Blocks applying or canceling the pending join, admitting another hub move, and previewing another leave. The reservation does not expire. |
+| `hub.leave_finalize {request_key, reservation_id}` | mutate | unscoped local `reserved:callosum` | Verify the bus serves the original hub, release preview keys, and withdraw the unapplied join. If the bus has not returned, replies with retryable `hub_not_ready` and preserves the reservation. After durable finalization, repeated requests return `{}`. |
+| `hub.leave_abort {request_key}` | mutate | unscoped local `reserved:callosum` | Record the abort and release any matching reservation. Repeated aborts return `{}`; a delayed prepare on that key returns `request_key_reused`. A finalized key returns `join_not_cancellable`. |
 
 The `hub-move-callosum/v1` capability advertises local Callosum writes and
 request-key cancellation. The `entorhinal/hub-move` share still exposes only
 `hub.move_status` to paired computers; federated routes cannot admit or cancel holds.
+
+With `hub-admit-target/v1`, omitting `target_machine_id` keeps legacy admission;
+explicit `null` means a cross-fleet join. A supplied machine ID must be 32
+lowercase hexadecimal digits. Only this computer or a verified, active member
+of its applied hub log is same-fleet. Pairing alone does not count. A cross-fleet
+admission with a live Fonso archived on this computer returns
+`join_archived_agents_present`, with the same `detail.agents: [{agent_id, name}]`
+as join review. `join_agent_archived_in_fleet` lists Fonsos archived in the selected
+fleet in the same shape.
+
+Persistent holds and abort or commit receipts survive a restart. Use a
+32-lowercase-hex request key for persistent holds and a 64-lowercase-hex hub ID
+in `hub.move_committed`. A bound committed hold releases when the matching hub is
+installed or its pending join takes over the fence. An unrelated hub or an
+unknown target does not release it. A new admission or leave preparation may
+supersede an earlier committed hold, but does not replace it until the new
+switch commits or the leave finalizes. Aborting the newer request preserves the
+earlier hold.
+
+`hub-leave/v1` is available only to local Callosum, not Direct, paired devices, or
+flow-scoped routes. The applied membership must contain only this computer;
+otherwise preview or preparation returns `hub_has_other_members`. The join must
+still be at checkpoint 0 or awaiting confirmation. A changed join returns
+`join_report_changed`. Request keys, fleet IDs, join IDs, and reservation IDs
+are 32 lowercase hexadecimal digits, and hub IDs are 64. Returning to the
+original hub does not import projects or Fonsos from the selected fleet.
 
 `hub.members` reports the latest verified key available for each machine's
 `writer_episode`. The episode starts at zero and increases each time the log

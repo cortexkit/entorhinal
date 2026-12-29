@@ -2046,6 +2046,7 @@ mod tests {
             "hub.join_report",
             "hub.join_status",
             "hub.join_history",
+            "hub.leave_preview",
             "fleet.epoch_current",
             "enumerate",
             "restore.here",
@@ -2148,8 +2149,12 @@ mod tests {
             "identity_log.enable",
             "hub.admit_move",
             "hub.cancel_move",
+            "hub.move_committed",
             "hub.join_apply",
             "hub.join_cancel",
+            "hub.leave_prepare",
+            "hub.leave_finalize",
+            "hub.leave_abort",
             "remove_root",
             "move_root_to_new_project",
             "attach_derived_parent",
@@ -2254,7 +2259,9 @@ mod tests {
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
                 "agent-data-refs/v1",
-                "hub-move-callosum/v1"
+                "hub-move-callosum/v1",
+                "hub-admit-target/v1",
+                "hub-leave/v1"
             ])
         );
         assert_eq!(manifest["capabilities"]["requires"], json!([]));

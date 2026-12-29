@@ -132,6 +132,7 @@ mod fleet_record;
 mod hub_epoch;
 mod hub_identity_log;
 mod hub_join;
+mod hub_leave;
 mod hub_membership;
 mod hub_move;
 mod hub_moves;
@@ -1202,8 +1203,12 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.set_lid_close_moves",
     hub_move::ADMIT,
     hub_move::CANCEL,
+    hub_move::COMMITTED,
     hub_join::APPLY,
     hub_join::CANCEL,
+    hub_leave::PREPARE,
+    hub_leave::FINALIZE,
+    hub_leave::ABORT,
     permissions::REVOKE,
     catalog_use::SET,
     catalog_use::CLEAR,
@@ -1636,6 +1641,10 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
         admission.admit_peer_hub_move(Some(method))?;
+        if hub_leave::METHODS.contains(&method) || method == hub_move::COMMITTED {
+            hub_leave::admit(&admission)?;
+            return Ok((admission, None));
+        }
         if matches!(
             method,
             project_folder::ADD
@@ -1728,6 +1737,9 @@ impl ProjectsHandler {
             && MUTATING_METHODS.contains(&method)
             && !hub_join::WRITES.contains(&method)
         {
+            if method == hub_move::ADMIT {
+                self.require_no_hub_leave()?;
+            }
             return Err(if method == move_admission::MOVE {
                 hub_move::moving()
             } else {
@@ -1793,7 +1805,13 @@ impl ProjectsHandler {
                 code,
                 detail: Some(_),
                 ..
-            } if code == "root_identity_unverifiable" => error.into(),
+            } if matches!(
+                code.as_str(),
+                "root_identity_unverifiable" | "join_archived_agents_present"
+            ) =>
+            {
+                error.into()
+            }
             _ => HandlerError {
                 code: match &error {
                     RegistryError::Domain { code, .. } => code.clone(),
@@ -2396,6 +2414,21 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if hub_leave::METHODS.contains(&request.method.as_str())
+            || request.method == hub_move::COMMITTED
+        {
+            let result = if request.method == hub_move::COMMITTED {
+                self.hub_move_write(&request.method, request.params, key, received)
+                    .await
+            } else {
+                self.hub_leave(&request.method, request.params, key, received)
+                    .await
+            };
+            return match result {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if matches!(
             request.method.as_str(),
             role_leases::ACK | role_leases::RELEASE | role_leases::YIELD
@@ -2983,6 +3016,11 @@ impl ProjectsHandler {
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
+            hub_leave::PREVIEW => self.hub_leave_preview(request.params),
+            hub_move::COMMITTED | hub_leave::PREPARE | hub_leave::FINALIZE | hub_leave::ABORT => Err(HandlerError::new(
+                "served_path_required",
+                "hub protection writes require the asynchronous serving path",
+            )),
             hub_join::REPORT | hub_join::APPLY | hub_join::CANCEL => Err(HandlerError::new(
                 "hub_unavailable",
                 "hub join needs the asynchronous serving path",
@@ -3999,8 +4037,9 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Show the project a path belongs to and each root's identity and approval.",
                 ),
-                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new Fonso moves while the operator changes the hub; Direct or unscoped local reserved:callosum, without Verify it's you."),
-                management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct or unscoped local reserved:callosum, without Verify it's you. Callosum must supply the hold's request key."),
+                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new Fonso moves and archives before changing hubs, and refuse a cross-fleet switch if this computer holds live archives."),
+                management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear a timed hold as Direct, or abort an uncommitted switch by request key as local reserved:callosum."),
+                management_operation(hub_move::COMMITTED, ManagementOperationKind::Mutate, "Record that Callosum has committed a persistent hub switch, and bind its target hub when known; local reserved:callosum only."),
                 management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new Fonso moves are held."),
                 management_operation(hub_membership::METHOD, ManagementOperationKind::Query, "Read verified fleet member keys and removals from this computer's cache without contacting the hub; Direct or reserved:callosum."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
@@ -4008,6 +4047,10 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, after Verify it's you."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and Fonso identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and Fonso identifier changes in join order."),
+                management_operation(hub_leave::PREVIEW, ManagementOperationKind::Query, "Read the bound unapplied join and original hub of a standalone computer; local reserved:callosum only."),
+                management_operation(hub_leave::PREPARE, ManagementOperationKind::Mutate, "Reserve the unapplied join before returning the bus to the original hub; local reserved:callosum only."),
+                management_operation(hub_leave::FINALIZE, ManagementOperationKind::Mutate, "Cancel the reserved unapplied join after verifying the bus serves the original hub; local reserved:callosum only."),
+                management_operation(hub_leave::ABORT, ManagementOperationKind::Mutate, "Abort a return to the original hub by request key; local reserved:callosum only."),
                 management_operation(retired_chats::METHOD, ManagementOperationKind::Query, agent_operation_description(retired_chats::METHOD)),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
@@ -4110,6 +4153,8 @@ fn manifest() -> ModuleManifest {
             "workspace-expected-root/v1".to_owned(),
             sessions::DATA_REFS_CAPABILITY.to_owned(),
             "hub-move-callosum/v1".to_owned(),
+            "hub-admit-target/v1".to_owned(),
+            "hub-leave/v1".to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -5388,6 +5433,10 @@ mod tests {
                 "catalog.use_set",
                 "catalog.use_clear",
                 "catalog.use_sync",
+                "hub.move_committed",
+                "hub.leave_prepare",
+                "hub.leave_finalize",
+                "hub.leave_abort",
             ]
         );
         for method in SELF_ADMITTED_METHODS {
@@ -7646,7 +7695,9 @@ mod tests {
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
                 "agent-data-refs/v1",
-                "hub-move-callosum/v1"
+                "hub-move-callosum/v1",
+                "hub-admit-target/v1",
+                "hub-leave/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));
@@ -7669,6 +7720,7 @@ mod tests {
             ("agent.set_lid_close_moves", "mutate"),
             (hub_move::ADMIT, "mutate"),
             (hub_move::CANCEL, "mutate"),
+            (hub_move::COMMITTED, "mutate"),
             (hub_move::STATUS, "query"),
             (hub_membership::METHOD, "query"),
             (hub_join::REPORT, "query"),
@@ -7676,6 +7728,10 @@ mod tests {
             (hub_join::CANCEL, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),
+            (hub_leave::PREVIEW, "query"),
+            (hub_leave::PREPARE, "mutate"),
+            (hub_leave::FINALIZE, "mutate"),
+            (hub_leave::ABORT, "mutate"),
             (retired_chats::METHOD, "query"),
             ("catalog.install_generation", "query"),
             ("catalog.install_status", "query"),

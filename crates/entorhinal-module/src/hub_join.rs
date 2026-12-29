@@ -44,6 +44,9 @@ pub(super) struct Sealed<'a> {
 #[async_trait]
 pub(super) trait JoinKeys: Send + Sync {
     async fn name_current(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn verify_current(&self, fleet: &str) -> Result<(), HandlerError> {
+        self.name_current(fleet).await
+    }
     /// Remember `fleet` as the name of the vault's current fleet without
     /// asking the vault, so a later `fleet_unnamed` refusal can name it. A
     /// join resumed after a restart knows the old fleet only from its saved
@@ -86,6 +89,10 @@ impl JoinKeys for Unavailable {
         Ok(())
     }
 
+    async fn verify_current(&self, _fleet: &str) -> Result<(), HandlerError> {
+        Err(unavailable())
+    }
+
     async fn request(&self, _fleet: &str, _through_epoch: u64) -> Result<(), HandlerError> {
         Err(keys_pending())
     }
@@ -116,28 +123,27 @@ impl JoinKeys for Unavailable {
     }
 }
 
-pub(super) struct KeySource(Mutex<Arc<dyn JoinKeys>>);
-
-impl Default for KeySource {
-    fn default() -> Self {
-        Self(Mutex::new(Arc::new(Unavailable)))
-    }
-}
+#[derive(Default)]
+pub(super) struct KeySource(Mutex<Option<Arc<dyn JoinKeys>>>);
 
 impl KeySource {
     pub fn get(&self) -> Arc<dyn JoinKeys> {
+        self.ready().unwrap_or_else(|| Arc::new(Unavailable))
+    }
+
+    pub fn ready(&self) -> Option<Arc<dyn JoinKeys>> {
         self.0.lock().unwrap().clone()
     }
 
     /// Replace the key source. The daemon installs the vault-backed source each
     /// time it builds the hub identity log.
     pub fn set(&self, keys: Arc<dyn JoinKeys>) {
-        *self.0.lock().unwrap() = keys;
+        *self.0.lock().unwrap() = Some(keys);
     }
 
     #[cfg(test)]
     pub fn reset(&self) {
-        self.set(Arc::new(Unavailable));
+        *self.0.lock().unwrap() = None;
     }
 }
 
@@ -202,7 +208,7 @@ pub(super) fn changed() -> HandlerError {
     )
 }
 
-fn not_cancellable() -> HandlerError {
+pub(super) fn not_cancellable() -> HandlerError {
     HandlerError::new(
         "join_not_cancellable",
         "this join has started changing this computer's keys or registry; it can only finish",
@@ -387,6 +393,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(APPLY, key)?;
+        self.require_no_hub_leave()?;
         let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
         if let Some(pending) = self.with_store(|s| s.pending_hub_join())? {
             if pending.plan["report"]["report_digest"] != request.report_digest {
@@ -438,6 +445,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(CANCEL, key)?;
+        self.require_no_hub_leave()?;
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
         let pending = self
             .with_store(|s| s.pending_hub_join())?
@@ -454,9 +462,12 @@ impl ProjectsHandler {
         let _join = timeout_at(deadline, movement.join_worker.lock())
             .await
             .map_err(|_| unavailable())?;
+        self.require_no_hub_leave()?;
         let current = self.with_store(|s| s.pending_hub_join())?;
-        if current.as_ref().map(|p| (&p.hub_id, &p.fleet_id, p.step))
-            != Some((&pending.hub_id, &pending.fleet_id, 0))
+        if current
+            .as_ref()
+            .map(|p| (&p.hub_id, &p.fleet_id, &p.join_id, p.step))
+            != Some((&pending.hub_id, &pending.fleet_id, &pending.join_id, 0))
         {
             return Err(not_cancellable());
         }
@@ -492,7 +503,7 @@ impl ProjectsHandler {
     async fn drop_declined_keys(&self, target: &Target) {
         let movement = &self.health.hub.movement;
         let mut fetch = movement.join_fetch.lock().await;
-        if movement.fetches_keys_for(target) {
+        if movement.fetches_keys_for(target) && self.require_no_hub_leave().is_ok() {
             fetch.stop().await;
             let keys = movement.join_keys.get();
             if let Err(error) = JoinKeys::drop(keys.as_ref(), &target.fleet).await {

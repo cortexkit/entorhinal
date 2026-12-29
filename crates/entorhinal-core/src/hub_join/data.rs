@@ -351,7 +351,13 @@ fn archived_refusal(
         ),
         [] => format!("A Fonso is archived on {place}. Restore it{one} first, then join."),
     };
-    domain(code, message)
+    RegistryError::Domain {
+        code: code.into(),
+        message,
+        detail: Some(
+            json!({"agents":agents.into_iter().map(|(name, agent_id)| json!({"agent_id":agent_id,"name":name})).collect::<Vec<_>>()}),
+        ),
+    }
 }
 
 fn prompt_label(value: &str) -> String {
@@ -402,29 +408,47 @@ impl JoinImage {
     /// still names it. Joining would claim an empty Fonso in the selected fleet
     /// and leave the archive unrestorable.
     pub fn require_no_locally_archived_agents(&self, own_box: &str) -> Result<(), RegistryError> {
-        let archived: Vec<_> = self
-            .agents
-            .iter()
-            .filter(|entry| {
-                entry.row.status == "live"
-                    && matches!(
-                        residence(&self.residence, &entry.agent_id, own_box),
-                        Residence::ArchivedHere
-                    )
-            })
-            .map(|entry| (plain(&entry.row.name), entry.agent_id.as_str()))
-            .collect();
-        if archived.is_empty() {
-            return Ok(());
-        }
-        Err(archived_refusal(
-            "join_archived_agents_present",
-            archived,
-            "this computer",
-            "",
-            "",
-        ))
+        no_locally_archived_agents(&self.agents, &self.residence, own_box)
     }
+}
+
+pub(crate) fn require_no_locally_archived_agents(
+    conn: &Connection,
+    own_box: &str,
+) -> rusqlite::Result<Result<(), RegistryError>> {
+    Ok(no_locally_archived_agents(
+        &crate::remote_apply::stored_agent_entries(conn)?,
+        &read_residence(conn)?,
+        own_box,
+    ))
+}
+
+fn no_locally_archived_agents(
+    agents: &[AgentChangeEntry],
+    records: &BTreeMap<String, CachedResidence>,
+    own_box: &str,
+) -> Result<(), RegistryError> {
+    let archived: Vec<_> = agents
+        .iter()
+        .filter(|entry| {
+            entry.row.status == "live"
+                && matches!(
+                    residence(records, &entry.agent_id, own_box),
+                    Residence::ArchivedHere
+                )
+        })
+        .map(|entry| (plain(&entry.row.name), entry.agent_id.as_str()))
+        .collect();
+    if archived.is_empty() {
+        return Ok(());
+    }
+    Err(archived_refusal(
+        "join_archived_agents_present",
+        archived,
+        "this computer",
+        "",
+        "",
+    ))
 }
 
 impl JoinPlan {

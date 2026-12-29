@@ -236,7 +236,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .map_err(|_| hub_join::unavailable())?;
         let sql = &runtime.sql;
         let Some(saved) = sql
-            .run(deadline, "pending_hub_join", |s| Ok(s.pending_hub_join()?))
+            .run(deadline, "pending_hub_join", |s| {
+                if s.hub_leave_reserved()? {
+                    return Err(crate::hub_leave::held());
+                }
+                Ok(s.pending_hub_join()?)
+            })
             .await?
         else {
             return sql
@@ -247,7 +252,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 })
                 .await;
         };
-        if saved.hub_id != pending.hub_id || saved.fleet_id != pending.fleet_id {
+        if saved.hub_id != pending.hub_id
+            || saved.fleet_id != pending.fleet_id
+            || saved.join_id != pending.join_id
+        {
             return Err(hub_join::changed());
         }
         self.log_head(deadline).await?;
@@ -329,7 +337,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             })
             .await?;
         runtime.health.hub.finish_move(saved.hub_id.clone());
-        movement.set_join_target(None);
+        movement.set_join_target(None)?;
         let log = Arc::new(IdentityLog::new(
             runtime.sql.clone(),
             runtime.health.clone(),
@@ -431,10 +439,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> Result<(), HandlerError> {
         let movement = &self.health.hub.movement;
         // After a restart the target is known only from the saved plan.
-        movement.set_join_target(Some(target.clone()));
         let mut fetch = timeout_at(deadline, movement.join_fetch.lock())
             .await
             .map_err(|_| hub_join::unavailable())?;
+        movement.set_join_target(Some(target.clone()))?;
         // Start a new fetch so that no readiness from before a key change is
         // reused.
         fetch.stop().await;

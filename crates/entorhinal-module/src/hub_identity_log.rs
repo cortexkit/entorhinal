@@ -2110,12 +2110,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         hub_sequence(self.base, self.applied).expect("valid applied hub position")
     }
 
-    fn set_join_target(&self, target: Option<crate::hub_join::Target>) -> bool {
-        if self.health.hub.movement.set_join_target(target) {
+    fn set_join_target(
+        &self,
+        target: Option<crate::hub_join::Target>,
+    ) -> Result<bool, HandlerError> {
+        if self.health.hub.movement.set_join_target(target)? {
             self.commits.notify_waiters();
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -2220,15 +2223,38 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 if hub != target.hub {
                     let movement = &self.health.hub.movement;
                     let mut fetch = movement.join_fetch.lock().await;
-                    fetch.stop().await;
-                    let keys = movement.join_keys.get();
-                    crate::hub_join::JoinKeys::drop(keys.as_ref(), &target.fleet).await?;
-                    self.set_join_target(None);
+                    // A leave may have finalized while reconnect waited for
+                    // the fetch slot. Do not drop that target's keys again.
+                    if movement.join_target().as_ref() == Some(&target)
+                        && !self
+                            .sql
+                            .run(deadline, "hub_leave_reserved", |store| {
+                                Ok(store.hub_leave_reserved()?)
+                            })
+                            .await?
+                    {
+                        fetch.stop().await;
+                        let keys = movement.join_keys.get();
+                        crate::hub_join::JoinKeys::drop(keys.as_ref(), &target.fleet).await?;
+                        self.set_join_target(None)?;
+                    }
                 }
             }
             match installed {
                 None => first_hub = Some(hub.id),
                 Some(old) if old != hub.id => {
+                    if self
+                        .sql
+                        .run(deadline, "hub_leave_reserved", |store| {
+                            Ok(store.hub_leave_reserved()?)
+                        })
+                        .await?
+                    {
+                        return Err(HandlerError::new(
+                            "join_pending",
+                            "waiting for the reserved return to the original hub",
+                        ));
+                    }
                     if self
                         .health
                         .hub

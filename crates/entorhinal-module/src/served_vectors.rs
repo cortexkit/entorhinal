@@ -49,6 +49,7 @@ mod github_identity_vault;
 
 #[path = "served_vectors/hub_join_history.rs"]
 mod hub_join_history;
+mod hub_switch_protection;
 
 #[path = "served_vectors/agent_retired_chats.rs"]
 mod agent_retired_chats;
@@ -751,20 +752,22 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         }),
         moving: false,
     });
-    movement.set_join_target(Some(crate::hub_join::Target {
-        hub: HubRef {
-            id: join_id.clone(),
-            generation: 2,
-        },
-        fleet: "ff".repeat(32),
-        old_fleet: "ee".repeat(32),
-    }));
+    movement
+        .set_join_target(Some(crate::hub_join::Target {
+            hub: HubRef {
+                id: join_id.clone(),
+                generation: 2,
+            },
+            fleet: "ff".repeat(32),
+            old_fleet: "ee".repeat(32),
+        }))
+        .unwrap();
     let joining = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
     assert_eq!(
         joining["result"],
         json!({"installed_hub_id":old_id,"state":"join_pending","moves_held":true})
     );
-    movement.set_join_target(None);
+    movement.set_join_target(None).unwrap();
     movement.observe(ConnectionState::default());
     // No hub has been recorded yet: a fresh store reports a null installed hub.
     let fresh = Fixture::new("hub-move-vectors-no-hub").await;

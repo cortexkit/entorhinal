@@ -44,13 +44,13 @@ fn hub_move_v78_preserves_a_legacy_hold_without_assigning_an_owner() {
         })
         .unwrap();
     assert_eq!(key, None);
-    assert!(!store.cancel_hub_move(0, Some("legacy")).unwrap());
+    assert!(!store.cancel_hub_move(0, Some("legacy"), false).unwrap());
     assert_eq!(store.hub_move_status(0).unwrap().hold_until_ms, Some(100));
     assert_eq!(
         store.admit_hub_move("new", 0, None).unwrap(),
         HubMoveAdmission::Held(100)
     );
-    assert!(store.cancel_hub_move(0, None).unwrap());
+    assert!(store.cancel_hub_move(0, None, false).unwrap());
     assert_eq!(store.hub_move_status(0).unwrap().hold_until_ms, None);
     assert_eq!(
         store.admit_hub_move("legacy", 0, None).unwrap(),

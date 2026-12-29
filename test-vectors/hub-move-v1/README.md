@@ -6,7 +6,22 @@ one hold at a time. A live same-key replay returns the original deadline. An
 unused key receives `hub_move_held` while another hold is live, and an ended
 key receives `request_key_reused` even when no hold is live. Keyed cancellation
 clears only the matching live hold. Callosum must supply the key; Direct can
-still clear a hold with `{}`. Paired computers may only read `hub.move_status`.
+still clear a timed hold with `{}`. Paired computers may only read `hub.move_status`.
+
+`target-admission.json` covers `hub-admit-target/v1`. An omitted target keeps
+legacy behavior; `null` or a machine outside the verified active membership
+is cross-fleet. A cross-fleet refusal names each locally archived Fonso in
+`detail.agents`. A cross-fleet move or any move that supersedes a committed hold
+returns `persistent: true` instead of a deadline. An active hold fences archive
+admission as well as moves.
+
+Callosum can abort an uncommitted hold by key, including before admission
+arrives. Only Callosum can commit persistent holds. A committed switch with an
+unknown target remains held until Callosum refines the same key to the target
+hub ID. A different target or a return to `null` is refused after refinement.
+An offline committed hold stays in force if a superseding move aborts, and is
+replaced only when the new move commits. An exact installed target may clear
+the committed hold immediately; an unrelated hub does not clear it.
 
 Status samples cover expiry, seeding, a fence, a pending join, and an unrecorded
 hub. All times are milliseconds since the Unix epoch. A monotonic timer measures
@@ -43,5 +58,7 @@ from the moment the different fleet is noticed until the apply finishes.
 
 Regenerate `admit-move.json` and `cancel-move.json` with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_served_vectors_and_monotonic_hold`.
+Regenerate `target-admission.json` with
+`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_target_and_commit_served_vectors`.
 `move-status.json` retains its published bytes. Verify all recordings with
 `sha256sum -c SHA256SUMS` from this directory.

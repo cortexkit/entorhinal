@@ -2532,10 +2532,15 @@ async fn has_device_removal_intake_pauses_while_join_target_or_seeding_holds() {
         fleet: "ff".repeat(32),
         old_fleet: "ee".repeat(32),
     };
-    handler.health.hub.movement.set_join_target(Some(target));
+    handler
+        .health
+        .hub
+        .movement
+        .set_join_target(Some(target))
+        .unwrap();
     assert!(!handler.has_device_removal_intake());
 
-    handler.health.hub.movement.set_join_target(None);
+    handler.health.hub.movement.set_join_target(None).unwrap();
     assert!(handler.has_device_removal_intake());
 
     handler

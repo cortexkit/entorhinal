@@ -202,7 +202,11 @@ impl Worker {
             let sql = &self.hub_runtime.sql;
             match sql
                 .run(deadline, "pending_hub_join", |store| {
-                    Ok(store.pending_hub_join()?)
+                    if store.hub_leave_reserved()? {
+                        Ok(None)
+                    } else {
+                        Ok(store.pending_hub_join()?)
+                    }
                 })
                 .await
             {

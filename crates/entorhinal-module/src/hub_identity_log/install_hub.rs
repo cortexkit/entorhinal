@@ -161,7 +161,31 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 };
                 let mut fetch = self.health.hub.movement.join_fetch.lock().await;
                 self.require_install_target(hub)?;
-                if self.set_join_target(Some(target.clone())) {
+                if self
+                    .sql
+                    .run(
+                        Instant::now() + READ_BUDGET,
+                        "hub_leave_reserved",
+                        |store| Ok(store.hub_leave_reserved()?),
+                    )
+                    .await?
+                {
+                    return Ok(HandlerError::new(
+                        "join_pending",
+                        "waiting for the reserved return to the original hub",
+                    ));
+                }
+                let changed = self.set_join_target(Some(target.clone()))?;
+                let hub = target.hub.id.clone();
+                let observation = self
+                    .sql
+                    .run(
+                        Instant::now() + READ_BUDGET,
+                        "observe_hub_join_for_move",
+                        move |store| Ok(store.observe_hub_join_for_move(&hub)?),
+                    )
+                    .await;
+                if changed {
                     let _ = fetch
                         .start(
                             &target,
@@ -172,6 +196,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         )
                         .await;
                 }
+                observation?;
                 return Ok(HandlerError::new("join_pending", "joining another hub"));
             }
         }
