@@ -1788,6 +1788,8 @@ pub(crate) mod tests {
                     if operator_confirmed && principal == Some(Principal::Direct) {
                         f.refusal(CALLER, method, Value::Null, "operator_presence_unavailable");
                     } else if principal == Some(Principal::Direct)
+                        || (crate::hub_move::WRITES.contains(method)
+                            && principal == Some(reserved("callosum")))
                         || (!direct_only && principal == Some(reserved(WRITER_MODULE)))
                     {
                         assert!(
