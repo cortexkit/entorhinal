@@ -15,8 +15,11 @@ pub struct HubMoveStatus {
     pub hold_until_ms: Option<i64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum HubMoveAdmission {
     Admitted(i64),
+    Held(i64),
+    RequestKeyReused,
     AgentMoveOpen(Vec<String>),
     BackfillIncomplete,
 }
@@ -80,8 +83,12 @@ impl RegistryStore {
         })
     }
 
-    pub fn hub_move_replay(&self, key: &str) -> Result<Option<i64>, RegistryError> {
-        self.read(|conn| replay(conn, key))
+    pub fn hub_move_admission_precheck(
+        &self,
+        key: &str,
+        now_ms: i64,
+    ) -> Result<Option<HubMoveAdmission>, RegistryError> {
+        self.read(|conn| existing_admission(conn, key, now_ms))
     }
 
     pub fn admit_hub_move(
@@ -91,8 +98,8 @@ impl RegistryStore {
         live: Option<Vec<String>>,
     ) -> Result<HubMoveAdmission, RegistryError> {
         self.db.with_conn_fenced(|tx| {
-            if let Some(until) = replay(tx, key)? {
-                return Ok(HubMoveAdmission::Admitted(until));
+            if let Some(result) = existing_admission(tx, key, now_ms)? {
+                return Ok(result);
             }
             let mut query = tx.prepare(
                 "SELECT cut_id FROM agent_move WHERE step NOT IN ('released','aborted','done','taken_over')
@@ -110,21 +117,36 @@ impl RegistryStore {
                 return Ok(HubMoveAdmission::BackfillIncomplete);
             }
             let until = now_ms.saturating_add(HOLD_MS);
-            tx.execute("UPDATE identity_log_state SET hub_move_hold_until_ms=?1 WHERE id=1", [until])?;
+            tx.execute(
+                "UPDATE identity_log_state SET hub_move_hold_until_ms=?1, hub_move_hold_key=?2 WHERE id=1",
+                params![until, key],
+            )?;
             tx.execute("INSERT INTO hub_move_admission VALUES(?1,?2)", params![key, until])?;
             Ok(HubMoveAdmission::Admitted(until))
         }).map_err(RegistryError::Store)
     }
 
-    pub fn cancel_hub_move(&self, now_ms: i64) -> Result<bool, RegistryError> {
+    pub fn cancel_hub_move(
+        &self,
+        now_ms: i64,
+        expected_key: Option<&str>,
+    ) -> Result<bool, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
-                let cleared = active_hold(tx, now_ms)?.is_some();
+                let live = active_hold_with_key(tx, now_ms)?;
+                if let Some(expected) = expected_key {
+                    if !live
+                        .as_ref()
+                        .is_some_and(|(_, key)| key.as_deref() == Some(expected))
+                    {
+                        return Ok(false);
+                    }
+                }
                 tx.execute(
-                    "UPDATE identity_log_state SET hub_move_hold_until_ms=NULL WHERE id=1",
+                    "UPDATE identity_log_state SET hub_move_hold_until_ms=NULL, hub_move_hold_key=NULL WHERE id=1",
                     [],
                 )?;
-                Ok(cleared)
+                Ok(live.is_some())
             })
             .map_err(RegistryError::Store)
     }
@@ -175,7 +197,8 @@ impl RegistryStore {
     pub fn install_hub_id(&self, expected: &str, new_id: &str) -> Result<bool, RegistryError> {
         self.with_where_changes(|tx| {
             let installed = tx.execute(
-                "UPDATE identity_log_state SET installed_hub_id=?1, hub_move_hold_until_ms=NULL
+                "UPDATE identity_log_state SET installed_hub_id=?1, hub_move_hold_until_ms=NULL,
+                 hub_move_hold_key=NULL
                  WHERE id=1 AND installed_hub_id=?2",
                 params![new_id, expected],
             )? != 0;
@@ -252,6 +275,38 @@ fn installed_id(conn: &Connection) -> rusqlite::Result<Option<String>> {
     )
 }
 
+fn active_hold_with_key(
+    conn: &Connection,
+    now_ms: i64,
+) -> rusqlite::Result<Option<(i64, Option<String>)>> {
+    conn.query_row(
+        "SELECT hub_move_hold_until_ms, hub_move_hold_key FROM identity_log_state WHERE id=1",
+        [],
+        |r| {
+            let until = r.get::<_, Option<i64>>(0)?.filter(|u| *u > now_ms);
+            let key = r.get(1)?;
+            Ok(until.map(|until| (until, key)))
+        },
+    )
+}
+
+fn existing_admission(
+    conn: &Connection,
+    key: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<HubMoveAdmission>> {
+    let live = active_hold_with_key(conn, now_ms)?;
+    if let Some((until, owner)) = &live {
+        if owner.as_deref() == Some(key) {
+            return Ok(Some(HubMoveAdmission::Admitted(*until)));
+        }
+    }
+    if replay(conn, key)?.is_some() {
+        return Ok(Some(HubMoveAdmission::RequestKeyReused));
+    }
+    Ok(live.map(|(until, _)| HubMoveAdmission::Held(until)))
+}
+
 fn replay(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
         "SELECT hold_until_ms FROM hub_move_admission WHERE request_key=?1",
@@ -260,3 +315,6 @@ fn replay(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     )
     .optional()
 }
+
+#[cfg(test)]
+mod tests;

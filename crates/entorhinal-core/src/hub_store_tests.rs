@@ -18,6 +18,51 @@ fn descriptor(f: &Fixture, file: &str) -> StorageDescriptor {
 }
 
 #[test]
+fn hub_move_v78_preserves_a_legacy_hold_without_assigning_an_owner() {
+    use crate::hub_move::HubMoveAdmission;
+
+    let f = Fixture::new("hub-move-v78");
+    let path = descriptor(&f, "before-v78.db");
+    let prior = &MIGRATIONS[..77];
+    assert_eq!(prior.last().unwrap().version, 77);
+    let old = RegistryStore::open_with_migrations(&path, prior).unwrap();
+    set_identity_log_state(
+        &old,
+        "UPDATE identity_log_state SET hub_move_hold_until_ms=100 WHERE id=1;
+         INSERT INTO hub_move_admission VALUES('legacy',100);",
+    );
+    drop(old);
+
+    let store = RegistryStore::open(&path).unwrap();
+    let key: Option<String> = store
+        .read(|conn| {
+            conn.query_row(
+                "SELECT hub_move_hold_key FROM identity_log_state WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(key, None);
+    assert!(!store.cancel_hub_move(0, Some("legacy")).unwrap());
+    assert_eq!(store.hub_move_status(0).unwrap().hold_until_ms, Some(100));
+    assert_eq!(
+        store.admit_hub_move("new", 0, None).unwrap(),
+        HubMoveAdmission::Held(100)
+    );
+    assert!(store.cancel_hub_move(0, None).unwrap());
+    assert_eq!(store.hub_move_status(0).unwrap().hold_until_ms, None);
+    assert_eq!(
+        store.admit_hub_move("legacy", 0, None).unwrap(),
+        HubMoveAdmission::RequestKeyReused
+    );
+    assert!(matches!(
+        store.admit_hub_move("new", 0, None).unwrap(),
+        HubMoveAdmission::Admitted(_)
+    ));
+}
+
+#[test]
 fn hub_audit_regression_open_attempts_use_partial_index() {
     let f = Fixture::new("hub-open-attempt-plan");
     let store = RegistryStore::open(&descriptor(&f, "attempt-plan.db")).unwrap();

@@ -179,6 +179,9 @@ CREATE TABLE hub_seed_epoch_marker (
 CREATE TABLE hub_epoch_requeue (removal TEXT PRIMARY KEY NOT NULL);
 "#;
 
+pub(crate) const V78_HUB_MOVE_HOLD_KEY: &str =
+    "ALTER TABLE identity_log_state ADD COLUMN hub_move_hold_key TEXT NULL;";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubAnchor {
     pub box_id: String,

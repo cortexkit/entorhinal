@@ -17,6 +17,7 @@ const RESET_LOG_COLUMNS: &[&str] = &[
     "enable_snapshot_digest",
     "installed_hub_id",
     "hub_move_hold_until_ms",
+    "hub_move_hold_key",
 ];
 const PRESERVED_LOG_COLUMNS: &[&str] = &["id"];
 
@@ -321,6 +322,7 @@ fn non_default_log_values() -> Vec<(&'static str, rusqlite::types::Value)> {
         ("enable_snapshot_digest", Sql::Text("snapshot-digest".into())),
         ("installed_hub_id", Sql::Text("installed-hub".into())),
         ("hub_move_hold_until_ms", Sql::Integer(123_456)),
+        ("hub_move_hold_key", Sql::Text("hold-request".into())),
     ]
 }
 

@@ -329,7 +329,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 77] = [
+const MIGRATIONS: [Migration; 78] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -637,6 +637,10 @@ const MIGRATIONS: [Migration; 77] = [
     Migration {
         version: 77,
         statements: relocate_root::V77_PROJECT_ROOT_REPLACED,
+    },
+    Migration {
+        version: 78,
+        statements: hub_store::V78_HUB_MOVE_HOLD_KEY,
     },
 ];
 

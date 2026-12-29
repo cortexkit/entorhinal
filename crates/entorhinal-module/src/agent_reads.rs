@@ -2253,7 +2253,8 @@ mod tests {
                 "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
-                "agent-data-refs/v1"
+                "agent-data-refs/v1",
+                "hub-move-callosum/v1"
             ])
         );
         assert_eq!(manifest["capabilities"]["requires"], json!([]));

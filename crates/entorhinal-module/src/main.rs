@@ -1606,7 +1606,25 @@ impl ProjectsHandler {
         ) {
             catalog_publish::admit_release(method, &admission)?;
         } else {
-            authorize_write(method, admission.principal.as_ref())?;
+            let hub_move_write = hub_move::WRITES.contains(&method);
+            if hub_move_write
+                && admission
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.kind == ScopeKind::Federated)
+            {
+                return Err(HandlerError::new(
+                    "write_not_permitted",
+                    "hub move writes are not accepted on federated routes",
+                ));
+            }
+            let principal = admission.principal.as_ref();
+            let local_callosum_move = hub_move_write
+                && matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
+                && admission.is_unscoped_local();
+            if !local_callosum_move {
+                authorize_write(method, principal)?;
+            }
             admission.admit_unpaired_assignment(method)?;
         }
         if self
@@ -3886,8 +3904,8 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Show the project a path belongs to and each root's identity and approval.",
                 ),
-                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new Fonso moves while the operator changes the hub; Direct only, without Verify it's you."),
-                management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct only, without Verify it's you."),
+                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new Fonso moves while the operator changes the hub; Direct or unscoped local reserved:callosum, without Verify it's you."),
+                management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct or unscoped local reserved:callosum, without Verify it's you. Callosum must supply the hold's request key."),
                 management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new Fonso moves are held."),
                 management_operation(hub_membership::METHOD, ManagementOperationKind::Query, "Read verified fleet member keys and removals from this computer's cache without contacting the hub; Direct or reserved:callosum."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
@@ -3996,6 +4014,7 @@ fn manifest() -> ModuleManifest {
             // `approve_workspace_root_confirmed` accepts `expected_root`.
             "workspace-expected-root/v1".to_owned(),
             sessions::DATA_REFS_CAPABILITY.to_owned(),
+            "hub-move-callosum/v1".to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -4881,15 +4900,34 @@ mod tests {
     #[tokio::test]
     async fn hub_move_admission_table_limits_callosum_to_computer_status() {
         let handler = ProjectsHandler::new().unwrap();
-        for (harness, scope, paired_computer) in [
+        for (harness, principal, scope, write_refusal) in [
             (
                 "fed-phone:012345",
+                reserved("callosum"),
                 Some(device_stamp(FederatedPeerClass::Computer)),
-                true,
+                Some("caller_forbidden"),
             ),
-            ("fed-computer:012345", Some(phone_stamp(None)), false),
-            ("fed-computer:012345", None, false),
-            ("callosum-self", None, false),
+            (
+                "fed-computer:012345",
+                reserved("callosum"),
+                Some(phone_stamp(None)),
+                Some("write_not_permitted"),
+            ),
+            ("fed-computer:012345", reserved("callosum"), None, None),
+            ("callosum-self", reserved("callosum"), None, None),
+            ("local", Principal::Direct, None, None),
+            (
+                "local",
+                reserved("prefrontal"),
+                None,
+                Some("write_not_permitted"),
+            ),
+            (
+                "callosum-self",
+                reserved("callosum"),
+                Some(flow_stamp(Some("fl_nightly"))),
+                Some("flow_scope_not_admitted"),
+            ),
         ] {
             let handle = RouteHandle::detached(7, 3);
             let mut request = RouteBindRequest::new(
@@ -4899,7 +4937,7 @@ mod tests {
                 },
                 subc_protocol::BindIdentity::new(harness, "peer"),
             )
-            .with_principal(reserved("callosum"));
+            .with_principal(principal);
             if let Some(scope) = scope {
                 request = request.with_scope(scope);
             }
@@ -4907,21 +4945,18 @@ mod tests {
             let key = route_key(&handle);
             assert!(handler.admit(hub_move::STATUS, key).is_ok(), "{harness}");
             let location = handler.admit("agent.where", key);
-            if paired_computer {
+            if write_refusal == Some("caller_forbidden") {
                 assert_eq!(location.unwrap_err().code, "caller_forbidden");
             } else {
                 assert!(location.is_ok(), "{harness}");
             }
             for method in [hub_move::ADMIT, hub_move::CANCEL] {
-                assert_eq!(
-                    handler.admit(method, key).unwrap_err().code,
-                    if paired_computer {
-                        "caller_forbidden"
-                    } else {
-                        "write_not_permitted"
-                    },
-                    "{harness} {method}"
-                );
+                let result = handler.admit(method, key);
+                if let Some(code) = write_refusal {
+                    assert_eq!(result.unwrap_err().code, code, "{harness} {method}");
+                } else {
+                    assert!(result.is_ok(), "{harness} {method}: {result:?}");
+                }
             }
         }
     }
@@ -5322,7 +5357,7 @@ mod tests {
         .expect("a stamp the daemon could send")
     }
 
-    fn device_stamp(class: FederatedPeerClass) -> ScopeStamp {
+    pub(super) fn device_stamp(class: FederatedPeerClass) -> ScopeStamp {
         let facts = FederatedAttributes::new(
             class,
             "012345".into(),
@@ -7515,7 +7550,8 @@ mod tests {
                 "catalog-review-picks-grant/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
-                "agent-data-refs/v1"
+                "agent-data-refs/v1",
+                "hub-move-callosum/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));

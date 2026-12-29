@@ -8,6 +8,7 @@ use std::sync::{
 use entorhinal_core::{hub_move::HubMoveAdmission, RegistryError, RegistryStore};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use subc_protocol::Principal;
 use tokio::time::Instant;
 
 use crate::{HandlerError, ProjectsHandler, RouteKey};
@@ -196,6 +197,17 @@ impl MoveState {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn use_paused_clock(&self, wall_ms: i64) {
+        // Test fixtures advance Tokio time explicitly. Ignore real uptime
+        // so time spent processing requests cannot change their wire deadlines.
+        *self.clock.lock().unwrap() = Some(ClockOrigin {
+            wall_ms,
+            at: Instant::now(),
+            uptime_ms: u64::MAX,
+        });
+    }
+
     fn clock_ms_at(
         &self,
         store: &RegistryStore,
@@ -237,6 +249,13 @@ struct Admit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Cancel {
+    #[serde(default)]
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Empty {}
 
 pub(super) fn moving() -> HandlerError {
@@ -251,14 +270,28 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        self.admit(method, key)?;
+        let admission = self.admit(method, key)?;
         if method == CANCEL {
-            let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+            let request: Cancel = serde_json::from_value(params).map_err(crate::invalid_params)?;
+            if request.request_key.as_deref() == Some("") {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "request_key must be nonempty",
+                ));
+            }
+            if matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum")
+                && request.request_key.is_none()
+            {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "request_key is required for callosum hub.cancel_move",
+                ));
+            }
             let cleared = self
-                .move_sql(received, |handler| {
+                .move_sql(received, move |handler| {
                     handler.with_store(|store| {
                         let now = handler.hub_move_clock_ms(store)?;
-                        store.cancel_hub_move(now)
+                        store.cancel_hub_move(now, request.request_key.as_deref())
                     })
                 })
                 .await?;
@@ -271,14 +304,17 @@ impl ProjectsHandler {
                 "request_key must be nonempty",
             ));
         }
-        let replay_key = request.request_key.clone();
-        if let Some(until) = self
+        let precheck_key = request.request_key.clone();
+        if let Some(result) = self
             .move_sql(received, move |handler| {
-                handler.with_store(|store| store.hub_move_replay(&replay_key))
+                handler.with_store(|store| {
+                    let now = handler.hub_move_clock_ms(store)?;
+                    store.hub_move_admission_precheck(&precheck_key, now)
+                })
             })
             .await?
         {
-            return crate::encode_result(json!({"admitted": true, "hold_until_ms": until}));
+            return admission_reply(result);
         }
         let shared = self.hub_shared_log.lock().unwrap().clone();
         let live = if let Some(log) = shared {
@@ -316,20 +352,7 @@ impl ProjectsHandler {
                 })
             })
             .await?;
-        match result {
-            HubMoveAdmission::Admitted(until) => {
-                crate::encode_result(json!({"admitted":true,"hold_until_ms":until}))
-            }
-            HubMoveAdmission::AgentMoveOpen(moves) => Err(HandlerError {
-                code: "agent_move_open".into(),
-                message: "a Fonso move is open".into(),
-                detail: Some(json!({"moves": moves})),
-            }),
-            HubMoveAdmission::BackfillIncomplete => Err(HandlerError::new(
-                "backfill_incomplete",
-                "the applied hub log or committed epoch is not yet retained",
-            )),
-        }
+        admission_reply(result)
     }
 
     pub(super) fn hub_move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
@@ -386,6 +409,32 @@ impl ProjectsHandler {
 
     pub(super) fn hub_move_clock_ms(&self, store: &RegistryStore) -> Result<i64, RegistryError> {
         self.health.hub.movement.clock_ms(store, (self.clock)())
+    }
+}
+
+fn admission_reply(result: HubMoveAdmission) -> Result<Vec<u8>, HandlerError> {
+    match result {
+        HubMoveAdmission::Admitted(until) => {
+            crate::encode_result(json!({"admitted":true,"hold_until_ms":until}))
+        }
+        HubMoveAdmission::Held(until) => Err(HandlerError {
+            code: "hub_move_held".into(),
+            message: "another hub move hold is active".into(),
+            detail: Some(json!({"hold_until_ms": until})),
+        }),
+        HubMoveAdmission::RequestKeyReused => Err(HandlerError::new(
+            "request_key_reused",
+            "hub move request_key already used for an ended hold",
+        )),
+        HubMoveAdmission::AgentMoveOpen(moves) => Err(HandlerError {
+            code: "agent_move_open".into(),
+            message: "a Fonso move is open".into(),
+            detail: Some(json!({"moves": moves})),
+        }),
+        HubMoveAdmission::BackfillIncomplete => Err(HandlerError::new(
+            "backfill_incomplete",
+            "the applied hub log or committed epoch is not yet retained",
+        )),
     }
 }
 

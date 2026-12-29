@@ -383,6 +383,12 @@ pub(super) fn hub_join_vector(
 #[tokio::test(start_paused = true)]
 async fn hub_move_served_vectors_and_monotonic_hold() {
     use crate::hub_move::{ConnectionState, HubRef, ADMIT, CANCEL, STATUS};
+    use crate::tests::{device_stamp, phone_stamp};
+    use subc_protocol::scope::FederatedPeerClass;
+
+    const CALLOSUM: RouteKey = (910, 1);
+    const PHONE: RouteKey = (911, 1);
+    const COMPUTER: RouteKey = (912, 1);
 
     async fn sample(
         fixture: &Fixture,
@@ -404,11 +410,15 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
                 value.to_string()
             }
         };
-        let principal = if route == DIRECT {
-            json!({"kind":"direct"})
-        } else {
-            json!({"kind":"reserved","moduleId":READER_MODULE})
+        let admission = fixture.handler.admission_for(route);
+        let mut principal = match admission.principal.as_ref().unwrap() {
+            Principal::Direct => json!({"kind":"direct"}),
+            Principal::Reserved { module_id } => json!({"kind":"reserved","moduleId":module_id}),
+            other => panic!("unexpected vector principal: {other:?}"),
         };
+        if let Some(peer) = admission.paired_peer() {
+            principal["peerClass"] = json!(peer.peer_class);
+        }
         records.push(format!(
             "  {{\"op\":{},\"request\":{request},\"principal\":{principal},\"reply\":{reply}}}",
             json!(op)
@@ -417,6 +427,16 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
     }
 
     let fixture = Fixture::new("hub-move-vectors").await;
+    for (route, scope) in [
+        (CALLOSUM, None),
+        (PHONE, Some(phone_stamp(None))),
+        (COMPUTER, Some(device_stamp(FederatedPeerClass::Computer))),
+    ] {
+        fixture.handler.route_admissions().insert(
+            route,
+            RouteAdmission::from_bind(Some(reserved("callosum")), scope.as_ref()),
+        );
+    }
     let mut admit = vec![];
     let mut cancel = vec![];
     let mut status = vec![];
@@ -428,6 +448,7 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         .unwrap();
     let movement = &fixture.handler.health.hub.movement;
     movement.set_installed(Some(old_id.clone()));
+    movement.use_paused_clock(700);
     let request = json!({"request_key":"hub-move-1"});
     let accepted = sample(&fixture, DIRECT, ADMIT, request.clone(), None, &mut admit).await;
     let hold_until = accepted["result"]["hold_until_ms"].as_i64().unwrap();
@@ -449,24 +470,103 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         )["code"],
         "hub_moving"
     );
-    tokio::time::advance(std::time::Duration::from_secs(1_800)).await;
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    let replay = sample(&fixture, DIRECT, ADMIT, request.clone(), None, &mut admit).await;
+    assert_eq!(replay, accepted);
+    let refused = sample(
+        &fixture,
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":"callosum-move"}),
+        Some("hub_move_held"),
+        &mut admit,
+    )
+    .await;
+    assert_eq!(refused["detail"], json!({"hold_until_ms":hold_until}));
+
+    tokio::time::advance(std::time::Duration::from_secs(1_200)).await;
     let expired = sample(&fixture, DIRECT, STATUS, json!({}), None, &mut status).await;
     assert_eq!(
         expired["result"],
         json!({"installed_hub_id":old_id,"state":"installed","moves_held":false})
     );
-    let replay = sample(&fixture, DIRECT, ADMIT, request, None, &mut admit).await;
-    assert_eq!(replay, accepted);
+    sample(
+        &fixture,
+        DIRECT,
+        ADMIT,
+        request,
+        Some("request_key_reused"),
+        &mut admit,
+    )
+    .await;
     assert_eq!(
         sample(&fixture, DIRECT, CANCEL, json!({}), None, &mut cancel).await["result"]["cleared"],
         false
     );
+    let direct_key = json!({"request_key":"hub-move-2"});
+    let callosum_key = json!({"request_key":"callosum-move"});
+    for (route, key, wrong_key) in [
+        (DIRECT, direct_key.clone(), callosum_key.clone()),
+        (CALLOSUM, callosum_key.clone(), direct_key),
+    ] {
+        let accepted = sample(&fixture, route, ADMIT, key.clone(), None, &mut admit).await;
+        assert_eq!(accepted["result"]["admitted"], true);
+        let until = accepted["result"]["hold_until_ms"].as_i64().unwrap();
+        if route == CALLOSUM {
+            tokio::time::advance(std::time::Duration::from_secs(600)).await;
+            let replay = sample(&fixture, route, ADMIT, key.clone(), None, &mut admit).await;
+            assert_eq!(replay, accepted);
+            for other_route in [DIRECT, CALLOSUM] {
+                let refused = sample(
+                    &fixture,
+                    other_route,
+                    ADMIT,
+                    json!({"request_key":"another-move"}),
+                    Some("hub_move_held"),
+                    &mut admit,
+                )
+                .await;
+                assert_eq!(refused["detail"], json!({"hold_until_ms":until}));
+            }
+            let refused = sample(
+                &fixture,
+                route,
+                CANCEL,
+                json!({}),
+                Some("invalid_request"),
+                &mut cancel,
+            )
+            .await;
+            assert_eq!(
+                refused["message"],
+                "request_key is required for callosum hub.cancel_move"
+            );
+        }
+        let mismatch = sample(&fixture, route, CANCEL, wrong_key, None, &mut cancel).await;
+        assert_eq!(mismatch["result"], json!({"cleared":false}));
+        let still_held = fixture.success(route, STATUS, json!({})).await;
+        assert_eq!(
+            still_held["hold_until_ms"], until,
+            "mismatch cleared the hold"
+        );
+        let matching = sample(&fixture, route, CANCEL, key, None, &mut cancel).await;
+        assert_eq!(matching["result"], json!({"cleared":true}));
+    }
+    sample(
+        &fixture,
+        CALLOSUM,
+        ADMIT,
+        callosum_key,
+        Some("request_key_reused"),
+        &mut admit,
+    )
+    .await;
     assert_eq!(
         sample(
             &fixture,
             DIRECT,
             ADMIT,
-            json!({"request_key":"hub-move-2"}),
+            json!({"request_key":"manual-recovery"}),
             None,
             &mut admit
         )
@@ -571,6 +671,20 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         &mut admit,
     )
     .await;
+    for (route, refusal) in [
+        (PHONE, "write_not_permitted"),
+        (COMPUTER, "caller_forbidden"),
+    ] {
+        sample(
+            &fixture,
+            route,
+            ADMIT,
+            json!({"request_key":"forbidden"}),
+            Some(refusal),
+            &mut admit,
+        )
+        .await;
+    }
     sample(
         &fixture,
         READER,
@@ -596,6 +710,15 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         json!({}),
         Some("invalid_params"),
         &mut admit,
+    )
+    .await;
+    sample(
+        &fixture,
+        DIRECT,
+        CANCEL,
+        json!({"request_key":""}),
+        Some("invalid_request"),
+        &mut cancel,
     )
     .await;
     sample(

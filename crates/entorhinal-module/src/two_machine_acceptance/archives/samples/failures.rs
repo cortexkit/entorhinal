@@ -490,7 +490,7 @@ async fn durable_guards(records: &mut Records, world: &World, a: &ArchiveMachine
     )
     .await;
     store.apply_entry("fixture.fill_move_slots", "{}", "fixture", None, |tx| {
-        tx.execute("UPDATE identity_log_state SET hub_move_hold_until_ms=NULL WHERE id=1", [])?;
+        tx.execute("UPDATE identity_log_state SET hub_move_hold_until_ms=NULL, hub_move_hold_key=NULL WHERE id=1", [])?;
         tx.execute("DELETE FROM session_binding WHERE agent_id=?1", [AGENT])?;
         for n in 1..=4 {
             tx.execute("INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms) VALUES(?1,?2,'source',?3,'preparing','{}',0,0,0,700,700)", rusqlite::params![format!("{n:032x}"), format!("agent_{n:016x}"), B])?;

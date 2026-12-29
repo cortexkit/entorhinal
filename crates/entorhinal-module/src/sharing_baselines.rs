@@ -1546,14 +1546,19 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     .iter()
                     .map(|col| col[1].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                ["installed_hub_id", "hub_move_hold_until_ms"]
+                [
+                    "installed_hub_id",
+                    "hub_move_hold_until_ms",
+                    "hub_move_hold_key"
+                ]
             );
             assert_eq!(
                 rows(
                     &conn,
-                    "SELECT installed_hub_id, hub_move_hold_until_ms FROM identity_log_state"
+                    "SELECT installed_hub_id, hub_move_hold_until_ms, hub_move_hold_key
+                     FROM identity_log_state"
                 ),
-                vec![vec![Value::Null, Value::Null]]
+                vec![vec![Value::Null, Value::Null, Value::Null]]
             );
             // V74 marks already-settled hub-enabled stores (with hub_log_base set
             // and no pending join) as hub_ready = 1 so catalog.install_generation

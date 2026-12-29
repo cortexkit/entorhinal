@@ -917,7 +917,7 @@ pub(crate) fn clear_restore_projections(
 /// Drop progress and checkpoints that only make sense for the previous fleet.
 pub(crate) fn reset_identity_log(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL WHERE id=1",
+        "UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,enable_parts=NULL,hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,installed_hub_id=NULL,hub_move_hold_until_ms=NULL,hub_move_hold_key=NULL WHERE id=1",
         [],
     )?;
     Ok(())

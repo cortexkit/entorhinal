@@ -623,7 +623,7 @@ fn populated_shared_store(
     store
         .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
             tx.execute(
-                "UPDATE identity_log_state SET state='enabled',last_applied_position=42,last_seen_head=99,hub_log_base=7,hub_ready=1,installed_hub_id='old-hub-box',enable_id='enable-old',enable_snapshot_digest='snapshot-old',hub_move_hold_until_ms=123456,enable_parts='[\"part\"]' WHERE id=1",
+                "UPDATE identity_log_state SET state='enabled',last_applied_position=42,last_seen_head=99,hub_log_base=7,hub_ready=1,installed_hub_id='old-hub-box',enable_id='enable-old',enable_snapshot_digest='snapshot-old',hub_move_hold_until_ms=123456,hub_move_hold_key='hold-request',enable_parts='[\"part\"]' WHERE id=1",
                 [],
             )?;
             Ok(())
@@ -1044,7 +1044,8 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
                 "SELECT state='disabled' AND last_applied_position=0 AND last_seen_head=0
            AND enable_parts IS NULL AND hub_log_base IS NULL AND hub_ready=0 AND enable_id IS NULL
            AND enable_snapshot_digest IS NULL AND installed_hub_id IS NULL
-           AND hub_move_hold_until_ms IS NULL FROM identity_log_state WHERE id=1",
+           AND hub_move_hold_until_ms IS NULL AND hub_move_hold_key IS NULL
+           FROM identity_log_state WHERE id=1",
                 [],
                 |row| row.get::<_, bool>(0),
             )
