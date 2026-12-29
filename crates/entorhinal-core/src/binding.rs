@@ -78,6 +78,7 @@ ALTER TABLE root_binding ADD COLUMN volume_uuid TEXT NULL;
 ";
 
 pub(crate) const UPDATE_IDENTITY: &str = "update_project_root_binding_identity";
+pub(crate) const UPGRADE_PLAIN_TO_GIT: &str = "upgrade_plain_root_to_git";
 
 /// The token file's name inside the git common directory.
 pub const INCARNATION_FILE: &str = "cortexkit-root-incarnation";
@@ -146,6 +147,9 @@ pub struct RootRecord {
     /// folder cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
+    /// Local maintenance hint; not part of the project read protocol.
+    #[serde(skip)]
+    pub needs_git_upgrade: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -205,8 +209,8 @@ pub struct ExecutionBinding {
 /// Result of reading a checkout's identity from disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DiskIdentity {
-    Token(String),
-    NoToken,
+    Token(String, Option<FolderIdentity>),
+    NoToken(Option<FolderIdentity>),
     Folder(FolderIdentity),
     Unverifiable(IdentityFailure),
 }
@@ -405,7 +409,15 @@ pub(crate) fn read_root<T: Send + 'static>(
     root: &str,
     read: impl FnOnce(&str) -> T + Send + 'static,
 ) -> Result<T, IdentityFailure> {
-    run_root_read(root, None, None, read, |value| {
+    read_root_until(root, None, read)
+}
+
+fn read_root_until<T: Send + 'static>(
+    root: &str,
+    deadline: Option<Instant>,
+    read: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
+    run_root_read(root, None, deadline, read, |value| {
         value.take().map(|value| {
             *value
                 .downcast::<T>()
@@ -686,14 +698,33 @@ pub(crate) fn read_token(common: &Path) -> DiskIdentity {
             .strip_suffix("\r\n")
             .or_else(|| text.strip_suffix('\n'))
         {
-            Some(token) if is_token(token) => DiskIdentity::Token(token.to_string()),
+            Some(token) if is_token(token) => DiskIdentity::Token(token.to_string(), None),
             _ => DiskIdentity::Unverifiable(IdentityFailure::git(format!(
                 "{} is malformed",
                 common.join(INCARNATION_FILE).display()
             ))),
         },
-        Err(error) if error.kind() == ErrorKind::NotFound => DiskIdentity::NoToken,
+        Err(error) if error.kind() == ErrorKind::NotFound => DiskIdentity::NoToken(None),
         Err(error) => DiskIdentity::Unverifiable(IdentityFailure::git(error.to_string())),
+    }
+}
+
+pub(crate) fn git_folder_identity_now(root: &str) -> Option<FolderIdentity> {
+    if RegistryStore::canonical_mutation_root_now(root)
+        .ok()
+        .as_deref()
+        != Some(root)
+    {
+        return None;
+    }
+    FolderIdentity::read_now(root)
+}
+
+fn git_identity_now(root: &str, common: &Path) -> DiskIdentity {
+    match read_token(common) {
+        DiskIdentity::NoToken(_) => DiskIdentity::NoToken(git_folder_identity_now(root)),
+        DiskIdentity::Token(token, _) => DiskIdentity::Token(token, git_folder_identity_now(root)),
+        disk => disk,
     }
 }
 
@@ -704,7 +735,7 @@ fn disk_identity(root: &str) -> DiskIdentity {
 
 fn disk_identity_now(root: &str) -> DiskIdentity {
     match root_location_now(root) {
-        Ok(RootLocation::Git(common)) => read_token(&common),
+        Ok(RootLocation::Git(common)) => git_identity_now(root, &common),
         Ok(RootLocation::Folder(folder)) => DiskIdentity::Folder(folder),
         Err(reason) => DiskIdentity::Unverifiable(reason),
     }
@@ -764,7 +795,7 @@ impl Checkouts {
             read_shared_root(root, RootReadKind::Checkout, |root| {
                 let (identity, common) = match root_location_now(root) {
                     Ok(RootLocation::Git(path)) => {
-                        let identity = read_token(&path);
+                        let identity = git_identity_now(root, &path);
                         let file_id = super::file_id(&path);
                         (identity, Some(CommonDirectory { path, file_id }))
                     }
@@ -815,7 +846,7 @@ impl Checkouts {
     /// The token of the checkout at `root`, when it has a well-formed one.
     pub(crate) fn token(&self, root: &str) -> Option<String> {
         match self.identity(root) {
-            DiskIdentity::Token(token) => Some(token),
+            DiskIdentity::Token(token, _) => Some(token),
             _ => None,
         }
     }
@@ -913,8 +944,8 @@ fn create_token_with(
             Ok(token.to_string())
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => match read_token(common) {
-            DiskIdentity::Token(existing) => Ok(existing),
-            DiskIdentity::NoToken => Err(format!("{} vanished while binding", path.display())),
+            DiskIdentity::Token(existing, _) => Ok(existing),
+            DiskIdentity::NoToken(_) => Err(format!("{} vanished while binding", path.display())),
             DiskIdentity::Unverifiable(reason) => Err(reason.message),
             DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
         },
@@ -1043,20 +1074,28 @@ pub(crate) struct BindingRow {
 }
 
 impl BindingRow {
-    fn matches_disk(&self, disk: &DiskIdentity, exact_folder_ids: bool) -> bool {
+    pub(crate) fn matches_disk(&self, disk: &DiskIdentity, exact_folder_ids: bool) -> bool {
         match (disk, &self.folder) {
-            (DiskIdentity::Token(token), None) => *token == self.incarnation,
-            (DiskIdentity::Folder(current), Some(stored)) => {
-                let volume = if exact_folder_ids {
-                    None
-                } else {
-                    stored.volume_uuid.as_deref()
-                };
-                current.matches(&stored.file_id, volume)
+            (DiskIdentity::Token(token, _), None) => *token == self.incarnation,
+            (
+                DiskIdentity::Folder(current) | DiskIdentity::NoToken(Some(current)),
+                Some(stored),
+            ) => matches_folder(current, stored, exact_folder_ids),
+            (DiskIdentity::Token(token, Some(current)), Some(stored)) => {
+                *token == self.incarnation && matches_folder(current, stored, exact_folder_ids)
             }
             _ => false,
         }
     }
+}
+
+fn matches_folder(current: &FolderIdentity, stored: &FolderIdentity, exact: bool) -> bool {
+    let volume = if exact {
+        None
+    } else {
+        stored.volume_uuid.as_deref()
+    };
+    current.matches(&stored.file_id, volume)
 }
 
 pub(crate) fn active_binding(
@@ -1143,6 +1182,9 @@ fn root_record(
         Some(bound) => approval_for(conn, &bound.epoch)?,
         None => unapproved(),
     };
+    let needs_git_upgrade = !checkouts.exact_folder_ids
+        && binding.as_ref().is_some_and(|bound| bound.folder.is_some())
+        && matches!(disk, DiskIdentity::NoToken(_) | DiskIdentity::Token(..));
     Ok(RootRecord {
         root: root.to_string(),
         replaced_roots: crate::relocate_root::replaced_roots(conn, root)?,
@@ -1159,6 +1201,7 @@ fn root_record(
         identity,
         approval,
         file_id: None,
+        needs_git_upgrade,
     })
 }
 
@@ -1211,6 +1254,7 @@ fn worktree_record(
         identity,
         approval: unapproved(),
         file_id: None,
+        needs_git_upgrade: false,
     };
     let (Some(source), Some(epoch)) = (source_root, attached_epoch) else {
         return Ok(none("unbound"));
@@ -1222,7 +1266,7 @@ fn worktree_record(
         return Ok(none("retired"));
     }
     match checkouts.identity(worktree) {
-        DiskIdentity::Token(token) if bound.folder.is_none() && token == bound.incarnation => {}
+        DiskIdentity::Token(token, _) if bound.folder.is_none() && token == bound.incarnation => {}
         DiskIdentity::Unverifiable(_) => return Ok(none("unverifiable")),
         _ => return Ok(none("replaced")),
     }
@@ -1243,6 +1287,7 @@ fn worktree_record(
         identity: "bound",
         approval,
         file_id: None,
+        needs_git_upgrade: false,
     })
 }
 
@@ -1359,7 +1404,7 @@ pub struct PreparedBinding {
 impl PreparedBinding {
     pub(crate) fn still_present(&self) -> bool {
         match (&self.folder, disk_identity(&self.root)) {
-            (None, DiskIdentity::Token(token)) => token == self.incarnation,
+            (None, DiskIdentity::Token(token, _)) => token == self.incarnation,
             // Before writing a prepared binding, require the same on-disk
             // identity as when it was prepared, like a workspace approval prompt.
             (Some(expected), DiskIdentity::Folder(current)) => *expected == current,
@@ -1417,7 +1462,7 @@ impl PreparedBinding {
         }
         let disk = match &self.folder {
             Some(folder) => DiskIdentity::Folder(folder.clone()),
-            None => DiskIdentity::Token(self.incarnation.clone()),
+            None => DiskIdentity::Token(self.incarnation.clone(), None),
         };
         if current
             .as_ref()
@@ -1518,6 +1563,24 @@ impl IdentityUpdate {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct PlainToGitUpgrade {
+    root: String,
+    epoch: String,
+    incarnation: String,
+}
+
+impl PlainToGitUpgrade {
+    fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute(
+            "UPDATE root_binding SET incarnation=?1, file_id=NULL, volume_uuid=NULL
+             WHERE canonical_root=?2 AND registration_epoch=?3 AND file_id IS NOT NULL",
+            params![self.incarnation, self.root, self.epoch],
+        )?;
+        Ok(())
+    }
+}
+
 pub(crate) struct IdentityCandidate {
     root: String,
     epoch: String,
@@ -1606,6 +1669,11 @@ pub(crate) fn replay_binding_op(
             let update: IdentityUpdate = serde_json::from_value(value.clone()).map_err(decode)?;
             update.apply(tx)?;
         }
+        UPGRADE_PLAIN_TO_GIT => {
+            let upgrade: PlainToGitUpgrade =
+                serde_json::from_value(value.clone()).map_err(decode)?;
+            upgrade.apply(tx)?;
+        }
         "approve_root" => {
             let payload: ApprovalPayload = serde_json::from_value(value.clone()).map_err(decode)?;
             tx.execute(
@@ -1652,8 +1720,8 @@ pub(crate) fn prepare_binding(
         )
         .map_err(|failure| failure.refusal(root))?;
     let (incarnation, folder) = match disk {
-        DiskIdentity::Token(token) => (token, None),
-        DiskIdentity::NoToken => {
+        DiskIdentity::Token(token, _) => (token, None),
+        DiskIdentity::NoToken(_) => {
             let common = common.expect("the absence of a token was checked in a Git directory");
             let token = ids.hex(32)?;
             let token = read_root(root, move |_| create_token(&common, &token))
@@ -1673,6 +1741,102 @@ pub(crate) fn prepare_binding(
 }
 
 impl RegistryStore {
+    /// Keep a plain root's epoch and approval when it becomes a Git checkout
+    /// in place. A foreign store can recognize the original folder by its exact
+    /// file ID on reads but never creates a token.
+    pub fn upgrade_plain_roots_to_git(&self, deadline: Instant) -> Result<(), RegistryError> {
+        if self.is_foreign() || Instant::now() >= deadline {
+            return Ok(());
+        }
+        let roots: Vec<String> = self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT canonical_root FROM root_binding WHERE file_id IS NOT NULL ORDER BY canonical_root",
+            )?;
+            let roots = statement.query_map([], |row| row.get::<_, String>(0))?;
+            roots.collect()
+        })?;
+        let mut failure = None;
+        for root in roots {
+            if self.is_foreign() || Instant::now() >= deadline {
+                break;
+            }
+            if let Err(error) = self.upgrade_plain_root_to_git(&root, Some(deadline)) {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn upgrade_plain_root_to_git(
+        &self,
+        root: &str,
+        deadline: Option<Instant>,
+    ) -> Result<(), RegistryError> {
+        if self.is_foreign() {
+            return Ok(());
+        }
+        let Some(bound) = self
+            .read(|conn| active_binding(conn, root))?
+            .filter(|bound| bound.folder.is_some())
+        else {
+            return Ok(());
+        };
+        let disk_binding = bound.clone();
+        let store = self.clone();
+        let probe = read_root_until(root, deadline, move |root| -> Result<bool, String> {
+            let Ok(RootLocation::Git(common)) = root_location_now(root) else {
+                return Ok(false);
+            };
+            let disk = git_identity_now(root, &common);
+            if !disk_binding.matches_disk(&disk, false)
+                || store.is_foreign()
+                || deadline.is_some_and(|until| Instant::now() >= until)
+            {
+                return Ok(false);
+            }
+            // If an earlier attempt wrote the token but did not commit, only
+            // our own incarnation and the original folder can finish it.
+            if matches!(disk, DiskIdentity::Token(..)) {
+                return Ok(true);
+            }
+            let token = create_token(&common, &disk_binding.incarnation)?;
+            Ok(token == disk_binding.incarnation
+                && matches!(root_location_now(root), Ok(RootLocation::Git(current)) if current == common)
+                && matches!(git_identity_now(root, &common), disk @ DiskIdentity::Token(..)
+                    if disk_binding.matches_disk(&disk, false)))
+        });
+        match probe {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) | Err(_) => return Ok(()),
+            Ok(Err(reason)) => return Err(IdentityFailure::git(reason).refusal(root)),
+        }
+        self.db
+            .with_conn_fenced(|tx| {
+                if self.is_foreign()
+                    || deadline.is_some_and(|until| Instant::now() >= until)
+                    || active_binding(tx, root)?.as_ref() != Some(&bound)
+                {
+                    return Ok(());
+                }
+                let upgrade = PlainToGitUpgrade {
+                    root: root.into(),
+                    epoch: bound.epoch,
+                    incarnation: bound.incarnation,
+                };
+                super::mutations::append(
+                    tx,
+                    UPGRADE_PLAIN_TO_GIT,
+                    &json!(upgrade),
+                    "entorhinal",
+                    None,
+                    super::now_unix_millis(),
+                    "entorhinal",
+                )?;
+                upgrade.apply(tx)
+            })
+            .map_err(RegistryError::Store)
+    }
+
     pub fn prepare_hub_binding(&self, root: &str) -> Result<PreparedBinding, RegistryError> {
         prepare_binding(root, &self.ids)
     }
@@ -1968,8 +2132,10 @@ impl super::JournalWriter<'_> {
         actor: &str,
     ) -> Result<Vec<u8>, RegistryError> {
         let root_key = canonical_query_path(Path::new(canonical_root))?.0;
+        self.upgrade_plain_root_to_git(&root_key, None)?;
         self.mutation("approve_root", None, |tx| {
-            let checkouts = Checkouts::of(&root_key);
+            let mut checkouts = Checkouts::of(&root_key);
+            checkouts.exact_folder_ids = self.is_foreign();
             let record = root_record(tx, &root_key, &checkouts)?;
             let Some(epoch) = record.registration_epoch.clone() else {
                 if record.identity == "unverifiable" {
@@ -2179,7 +2345,7 @@ impl RegistryStore {
                  FROM root_binding AS b
                  JOIN project_root AS r ON r.canonical_root = b.canonical_root
                      AND r.project_id = b.project_id
-                 WHERE b.incarnation = ?1 AND r.canonical_root <> ?2
+                  WHERE b.incarnation = ?1 AND b.file_id IS NULL AND r.canonical_root <> ?2
                  ORDER BY r.canonical_root",
         )?;
         let mut rows = candidates.query(params![token, checkout])?;
@@ -2867,9 +3033,12 @@ impl super::JournalWriter<'_> {
     ) -> Result<Vec<u8>, RegistryError> {
         request.container = super::mutations::canonical(&request.container)?;
         let actor = request.actor.clone().unwrap_or_else(|| "module".into());
+        self.upgrade_plain_root_to_git(&request.root, None)?;
         self.mutation("attach_derived_parent", None, move |tx| {
             let value = json!({"projectId": request.project_id, "root": request.root, "container": request.container, "registrationEpoch": request.registration_epoch});
-            let record = root_record(tx, &request.root, &Checkouts::of(&request.root))?;
+            let mut checkouts = Checkouts::of(&request.root);
+            checkouts.exact_folder_ids = self.is_foreign();
+            let record = root_record(tx, &request.root, &checkouts)?;
             let owner = tx
                 .query_row("SELECT project_id FROM project_root WHERE canonical_root = ?1", [&request.root], |row| row.get::<_, String>(0))
                 .optional()?;
@@ -3193,12 +3362,17 @@ mod tests {
                 )?;
                 replay_binding_op(tx, seq, "approve_root", &approve)?;
                 let bound = active_binding(tx, &root)?.unwrap();
-                let disk = DiskIdentity::Folder(current.clone());
-                assert!(bound.matches_disk(&disk, false));
-                assert!(
-                    !bound.matches_disk(&disk, true),
-                    "foreign reads require the exact file ID"
-                );
+                for disk in [
+                    DiskIdentity::Folder(current.clone()),
+                    DiskIdentity::NoToken(Some(current.clone())),
+                    DiskIdentity::Token(bound.incarnation.clone(), Some(current.clone())),
+                ] {
+                    assert!(bound.matches_disk(&disk, false));
+                    assert!(
+                        !bound.matches_disk(&disk, true),
+                        "foreign reads require the exact file ID"
+                    );
+                }
                 Ok(seq)
             })
             .unwrap();
@@ -3253,6 +3427,352 @@ mod tests {
 
     fn first_record(fixture: &Fixture, path: &str) -> RootRecord {
         fields(&fixture.store.resolve(path).unwrap()).root_records[0].clone()
+    }
+
+    fn git(root: &str, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn bind_plain(f: &Fixture, project: &str, root: &str, approved: bool) -> BindingRow {
+        register(f, project, root.to_owned());
+        bind(f, root);
+        if approved {
+            f.store.approve_root(root, "test").unwrap();
+        }
+        let bound = f
+            .store
+            .read(|conn| active_binding(conn, root))
+            .unwrap()
+            .unwrap();
+        assert!(bound.folder.is_some());
+        bound
+    }
+
+    fn scan_upgrades(f: &Fixture) {
+        f.store
+            .upgrade_plain_roots_to_git(Instant::now() + Duration::from_secs(30))
+            .unwrap();
+    }
+
+    fn binding_cell_state(f: &Fixture, root: &str) -> (BindingRow, i64, Approval) {
+        f.store
+            .read(|conn| {
+                let bound = active_binding(conn, root)?.unwrap();
+                let seq = conn.query_row(
+                    "SELECT bound_seq FROM root_binding WHERE canonical_root=?1",
+                    [root],
+                    |row| row.get(0),
+                )?;
+                let approval = approval_for(conn, &bound.epoch)?;
+                Ok((bound, seq, approval))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn plain_binding_git_init_keeps_approval_and_upgrades_for_worktrees() {
+        let f = Fixture::new("plain-git-upgrade");
+        let root = f.dir("plain");
+        let bound = bind_plain(&f, "pj-plain", &root, true);
+        let (_, bound_seq, approval) = binding_cell_state(&f, &root);
+        let before = f.store.generation().unwrap();
+        let execution = ExecutionBinding {
+            root: root.clone(),
+            incarnation: bound.incarnation.clone(),
+            registration_epoch: bound.epoch.clone(),
+        };
+        git(&root, &["init", "-q"]);
+        let token = Path::new(&root).join(".git").join(INCARNATION_FILE);
+        let reply = f
+            .store
+            .resolve_with_binding(&root, Some(&execution))
+            .unwrap();
+        assert_eq!(fields(&reply).binding_status, Some("active"));
+        let listing = f.store.enumerate(None).unwrap();
+        for record in [
+            &fields(&reply).root_records[0],
+            &listing.projects[0].root_records.as_ref().unwrap()[0],
+        ] {
+            assert_eq!(record.identity, "bound");
+            assert_eq!(record.approval, approval);
+            assert_eq!(record.registration_epoch.as_ref(), Some(&bound.epoch));
+            assert!(record.needs_git_upgrade);
+        }
+        assert!(!token.exists());
+        assert_eq!(f.store.generation().unwrap(), before);
+
+        let container = f.dir("container");
+        f.store
+            .attach_derived_parent(AttachDerivedParentRequest {
+                container: container.clone(),
+                project_id: "pj-plain".into(),
+                root: root.clone(),
+                incarnation: bound.incarnation.clone(),
+                registration_epoch: bound.epoch.clone(),
+                actor: None,
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&token).unwrap().trim(),
+            bound.incarnation
+        );
+        let git_binding = BindingRow {
+            folder: None,
+            ..bound
+        };
+        assert_eq!(
+            binding_cell_state(&f, &root),
+            (git_binding.clone(), bound_seq, approval.clone())
+        );
+        assert_eq!(f.store.generation().unwrap(), before + 2);
+        let tail = f.store.journal_tail(before, 10).unwrap();
+        assert_eq!(tail.entries.len(), 1);
+        assert_eq!(tail.entries[0].op, "attach_derived_parent");
+
+        let revision = || {
+            f.store
+                .read(|conn| {
+                    let revision = crate::root_revision::Snapshot::read(conn)?
+                        .registration(conn, "pj-plain", &root)?;
+                    assert!(!revision.unchanged_since(conn, before, "pj-plain", &root)?);
+                    Ok(revision)
+                })
+                .unwrap()
+        };
+        let upgraded_revision = revision();
+        let (_, prior_hash) = crate::root_revision::Revision::parse(
+            listing.projects[0].root_records.as_ref().unwrap()[0]
+                .registration_revision
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(upgraded_revision.hash, prior_hash);
+        assert!(f.store.verify().unwrap().ok);
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        assert_eq!(revision(), upgraded_revision);
+        assert_eq!(
+            binding_cell_state(&f, &root),
+            (git_binding, bound_seq, approval)
+        );
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "Initial",
+                "--allow-empty",
+            ],
+        );
+        let outside = child_path(&root, &["..", "external-worktree"]);
+        let inside = child_path(&container, &["worker"]);
+        git(&root, &["worktree", "add", "--quiet", "--detach", &outside]);
+        git(&root, &["worktree", "add", "--quiet", "--detach", &inside]);
+        let reply = f.store.resolve(&outside).unwrap();
+        assert_eq!(reply.via, "worktree");
+        assert_eq!(reply.project_id, "pj-plain");
+        assert!(reply.root_fields.is_none());
+        let reply = f.store.resolve(&inside).unwrap();
+        assert_eq!(reply.via, "containment");
+        let record = &fields(&reply).root_records[0];
+        assert_eq!(record.identity, "bound");
+        assert_eq!(record.approval.state, "approved");
+    }
+
+    #[test]
+    fn unapproved_plain_binding_can_be_approved_after_git_init() {
+        let f = Fixture::new("plain-git-unapproved");
+        let root = f.dir("plain");
+        let bound = bind_plain(&f, "pj-plain", &root, false);
+        git(&root, &["init", "-q"]);
+        let record = first_record(&f, &root);
+        assert_eq!(record.identity, "bound");
+        assert_eq!(record.approval.state, "unapproved");
+        f.store.approve_root(&root, "test").unwrap();
+        let (after, _, approval) = binding_cell_state(&f, &root);
+        assert_eq!(
+            after,
+            BindingRow {
+                folder: None,
+                ..bound
+            }
+        );
+        assert_eq!(approval.state, "approved");
+    }
+
+    #[test]
+    fn plain_binding_upgrade_never_grants_approval() {
+        let f = Fixture::new("plain-git-upgrade-unapproved");
+        let root = f.dir("plain");
+        let bound = bind_plain(&f, "pj-plain", &root, false);
+        git(&root, &["init", "-q"]);
+        scan_upgrades(&f);
+        let (after, _, approval) = binding_cell_state(&f, &root);
+        assert_eq!(
+            after,
+            BindingRow {
+                folder: None,
+                ..bound
+            }
+        );
+        assert_eq!(approval.state, "unapproved");
+        assert_eq!(approval.journal_seq, None);
+    }
+
+    #[test]
+    fn plain_binding_replacement_and_foreign_tokens_are_not_upgraded() {
+        let f = Fixture::new("plain-git-replaced");
+        let root = f.dir("plain");
+        let bound = bind_plain(&f, "pj-plain", &root, true);
+        let other = repo(&f, "other", None);
+        register(&f, "pj-other", other.clone());
+        bind(&f, &other);
+        git(&root, &["init", "-q"]);
+        let token = Path::new(&root).join(".git").join(INCARNATION_FILE);
+        let other_token = fs::read(Path::new(&other).join(".git").join(INCARNATION_FILE)).unwrap();
+        fs::write(&token, &other_token).unwrap();
+        let before = f.store.generation().unwrap();
+        let check_replaced = || {
+            let record = first_record(&f, &root);
+            assert_eq!(record.identity, "replaced");
+            assert_eq!(record.approval.state, "unapproved");
+            assert!(!record.needs_git_upgrade);
+            scan_upgrades(&f);
+            assert_eq!(f.store.generation().unwrap(), before);
+            assert_eq!(binding_cell_state(&f, &root).0, bound);
+        };
+        check_replaced();
+        assert_eq!(fs::read(&token).unwrap(), other_token);
+
+        // Keep the old folder alive so a new folder cannot reuse its file ID.
+        fs::rename(&root, f.root.join("original")).unwrap();
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        check_replaced();
+        assert!(!token.exists());
+        fs::write(&token, format!("{}\n", bound.incarnation)).unwrap();
+        check_replaced();
+    }
+
+    #[test]
+    fn plain_binding_symlink_to_git_is_not_upgraded() {
+        let f = Fixture::new("plain-git-symlink");
+        let root = f.dir("plain");
+        bind_plain(&f, "pj-plain", &root, true);
+        let moved = f.root.join("original");
+        fs::rename(&root, &moved).unwrap();
+        git(moved.to_str().unwrap(), &["init", "-q"]);
+        if !crate::mutations::path_identity_tests::symlink_dir(
+            &moved,
+            Path::new(&root),
+            "plain_binding_symlink_to_git_is_not_upgraded",
+        ) {
+            return;
+        }
+        let listing = f.store.enumerate(None).unwrap();
+        let record = &listing.projects[0].root_records.as_ref().unwrap()[0];
+        assert_eq!(record.identity, "replaced");
+        assert_eq!(record.approval.state, "unapproved");
+        let before = f.store.generation().unwrap();
+        scan_upgrades(&f);
+        assert_eq!(f.store.generation().unwrap(), before);
+        assert!(!moved.join(".git").join(INCARNATION_FILE).exists());
+    }
+
+    #[test]
+    fn git_binding_cannot_be_replaced_by_git_init() {
+        let f = Fixture::new("git-reinit");
+        let root = f.dir("checkout");
+        git(&root, &["init", "-q"]);
+        register(&f, "pj-git", root.clone());
+        bind(&f, &root);
+        f.store.approve_root(&root, "test").unwrap();
+        let before = f.store.generation().unwrap();
+        fs::remove_dir_all(Path::new(&root).join(".git")).unwrap();
+        git(&root, &["init", "-q"]);
+        let record = first_record(&f, &root);
+        assert_eq!(record.identity, "replaced");
+        assert_eq!(record.approval.state, "unapproved");
+        scan_upgrades(&f);
+        assert_eq!(f.store.generation().unwrap(), before);
+        assert!(!Path::new(&root)
+            .join(".git")
+            .join(INCARNATION_FILE)
+            .exists());
+    }
+
+    #[test]
+    fn foreign_plain_binding_reads_git_init_but_does_not_upgrade() {
+        let f = Fixture::new("plain-git-foreign");
+        let root = f.dir("plain");
+        f.store.check_store_origin(Some("local"), 1).unwrap();
+        let bound = bind_plain(&f, "pj-plain", &root, true);
+        f.store.check_store_origin(Some("other"), 2).unwrap();
+        assert!(f.store.is_foreign());
+        git(&root, &["init", "-q"]);
+        let record = first_record(&f, &root);
+        assert_eq!(record.identity, "bound");
+        assert_eq!(record.approval.state, "approved");
+        assert!(!record.needs_git_upgrade);
+        let before = f.store.generation().unwrap();
+        scan_upgrades(&f);
+        assert_eq!(f.store.generation().unwrap(), before);
+        assert_eq!(binding_cell_state(&f, &root).0, bound);
+        assert!(!Path::new(&root)
+            .join(".git")
+            .join(INCARNATION_FILE)
+            .exists());
+    }
+
+    #[test]
+    fn plain_binding_git_upgrade_resumes_with_its_own_token() {
+        let f = Fixture::new("plain-git-resume");
+        let root = f.dir("plain");
+        let bound = bind_plain(&f, "pj-plain", &root, true);
+        git(&root, &["init", "-q"]);
+        let common = Path::new(&root).join(".git");
+        create_token(&common, &bound.incarnation).unwrap();
+        let before = f.store.generation().unwrap();
+        let record = first_record(&f, &root);
+        assert_eq!(record.approval.state, "approved");
+        assert!(record.needs_git_upgrade);
+        scan_upgrades(&f);
+        scan_upgrades(&f);
+        assert_eq!(f.store.generation().unwrap(), before + 1);
+        let (after, _, approval) = binding_cell_state(&f, &root);
+        assert_eq!(
+            after,
+            BindingRow {
+                folder: None,
+                ..bound
+            }
+        );
+        assert_eq!(approval, record.approval);
+        let op = f
+            .store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT op FROM registry_journal WHERE seq=?1",
+                    [before + 1],
+                    |row| row.get::<_, String>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(op, UPGRADE_PLAIN_TO_GIT);
     }
 
     fn bind(fixture: &Fixture, root: &str) -> String {
@@ -3409,7 +3929,7 @@ mod tests {
             format!("{}\n", "f".repeat(64)),
         )
         .unwrap();
-        assert!(matches!(disk_identity(&other), DiskIdentity::Token(_)));
+        assert!(matches!(disk_identity(&other), DiskIdentity::Token(..)));
         assert_ne!(token_of(&root), "f".repeat(64));
         let worker = f.dir("worker");
         worktree(&other, &worker, "task");

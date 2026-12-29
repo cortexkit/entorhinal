@@ -414,14 +414,19 @@ mod tests {
 
     impl Fixture {
         fn new(activated: bool) -> Self {
+            Self::new_in(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/module-agent-reads"),
+                activated,
+            )
+        }
+
+        fn new_in(parent: PathBuf, activated: bool) -> Self {
             let id = format!(
                 "{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             );
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/module-agent-reads")
-                .join(&id);
+            let root = parent.join(&id);
             std::fs::create_dir_all(&root).unwrap();
             let descriptor = StorageDescriptor {
                 module_id: "entorhinal".into(),
@@ -1690,6 +1695,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn root_maintenance_git_init_is_triggered_by_resolve_and_enumerate_without_waiting_for_writer(
+    ) {
+        for method in ["resolve", "enumerate"] {
+            let mut f =
+                Fixture::new_in(std::env::temp_dir().join("entorhinal-module-roots"), false);
+            let root = f.project("pj-P", None);
+            let handler = served(&mut f);
+            let store = handler.store.lock().unwrap().clone().unwrap();
+            store.bind_root(&root, "test").unwrap();
+            store.approve_root(&root, "test").unwrap();
+            let before = store.generation().unwrap();
+            assert!(std::process::Command::new("git")
+                .args(["init", "-q", &root])
+                .status()
+                .unwrap()
+                .success());
+
+            let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let writer_store = store.clone();
+            let writer = tokio::task::spawn_blocking(move || {
+                writer_store
+                    .apply_entry("fixture", "{}", "test", None, |tx| {
+                        parked_tx.send(()).unwrap();
+                        let _ = release_rx.recv_timeout(Duration::from_secs(30));
+                        tx.execute_batch("SELECT * FROM missing_rollback_sentinel")
+                    })
+                    .unwrap_err();
+            });
+            wait_parked(parked_rx).await;
+            let params = if method == "resolve" {
+                json!({"canonicalRoot": root})
+            } else {
+                json!({})
+            };
+            let request = body(method, params);
+            let reply = tokio::time::timeout(
+                Duration::from_secs(15),
+                handler.handle_served_request(&request, READER),
+            )
+            .await;
+            release_tx.send(()).unwrap();
+            writer.await.unwrap();
+            let reply =
+                success(reply.expect("a root upgrade must not hold up the read behind a writer"));
+            let record = if method == "resolve" {
+                &reply["rootRecords"][0]
+            } else {
+                &reply["projects"][0]["rootRecords"][0]
+            };
+            assert_eq!(record["identity"], "bound");
+            assert_eq!(record["approval"]["state"], "approved");
+            assert_eq!(reply["generation"], before);
+
+            tokio::time::timeout(Duration::from_secs(30), handler.root_maintenance_sql.wait())
+                .await
+                .unwrap();
+            let token = std::path::Path::new(&root).join(".git/cortexkit-root-incarnation");
+            assert_eq!(
+                std::fs::read_to_string(token).unwrap().trim(),
+                record["incarnation"]["value"].as_str().unwrap()
+            );
+            assert_eq!(store.generation().unwrap(), before + 1);
+            assert!(store.verify().unwrap().ok);
+            handler.served_reads.wait().await;
+            handler.store.lock().unwrap().take();
+        }
+    }
+
+    #[tokio::test]
     async fn a_parked_served_read_leaves_other_reads_and_health_answering_on_one_worker() {
         assert_eq!(tokio::runtime::Handle::current().metrics().num_workers(), 1);
         let mut f = Fixture::new(false);
@@ -1830,8 +1905,8 @@ mod tests {
     #[test]
     fn fleet_tokens_use_pair_invalidate_on_every_listed_append_and_restart() {
         let mut f = Fixture::new(true);
-        // Make the folder a checkout before registering it: a plain folder that
-        // is bound first and becomes a checkout later reads as replaced.
+        // Start with a Git binding so the fleet token only sees the writes
+        // exercised by this test, not a background folder conversion.
         let folder = f.root.join("pj-P");
         std::fs::create_dir_all(&folder).unwrap();
         assert!(std::process::Command::new("git")

@@ -187,7 +187,8 @@ fn touches(op: &str, value: &Value, project: &str, root: &str) -> bool {
         | "rebind_root"
         | "move_root_to_new_project"
         | crate::relocate_root::OP
-        | crate::binding::UPDATE_IDENTITY => names_root(value, root),
+        | crate::binding::UPDATE_IDENTITY
+        | crate::binding::UPGRADE_PLAIN_TO_GIT => names_root(value, root),
         // A project removal/merge or an unfamiliar operation may affect all
         // roots without naming each path in its record.
         _ => mentions(value, root) || mentions(value, project),

@@ -100,6 +100,8 @@ pub struct Checkout {
     reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) folder: Option<crate::workspace_approval::FolderIdentity>,
+    #[serde(skip)]
+    git_folder: Option<crate::workspace_approval::FolderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason_code: Option<binding::IdentityReason>,
 }
@@ -117,6 +119,7 @@ impl Checkout {
             token: None,
             reason: Some(failure.message),
             folder: None,
+            git_folder: None,
             reason_code: Some(failure.reason),
         })
     }
@@ -130,6 +133,7 @@ impl Checkout {
             token: None,
             reason: None,
             folder: None,
+            git_folder: None,
             reason_code: None,
         };
         let common = match binding::root_location_now(root) {
@@ -147,13 +151,16 @@ impl Checkout {
         checkout.git_dir =
             crate::file_id(&common).map(|id| (common.to_string_lossy().into_owned(), id));
         match binding::read_token(&common) {
-            DiskIdentity::Token(token) => checkout.token = Some(token),
-            DiskIdentity::NoToken => {}
+            DiskIdentity::Token(token, _) => checkout.token = Some(token),
+            DiskIdentity::NoToken(_) => {}
             DiskIdentity::Unverifiable(failure) => {
                 checkout.reason = Some(failure.message);
                 checkout.reason_code = Some(failure.reason);
             }
             DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
+        }
+        if checkout.reason.is_none() {
+            checkout.git_folder = binding::git_folder_identity_now(root);
         }
         if checkout.root_file.is_none() || checkout.git_dir.is_none() {
             checkout.reason = Some("checkout file identity is unavailable".into());
@@ -185,6 +192,18 @@ impl Checkout {
             }
             _ => false,
         }
+    }
+
+    fn matches_approval_binding(&self, bound: &BindingRow, exact_folder_ids: bool) -> bool {
+        if !self.can_approve() {
+            return false;
+        }
+        let disk = match (&self.token, &self.folder) {
+            (Some(token), _) => DiskIdentity::Token(token.clone(), self.git_folder.clone()),
+            (None, Some(folder)) => DiskIdentity::Folder(folder.clone()),
+            (None, None) => DiskIdentity::NoToken(self.git_folder.clone()),
+        };
+        bound.matches_disk(&disk, exact_folder_ids)
     }
 }
 
@@ -220,12 +239,45 @@ impl RootSnapshot {
         })
     }
 
-    fn matches(&self, current: &Self) -> bool {
+    fn matches(&self, current: &Self, approval: Option<bool>) -> bool {
         self.root == current.root
             && self.owner == current.owner
-            && self.binding == current.binding
+            && (self.binding == current.binding
+                || approval.is_some_and(|exact_ids| self.upgraded_to(current, exact_ids)))
             && self.approved == current.approved
             && self.checkout.matches(&current.checkout)
+    }
+
+    fn upgraded_to(&self, current: &Self, exact_folder_ids: bool) -> bool {
+        self.binding
+            .as_ref()
+            .zip(current.binding.as_ref())
+            .is_some_and(|(plain, git)| {
+                plain.folder.is_some()
+                    && git.folder.is_none()
+                    && plain.epoch == git.epoch
+                    && plain.incarnation == git.incarnation
+                    && plain.project_id == git.project_id
+                    && current.checkout.token.as_ref() == Some(&plain.incarnation)
+                    && self
+                        .checkout
+                        .matches_approval_binding(plain, exact_folder_ids)
+                    && current
+                        .checkout
+                        .matches_approval_binding(plain, exact_folder_ids)
+            })
+    }
+
+    fn upgrade(&self, writer: &JournalWriter<'_>) -> Result<(), RegistryError> {
+        if self.checkout.git_folder.is_some()
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|bound| bound.folder.is_some())
+        {
+            writer.upgrade_plain_root_to_git(&self.root, None)?;
+        }
+        Ok(())
     }
 
     fn identity_failure(&self) -> Option<binding::IdentityFailure> {
@@ -245,11 +297,14 @@ impl RootSnapshot {
         }
     }
 
-    fn bound(&self, op: &str) -> Result<&BindingRow, RegistryError> {
+    fn bound(&self, op: &str, exact_folder_ids: bool) -> Result<&BindingRow, RegistryError> {
         let replaced = self.binding.is_some() && self.checkout.can_approve();
         self.binding
             .as_ref()
-            .filter(|bound| self.checkout.matches_binding(bound))
+            .filter(|bound| {
+                self.checkout
+                    .matches_approval_binding(bound, exact_folder_ids)
+            })
             .ok_or_else(|| {
                 if let Some(failure) = self.identity_failure() {
                     return failure.approval_refusal(&self.root);
@@ -350,6 +405,7 @@ fn revalidate_roots(
     target: &Target,
     before: &Option<Value>,
     roots: &[RootSnapshot],
+    approval: Option<bool>,
 ) -> Result<Vec<RootSnapshot>, RegistryError> {
     if paths != target.roots || project_state(conn, &target.project)? != *before {
         return Err(stale());
@@ -358,7 +414,7 @@ fn revalidate_roots(
     if !roots
         .iter()
         .zip(&current)
-        .all(|(old, new)| old.matches(new))
+        .all(|(old, new)| old.matches(new, approval))
     {
         return Err(stale());
     }
@@ -567,7 +623,7 @@ impl FolderWrite {
                 let op = self.op();
                 let bindings = roots
                     .iter()
-                    .map(|root| root.bound(op))
+                    .map(|root| root.bound(op, writer.is_foreign()))
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut results = Vec::new();
                 let mut last = None;
@@ -829,6 +885,13 @@ impl FolderWrite {
         let mut request = self.clone();
         request.normalize().map_err(stale_on_domain)?;
         let op = request.op();
+        let approval = matches!(request, Self::Approve { .. } | Self::ApproveChecked { .. })
+            .then(|| writer.is_foreign());
+        if approval.is_some() {
+            for root in &plan.roots {
+                root.upgrade(writer)?;
+            }
+        }
         let body = writer.mutation(op, request.request_key(), |tx| {
             if let Some(job) = job {
                 job.check(tx)?;
@@ -837,8 +900,14 @@ impl FolderWrite {
                 return Err(stale());
             }
             let paths = request.roots(writer, tx).map_err(stale_on_domain)?;
-            let roots =
-                revalidate_roots(tx, &paths, &plan.target, &plan.project_before, &plan.roots)?;
+            let roots = revalidate_roots(
+                tx,
+                &paths,
+                &plan.target,
+                &plan.project_before,
+                &plan.roots,
+                approval,
+            )?;
             let placement = RefCell::new(None);
             let mut check = writer.store.with_principal(writer.principal);
             check.probe = Some(&placement);
@@ -918,6 +987,10 @@ impl FolderWrite {
         checked: &[ProjectSnapshot],
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        let exact_ids = writer.is_foreign();
+        for root in checked.iter().flat_map(|project| &project.roots) {
+            root.upgrade(writer)?;
+        }
         writer.mutation(self.op(), self.request_key(), |tx| {
             let targets = req.resolve(writer, tx).map_err(stale_on_domain)?;
             if targets.len() != checked.len() {
@@ -925,7 +998,14 @@ impl FolderWrite {
             }
             let mut projects = Vec::new();
             for ((project, paths), old) in targets.into_iter().zip(checked) {
-                let roots = revalidate_roots(tx, &paths, &old.target, &old.before, &old.roots)?;
+                let roots = revalidate_roots(
+                    tx,
+                    &paths,
+                    &old.target,
+                    &old.before,
+                    &old.roots,
+                    Some(exact_ids),
+                )?;
                 let target = Target::read(tx, project, paths, Vec::new())?;
                 if target != old.target {
                     return Err(stale());
@@ -936,14 +1016,15 @@ impl FolderWrite {
                     roots,
                 });
             }
-            req.check_expected(&projects).map_err(stale_on_domain)?;
+            req.check_expected(&projects, exact_ids)
+                .map_err(stale_on_domain)?;
 
             let mut approved = Vec::new();
             let mut already_approved = Vec::new();
             for project in projects {
                 let mut written = Vec::new();
                 for root in project.roots.iter().filter(|r| r.approved.is_none()) {
-                    let bound = root.bound(self.op()).map_err(stale_on_domain)?;
+                    let bound = root.bound(self.op(), exact_ids).map_err(stale_on_domain)?;
                     self.approve_bound_root(writer, tx, root, bound, now)?;
                     written.push(&root.root);
                 }
@@ -1009,7 +1090,11 @@ impl ApproveProjectsRequest {
         Ok(projects)
     }
 
-    fn check_expected(&self, projects: &[ProjectSnapshot]) -> Result<(), RegistryError> {
+    fn check_expected(
+        &self,
+        projects: &[ProjectSnapshot],
+        exact_ids: bool,
+    ) -> Result<(), RegistryError> {
         let mut pending = BTreeSet::new();
         let mut refused = Vec::new();
         let mut detail = None;
@@ -1024,7 +1109,7 @@ impl ApproveProjectsRequest {
                         quote_folder(&root.root),
                         failure.message,
                     ));
-                } else if root.bound(APPROVE_PROJECTS).is_err() {
+                } else if root.bound(APPROVE_PROJECTS, exact_ids).is_err() {
                     let reason = if root.binding.is_some() {
                         "replaced"
                     } else {
@@ -1079,7 +1164,7 @@ impl ApproveProjectsRequest {
                     .collect::<Result<Vec<_>, RegistryError>>()
             }))
         })??;
-        self.check_expected(&projects)?;
+        self.check_expected(&projects, store.is_foreign())?;
         let summary = (!self.expected.is_empty()).then(|| {
             let listed_in = if summary_suffix.is_empty() {
                 "the terminal"
@@ -1302,6 +1387,73 @@ mod tests {
     use crate::remote_apply::RemoteEntry;
     use crate::{HubContinuation, HubRoots};
     use std::rc::Rc;
+
+    #[test]
+    fn folder_approval_accepts_an_in_place_git_upgrade_after_precheck() {
+        for project in [false, true] {
+            let f = Fixture::new("plain-git-approval");
+            let root = f.dir("plain");
+            crate::mutations::tests::register(&f, "pj-plain", root.clone());
+            f.store.bind_root(&root, "test").unwrap();
+            let bound = f
+                .store
+                .read(|conn| binding::active_binding(conn, &root))
+                .unwrap()
+                .unwrap();
+            assert!(std::process::Command::new("git")
+                .args(["init", "-q", &root])
+                .status()
+                .unwrap()
+                .success());
+            let request = FolderWrite::Approve {
+                path: root.clone(),
+                actor: "test".into(),
+                project,
+            };
+            let before = f.store.generation().unwrap();
+            let FolderPrecheck::Ready(plan) = request.precheck(&f.store, 1).unwrap() else {
+                panic!("a folder awaiting approval needs confirmation");
+            };
+            let token = Path::new(&root).join(".git/cortexkit-root-incarnation");
+            assert!(!token.exists());
+            assert_eq!(f.store.generation().unwrap(), before);
+            if project {
+                // Cover both an upgrade by maintenance during confirmation and
+                // the synchronous upgrade when committing an approval.
+                f.store.upgrade_plain_root_to_git(&root, None).unwrap();
+            }
+            request
+                .commit(&f.store.with_principal("direct"), &plan, 2)
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(token).unwrap().trim(),
+                bound.incarnation
+            );
+            let after = f
+                .store
+                .read(|conn| binding::active_binding(conn, &root))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                after,
+                BindingRow {
+                    folder: None,
+                    ..bound
+                }
+            );
+            assert_eq!(
+                f.store
+                    .trust(&root)
+                    .unwrap()
+                    .root_fields
+                    .unwrap()
+                    .root_records[0]
+                    .approval
+                    .state,
+                "approved"
+            );
+        }
+    }
 
     #[test]
     fn folder_presence_prompt_preserves_windows_separators_and_escapes_controls() {

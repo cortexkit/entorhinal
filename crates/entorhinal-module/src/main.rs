@@ -979,6 +979,7 @@ struct ProjectsHandler {
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
     root_maintenance_sql: Arc<move_driver::SqlOperations>,
+    root_upgrades: root_maintenance::Upgrades,
     head_handover_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
@@ -1564,6 +1565,7 @@ impl ProjectsHandler {
             catalog_update_checks: Arc::default(),
             catalog_sql,
             root_maintenance_sql: Arc::default(),
+            root_upgrades: Default::default(),
             head_handover_task: Mutex::new(None),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
@@ -3083,7 +3085,17 @@ impl ProjectsHandler {
     fn resolve(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let params = serde_json::from_value::<ResolveParams>(params).map_err(invalid_params)?;
         let reply = self.with_store(|store| {
-            store.resolve_with_binding(&params.canonical_root, params.execution_binding.as_ref())
+            let reply = store
+                .resolve_with_binding(&params.canonical_root, params.execution_binding.as_ref())?;
+            if reply.root_fields.as_ref().is_some_and(|fields| {
+                fields
+                    .root_records
+                    .iter()
+                    .any(|root| root.needs_git_upgrade)
+            }) {
+                self.kick_root_upgrades(store);
+            }
+            Ok(reply)
         })?;
         self.record_query(reply.generation, &self.health.resolve_count);
         self.encode_read_result(reply)
@@ -3099,11 +3111,32 @@ impl ProjectsHandler {
 
     fn enumerate(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let params = serde_json::from_value::<EnumerateParams>(params).map_err(invalid_params)?;
-        let mut reply = self.with_store(|store| store.enumerate(params.workspace_id.as_deref()))?;
+        let mut reply = self.with_store(|store| {
+            let reply = store.enumerate(params.workspace_id.as_deref())?;
+            if reply
+                .projects
+                .iter()
+                .filter_map(|project| project.root_records.as_ref())
+                .flatten()
+                .any(|root| root.needs_git_upgrade)
+            {
+                self.kick_root_upgrades(store);
+            }
+            Ok(reply)
+        })?;
         entorhinal_core::fill_file_ids(&mut reply);
         self.annotate_liveness(&mut reply);
         self.record_query(reply.generation, &self.health.enumerate_count);
         self.encode_read_result(reply)
+    }
+
+    fn kick_root_upgrades(&self, store: &RegistryStore) {
+        self.root_upgrades.kick(
+            store,
+            &self.health,
+            &self.commits,
+            &self.root_maintenance_sql,
+        );
     }
 
     fn resolve_remote(&self, params: Value) -> Result<Vec<u8>, HandlerError> {

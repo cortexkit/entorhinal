@@ -337,10 +337,16 @@ root is refused (`last_root`); remove the project instead.
 
 ## Repair a replaced folder
 
-When a checkout at a registered path is replaced, a different plain folder
-appears at that path, or a plain folder becomes a Git checkout, the root reads
-`replaced` and is no longer approved. A copy does not carry a plain folder's
-approval with it.
+When a checkout at a registered path is replaced or a different folder
+appears at that path, the root reads `replaced` and is no longer approved.
+A copy does not carry a plain folder's approval with it.
+
+Running `git init` in the same registered plain folder keeps its binding and
+any existing approval. Entorhinal installs the checkout token automatically;
+there is no need to rebind or approve again. An unapproved folder stays
+unapproved. This does not apply to a symlink to another folder, a checkout
+that already carries another binding's token, or a Git-bound root whose Git
+metadata was replaced.
 
 ```sh
 ck projects trust ~/src/my-app       # identity: replaced

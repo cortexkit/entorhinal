@@ -286,7 +286,7 @@ fn plain_project_folder_binds_and_approves() {
 }
 
 #[test]
-fn plain_project_folder_replacement_and_git_conversion_require_rebind() {
+fn binding_replaced_plain_folder_requires_rebind() {
     let f = Fixture::new();
     f.register();
     let reports = f.store.bind_unbound_roots("entorhinal").unwrap();
@@ -321,21 +321,6 @@ fn plain_project_folder_replacement_and_git_conversion_require_rebind() {
     assert_ne!(rebound["registrationEpoch"], old["registrationEpoch"]);
     assert_eq!(rebound["approval"]["state"], "unapproved");
     assert_eq!(status(), "replaced");
-
-    f.store.approve_root(&f.root, "operator").unwrap();
-    f.init();
-    let token = Path::new(&f.root).join(".git").join(TOKEN);
-    assert!(!token.exists());
-    assert_eq!(f.record()["identity"], "replaced");
-    assert_eq!(f.record()["approval"]["state"], "unapproved");
-    assert!(f.store.approve_root(&f.root, "operator").is_err());
-    let git = result(f.store.rebind_root(&f.root, "entorhinal").unwrap());
-    assert_ne!(git["registrationEpoch"], rebound["registrationEpoch"]);
-    assert_eq!(git["approval"]["state"], "unapproved");
-    assert_eq!(
-        f.record()["incarnation"]["value"],
-        fs::read_to_string(token).unwrap().trim()
-    );
     assert!(f.store.verify().unwrap().ok);
 }
 
