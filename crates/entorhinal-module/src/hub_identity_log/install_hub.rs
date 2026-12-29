@@ -104,7 +104,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             let deadline = Instant::now() + READ_BUDGET;
             let bytes = self.seed_bytes(sequence, deadline).await?;
             if session.seed_log_entry(sequence, deadline).await?.as_deref() != Some(&bytes) {
-                return Err(position_conflict());
+                return Err(position_conflict_at(sequence));
             }
             floor = UnverifiedRecord::parse(LOG_KEY, &bytes)?.epoch().or(floor);
         }
@@ -175,7 +175,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 return Ok(HandlerError::new("join_pending", "joining another hub"));
             }
         }
-        Ok(position_conflict())
+        Ok(position_conflict_at(sequence))
     }
 
     pub(super) async fn seed_bytes(

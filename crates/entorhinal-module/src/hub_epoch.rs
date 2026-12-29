@@ -520,10 +520,22 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             .map_err(|_| busy())?;
         let observed = self.reader.read(deadline).await?;
         self.reconcile(observed.as_ref(), deadline).await?;
+        // Re-read after `reconcile`: an unacknowledged `epoch.pending:` attempt
+        // left behind by an earlier timed-out bootstrap may just have been
+        // published to `KV_residence`, and a previous process may already have
+        // left our own `State::Pending` epoch 1 there. Supersede only our own
+        // interrupted mint; another computer's in-flight mint stays untouched.
+        let observed = self.reader.read(deadline).await?;
         match observed {
             None => self.rotate(None, &[], deadline).await,
             Some(observed) if observed.epoch.state == State::Committed => {
                 self.reader.ensure(&observed, deadline).await
+            }
+            Some(observed)
+                if observed.epoch.state == State::Pending
+                    && observed.epoch.minter == self.reader.own_box =>
+            {
+                self.rotate(Some(&observed), &[], deadline).await
             }
             Some(_) => Err(unavailable()),
         }
@@ -870,7 +882,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                 deadline,
             )
             .await?;
-        if let Some(old) = superseded {
+        // When superseding epoch >= 2, `base_mint_id` is already committed so
+        // hub delete policy allows cleaning abandoned wraps before committing
+        // the replacement. During initial epoch-1 bootstrap no mint is
+        // committed yet, so defer deleting the abandoned wraps until the new
+        // epoch-1 mint commits.
+        if let Some(old) = superseded.filter(|old| old.epoch.base_mint_id.is_some()) {
             self.reader.read(deadline).await?;
             self.delete_wraps(&old.epoch.mint(), deadline).await?;
         }
@@ -906,6 +923,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     epoch: committed,
                 };
                 self.reader.ensure(&observed, deadline).await?;
+                if let Some(old) = superseded.filter(|old| old.epoch.base_mint_id.is_none()) {
+                    self.reader.read(deadline).await?;
+                    self.delete_wraps(&old.epoch.mint(), deadline).await?;
+                }
                 self.append_missing(&observed, deadline).await
             }
             Err(error) => self.settle_lost_mint(&mint, error, deadline).await,
@@ -3059,6 +3080,92 @@ mod tests {
         let bytes = hub.kv.lock().unwrap()[&manifest].1.clone().unwrap();
         let record = UnverifiedRecord::parse(&manifest, &bytes).unwrap();
         assert_eq!(record.unsealed().unwrap()["through_epoch"], 3);
+        a.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hub_epoch_bootstrap_recovers_from_interrupted_own_pending_mint() {
+        // Case 1: bootstrap interrupted after writing `State::Pending` to the hub
+        // (for example, `epoch.commit:` failed or the process stopped before commit).
+        // Retrying `bootstrap` must supersede this computer's own pending mint
+        // instead of wedging on `epoch_key_unavailable`.
+        let hub = Arc::new(MemoryHub::default());
+        let paired = Paired::default();
+        pair(&paired, &[A, B]);
+        let a = Computer::new(&hub, &paired, A).await;
+        *a.link.refuse.lock().unwrap() = Some("epoch.commit:");
+        a.controller.bootstrap(within()).await.unwrap_err();
+        let pending = hub.register();
+        assert_eq!((pending.1.e, pending.1.state), (1, State::Pending));
+        assert_eq!(pending.1.minter, A);
+        let abandoned_wrap = wrap_key(1, &pending.1.mint_id, B);
+        assert!(hub
+            .kv
+            .lock()
+            .unwrap()
+            .get(&abandoned_wrap)
+            .is_some_and(|(_, value)| value.is_some()));
+
+        *a.link.refuse.lock().unwrap() = None;
+        a.controller.bootstrap(within()).await.unwrap();
+        let committed = hub.register();
+        assert_eq!((committed.1.e, committed.1.state), (1, State::Committed));
+        assert_ne!(committed.1.mint_id, pending.1.mint_id);
+        assert!(hub
+            .kv
+            .lock()
+            .unwrap()
+            .get(&abandoned_wrap)
+            .is_none_or(|(_, value)| value.is_none()));
+        assert!(a.vault.keys.lock().unwrap().0.contains(&1));
+        assert!(a.vault.keys.lock().unwrap().1.is_none());
+        a.stop().await;
+
+        // Case 2: exact unacknowledged `epoch.pending:` attempt after a local SQL
+        // timeout on the first call — `KV_residence` is still empty while SQLite
+        // has the persisted attempt and the vault holds the pending mint.
+        // Retrying `bootstrap` runs `reconcile(None)` (publishing `Pending`),
+        // re-reads `observed`, supersedes the own pending mint, and commits.
+        let hub = Arc::new(MemoryHub::default());
+        let paired = Paired::default();
+        pair(&paired, &[A, B]);
+        let a = Computer::new(&hub, &paired, A).await;
+        *a.link.refuse.lock().unwrap() = Some("epoch.pending:");
+        a.controller.bootstrap(within()).await.unwrap_err();
+        assert!(!hub.kv.lock().unwrap().contains_key(KEY));
+        assert!(a.vault.keys.lock().unwrap().1.is_some());
+
+        *a.link.refuse.lock().unwrap() = None;
+        a.controller.bootstrap(within()).await.unwrap();
+        let committed = hub.register();
+        assert_eq!((committed.1.e, committed.1.state), (1, State::Committed));
+        assert!(a.vault.keys.lock().unwrap().0.contains(&1));
+        assert!(a.vault.keys.lock().unwrap().1.is_none());
+        a.stop().await;
+
+        // Negative guard: another computer's in-flight `Pending` epoch 1 is NOT
+        // superseded by `bootstrap` — return `epoch_key_unavailable` instead.
+        let hub = Arc::new(MemoryHub::default());
+        let paired = Paired::default();
+        pair(&paired, &[A, B]);
+        let a = Computer::new(&hub, &paired, A).await;
+        let other_mint = URL_SAFE_NO_PAD.encode([7; 16]);
+        let other = Epoch {
+            e: 1,
+            state: State::Pending,
+            minter: B.into(),
+            mint_id: other_mint,
+            base_e: None,
+            base_mint_id: None,
+            base_recipients: BTreeSet::new(),
+            recipients: BTreeSet::from([A.to_owned(), B.to_owned()]),
+            removed: vec![],
+        };
+        put_as(&hub, B, KEY, json!(other)).await;
+        let before = hub.register();
+        let err = a.controller.bootstrap(within()).await.unwrap_err();
+        assert_eq!(err.code, "epoch_key_unavailable");
+        assert_eq!(hub.register(), before);
         a.stop().await;
     }
 }

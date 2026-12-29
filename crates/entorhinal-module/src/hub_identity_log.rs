@@ -2173,6 +2173,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 "hub head is behind the applied cursor",
             ));
         }
+        self.verify_applied_tip(deadline).await?;
         self.membership.discover(head, deadline).await?;
         self.backfill().await?;
         if self.sequence() > 0 {
@@ -2241,6 +2242,35 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             tracing::warn!(target: "identity_log", sequence = self.sequence(), cause = reason, "hub identity-log tail paused; retrying until the connected hub is identified");
         }
         Err(HandlerError::new("hub_unavailable", reason))
+    }
+
+    /// Compare the retained applied wire bytes at `self.sequence()` against the
+    /// hub's current record at that sequence before streaming later entries.
+    /// Checking only sequence 1 misses a same-hub fork where the hub rewound
+    /// past an already-applied entry and later advanced beyond `self.sequence()`.
+    async fn verify_applied_tip(&self, deadline: Instant) -> Result<(), HandlerError> {
+        let sequence = self.sequence();
+        if sequence <= 1 {
+            return Ok(());
+        }
+        let position = registry_position(self.base, sequence)?;
+        let Some(retained) = self
+            .sql
+            .run(deadline, "applied_tip_wire", move |store| {
+                Ok(store.hub_log_wire(position)?)
+            })
+            .await?
+        else {
+            return Ok(());
+        };
+        match self.link.transport.log_entry(sequence, deadline).await? {
+            Some(landed) if landed == retained => Ok(()),
+            Some(_) => Err(position_conflict_at(sequence)),
+            None => Err(HandlerError::new(
+                "hub_log_gap",
+                "missing applied hub log entry",
+            )),
+        }
     }
 
     /// Name the vault's current fleet after this hub log. Naming must never
@@ -2907,6 +2937,13 @@ fn position_conflict() -> HandlerError {
     HandlerError::new(
         "hub_log_position_conflict",
         "hub log position and entry ID disagree with the journal or buffered snapshot",
+    )
+}
+
+fn position_conflict_at(sequence: u64) -> HandlerError {
+    HandlerError::new(
+        "hub_log_position_conflict",
+        format!("hub log entry at position {sequence} differs from applied record"),
     )
 }
 

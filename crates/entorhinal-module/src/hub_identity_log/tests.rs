@@ -1895,3 +1895,73 @@ async fn hub_membership_scan_checkpoints_scanned_entries_when_deadline_expires()
         3
     );
 }
+
+/// If the same hub rewinds and overwrites applied entries past this computer's
+/// cursor (for example after a copy/use-again or hub snapshot rollback),
+/// `Tail::reconnect` must detect that the hub's entry at `self.sequence()`
+/// differs from the retained applied record and fail closed with
+/// `hub_log_position_conflict` (`lists_parted`), never silently stitching later
+/// entries onto diverged history.
+#[tokio::test]
+async fn hub_identity_log_reconnect_fences_when_applied_tip_diverges_on_same_hub() {
+    let (_scratch, mut tail) = tail(0).await;
+    let e1 = signed(&tail, 1, 1, A, part(1, 1)).await;
+    let e2 = signed(&tail, 2, 2, A, member(A)).await;
+    let e3 = signed(&tail, 3, 3, B, member(B)).await;
+    for entry in [e1, e2, e3] {
+        put(&tail, &entry);
+        assert!(tail.apply(entry).await.unwrap());
+    }
+    assert_eq!(tail.sequence(), 3);
+
+    // Positive control: unchanged tip plus a new entry 4 reconnects cleanly.
+    let e4 = signed(&tail, 4, 4, A, member(A)).await;
+    put(&tail, &e4);
+    tail.reconnect().await.unwrap();
+
+    // Now simulate the same hub keeping sequence 1 identical while replacing
+    // sequences 2..=3 with different records and advancing head to 4.
+    let alt2 = signed(
+        &tail,
+        2,
+        22,
+        A,
+        json!({"op":"member.set_name","author":A,"display_name":"Forked box 2"}),
+    )
+    .await;
+    let alt3 = signed(
+        &tail,
+        3,
+        23,
+        A,
+        json!({"op":"member.set_name","author":A,"display_name":"Forked box 3"}),
+    )
+    .await;
+    let alt4 = signed(
+        &tail,
+        4,
+        24,
+        A,
+        json!({"op":"member.set_name","author":A,"display_name":"Forked box 4"}),
+    )
+    .await;
+    put(&tail, &alt2);
+    put(&tail, &alt3);
+    put(&tail, &alt4);
+
+    let err = tail
+        .reconnect()
+        .await
+        .expect_err("diverged applied tip on same hub must refuse reconnect");
+    assert_eq!(err.code, "hub_log_position_conflict", "{err:?}");
+    assert!(
+        err.message.contains("position 3"),
+        "conflict message must name the conflicting position: {}",
+        err.message
+    );
+
+    tail.stop(3, err);
+    assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 6);
+    assert_eq!(tail.health.hub.movement.fence_cause(), Some("lists_parted"));
+    assert!(tail.health.hub.movement.breach.load(Ordering::Acquire));
+}
