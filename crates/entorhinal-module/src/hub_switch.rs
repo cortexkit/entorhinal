@@ -65,6 +65,14 @@ pub(super) trait Probe: Send + Sync {
         stream::pending().boxed()
     }
     #[cfg(test)]
+    async fn start_installed(
+        &self,
+        _runtime: &Runtime,
+        _deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
+        None
+    }
+    #[cfg(test)]
     async fn transfer_snapshot(
         &self,
         _image: Option<&HubSnapshot>,
@@ -153,6 +161,26 @@ impl Runtime {
         }
         self.residence.stop().await;
         self.sql.wait().await;
+    }
+
+    pub(super) async fn install_consumers<
+        T: crate::hub_identity_log::LogTransport,
+        U: Trust + Send + Sync + 'static,
+    >(
+        &self,
+        log: Arc<IdentityLog<T, U>>,
+        feed: crate::hub_transport::Feed<crate::hub_transport::KvDelivery>,
+        seeds: Arc<snapshot::Seeds>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let tail = log.start_installed_tail(deadline).await?;
+        if let Err(error) = self.residence.activate(log.clone(), feed, seeds) {
+            tail.abort();
+            return Err(error);
+        }
+        *self.tail.lock().unwrap() = Some(tail);
+        *self.shared.lock().unwrap() = Some(log);
+        Ok(())
     }
 }
 
@@ -276,6 +304,10 @@ impl Switch {
             *runtime.tail.lock().unwrap() = Some(tail);
             return Ok(());
         }
+        #[cfg(test)]
+        if let Some(result) = self.probe.start_installed(runtime, deadline).await {
+            return result;
+        }
         let snapshot = runtime
             .sql
             .run(deadline, "installed_hub_snapshot", |store| {
@@ -285,17 +317,9 @@ impl Switch {
         let log = self.identity_log(runtime, base, deadline).await?;
         let seeds = Arc::new(snapshot::Seeds::new(snapshot.image));
         let (hub, _) = self.probe.transport().expect("daemon transport");
-        let tail = log.start_installed_tail(deadline).await?;
-        if let Err(error) =
-            runtime
-                .residence
-                .activate(log.clone(), hub.residence_watch(), seeds.clone())
-        {
-            tail.abort();
-            return Err(error);
-        }
-        *runtime.tail.lock().unwrap() = Some(tail);
-        *runtime.shared.lock().unwrap() = Some(log.clone());
+        runtime
+            .install_consumers(log.clone(), hub.residence_watch(), seeds.clone(), deadline)
+            .await?;
         runtime.residence.start_seeds(log, seeds);
         Ok(())
     }

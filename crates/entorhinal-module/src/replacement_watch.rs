@@ -198,7 +198,7 @@ impl ProjectsHandler {
         self.replacement_watch.sql.wait().await;
     }
 
-    async fn apply_replacement_notice(
+    pub(super) async fn apply_replacement_notice(
         &self,
         notice: Option<IncomingReplacement>,
         startup: bool,
@@ -227,29 +227,42 @@ impl ProjectsHandler {
         {
             self.stop_hub_tasks().await;
         }
-        if row.state == ReplacementState::Kept {
+        // A pre-upgrade keep has no key provenance. Leave it fenced until
+        // Connected Devices confirms whether the same computer key was kept.
+        if let (ReplacementState::Kept, Some(same_key)) = (row.state, row.same_key) {
             let slot = self.store.clone();
             let clock = self.clock;
             let health = self.health.clone();
-            tokio::task::spawn_blocking(self.replacement_watch.sql.tracked(move || {
-                with_store(&slot, |store| {
-                    let report = store.apply_replacement_kept(&row.id, row.at_ms, clock())?;
-                    if report.applied {
-                        super::enable::refresh(&health, store);
-                        health.hub_membership.store(0, Ordering::Release);
-                        if let Ok(generation) = store.generation() {
-                            health.generation.fetch_max(generation, Ordering::Relaxed);
+            let released =
+                tokio::task::spawn_blocking(self.replacement_watch.sql.tracked(move || {
+                    with_store(&slot, |store| {
+                        let report = if same_key {
+                            store.apply_replacement_same_key_lift(&row.id, row.at_ms)?
+                        } else {
+                            store.apply_replacement_kept(&row.id, row.at_ms, clock())?
+                        };
+                        if report.applied && !same_key {
+                            super::enable::refresh(&health, store);
+                            health.hub_membership.store(0, Ordering::Release);
+                            if let Ok(generation) = store.generation() {
+                                health.generation.fetch_max(generation, Ordering::Relaxed);
+                            }
                         }
-                    }
-                    health.replacement.set(store.active_replacement().as_ref());
-                    Ok(())
-                })
-            }))
-            .await
-            .map_err(task_error)??;
-            self.hub_shared_log.lock().unwrap().take();
-            self.watches.resync_all();
-            self.commits.notify_waiters();
+                        let current = store.active_replacement();
+                        health.replacement.set(current.as_ref());
+                        Ok(report.applied)
+                    })
+                }))
+                .await
+                .map_err(task_error)??;
+            if released {
+                // Recreate both the log tail and KV watch. The existing-log
+                // restart path only attaches a tail, not a KV watch.
+                self.hub_shared_log.lock().unwrap().take();
+                self.watches.resync_all();
+                self.commits.notify_waiters();
+                self.start_catch_up();
+            }
         }
         Ok(())
     }

@@ -146,6 +146,7 @@ async fn hub_residence_reclaim_respects_store_and_health_fences() {
             by: Some(B.into()),
             at_ms: 2_000,
             state: ReplacementState::Replaced,
+            same_key: false,
         }))
         .unwrap();
     assert!(!f.residence.health.replacement.is_active());

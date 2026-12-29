@@ -35,6 +35,7 @@ struct Positions {
     // The connection used to install or join another hub, when a test has one.
     seed: Mutex<Option<(async_nats::Client, Arc<HealthGauges>)>>,
     tail_feed: Mutex<Option<Feed<LogDelivery>>>,
+    tail_starts: Mutex<Vec<u64>>,
 }
 
 impl LogTransport for Positions {
@@ -43,7 +44,8 @@ impl LogTransport for Positions {
         Ok(seed.map(|(client, health)| Session::new(client, health)))
     }
 
-    fn tail(self: &Arc<Self>, _: u64) -> Feed<LogDelivery> {
+    fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
+        self.tail_starts.lock().unwrap().push(applied);
         self.tail_feed
             .lock()
             .unwrap()
@@ -51,6 +53,8 @@ impl LogTransport for Positions {
             .expect("test drives individual tail deliveries")
     }
 }
+
+mod replacement;
 
 impl Transport for Positions {
     async fn log_entry(

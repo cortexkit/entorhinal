@@ -11,6 +11,7 @@ use crate::{mutations::domain, shared_entry::decode_error, RegistryError, Regist
 
 mod data;
 pub(crate) use data::{public_roots_payload, replay_roots, LOCAL_ROOTS};
+pub(crate) use data::{read_roots, Roots, ROOT_TABLES};
 pub use data::{JoinImage, JoinPlan};
 
 pub(crate) const V31_HUB_JOIN: &str = r#"
@@ -307,7 +308,7 @@ fn step(tx: &Transaction<'_>, from: i64, to: i64) -> rusqlite::Result<()> {
     }
 }
 
-fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(crate) fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     crate::store_origin::clear_local_projections(tx, true)?;
     tx.execute_batch(
         "DELETE FROM registry_journal;

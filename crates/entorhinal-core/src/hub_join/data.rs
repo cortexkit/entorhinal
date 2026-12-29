@@ -16,7 +16,7 @@ use crate::{
 pub(crate) const LOCAL_ROOTS: &str = "hub.join_roots";
 
 // Parent tables precede dependents in the local journal entry.
-const ROOT_TABLES: &[&str] = &[
+pub(crate) const ROOT_TABLES: &[&str] = &[
     "project_root",
     "derived_root_parent",
     "root_owned_remotes",
@@ -27,7 +27,7 @@ const ROOT_TABLES: &[&str] = &[
     "workspace_root_approval",
 ];
 
-type Roots = BTreeMap<String, Vec<SharedRow>>;
+pub(crate) type Roots = BTreeMap<String, Vec<SharedRow>>;
 
 pub struct JoinImage {
     shared: SharedState,
@@ -1085,7 +1085,7 @@ fn computer_name(state: &SharedState, holder: &str) -> Option<String> {
         .map(|row| text(row, "display_name").to_owned())
 }
 
-fn read_roots(conn: &Connection, table: &str) -> rusqlite::Result<Vec<SharedRow>> {
+pub(crate) fn read_roots(conn: &Connection, table: &str) -> rusqlite::Result<Vec<SharedRow>> {
     let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?;
     let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let rows = stmt

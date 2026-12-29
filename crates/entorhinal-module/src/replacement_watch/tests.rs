@@ -34,8 +34,19 @@ fn replacement_watch_decodes_all_callosum_read_fixtures() {
         by: Some("Studio".into()),
         at_ms: AT_MS,
         state: ReplacementState::Replaced,
+        same_key: false,
     };
     assert_eq!(read("read_replaced_named"), Some(named.clone()));
+    assert_eq!(
+        decode(&json!({"result":{"replacement":{
+            "id":ID,"by":"Studio","at_ms":AT_MS,"state":"replaced","same_key":true,
+            "a_future_field":"ignored"
+        }}})),
+        Some(IncomingReplacement {
+            same_key: true,
+            ..named.clone()
+        })
+    );
     assert_eq!(
         read("read_kept"),
         Some(IncomingReplacement {
@@ -50,6 +61,7 @@ fn replacement_watch_decodes_all_callosum_read_fixtures() {
             by: None,
             at_ms: 1798286460000,
             state: ReplacementState::Replaced,
+            same_key: false,
         })
     );
     for bad in [
@@ -314,4 +326,102 @@ async fn replacement_watch_restart_enforces_persisted_fence_and_finishes_a_pendi
     drop(handler);
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn replacement_watch_legacy_kept_waits_for_callosum_key_provenance() {
+    for same_key in [true, false] {
+        let (dir, descriptor) = scratch_descriptor("replacement-legacy-keep");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let agent = create_fonso(&store);
+        store.apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+            tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0 WHERE id=1", [])?;
+            tx.execute(
+                "INSERT INTO computer_replacement(id,replacement_id,at_ms,state,kept_handled,same_key)
+                 VALUES(1,?1,?2,'kept',0,NULL)", rusqlite::params![ID, AT_MS],
+            )?;
+            Ok(())
+        }).unwrap();
+        drop(store);
+
+        let store = RegistryStore::open(&descriptor).unwrap();
+        assert!(
+            !store
+                .apply_replacement_kept(ID, AT_MS, 600)
+                .unwrap()
+                .applied
+        );
+        assert!(
+            !store
+                .apply_replacement_same_key_lift(ID, AT_MS)
+                .unwrap()
+                .applied
+        );
+        let (send, input) = mpsc::unbounded_channel();
+        let (progress, mut receive) = mpsc::unbounded_channel();
+        let mut handler = ProjectsHandler::with_runtime("replacement".into(), || 700);
+        let probe = Arc::new(OfflineProbe(Notify::new()));
+        if !same_key {
+            handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(probe.clone()));
+        }
+        handler.replacement_watch.source = Arc::new(Source {
+            input: Mutex::new(Some(input)),
+            waiting: progress,
+        });
+        install(&handler, store.clone());
+        let handler = handler.into_served().0;
+        handler.start_replacement_watch();
+        waiting(&mut receive).await;
+        let pending = store.active_replacement().unwrap();
+        assert_eq!(pending.same_key, None);
+        assert!(pending.is_fence_active());
+        assert!(handler.health.replacement.is_active());
+        assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+        assert_eq!(
+            result(handler.agent_where(json!({"agent_id":agent})))["status"],
+            "held_elsewhere"
+        );
+
+        let mut kept = json!({"replacement":{"id":ID,"at_ms":AT_MS,"state":"kept"}});
+        if same_key {
+            kept["replacement"]["same_key"] = json!(true);
+        }
+        send.send(kept.to_string().into_bytes()).unwrap();
+        waiting(&mut receive).await;
+        let handled = store.active_replacement().unwrap();
+        assert_eq!(handled.same_key, Some(same_key));
+        assert!(!handled.is_fence_active());
+        assert!(!handler.health.replacement.is_active());
+        let location = handler.agent_where(json!({"agent_id":agent}));
+        if same_key {
+            assert_eq!(store.identity_log_status().unwrap().state, "enabled");
+            assert_eq!(result(location)["status"], "unclaimed");
+        } else {
+            assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+            assert_eq!(location.unwrap_err().code, "gone");
+            time::timeout(Duration::from_secs(5), probe.0.notified())
+                .await
+                .unwrap();
+        }
+        stop_store_tasks(&handler).await;
+        drop(handler);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+struct OfflineProbe(Notify);
+
+#[async_trait]
+impl crate::hub_switch::Probe for OfflineProbe {
+    fn activate(&self) {}
+
+    async fn head(&self, _: time::Instant) -> Result<u64, HandlerError> {
+        self.0.notify_one();
+        Err(HandlerError::new("hub_unavailable", "hub is offline"))
+    }
+
+    async fn local_box(&self, _: time::Instant) -> Result<String, HandlerError> {
+        unreachable!("catch-up cannot enable an offline hub")
+    }
 }

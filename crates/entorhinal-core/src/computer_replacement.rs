@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{RegistryError, RegistryStore};
 
+mod rejoin;
+
 pub(crate) const V76_COMPUTER_REPLACEMENT: &str = "
 CREATE TABLE computer_replacement (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -15,6 +17,45 @@ CREATE TABLE computer_replacement (
     state TEXT NOT NULL CHECK (state IN ('replaced', 'kept')),
     kept_handled INTEGER NOT NULL DEFAULT 0 CHECK (kept_handled IN (0, 1))
 );";
+
+pub(crate) const V79_COMPUTER_REPLACEMENT_SAME_KEY: &str = "
+ALTER TABLE computer_replacement ADD COLUMN same_key INTEGER CHECK (same_key IN (0, 1));
+ALTER TABLE computer_replacement ADD COLUMN rejoin_pending INTEGER NOT NULL DEFAULT 0 CHECK (rejoin_pending IN (0, 1));
+ALTER TABLE computer_replacement ADD COLUMN kept_journal_seq INTEGER;
+ALTER TABLE computer_replacement ADD COLUMN rejoin_roots TEXT;";
+
+pub(crate) const KEPT_CLEAR_TABLES: &[&str] = &[
+    "hub_attempt_send",
+    "hub_attempt",
+    "hub_local_reply",
+    "hub_log_writer",
+    "hub_log_entry",
+    "hub_anchor",
+    "hub_held_epoch",
+    "hub_committed_epoch",
+    "hub_epoch_status",
+    "hub_kv_cache",
+    "hub_seed_epoch_marker",
+    "hub_move_admission",
+    "hub_epoch_requeue",
+    "hub_membership_scan",
+    "pending_entry",
+    "pending_join",
+    "hub_join_result",
+    "role_gen_high_water",
+    "agent_move",
+    "agent_waiting",
+    "agent_waiting_discard",
+    "session_binding",
+    "session_network",
+    "agent_data_ref",
+    "self_identity",
+    "member_name_sync",
+    "relocate_root_receipt",
+    "catalog_default_install_genesis",
+    "catalog_default_install_failure",
+    "catalog_install_pending_proof",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +79,8 @@ pub struct IncomingReplacement {
     pub by: Option<String>,
     pub at_ms: i64,
     pub state: ReplacementState,
+    #[serde(default)]
+    pub same_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +90,7 @@ pub struct ComputerReplacement {
     pub at_ms: i64,
     pub state: ReplacementState,
     pub kept_handled: bool,
+    pub same_key: Option<bool>,
 }
 
 impl ComputerReplacement {
@@ -70,8 +114,26 @@ impl ComputerReplacement {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReplacementTransition {
     Unchanged,
-    BecameReplaced(ComputerReplacement),
+    Changed(ComputerReplacement),
     NeedsKeptRelease(ComputerReplacement),
+    NeedsSameKeyLift(ComputerReplacement),
+}
+
+impl ReplacementTransition {
+    fn for_row(row: ComputerReplacement, changed: bool) -> Self {
+        if row.state == ReplacementState::Kept && !row.kept_handled {
+            match row.same_key {
+                Some(true) => return Self::NeedsSameKeyLift(row),
+                Some(false) => return Self::NeedsKeptRelease(row),
+                None => {}
+            }
+        }
+        if changed {
+            Self::Changed(row)
+        } else {
+            Self::Unchanged
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -82,7 +144,7 @@ pub struct KeptReleaseReport {
 
 pub(crate) fn read_replacement(conn: &Connection) -> rusqlite::Result<Option<ComputerReplacement>> {
     conn.query_row(
-        "SELECT replacement_id, replaced_by, at_ms, state, kept_handled
+        "SELECT replacement_id, replaced_by, at_ms, state, kept_handled, same_key
          FROM computer_replacement WHERE id = 1",
         [],
         |row| {
@@ -97,6 +159,7 @@ pub(crate) fn read_replacement(conn: &Connection) -> rusqlite::Result<Option<Com
                 at_ms: row.get(2)?,
                 state,
                 kept_handled: row.get(4)?,
+                same_key: row.get(5)?,
             })
         },
     )
@@ -129,47 +192,92 @@ impl RegistryStore {
         let transition = self
             .db
             .with_conn_fenced(|tx| {
-                let row = match read_replacement(tx)? {
-                    Some(stored) if stored.at_ms > incoming.at_ms => {
+                if let Some(mut stored) = read_replacement(tx)? {
+                    if stored.at_ms > incoming.at_ms
+                        || (stored.at_ms == incoming.at_ms && stored.id != incoming.id)
+                    {
                         return Ok(ReplacementTransition::Unchanged);
                     }
-                    Some(mut stored) if stored.at_ms == incoming.at_ms => {
-                        if stored.state == ReplacementState::Kept
-                            || incoming.state == ReplacementState::Replaced
-                        {
-                            return Ok(ReplacementTransition::Unchanged);
+                    if stored.at_ms == incoming.at_ms {
+                        let before = stored.clone();
+                        if stored.same_key.is_none() {
+                            stored.same_key = Some(incoming.same_key);
                         }
-                        stored.state = ReplacementState::Kept;
-                        stored.kept_handled = false;
-                        stored
+                        if stored.state == ReplacementState::Replaced
+                            && incoming.state == ReplacementState::Kept
+                        {
+                            stored.state = ReplacementState::Kept;
+                            stored.kept_handled = false;
+                            stored.same_key = Some(stored.same_key == Some(true) || incoming.same_key);
+                        }
+                        let changed = before != stored;
+                        if changed {
+                            tx.execute(
+                                "UPDATE computer_replacement SET state = ?1, same_key = ?2,
+                                     kept_handled = ?3 WHERE id = 1",
+                                params![stored.state.as_str(), stored.same_key, stored.kept_handled],
+                            )?;
+                        }
+                        return Ok(ReplacementTransition::for_row(stored, changed));
                     }
-                    _ => ComputerReplacement {
-                        id: incoming.id,
-                        by: incoming.by,
-                        at_ms: incoming.at_ms,
-                        state: incoming.state,
-                        kept_handled: false,
-                    },
+                }
+                let row = ComputerReplacement {
+                    id: incoming.id,
+                    by: incoming.by,
+                    at_ms: incoming.at_ms,
+                    state: incoming.state,
+                    kept_handled: false,
+                    same_key: Some(incoming.same_key),
                 };
                 tx.execute(
-                "INSERT INTO computer_replacement (id, replacement_id, replaced_by, at_ms, state)
-                 VALUES (1, ?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET
-                     replacement_id = excluded.replacement_id, replaced_by = excluded.replaced_by,
-                     at_ms = excluded.at_ms, state = excluded.state, kept_handled = 0",
-                params![row.id, row.by, row.at_ms, row.state.as_str()],
-            )?;
-                Ok(match row.state {
-                    ReplacementState::Replaced => ReplacementTransition::BecameReplaced(row),
-                    ReplacementState::Kept => ReplacementTransition::NeedsKeptRelease(row),
-                })
+                    "INSERT INTO computer_replacement (id, replacement_id, replaced_by, at_ms, state, same_key)
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET
+                         replacement_id = excluded.replacement_id, replaced_by = excluded.replaced_by,
+                         at_ms = excluded.at_ms, state = excluded.state, same_key = excluded.same_key,
+                         kept_handled = 0, rejoin_pending = 0, kept_journal_seq = NULL, rejoin_roots = NULL",
+                    params![row.id, row.by, row.at_ms, row.state.as_str(), row.same_key],
+                )?;
+                Ok(ReplacementTransition::for_row(row, true))
             })
             .map_err(RegistryError::Store)?;
-        if let ReplacementTransition::BecameReplaced(row)
-        | ReplacementTransition::NeedsKeptRelease(row) = &transition
+        if let ReplacementTransition::Changed(row)
+        | ReplacementTransition::NeedsKeptRelease(row)
+        | ReplacementTransition::NeedsSameKeyLift(row) = &transition
         {
             *cached = Some(row.clone());
         }
         Ok(transition)
+    }
+
+    pub fn apply_replacement_same_key_lift(
+        &self,
+        replacement_id: &str,
+        at_ms: i64,
+    ) -> Result<KeptReleaseReport, RegistryError> {
+        let mut cached = self.replacement.write().expect("replacement lock");
+        let row = self
+            .db
+            .with_conn_fenced(|tx| {
+                let Some(mut row) = pending_kept(tx, replacement_id, at_ms, true)? else {
+                    return Ok(None);
+                };
+                tx.execute(
+                    "UPDATE computer_replacement SET kept_handled = 1, rejoin_pending = 0,
+                     kept_journal_seq = NULL, rejoin_roots = NULL WHERE id = 1",
+                    [],
+                )?;
+                row.kept_handled = true;
+                Ok(Some(row))
+            })
+            .map_err(RegistryError::Store)?;
+        let Some(row) = row else {
+            return Ok(KeptReleaseReport::default());
+        };
+        *cached = Some(row);
+        Ok(KeptReleaseReport {
+            applied: true,
+            disposed_agents: 0,
+        })
     }
 
     pub fn apply_replacement_kept(
@@ -181,36 +289,14 @@ impl RegistryStore {
         let mut cached = self.replacement.write().expect("replacement lock");
         let mut disposal_error = None;
         let outcome = self.db.with_conn_fenced(|tx| {
-            let Some(mut row) = read_replacement(tx)?.filter(|row| {
-                row.id == replacement_id
-                    && row.at_ms == at_ms
-                    && row.state == ReplacementState::Kept
-                    && !row.kept_handled
-            }) else {
+            let Some(mut row) = pending_kept(tx, replacement_id, at_ms, false)? else {
                 return Ok(None);
             };
 
             crate::store_restore::reset_identity_log(tx)?;
-            tx.execute_batch(
-                "DELETE FROM hub_kv_cache;
-                 DELETE FROM hub_attempt;
-                 DELETE FROM hub_local_reply;
-                 DELETE FROM hub_seed_epoch_marker;
-                 DELETE FROM hub_move_admission;
-                 DELETE FROM hub_epoch_requeue;
-                 DELETE FROM hub_membership_scan;
-                 DELETE FROM role_gen_high_water;
-                 DELETE FROM agent_move;
-                 DELETE FROM agent_waiting;
-                 DELETE FROM agent_waiting_discard;
-                 DELETE FROM session_binding;
-                 DELETE FROM session_network;
-                 DELETE FROM agent_data_ref;
-                 DELETE FROM self_identity;
-                 DELETE FROM member_name_sync;
-                 DELETE FROM pending_join;
-                 DELETE FROM catalog_default_install_genesis;",
-            )?;
+            for table in KEPT_CLEAR_TABLES {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
             crate::mutations::append(
                 tx,
                 "store.adopt",
@@ -230,7 +316,9 @@ impl RegistryStore {
                 }
             }
             tx.execute(
-                "UPDATE computer_replacement SET kept_handled = 1 WHERE id = 1",
+                "UPDATE computer_replacement SET kept_handled = 1, rejoin_pending = 1,
+                     kept_journal_seq = (SELECT COALESCE(MAX(seq), 0) FROM registry_journal),
+                     rejoin_roots = NULL WHERE id = 1",
                 [],
             )?;
             row.kept_handled = true;
@@ -247,6 +335,21 @@ impl RegistryStore {
             disposed_agents,
         })
     }
+}
+
+fn pending_kept(
+    tx: &Transaction<'_>,
+    replacement_id: &str,
+    at_ms: i64,
+    same_key: bool,
+) -> rusqlite::Result<Option<ComputerReplacement>> {
+    Ok(read_replacement(tx)?.filter(|row| {
+        row.id == replacement_id
+            && row.at_ms == at_ms
+            && row.state == ReplacementState::Kept
+            && row.same_key == Some(same_key)
+            && !row.kept_handled
+    }))
 }
 
 fn live_agents_leaves_first(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
@@ -296,13 +399,107 @@ mod tests {
             by: Some("Studio".into()),
             at_ms,
             state,
+            same_key: false,
         })
+    }
+
+    #[test]
+    fn computer_replacement_clear_inventory_covers_every_fleet_table() {
+        for &table in crate::store_origin::LOCAL_TABLES {
+            if table.starts_with("hub_")
+                || table.starts_with("pending_")
+                || table == "role_gen_high_water"
+            {
+                assert!(
+                    KEPT_CLEAR_TABLES.contains(&table),
+                    "keep does not clear {table}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn computer_replacement_records_legacy_replaced_key_and_never_downgrades_true_on_keep() {
+        use ReplacementState::{Kept, Replaced};
+        use ReplacementTransition::{Changed, NeedsSameKeyLift};
+
+        let f = Fixture::new("replacement-legacy-replaced");
+        f.store.db.with_conn_fenced(|tx| tx.execute(
+            "INSERT INTO computer_replacement(id,replacement_id,at_ms,state) VALUES(1,'existing',10,'replaced')", [],
+        )).unwrap();
+        let mut verified = notice("existing", 10, Replaced).unwrap();
+        verified.same_key = true;
+        let Changed(row) = f.store.record_replacement_notice(Some(verified)).unwrap() else {
+            panic!("a verified key should update the persisted replacement");
+        };
+        assert_eq!(row.same_key, Some(true));
+        let NeedsSameKeyLift(row) = f
+            .store
+            .record_replacement_notice(notice("existing", 10, Kept))
+            .unwrap()
+        else {
+            panic!("an omitted key cannot downgrade a previously verified same-key replacement");
+        };
+        assert_eq!(row.same_key, Some(true));
+    }
+
+    #[test]
+    fn computer_replacement_kept_clears_all_old_fleet_checkpoints() {
+        let f = Fixture::new("replacement-fleet-checkpoints");
+        let store = &f.store;
+        store.db.with_conn_fenced(|tx| tx.execute_batch(
+            "INSERT INTO hub_attempt(request_key,params_digest,key,expected,value,step) VALUES('request','digest','key',0,x'00','step');
+             INSERT INTO hub_attempt_send VALUES('request','op',0,'process');
+             INSERT INTO hub_log_writer VALUES(1,'entry','box',0);
+             INSERT INTO hub_log_entry VALUES(1,x'00');
+             INSERT INTO hub_anchor VALUES('box','key',x'00',0);
+             INSERT INTO hub_held_epoch VALUES(1,'mint','mint');
+             INSERT INTO hub_committed_epoch VALUES(1,x'00','{}');
+             INSERT INTO hub_epoch_status VALUES(1,1,'committed','mint',1);
+             INSERT INTO pending_entry VALUES('entry',0);
+             INSERT INTO hub_join_result(hub_id,report,id_changes,done_at_ms) VALUES('hub','{}','[]',0);"
+        )).unwrap();
+        let tables = [
+            "hub_log_writer",
+            "hub_log_entry",
+            "hub_anchor",
+            "hub_held_epoch",
+            "hub_committed_epoch",
+            "hub_epoch_status",
+            "hub_attempt_send",
+            "pending_entry",
+            "hub_join_result",
+        ];
+        let count = |table| {
+            store
+                .read(|conn| {
+                    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                })
+                .unwrap()
+        };
+        for table in tables {
+            assert_eq!(count(table), 1, "fixture did not populate {table}");
+        }
+        store
+            .record_replacement_notice(notice("keep", 20, ReplacementState::Kept))
+            .unwrap();
+        assert!(
+            store
+                .apply_replacement_kept("keep", 20, 33)
+                .unwrap()
+                .applied
+        );
+        for table in tables {
+            assert_eq!(count(table), 0, "keep left rows in {table}");
+        }
     }
 
     #[test]
     fn computer_replacement_null_and_account_time_never_remove_or_regress_a_notice() {
         use ReplacementState::{Kept, Replaced};
-        use ReplacementTransition::{BecameReplaced, NeedsKeptRelease, Unchanged};
+        use ReplacementTransition::{Changed, NeedsKeptRelease, Unchanged};
         let f = Fixture::new("replacement-order");
         let store = &f.store;
         assert!(store
@@ -312,7 +509,7 @@ mod tests {
             .record_replacement_notice(notice("bad", -1, Replaced))
             .is_err());
         assert!(store.active_replacement().is_none());
-        let BecameReplaced(original) = store
+        let Changed(original) = store
             .record_replacement_notice(notice("first", 10, Replaced))
             .unwrap()
         else {
@@ -322,6 +519,7 @@ mod tests {
             None,
             notice("stale", 9, Kept),
             notice("same-time", 10, Replaced),
+            notice("different-id", 10, Kept),
         ] {
             assert_eq!(
                 store.record_replacement_notice(incoming).unwrap(),
@@ -330,7 +528,7 @@ mod tests {
             assert_eq!(store.active_replacement().unwrap(), original);
         }
         let NeedsKeptRelease(kept) = store
-            .record_replacement_notice(notice("same-time", 10, Kept))
+            .record_replacement_notice(notice("first", 10, Kept))
             .unwrap()
         else {
             panic!("expected pending keep")
@@ -360,7 +558,7 @@ mod tests {
             store
                 .record_replacement_notice(notice("second", 11, Replaced))
                 .unwrap(),
-            BecameReplaced(_)
+            Changed(_)
         ));
         assert!(matches!(
             store
@@ -458,6 +656,7 @@ mod tests {
                 .status,
             "live"
         );
+        assert!(!store.prepare_kept_hub_rejoin().unwrap());
         assert!(store.verify().unwrap().ok);
         assert!(store.rebuild().unwrap().replay.ok);
     }

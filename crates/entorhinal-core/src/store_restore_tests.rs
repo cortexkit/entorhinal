@@ -1004,6 +1004,7 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
             by: None,
             at_ms: 72,
             state: ReplacementState::Kept,
+            same_key: false,
         }))
         .unwrap();
     let report = store
@@ -1058,6 +1059,235 @@ fn computer_replacement_keep_preserves_local_authority_and_clears_the_old_fleet(
         .unwrap();
     assert!(store.active_replacement().is_none());
     assert_eq!(count(store, "computer_replacement"), 0);
+}
+
+#[test]
+fn computer_replacement_same_key_preserves_all_application_tables() {
+    use crate::computer_replacement::{
+        IncomingReplacement, ReplacementState, ReplacementTransition,
+    };
+
+    for prior_replace in [false, true] {
+        let p = Fixture::new("replacement-same-key");
+        let store = &p.store;
+        register_project(store, "pj-app", "App", "ws-main", &[APP_ROOT], &[], 10);
+        bind_and_approve(
+            store,
+            APP_ROOT,
+            "pj-app",
+            "epoch-app-1",
+            "inc-app-1",
+            None,
+            20,
+        );
+        store
+            .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+            .unwrap();
+        create_assistant(store, "Ada", "create-ada", 40);
+        let box_id = "ab".repeat(16);
+        let (snapshot, part) = replacement_hub_snapshot(store, &box_id);
+        let entry_id = part.entry_id.clone();
+        store
+            .install_hub_snapshot(&snapshot, &[(part, 0)], &box_id)
+            .unwrap();
+        assert!(store
+            .backfill_hub_log_wire(1, &entry_id, &box_id, 0, b"retained snapshot")
+            .unwrap());
+        let mut before = snapshot_tables(store);
+        before.remove("computer_replacement");
+        let mut notice = IncomingReplacement {
+            id: "same-key".into(),
+            by: None,
+            at_ms: 72,
+            state: ReplacementState::Replaced,
+            same_key: true,
+        };
+        if prior_replace {
+            assert!(matches!(
+                store
+                    .record_replacement_notice(Some(notice.clone()))
+                    .unwrap(),
+                ReplacementTransition::Changed(_)
+            ));
+        }
+        notice.state = ReplacementState::Kept;
+        assert!(matches!(
+            store.record_replacement_notice(Some(notice)).unwrap(),
+            ReplacementTransition::NeedsSameKeyLift(_)
+        ));
+        assert!(
+            !store
+                .apply_replacement_kept("same-key", 72, 100)
+                .unwrap()
+                .applied
+        );
+        assert!(
+            store
+                .apply_replacement_same_key_lift("same-key", 72)
+                .unwrap()
+                .applied
+        );
+        assert!(
+            !store
+                .apply_replacement_same_key_lift("same-key", 72)
+                .unwrap()
+                .applied
+        );
+        assert!(!store.active_replacement().unwrap().is_fence_active());
+        let mut after = snapshot_tables(store);
+        after.remove("computer_replacement");
+        assert_eq!(before, after);
+        assert_verify_and_rebuild_preserve_every_table(store);
+    }
+}
+
+fn replacement_hub_snapshot(
+    store: &RegistryStore,
+    box_id: &str,
+) -> (
+    crate::enable_state::HubSnapshot,
+    crate::remote_apply::RemoteEntry,
+) {
+    store.begin_hub_enable(&"cd".repeat(16), box_id).unwrap();
+    let plan = store.hub_enable_plan().unwrap().unwrap();
+    let snapshot = serde_json::from_str(&plan.preimage).unwrap();
+    let part = crate::remote_apply::RemoteEntry {
+        position: 1,
+        entry_id: "ef".repeat(16),
+        author: box_id.into(),
+        signer: "test".into(),
+        key_id: "test".into(),
+        envelope_version: 1,
+        kind: "snapshot".into(),
+        entry: plan.preimage.into_bytes(),
+    };
+    (snapshot, part)
+}
+
+fn different_key_keep(store: &RegistryStore) {
+    use crate::computer_replacement::{IncomingReplacement, ReplacementState};
+    store
+        .record_replacement_notice(Some(IncomingReplacement {
+            id: "other-computer".into(),
+            by: None,
+            at_ms: 72,
+            state: ReplacementState::Kept,
+            same_key: false,
+        }))
+        .unwrap();
+    assert!(
+        store
+            .apply_replacement_kept("other-computer", 72, 100)
+            .unwrap()
+            .applied
+    );
+}
+
+#[test]
+fn computer_replacement_kept_rejoins_with_matching_roots_after_reopen() {
+    let p = populated_shared_store("replacement-kept-rejoin", false, false);
+    let source = Fixture::new("replacement-hub-snapshot");
+    register_project(&source.store, "pj-web", "Web", "ws-main", &[], &[], 10);
+    register_project(&source.store, "pj-new-app", "App", "ws-main", &[], &[], 11);
+    source
+        .store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "INSERT INTO project_root_key VALUES('pj-new-app','label','acme/app-label',12)",
+                [],
+            )
+        })
+        .unwrap();
+    let box_id = "ab".repeat(16);
+    let (snapshot, part) = replacement_hub_snapshot(&source.store, &box_id);
+    let descriptor = descriptor_at(
+        &p.store,
+        &std::path::PathBuf::from(p._fixture.dir("reopen")),
+    );
+    let cortexkit_store::StorageBackend::Sqlite { path } = &descriptor.backend else {
+        unreachable!()
+    };
+    p.store
+        .db
+        .with_conn(|conn| conn.execute("VACUUM INTO ?1", [path]))
+        .unwrap();
+    let store = RegistryStore::open(&descriptor).unwrap();
+    different_key_keep(&store);
+    assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+    for table in [
+        "project",
+        "project_root",
+        "root_approval",
+        "workspace_root_approval",
+    ] {
+        let original = table_snapshot(&p.store, table);
+        assert!(!original.is_empty(), "fixture is missing {table}");
+        assert_eq!(table_snapshot(&store, table), original);
+    }
+    assert!(count(&store, "agent") > 0);
+    assert!(store.check_enable_preconditions(1).is_err());
+    assert!(!store.complete_kept_hub_rejoin(101).unwrap());
+    assert!(store.prepare_kept_hub_rejoin().unwrap());
+    drop(store);
+
+    let store = RegistryStore::open(&descriptor).unwrap();
+    assert!(!store.prepare_kept_hub_rejoin().unwrap());
+    store.check_enable_preconditions(1).unwrap();
+    store
+        .install_hub_snapshot(&snapshot, &[(part, 0)], &box_id)
+        .unwrap();
+    assert_eq!(count(&store, "project_root"), 0);
+    drop(store);
+
+    let store = RegistryStore::open(&descriptor).unwrap();
+    assert!(store.complete_kept_hub_rejoin(102).unwrap());
+    assert!(!store.complete_kept_hub_rejoin(103).unwrap());
+    store.read(|conn| {
+        for (root, id, epoch) in [(APP_ROOT,"pj-new-app","epoch-app-2"), (WEB_ROOT,"pj-web","epoch-web-1")] {
+            let rows = conn.query_row(
+                "SELECT r.project_id,b.project_id,b.registration_epoch FROM project_root r JOIN root_binding b USING(canonical_root)
+                 JOIN root_approval a USING(registration_epoch) WHERE r.canonical_root=?1",
+                [root], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )?;
+            assert_eq!(rows, (id.into(),id.into(),epoch.into()));
+        }
+        let workspace: String = conn.query_row("SELECT root FROM workspace_root_approval WHERE workspace_id='ws-main'", [], |r| r.get(0))?;
+        assert_eq!(workspace, WORK_PARENT);
+        assert!(conn.query_row("SELECT rejoin_pending=0 AND kept_journal_seq IS NULL AND rejoin_roots IS NULL FROM computer_replacement", [], |r| r.get::<_, bool>(0))?);
+        Ok(())
+    }).unwrap();
+    assert_eq!(count(&store, "project_root"), 2);
+    assert_eq!(count(&store, "root_approval"), 2);
+    assert_eq!(count(&store, "workspace_root_approval"), 1);
+    assert_eq!(count(&store, "root_owned_remotes"), 1);
+    assert_eq!(count(&store, "retired_binding"), 1);
+    assert_eq!(count(&store, "agent"), 0);
+    assert_eq!(
+        count(&store, "consent_grant"),
+        count(&p.store, "consent_grant")
+    );
+    assert_eq!(
+        count(&store, "catalog_publisher_grant"),
+        count(&p.store, "catalog_publisher_grant")
+    );
+    assert_verify_and_rebuild_preserve_every_table(&store);
+}
+
+#[test]
+fn computer_replacement_kept_rejoin_does_not_discard_a_new_project() {
+    let f = Fixture::new("replacement-new-project");
+    different_key_keep(&f.store);
+    f.store
+        .register(crate::mutations::RegisterRequest {
+            project_id: Some("pj-fresh".into()),
+            name: "Fresh".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let before = snapshot_tables(&f.store);
+    assert!(!f.store.prepare_kept_hub_rejoin().unwrap());
+    assert_eq!(snapshot_tables(&f.store), before);
 }
 
 #[test]

@@ -245,13 +245,21 @@ impl Worker {
             if !sql.available() {
                 break;
             }
+            let now = (self.hub_runtime.clock)();
             let backend = sql
-                .run(deadline, "hub_startup_state", |store| {
-                    Ok((store.is_foreign(), store.hub_log_base()?))
+                .run(deadline, "hub_startup_state", move |store| {
+                    let foreign = store.is_foreign();
+                    let restored = !foreign && store.complete_kept_hub_rejoin(now)?;
+                    Ok((foreign, store.hub_log_base()?, restored))
                 })
                 .await;
             let base = match backend {
-                Ok((false, base)) => base,
+                Ok((false, base, restored)) => {
+                    if restored {
+                        self.hub_runtime.commits.notify_waiters();
+                    }
+                    base
+                }
                 other => {
                     if other.is_err() {
                         log_switch_result(&mut switch_error, &other);
@@ -291,7 +299,7 @@ impl Worker {
                 }
             };
             if planned {
-                let result = switch.finish(&self.hub_runtime, deadline).await;
+                let result = self.finish_hub_switch(deadline).await;
                 probes.contacted();
                 self.observe_switch(&result);
                 if result.is_ok() {
@@ -324,7 +332,7 @@ impl Worker {
             };
             if state == "disabled" {
                 let result = if head > 0 {
-                    let result = switch.finish(&self.hub_runtime, deadline).await;
+                    let result = self.finish_nonempty_hub(deadline).await;
                     probes.contacted();
                     result
                 } else {
@@ -353,6 +361,35 @@ impl Worker {
                 log_switch_result(&mut gate_error, &result);
             }
         }
+    }
+
+    async fn finish_nonempty_hub(&self, deadline: Instant) -> Result<(), HandlerError> {
+        let sql = &self.hub_runtime.sql;
+        if sql
+            .run(deadline, "prepare_kept_hub_rejoin", |store| {
+                Ok(store.prepare_kept_hub_rejoin()?)
+            })
+            .await?
+        {
+            self.hub_runtime.commits.notify_waiters();
+        }
+        self.finish_hub_switch(deadline).await
+    }
+
+    async fn finish_hub_switch(&self, deadline: Instant) -> Result<(), HandlerError> {
+        self.hub_switch.finish(&self.hub_runtime, deadline).await?;
+        let now = (self.hub_runtime.clock)();
+        if self
+            .hub_runtime
+            .sql
+            .run(deadline, "complete_kept_hub_rejoin", move |store| {
+                Ok(store.complete_kept_hub_rejoin(now)?)
+            })
+            .await?
+        {
+            self.hub_runtime.commits.notify_waiters();
+        }
+        Ok(())
     }
 
     fn observe_switch<T>(&self, result: &Result<T, HandlerError>) {
@@ -631,6 +668,50 @@ mod tests {
         computer.at(506).await;
         assert_eq!(computer.probes(), [&BACKED_OFF[..], &[500]].concat());
         computer.assert_joined();
+        computer.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_kept_rejoin_waits_for_a_reachable_nonempty_hub() {
+        use entorhinal_core::{
+            computer_replacement::{IncomingReplacement, ReplacementState},
+            RegisterRequest,
+        };
+
+        let computer = Unpaired::start();
+        let store = &computer.hub.store;
+        store
+            .register(RegisterRequest {
+                project_id: Some("pj-pre-keep".into()),
+                name: "Pre-keep project".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .record_replacement_notice(Some(IncomingReplacement {
+                id: "other-computer".into(),
+                by: None,
+                at_ms: 10,
+                state: ReplacementState::Kept,
+                same_key: false,
+            }))
+            .unwrap();
+        assert!(
+            store
+                .apply_replacement_kept("other-computer", 10, 20)
+                .unwrap()
+                .applied
+        );
+        computer.at(1).await;
+        assert!(!store.enable_registry_is_empty().unwrap());
+        assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+
+        computer.hub.reachable.store(true, Ordering::SeqCst);
+        computer.handler.wake_uninstalled_catch_up();
+        computer.at(7).await;
+        computer.assert_joined();
+        assert!(store.enable_registry_is_empty().unwrap());
+        assert!(!store.complete_kept_hub_rejoin(21).unwrap());
         computer.stop().await;
     }
 
