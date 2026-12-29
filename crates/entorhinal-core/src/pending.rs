@@ -640,6 +640,27 @@ impl RegistryStore {
             )
         })
     }
+
+    /// Whether this machine satisfies the project-folder precondition for
+    /// receiving a Fonso of `project_id` via move or archive restore.
+    ///
+    /// A rootless (`--no-folder`) project has no checkout on any computer, so
+    /// it needs zero local roots; a folder-backed project still requires at
+    /// least one registered local root here. An unregistered project returns
+    /// `false`.
+    pub fn project_checked_out_for_move(&self, project_id: &str) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(
+                    (SELECT rootless = 1
+                        OR EXISTS(SELECT 1 FROM project_root WHERE project_id=?1)
+                     FROM project WHERE project_id=?1),
+                    0)",
+                [project_id],
+                |r| r.get(0),
+            )
+        })
+    }
 }
 
 pub(crate) fn finish(tx: &Transaction<'_>, seq: Option<i64>) -> Result<(), RegistryError> {
@@ -922,5 +943,41 @@ mod tests {
         let saved = serde_json::to_value(&transfer).unwrap();
         assert_eq!(saved["transfer"]["from_project"], PROJECT);
         assert_eq!(saved["mappings"][0]["root_key"], KEY);
+    }
+
+    #[test]
+    fn project_checked_out_for_move_allows_rootless_and_requires_local_root_for_folder_backed() {
+        let (local, _) = computer("project-checked-out-for-move");
+        // Seeded folder-backed project with local roots passes.
+        assert!(local.store.project_checked_out_for_move(PROJECT).unwrap());
+        // Unknown project refuses.
+        assert!(!local
+            .store
+            .project_checked_out_for_move("pj-missing")
+            .unwrap());
+        // Rootless project with zero local roots passes; folder-backed project
+        // with zero local roots refuses.
+        local
+            .store
+            .apply_entry("fixture.projects", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO project(project_id,name,rootless) VALUES('pj-rootless','No Folder',1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO project(project_id,name,rootless) VALUES('pj-empty','No Checkout',0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(local
+            .store
+            .project_checked_out_for_move("pj-rootless")
+            .unwrap());
+        assert!(!local
+            .store
+            .project_checked_out_for_move("pj-empty")
+            .unwrap());
     }
 }

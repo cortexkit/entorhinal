@@ -1313,8 +1313,11 @@ impl Receiver {
             return Err(Failure::abort(MoveReason::Gone, gone));
         }
         if let Some(project) = agent.project_id {
-            let count = self.worker.sql(move |s| s.root_count(&project)).await?;
-            if count == 0 {
+            let checked_out = self
+                .worker
+                .sql(move |s| s.project_checked_out_for_move(&project))
+                .await?;
+            if !checked_out {
                 return Err(Failure::abort(
                     MoveReason::ProjectNotCheckedOut,
                     json!({"code":"project_not_checked_out"}),

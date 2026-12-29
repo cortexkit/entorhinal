@@ -18,6 +18,7 @@ mod paired_phone;
 mod participant_refused;
 mod progress;
 mod receiver_hold;
+mod rootless;
 mod waiting;
 
 const MOVE: &str = "agent.move";
