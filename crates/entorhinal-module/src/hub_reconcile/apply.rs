@@ -1,0 +1,285 @@
+use entorhinal_core::hub_reconcile::{validate_choices, PendingReconcile};
+use serde_json::json;
+use tokio::time::timeout_at;
+
+use crate::{catch_up::READ_DEADLINE, hub_identity_log::reconcile::Review, hub_switch::Runtime};
+
+use super::*;
+
+fn stale() -> HandlerError {
+    HandlerError::new("reconcile_report_stale", "Split-history report has changed")
+}
+
+fn planned(item: &Value, request: &Apply) -> bool {
+    let choice = item["entry_id"]
+        .as_str()
+        .and_then(|id| request.choices.get(id));
+    match item["category"].as_str() {
+        Some("own_change") => choice != Some(&Choice::Drop),
+        Some("own_destructive") => choice == Some(&Choice::ApplyAgain),
+        Some("self_attested_republish") => item["default_action"] == "republish",
+        _ => false,
+    }
+}
+
+fn summary(report: &Value, request: &Apply) -> Result<String, HandlerError> {
+    let items = report["items"].as_array().ok_or_else(stale)?;
+    let repeat = items
+        .iter()
+        .filter(|item| item["category"] == "own_destructive" && planned(item, request))
+        .count();
+    let keep = items
+        .iter()
+        .filter(|item| item["category"] != "own_destructive" && planned(item, request))
+        .count();
+    let drop = items
+        .iter()
+        .filter(|item| {
+            item["category"] == "other_computer_change"
+                || (item["category"] == "own_change" && !planned(item, request))
+        })
+        .count();
+    let untouched = items
+        .iter()
+        .filter(|item| item["category"] == "own_destructive" && !planned(item, request))
+        .count();
+    Ok(format!("Reconcile the split hub history: carry {keep} changes, drop {drop}, repeat {repeat} destructive changes and leave {untouched} unrepeated. Keep a backup of this computer's divergent history before resetting its registry."))
+}
+
+fn recovery_plan(
+    incident: &Incident,
+    report: &Value,
+    digest: &str,
+) -> Result<(String, Vec<String>), HandlerError> {
+    let id = entorhinal_catalog::sha256_hex(format!(
+        "ck-permission-recovery/v1\n{}\n{digest}",
+        incident.identity.incident_id
+    ));
+    let witnesses: Vec<String> =
+        serde_json::from_value(report["witnesses"].clone()).map_err(|_| stale())?;
+    if !callosum::valid_witnesses(&witnesses)
+        || witnesses.binary_search(&incident.identity.origin).is_err()
+    {
+        return Err(stale());
+    }
+    match (&incident.recovery_id, &incident.witnesses_json) {
+        (None, None) => (),
+        (Some(saved), Some(prior)) if saved == &id && *prior == json!(witnesses) => (),
+        _ => return Err(callosum::conflict()),
+    }
+    Ok((id, witnesses))
+}
+
+impl ProjectsHandler {
+    pub(crate) async fn hub_reconcile_apply(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(APPLY, key)?;
+        let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        if !entorhinal_catalog::is_hex(&request.report_digest, 64)
+            || request
+                .choices
+                .keys()
+                .any(|id| !entorhinal_catalog::is_hex(id, 32))
+        {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "A split-history apply needs a report digest and valid entry IDs",
+            ));
+        }
+        let runtime = Runtime::new(self);
+        let sql = self.served_hub_sql();
+        let deadline = received + READ_DEADLINE;
+        let incident = self.reconcile_incident(deadline).await?;
+        let client = self.permission_recovery.as_ref();
+        require_capability(client, deadline).await?;
+        require_no_checkpoint(&sql, deadline).await?;
+        let log = self.reconcile_log()?;
+        let live = log.reconcile_report(deadline).await?;
+        validate_choices(&request.report_digest, &live, &request.choices)?;
+        recovery_plan(&incident, &live, &request.report_digest)?;
+        acknowledge_hold(&sql, client, &incident, deadline).await?;
+        let confirmation = self
+            .confirm_move_control(&summary(&live, &request)?, key, received)
+            .await?;
+
+        let deadline = Instant::now() + READ_DEADLINE;
+        let _writer = timeout_at(deadline, runtime.writer.lock())
+            .await
+            .map_err(|_| busy())?;
+        require_capability(client, deadline).await?;
+        require_no_checkpoint(&sql, deadline).await?;
+        let current = self
+            .reconcile_incident(deadline)
+            .await
+            .map_err(stale_if_resolved)?;
+        if current.identity != incident.identity || !current.hold_acknowledged {
+            return Err(stale());
+        }
+        let reviewed = log
+            .reconcile_review(deadline)
+            .await
+            .map_err(stale_if_resolved)?;
+        validate_choices(&request.report_digest, &reviewed.report, &request.choices)?;
+        if *confirmation.cancelled.borrow() {
+            return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
+        }
+        let (recovery_id, witnesses) =
+            recovery_plan(&current, &reviewed.report, &request.report_digest)?;
+        let id = current.identity.incident_id.clone();
+        {
+            let (id, recovery_id, witnesses) = (id.clone(), recovery_id.clone(), witnesses.clone());
+            sql.apply(
+                deadline,
+                "record_permission_recovery_start_plan",
+                move |store| Ok(store.record_start_plan(&id, &recovery_id, &witnesses)?),
+            )
+            .await?;
+        }
+        let start = client
+            .start(
+                &current.identity,
+                &recovery_id,
+                &witnesses,
+                deadline.min(Instant::now() + CALL_BUDGET),
+            )
+            .await?;
+        if !(matches!(start, HoldOutcome::Finished(_)) && current.start_acknowledged) {
+            require_held(start)?;
+        }
+        sql.apply(deadline, "record_permission_recovery_start", move |store| {
+            Ok(store.record_start_acknowledged(&id, &recovery_id, &witnesses)?)
+        })
+        .await?;
+
+        runtime.stop_for_join().await;
+        let now = (self.clock)();
+        let result = async {
+            let pending = sql
+                .apply(
+                    deadline,
+                    "save_reconcile_backup_and_checkpoint",
+                    move |store| {
+                        let (mut checkpoint, fonsos) = checkpoint(reviewed, request, &current)?;
+                        checkpoint.plan["roots"] = store.capture_reconcile_roots()?;
+                        checkpoint.backup_path =
+                            store.preserve_pre_reconcile_backup(now, &checkpoint.report_digest)?;
+                        store.reset_for_reconcile(&checkpoint, &fonsos)?;
+                        Ok(checkpoint)
+                    },
+                )
+                .await?;
+            Box::pin(crate::catch_up::continue_reconcile(
+                &runtime,
+                self.hub_switch.as_ref(),
+                log,
+                pending,
+                deadline,
+            ))
+            .await
+        }
+        .await;
+        if result.is_err() {
+            self.schedule_catch_up();
+            self.catch_up_wake.notify_one();
+        }
+        crate::encode_result(result?)
+    }
+}
+
+fn stale_if_resolved(error: HandlerError) -> HandlerError {
+    if error.code == "reconcile_not_needed" {
+        stale()
+    } else {
+        error
+    }
+}
+
+async fn require_capability(
+    client: &dyn PermissionRecoveryClient,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    if client
+        .advertises_permission_recovery(deadline.min(Instant::now() + CALL_BUDGET))
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(callosum::unavailable())
+    }
+}
+
+async fn require_no_checkpoint(
+    sql: &crate::hub_write::HubSql,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    sql.run(deadline, "check_pending_reconcile", |store| {
+        if store.pending_hub_reconcile()?.is_some() {
+            return Err(busy());
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn checkpoint(
+    reviewed: Review,
+    request: Apply,
+    incident: &Incident,
+) -> Result<(PendingReconcile, Vec<String>), HandlerError> {
+    let report = reviewed.report;
+    let items = report["items"].as_array().ok_or_else(stale)?;
+    let ids: std::collections::BTreeSet<_> = items
+        .iter()
+        .filter(|item| planned(item, &request))
+        .filter_map(|item| item["entry_id"].as_str())
+        .collect();
+    let entries: Vec<_> = reviewed
+        .entries
+        .into_iter()
+        .filter(|(id, _)| ids.contains(id.as_str()))
+        .collect();
+    if entries.len() != ids.len() {
+        return Err(stale());
+    }
+    let mut surviving_fonsos: std::collections::BTreeSet<_> =
+        reviewed.surviving_fonsos.into_iter().collect();
+    for (_, body) in &entries {
+        let agents = body["agents"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(body));
+        for agent in agents.iter().filter(|agent| agent["op"] == "agent.create") {
+            if let Some(id) = agent["agent_id"].as_str().filter(|id| {
+                reviewed
+                    .local_session_agents
+                    .iter()
+                    .any(|local| local == *id)
+            }) {
+                surviving_fonsos.insert(id.to_owned());
+            }
+        }
+    }
+    Ok((
+        PendingReconcile {
+            incident_id: incident.identity.incident_id.clone(),
+            fleet_id: incident.identity.fleet_id.clone(),
+            hub_id: incident.identity.hub_id.clone(),
+            report_digest: request.report_digest,
+            common_prefix: report["common_prefix"].as_u64().ok_or_else(stale)?,
+            target_hub_head: report["hub_head"].as_u64().ok_or_else(stale)?,
+            target_tip_sha256: report["target_tip_sha256"]
+                .as_str()
+                .ok_or_else(stale)?
+                .to_owned(),
+            backup_path: Default::default(),
+            step: 0,
+            plan: json!({"choices":request.choices,"entries":entries,"prefix_sha256":report["prefix_sha256"],"hub_branch_sha256":report["hub_branch_sha256"],
+            "target_membership":report["target_membership"],"committed_epoch":report["committed_epoch"],"outcomes":{},"machine_name":incident.identity.origin}),
+        },
+        surviving_fonsos.into_iter().collect(),
+    ))
+}

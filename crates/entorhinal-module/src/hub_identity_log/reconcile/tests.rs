@@ -24,6 +24,7 @@ fn local() -> LocalHistory {
             start_acknowledged: false,
         },
         entries: vec![],
+        anchors: vec![],
         pending: json!({}),
         session_agents: vec![],
         roots: vec![
@@ -152,4 +153,35 @@ fn hub_reconcile_digest_binds_prefix_hub_branch_and_same_count_pending_changes()
     ] {
         assert_ne!(base["report_digest"], changed["report_digest"]);
     }
+}
+
+#[test]
+fn hub_reconcile_witnesses_are_exact_and_bind_the_digest_and_origin_blocker() {
+    let house = "cc".repeat(16);
+    let only_local = "dd".repeat(16);
+    let classify = |removed: BTreeSet<_>| {
+        let mut classified = Classified::default();
+        classified.set_witnesses(
+            BTreeSet::from([OWN.into(), OTHER.into(), only_local.clone()]),
+            BTreeSet::from([house.clone(), OWN.into()]),
+            &removed,
+            OWN,
+        );
+        report(local(), &[], 0, vec![], None, classified)
+    };
+    let baseline = classify(BTreeSet::from([OTHER.into()]));
+    assert_eq!(baseline["witnesses"], json!([OWN, house, only_local]));
+    assert_eq!(baseline["blockers"], json!([]));
+    let without_local = classify(BTreeSet::from([OTHER.into(), only_local.clone()]));
+    assert_ne!(baseline["report_digest"], without_local["report_digest"]);
+    let removed = classify(BTreeSet::from([OWN.into(), OTHER.into()]));
+    assert_eq!(removed["witnesses"], json!([house, only_local]));
+    assert_eq!(
+        removed["blockers"],
+        json!([{"kind":"origin_removed_on_surviving_branch","origin":OWN}])
+    );
+    assert!(
+        matches!(hub_reconcile::validate_choices(removed["report_digest"].as_str().unwrap(), &removed, &Default::default()),
+        Err(RegistryError::Domain { code, .. }) if code == "reconcile_blocked")
+    );
 }

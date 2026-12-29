@@ -178,6 +178,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 })
                 .await?;
             let mut tail = Tail {
+                permission_recovery: isolated.permission_recovery.clone(),
                 link: isolated.link.clone(),
                 sql: sql.clone(),
                 health: isolated.health.clone(),
@@ -910,6 +911,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         })
         .await?;
         Ok(IdentityLog {
+            permission_recovery: isolated.permission_recovery.clone(),
             link: isolated.link.clone(),
             sql,
             health: isolated.health.clone(),
@@ -966,6 +968,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             })
             .await?;
         let mut tail = Tail {
+            permission_recovery: self.permission_recovery.clone(),
             link: self.link.clone(),
             sql: sql.clone(),
             health: self.health.clone(),

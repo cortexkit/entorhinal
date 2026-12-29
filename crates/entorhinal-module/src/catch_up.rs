@@ -107,6 +107,12 @@ impl ProjectsHandler {
         if let Ok(Some(incident)) = self.with_store(|store| store.hub_reconcile_incident()) {
             crate::hub_move::restore_reconcile_fence(&self.health, &incident);
         }
+        self.schedule_catch_up();
+    }
+
+    /// Retry after an apply failure. The running process already holds the
+    /// reconciliation fence, so this path need not read it synchronously.
+    pub(super) fn schedule_catch_up(&self) {
         let Some(switch) = &self.hub_switch else {
             return;
         };
@@ -210,8 +216,67 @@ impl Worker {
                 })
                 .await
             {
-                Ok(HubStartup::Reconcile(incident, base)) => {
+                Ok(HubStartup::Reconcile(_, _)) => {
+                    let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
+                        back_off(&mut hub_retry, &mut backoff);
+                        continue;
+                    };
+                    let checkpoint = sql
+                        .run(deadline, "refresh_reconcile_checkpoint", |store| {
+                            Ok((
+                                store.hub_startup_checkpoint()?,
+                                store.pending_hub_reconcile()?,
+                            ))
+                        })
+                        .await;
+                    let (incident, base, pending) = match checkpoint {
+                        Ok((HubStartup::Reconcile(incident, base), pending)) => {
+                            (incident, base, pending)
+                        }
+                        Ok(_) => {
+                            hub_retry = Some(Instant::now());
+                            continue;
+                        }
+                        Err(error) => {
+                            log_switch_result(&mut switch_error, &Err::<(), _>(error));
+                            back_off(&mut hub_retry, &mut backoff);
+                            continue;
+                        }
+                    };
                     crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+                    if let Some(pending) = pending {
+                        let result = async {
+                            let existing = self.hub_runtime.shared.lock().unwrap().clone();
+                            let log = if let Some(log) = existing {
+                                log
+                            } else {
+                                self.hub_switch
+                                    .reconcile_log(&self.hub_runtime, deadline)
+                                    .await?
+                            };
+                            Box::pin(continue_reconcile(
+                                &self.hub_runtime,
+                                Some(&self.hub_switch),
+                                log,
+                                pending,
+                                deadline,
+                            ))
+                            .await
+                        }
+                        .await;
+                        log_switch_result(&mut switch_error, &result);
+                        if result.is_ok() {
+                            break;
+                        }
+                        back_off(&mut hub_retry, &mut backoff);
+                        continue;
+                    }
+                    let _ = crate::hub_reconcile::handoff_hold(
+                        sql,
+                        self.hub_runtime.permission_recovery.as_ref(),
+                        &incident,
+                    )
+                    .await;
                     // Keep a connected log reader for the preview, but do not
                     // resume any ordinary join or tail while the fence exists.
                     let Some(base) = base else {
@@ -444,6 +509,33 @@ impl Worker {
         };
         self.health.hub_switch_state.store(state, Ordering::Relaxed);
     }
+}
+
+pub(super) async fn continue_reconcile(
+    runtime: &crate::hub_switch::Runtime,
+    switch: Option<&crate::hub_switch::Switch>,
+    log: Arc<dyn crate::hub_identity_log::SharedLog>,
+    pending: entorhinal_core::hub_reconcile::PendingReconcile,
+    deadline: Instant,
+) -> Result<serde_json::Value, HandlerError> {
+    runtime.stop_for_join().await;
+    let result = log.resume_reconcile(pending, deadline).await?;
+    runtime.commits.notify_waiters();
+    if let Some(switch) = switch {
+        runtime.shared.lock().unwrap().take();
+        let base = runtime
+            .sql
+            .run(deadline, "reconciled_hub_base", |s| {
+                s.hub_log_base()?
+                    .ok_or_else(crate::hub_reconcile::not_needed)
+            })
+            .await?;
+        switch.start_installed(runtime, base, deadline).await?;
+    } else {
+        let tail = log.start_installed_tail(deadline).await?;
+        *runtime.tail.lock().unwrap() = Some(tail);
+    }
+    Ok(result)
 }
 
 /// Warn when the switch gate's error changes, so a gate retrying the same

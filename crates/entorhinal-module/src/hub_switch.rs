@@ -137,6 +137,8 @@ type DaemonLog = IdentityLog<Hub, BootstrapTrust>;
 
 #[derive(Clone)]
 pub(super) struct Runtime {
+    pub(super) permission_recovery:
+        Arc<dyn crate::hub_reconcile::callosum::PermissionRecoveryClient>,
     pub(super) sql: crate::hub_write::HubSql,
     pub(super) health: Arc<HealthGauges>,
     pub(super) writer: Arc<tokio::sync::Mutex<()>>,
@@ -150,6 +152,7 @@ pub(super) struct Runtime {
 impl Runtime {
     pub(super) fn new(handler: &ProjectsHandler) -> Self {
         Self {
+            permission_recovery: handler.permission_recovery.clone(),
             sql: handler.hub_sql(),
             health: handler.health.clone(),
             writer: handler.writer.clone(),
@@ -219,6 +222,15 @@ impl Switch {
         }
         Ok(changes)
     }
+
+    pub(super) async fn reconcile_log(
+        &self,
+        runtime: &Runtime,
+        deadline: Instant,
+    ) -> Result<Arc<dyn crate::hub_identity_log::SharedLog>, HandlerError> {
+        self.probe.activate();
+        Ok(self.identity_log(runtime, 0, deadline).await?)
+    }
     #[cfg(test)]
     pub(super) fn with_probe(probe: Arc<dyn Probe>) -> Self {
         Self { probe }
@@ -275,21 +287,24 @@ impl Switch {
             )
         })?
         .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
-        Ok(Arc::new(IdentityLog::new(
-            runtime.sql.clone(),
-            runtime.health.clone(),
-            runtime.writer.clone(),
-            runtime.commits.clone(),
-            box_id,
-            base,
-            Link {
-                transport: hub.clone(),
-                trust: Arc::new(BootstrapTrust),
-                signer: Arc::new(signer),
-                vault: Arc::new(vault),
-                peers: peers.clone(),
-            },
-        )))
+        Ok(Arc::new(
+            IdentityLog::new(
+                runtime.sql.clone(),
+                runtime.health.clone(),
+                runtime.writer.clone(),
+                runtime.commits.clone(),
+                box_id,
+                base,
+                Link {
+                    transport: hub.clone(),
+                    trust: Arc::new(BootstrapTrust),
+                    signer: Arc::new(signer),
+                    vault: Arc::new(vault),
+                    peers: peers.clone(),
+                },
+            )
+            .with_permission_recovery(runtime.permission_recovery.clone()),
+        ))
     }
 
     pub(super) async fn start_installed(

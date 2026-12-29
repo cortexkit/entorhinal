@@ -904,6 +904,7 @@ impl SessionKey {
 }
 
 struct ProjectsHandler {
+    permission_recovery: Arc<dyn hub_reconcile::callosum::PermissionRecoveryClient>,
     store: Arc<Mutex<Option<RegistryStore>>>,
     hello_refusal: Arc<HelloRefusal>,
     health: Arc<HealthGauges>,
@@ -1494,6 +1495,9 @@ impl ProjectsHandler {
         ));
         Self {
             store,
+            permission_recovery: hub_reconcile::callosum::default_client(
+                permission_connector.clone(),
+            ),
             hello_refusal: Arc::new(HelloRefusal::default()),
             health,
             liveness: Arc::new(Mutex::new(LivenessState::default())),
@@ -2697,7 +2701,7 @@ impl ProjectsHandler {
         } else if request.method == hub_join::APPLY {
             Box::pin(self.hub_join_apply(request.params, key, received)).await
         } else if request.method == hub_reconcile::APPLY {
-            self.hub_reconcile_apply(request.params, key)
+            Box::pin(self.hub_reconcile_apply(request.params, key, received)).await
         } else if request.method == hub_join::CANCEL {
             Box::pin(self.hub_join_cancel(request.params, key, received)).await
         } else if request.method == move_ops::ABORT {

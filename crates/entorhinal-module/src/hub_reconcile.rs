@@ -1,12 +1,92 @@
 use std::collections::BTreeMap;
 
-use entorhinal_core::hub_reconcile::{Choice, PERMISSION_RECOVERY_MESSAGE};
+use entorhinal_core::hub_reconcile::{Choice, Incident};
 use serde::Deserialize;
 use serde_json::Value;
 use subc_protocol::Principal;
 use tokio::time::Instant;
 
 use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
+
+mod apply;
+pub(crate) mod callosum;
+
+use callosum::{HoldOutcome, PermissionRecoveryClient, CALL_BUDGET};
+
+pub(crate) async fn handoff_hold(
+    sql: &crate::hub_write::HubSql,
+    client: &dyn PermissionRecoveryClient,
+    incident: &Incident,
+) -> Result<(), HandlerError> {
+    if incident.hold_acknowledged {
+        return Ok(());
+    }
+    if !client
+        .advertises_permission_recovery(Instant::now() + CALL_BUDGET)
+        .await?
+    {
+        return Ok(());
+    }
+    let result = acknowledge_hold(sql, client, incident, Instant::now() + CALL_BUDGET).await;
+    if let Err(error) = &result {
+        if matches!(
+            error.code.as_str(),
+            "fed_bad_request" | "fed_not_authorized" | "recovery_conflict"
+        ) {
+            tracing::warn!(
+                code = error.code,
+                incident_id = incident.identity.incident_id,
+                "Callosum refused the permission hold; split-history writes stay fenced"
+            );
+        }
+    }
+    result
+}
+
+async fn acknowledge_hold(
+    sql: &crate::hub_write::HubSql,
+    client: &dyn PermissionRecoveryClient,
+    incident: &Incident,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    if !incident.hold_acknowledged {
+        require_held(
+            client
+                .hold(
+                    &incident.identity,
+                    deadline.min(Instant::now() + CALL_BUDGET),
+                )
+                .await?,
+        )?;
+        let id = incident.identity.incident_id.clone();
+        sql.run(
+            deadline.min(Instant::now() + CALL_BUDGET),
+            "record_permission_recovery_hold",
+            move |store| Ok(store.record_hold_acknowledged(&id)?),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn require_held(outcome: HoldOutcome) -> Result<(), HandlerError> {
+    match outcome {
+        HoldOutcome::Held => Ok(()),
+        HoldOutcome::Finished(_) => Err(callosum::unavailable()),
+        HoldOutcome::GroupNotReady => Err(HandlerError::new(
+            "fed_not_ready",
+            "Connected Devices is not ready for permission recovery",
+        )),
+        HoldOutcome::GuardsPending { modules } => {
+            let mut error = HandlerError::new(
+                "guards_pending",
+                "Permission recovery is waiting for participating modules",
+            );
+            error.detail = modules.map(|modules| serde_json::json!({"modules": modules}));
+            Err(error)
+        }
+    }
+}
 
 pub(super) const REPORT: &str = "hub.reconcile_report";
 pub(super) const APPLY: &str = "hub.reconcile_apply";
@@ -31,6 +111,13 @@ pub(super) fn not_needed() -> HandlerError {
     )
 }
 
+pub(super) fn busy() -> HandlerError {
+    HandlerError::new(
+        "reconcile_in_progress",
+        "Split-history reconciliation is in progress",
+    )
+}
+
 pub(super) fn admit(admission: &RouteAdmission) -> Result<(), HandlerError> {
     if admission.principal != Some(Principal::Direct) || !admission.is_unscoped_local() {
         return Err(HandlerError::new(
@@ -50,45 +137,45 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(REPORT, key)?;
         let _: Report = serde_json::from_value(params).map_err(crate::invalid_params)?;
-        if self
-            .with_store(|store| store.hub_reconcile_incident())?
-            .is_none()
-        {
-            return Err(not_needed());
+        let deadline = received + crate::catch_up::READ_DEADLINE;
+        let incident = self.reconcile_incident(deadline).await?;
+        let log = self.reconcile_log()?;
+        let mut report = log.reconcile_report(deadline).await?;
+        let cap_deadline = deadline.min(Instant::now() + CALL_BUDGET);
+        if matches!(
+            self.permission_recovery
+                .advertises_permission_recovery(cap_deadline)
+                .await,
+            Ok(true)
+        ) {
+            let status_deadline = deadline.min(Instant::now() + CALL_BUDGET);
+            if let Ok(Some(status)) = self
+                .permission_recovery
+                .status(&incident.identity.incident_id, status_deadline)
+                .await
+            {
+                report["permission_recovery"] = serde_json::json!(status);
+            }
         }
-        let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+        crate::encode_result(report)
+    }
+
+    async fn reconcile_incident(&self, deadline: Instant) -> Result<Incident, HandlerError> {
+        self.served_hub_sql()
+            .run(deadline, "hub_reconcile_incident", |store| {
+                store.hub_reconcile_incident()?.ok_or_else(not_needed)
+            })
+            .await
+    }
+
+    fn reconcile_log(
+        &self,
+    ) -> Result<std::sync::Arc<dyn crate::hub_identity_log::SharedLog>, HandlerError> {
+        self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
             HandlerError::new(
                 "hub_unavailable",
                 "Wait for the installed hub connection before reviewing its history",
             )
-        })?;
-        crate::encode_result(
-            log.reconcile_report(received + crate::catch_up::READ_DEADLINE)
-                .await?,
-        )
-    }
-
-    pub(super) fn hub_reconcile_apply(
-        &self,
-        params: Value,
-        key: RouteKey,
-    ) -> Result<Vec<u8>, HandlerError> {
-        self.admit(APPLY, key)?;
-        let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
-        if !entorhinal_catalog::is_hex(&request.report_digest, 64)
-            || request.choices.keys().any(String::is_empty)
-        {
-            return Err(HandlerError::new(
-                "invalid_params",
-                "A split-history apply needs a report digest and valid entry IDs",
-            ));
-        }
-        // A request that cannot execute must not show a presence prompt. Once
-        // permission recovery is wired, apply must check the durable permission hold,
-        // confirm presence, and revalidate the report before touching the store.
-        Err(HandlerError::new(
-            "permission_recovery_unavailable",
-            PERMISSION_RECOVERY_MESSAGE,
-        ))
+        })
     }
 }

@@ -59,6 +59,15 @@ fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions
     assert!(store.pending_hub_reconcile().unwrap().is_none());
     store.record_hold_acknowledged(&saved.incident_id).unwrap();
     store
+        .record_start_plan(&saved.incident_id, "recovery", &[])
+        .unwrap();
+    assert!(store
+        .reset_for_reconcile(&saved, &["survivor".into()])
+        .is_err());
+    store
+        .record_start_acknowledged(&saved.incident_id, "recovery", &[])
+        .unwrap();
+    store
         .reset_for_reconcile(&saved, &["survivor".into()])
         .unwrap();
     assert_eq!(store.pending_hub_reconcile().unwrap(), Some(saved.clone()));
@@ -115,9 +124,6 @@ fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions
         )
     );
 
-    store
-        .record_start_acknowledged(&saved.incident_id, "recovery", &json!([]))
-        .unwrap();
     store.clear_incident_if_started(&saved.incident_id).unwrap();
     assert!(store.pending_hub_reconcile().unwrap().is_none());
     let backup = Connection::open_with_flags(
@@ -152,9 +158,7 @@ fn hub_reconcile_cannot_clear_incident_without_both_permission_acknowledgments()
     assert_eq!(first, detect(store, Cause::HubLogGap));
     let id = first.identity.incident_id;
     assert!(store.clear_incident_if_started(&id).is_err());
-    assert!(store
-        .record_start_acknowledged(&id, "early", &json!([]))
-        .is_err());
+    assert!(store.record_start_acknowledged(&id, "early", &[]).is_err());
     // Neither flag on its own is enough, even if a future caller persists the
     // acknowledgments out of order.
     store
@@ -173,12 +177,42 @@ fn hub_reconcile_cannot_clear_incident_without_both_permission_acknowledgments()
     assert!(store.record_hold_acknowledged("another-incident").is_err());
     store.record_hold_acknowledged(&id).unwrap();
     assert!(store.clear_incident_if_started(&id).is_err());
-    store
-        .record_start_acknowledged(&id, "recovery", &json!(["witness"]))
-        .unwrap();
     assert!(store
-        .record_start_acknowledged(&id, "other", &json!([]))
+        .record_start_acknowledged(&id, "recovery", &[])
         .is_err());
+    let witnesses = ["ab".repeat(16)];
+    store
+        .record_start_plan(&id, "recovery", &witnesses)
+        .unwrap();
+    store
+        .record_start_plan(&id, "recovery", &witnesses)
+        .unwrap();
+    let planned = store.hub_reconcile_incident().unwrap().unwrap();
+    assert_eq!(planned.recovery_id.as_deref(), Some("recovery"));
+    assert_eq!(planned.witnesses_json, Some(json!(witnesses)));
+    assert!(!planned.start_acknowledged);
+    for (recovery_id, witness_list) in [("other", witnesses.as_slice()), ("recovery", &[])] {
+        assert!(
+            matches!(store.record_start_plan(&id, recovery_id, witness_list),
+            Err(RegistryError::Domain { code, .. }) if code == "recovery_conflict")
+        );
+    }
+    assert!(store
+        .record_start_acknowledged(&id, "recovery", &[])
+        .is_err());
+    store
+        .record_start_acknowledged(&id, "recovery", &witnesses)
+        .unwrap();
+    store
+        .record_start_plan(&id, "recovery", &witnesses)
+        .unwrap();
+    assert!(
+        store
+            .hub_reconcile_incident()
+            .unwrap()
+            .unwrap()
+            .start_acknowledged
+    );
     store.clear_incident_if_started(&id).unwrap();
     assert!(store.hub_reconcile_incident().unwrap().is_none());
 }

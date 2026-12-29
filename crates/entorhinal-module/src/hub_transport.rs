@@ -299,7 +299,9 @@ impl Gauges {
     }
 
     pub(super) fn require_not_seeding(&self) -> Result<(), HandlerError> {
-        if self.movement.breach.load(Ordering::Acquire) {
+        if self.movement.breach.load(Ordering::Acquire)
+            || self.movement.fence_cause() == Some("hub_log_gap")
+        {
             Err(HandlerError::new(
                 "identity_log_stalled",
                 "hub identity-log tail has stopped",
@@ -375,10 +377,11 @@ impl Failure {
 }
 
 pub(super) struct Hub {
-    connector: SubcConnector,
+    connector: Arc<SubcConnector>,
     bus: Mutex<Option<HubConnection>>,
     local_bus: Mutex<Option<BusClient>>,
     health: Arc<HealthGauges>,
+    reconcile_hub: Option<String>,
 }
 
 struct HubConnection {
@@ -389,10 +392,21 @@ struct HubConnection {
 impl Hub {
     pub(super) fn new(connector: SubcConnector, health: Arc<HealthGauges>) -> Arc<Self> {
         Arc::new(Self {
-            connector,
+            connector: Arc::new(connector),
             bus: Mutex::default(),
             local_bus: Mutex::default(),
             health,
+            reconcile_hub: None,
+        })
+    }
+
+    pub(super) fn for_reconcile(&self, hub: &str, health: Arc<HealthGauges>) -> Arc<Self> {
+        Arc::new(Self {
+            connector: self.connector.clone(),
+            bus: Mutex::default(),
+            local_bus: Mutex::default(),
+            health,
+            reconcile_hub: Some(hub.to_owned()),
         })
     }
 
@@ -560,6 +574,13 @@ impl Hub {
             id: hub.id().to_owned(),
             generation: hub.generation(),
         });
+        if self
+            .reconcile_hub
+            .as_deref()
+            .is_some_and(|expected| hub.as_ref().map(|hub| hub.id.as_str()) != Some(expected))
+        {
+            return Err(Failure::code("reconcile_hub_changed"));
+        }
         if changes.has_changed().unwrap_or(true) {
             return Err(Failure::code("hub_connection_changed"));
         }

@@ -196,12 +196,12 @@ impl MoveState {
         self.connection().moving || self.join_or_seeding()
     }
 
-    /// Record why the log tail stopped with `log_state` 6 when the error names
-    /// a cause spelled out in the `hub.move_status` contract.
+    /// Record the explicit cause of a stopped or durably fenced log tail.
     pub fn set_fence_cause(&self, cause: &'static str) {
         let code = match cause {
             "lists_parted" => 1,
             "record_unreadable" => 2,
+            "hub_log_gap" => 3,
             _ => 0,
         };
         self.fence_cause.store(code, Ordering::Release);
@@ -211,12 +211,12 @@ impl MoveState {
         self.fence_cause.store(0, Ordering::Release);
     }
 
-    /// The explicit cause recorded for `log_state` 6, or `None` when the stop
-    /// error was not one of the known causes (or the tail has reset).
+    /// The recorded cause, if the tail has not reset and the cause is known.
     pub fn fence_cause(&self) -> Option<&'static str> {
         match self.fence_cause.load(Ordering::Acquire) {
             1 => Some("lists_parted"),
             2 => Some("record_unreadable"),
+            3 => Some("hub_log_gap"),
             _ => None,
         }
     }

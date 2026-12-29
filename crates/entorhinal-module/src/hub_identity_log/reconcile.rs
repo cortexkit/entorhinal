@@ -7,8 +7,16 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod execution;
 #[cfg(test)]
 mod tests;
+
+pub(crate) struct Review {
+    pub(crate) report: Value,
+    pub(crate) surviving_fonsos: Vec<String>,
+    pub(crate) local_session_agents: Vec<String>,
+    pub(crate) entries: Vec<(String, Value)>,
+}
 
 pub(super) fn require_no_incident(
     health: &HealthGauges,
@@ -59,7 +67,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             })
             .await
         {
-            Ok(Some(incident)) => crate::hub_move::restore_reconcile_fence(&self.health, &incident),
+            Ok(Some(incident)) => {
+                crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+                if let Err(error) = crate::hub_reconcile::handoff_hold(
+                    &self.sql,
+                    self.permission_recovery.as_ref(),
+                    &incident,
+                )
+                .await
+                {
+                    tracing::debug!(
+                        code = error.code,
+                        "split-history permission hold remains unacknowledged"
+                    );
+                }
+            }
             Ok(None) => (),
             Err(error) => {
                 tracing::error!(target: "identity_log", code = error.code, cause = error.message, "could not persist the split-history fence")
@@ -119,13 +141,13 @@ fn incomplete() -> HandlerError {
 }
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
-    pub(super) async fn review_reconcile(&self, deadline: Instant) -> Result<Value, HandlerError> {
+    pub(super) async fn review_reconcile(&self, deadline: Instant) -> Result<Review, HandlerError> {
         timeout_at(deadline, self.review_reconcile_inner(deadline))
             .await
             .map_err(|_| HandlerError::new("hub_unavailable", "Split-history report timed out"))?
     }
 
-    async fn review_reconcile_inner(&self, deadline: Instant) -> Result<Value, HandlerError> {
+    async fn review_reconcile_inner(&self, deadline: Instant) -> Result<Review, HandlerError> {
         let (scratch, copy, local) = self
             .sql
             .run(deadline, "reconcile_preview_open", |store| {
@@ -150,7 +172,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         sql: HubSql,
         local: LocalHistory,
         deadline: Instant,
-    ) -> Result<Value, HandlerError> {
+    ) -> Result<Review, HandlerError> {
         let id = &local.incident.identity;
         let connection = self.health.hub.movement.connection();
         if connection.moving
@@ -173,15 +195,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Err(mismatch());
         }
         let vault = Arc::new(ReadOnlyVault(self.link.vault.clone()));
+        let health: Arc<HealthGauges> = Arc::default();
+        let transport = self
+            .link
+            .transport
+            .for_reconcile(&id.hub_id, health.clone());
         let isolated = Arc::new(IdentityLog::new(
             sql.clone(),
-            Arc::default(),
+            health,
             Arc::default(),
             Arc::default(),
             self.box_id.clone(),
             0,
             Link {
-                transport: self.link.transport.clone(),
+                transport: transport.clone(),
                 trust: self.link.trust.clone(),
                 signer: self.link.signer.clone(),
                 peers: self.link.peers.clone(),
@@ -201,7 +228,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 .ok_or_else(stale)?;
             Box::pin(tail.apply(LogDelivery { sequence, bytes })).await?;
         }
-        let (target, names) = sql
+        let session_agents = local.session_agents.clone();
+        let (target, names, anchors, surviving_fonsos) = sql
             .run(deadline, "reconcile_preview_verify", move |store| {
                 if !store.verify()?.ok || !store.hub_log_wire_complete()? {
                     return Err(mismatch());
@@ -209,6 +237,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 Ok((
                     store.reconcile_retained_entries()?,
                     store.reconcile_name_claims()?,
+                    store.hub_anchors()?,
+                    store.reconcile_surviving_fonsos(&session_agents)?,
                 ))
             })
             .await?;
@@ -218,12 +248,28 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         {
             return Err(stale());
         }
+        tail.set_barrier(true);
+        let move_reader = IdentityLog {
+            permission_recovery: isolated.permission_recovery.clone(),
+            link: isolated.link.clone(),
+            sql: sql.clone(),
+            health: isolated.health.clone(),
+            writer: isolated.writer.clone(),
+            commits: isolated.commits.clone(),
+            box_id: isolated.box_id.clone(),
+            base: tail.base,
+            membership: isolated.membership.clone(),
+            epoch: None,
+        };
+        let mut open_moves = move_reader.live_open_moves(deadline).await?;
+        open_moves.sort_unstable();
+        open_moves.dedup();
         let members = isolated
             .membership
             .shared_op_members(head)
             .ok_or_else(mismatch)?;
         let epoch = EpochReader::new(
-            self.link.transport.clone(),
+            transport,
             isolated.membership.clone(),
             sql,
             vault.clone(),
@@ -288,8 +334,41 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 },
             )?;
         }
-        Ok(report(local, &target, prefix, members, epoch, classified))
+        let (local_active, _) =
+            crate::hub_membership::reconcile_members(&local.entries, &local.anchors)?;
+        let (target_active, target_removed) =
+            crate::hub_membership::reconcile_members(&target, &anchors)?;
+        classified.set_witnesses(local_active, target_active, &target_removed, &id.origin);
+        if !open_moves.is_empty()
+            || local.pending["agent_move"]
+                .as_array()
+                .is_some_and(|moves| !moves.is_empty())
+        {
+            classified
+                .blockers
+                .push(json!({"kind":"open_moves_or_archives","hub_cut_ids":open_moves}));
+        }
+        let entries = std::mem::take(&mut classified.replay);
+        let local_session_agents = local.session_agents.clone();
+        Ok(Review {
+            report: report(local, &target, prefix, members, epoch, classified),
+            surviving_fonsos,
+            local_session_agents,
+            entries,
+        })
     }
+}
+
+fn witnesses(
+    local: BTreeSet<String>,
+    mut target: BTreeSet<String>,
+    removed: &BTreeSet<String>,
+) -> Vec<String> {
+    target.extend(local);
+    target
+        .into_iter()
+        .filter(|id| !removed.contains(id))
+        .collect()
 }
 
 fn common_prefix(local: &[RetainedEntry], target: &[RetainedEntry]) -> usize {
@@ -326,7 +405,7 @@ fn report(
         "local_branch_sha256": branch_sha256(&local.entries[prefix..]),
         "hub_branch_sha256": branch_sha256(&target[prefix..]),
         "target_tip_sha256": target.last().map(|entry| entorhinal_catalog::sha256_hex(&entry.bytes)),
-        "target_membership": members, "committed_epoch": epoch,
+        "target_membership": members, "committed_epoch": epoch, "witnesses": classified.witnesses,
         "blockers": classified.blockers, "items": classified.items,
         "permission_witnesses_note": "Computers that are offline may still hold permission changes from the lost history. Those changes cannot be checked until the computers reconnect.",
     });
@@ -340,6 +419,8 @@ fn report(
 struct Classified {
     blockers: Vec<Value>,
     items: Vec<Value>,
+    witnesses: Vec<String>,
+    replay: Vec<(String, Value)>,
 }
 
 struct LostEntry<'a> {
@@ -351,6 +432,23 @@ struct LostEntry<'a> {
 }
 
 impl Classified {
+    fn set_witnesses(
+        &mut self,
+        local: BTreeSet<String>,
+        target: BTreeSet<String>,
+        removed: &BTreeSet<String>,
+        origin: &str,
+    ) {
+        self.witnesses = witnesses(local, target, removed);
+        if removed.contains(origin) {
+            self.blockers
+                .push(json!({"kind":"origin_removed_on_surviving_branch","origin":origin}));
+        } else if self.witnesses.iter().all(|id| id != origin) {
+            self.blockers
+                .push(json!({"kind":"origin_not_in_witnesses","origin":origin}));
+        }
+    }
+
     fn push(
         &mut self,
         local: &LocalHistory,
@@ -414,6 +512,14 @@ impl Classified {
             item["category"] = json!("other_computer_change");
             item["default_action"] = json!("drop");
             item["local_effects"] = local_effects(local, &body);
+        }
+        if own
+            && matches!(
+                item["category"].as_str(),
+                Some("own_change" | "own_destructive" | "self_attested_republish")
+            )
+        {
+            self.replay.push((header.entry_id.clone(), body));
         }
         self.items.push(item);
         Ok(())

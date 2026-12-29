@@ -1,0 +1,710 @@
+use async_trait::async_trait;
+use entorhinal_core::hub_reconcile::IncidentIdentity;
+use subc_protocol::Principal;
+
+use crate::{
+    agent_ops::{OperatorConfirmError, OperatorConfirmer},
+    hub_reconcile::{
+        callosum::{HoldOutcome, PermissionRecoveryClient, PermissionRecoveryStatus},
+        APPLY, REPORT,
+    },
+    RouteAdmission, RouteKey,
+};
+
+use super::*;
+
+struct Recovery {
+    events: Mutex<Vec<&'static str>>,
+    hold: Mutex<Option<Result<HoldOutcome, HandlerError>>>,
+    start: Mutex<Option<Result<HoldOutcome, HandlerError>>>,
+    after_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    slot: Arc<Mutex<Option<RegistryStore>>>,
+}
+
+#[async_trait]
+impl PermissionRecoveryClient for Recovery {
+    async fn advertises_permission_recovery(&self, _: Instant) -> Result<bool, HandlerError> {
+        self.events.lock().unwrap().push("capability");
+        Ok(true)
+    }
+
+    async fn hold(&self, _: &IncidentIdentity, _: Instant) -> Result<HoldOutcome, HandlerError> {
+        self.events.lock().unwrap().push("hold");
+        self.hold
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Ok(HoldOutcome::Held))
+    }
+
+    async fn start(
+        &self,
+        id: &IncidentIdentity,
+        recovery_id: &str,
+        witnesses: &[String],
+        _: Instant,
+    ) -> Result<HoldOutcome, HandlerError> {
+        self.events.lock().unwrap().push("start");
+        let store = self.slot.lock().unwrap().as_ref().unwrap().clone();
+        let incident = store.hub_reconcile_incident().unwrap().unwrap();
+        assert_eq!(&incident.identity, id);
+        assert!(incident.hold_acknowledged);
+        assert!(!incident.start_acknowledged);
+        assert_eq!(incident.recovery_id.as_deref(), Some(recovery_id));
+        assert_eq!(incident.witnesses_json, Some(json!(witnesses)));
+        assert_eq!(witnesses, [A, B]);
+        assert!(store.pending_hub_reconcile().unwrap().is_none());
+        self.start
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Ok(HoldOutcome::Held))
+    }
+
+    async fn status(
+        &self,
+        _: &str,
+        _: Instant,
+    ) -> Result<Option<PermissionRecoveryStatus>, HandlerError> {
+        self.events.lock().unwrap().push("status");
+        Ok(Some(
+            serde_json::from_value(
+                json!({"phase":"holding","done":"none","blockers":[],"more_blockers":false}),
+            )
+            .unwrap(),
+        ))
+    }
+}
+
+#[async_trait]
+impl OperatorConfirmer for Recovery {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        _: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        assert!(summary.contains("keep a backup") || summary.contains("Keep a backup"));
+        assert!(summary.contains("leave 1 unrepeated"));
+        self.events.lock().unwrap().push("prompt");
+        let store = self.slot.lock().unwrap().as_ref().unwrap().clone();
+        let incident = store.hub_reconcile_incident().unwrap().unwrap();
+        assert!(incident.hold_acknowledged);
+        assert!(store.pending_hub_reconcile().unwrap().is_none());
+        if let Some(after_confirm) = self.after_confirm.lock().unwrap().take() {
+            after_confirm();
+        }
+        Ok(())
+    }
+}
+
+const DIRECT: RouteKey = (910, 1);
+
+async fn request(handler: &ProjectsHandler, method: &str, params: Value) -> crate::HandlerOutcome {
+    handler
+        .handle_served_request(
+            &serde_json::to_vec(&json!({"method":method,"params":params})).unwrap(),
+            DIRECT,
+        )
+        .await
+}
+
+fn result(outcome: crate::HandlerOutcome) -> Value {
+    match outcome {
+        crate::HandlerOutcome::Response(bytes) => {
+            serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
+        }
+        crate::HandlerOutcome::Error { code, message }
+        | crate::HandlerOutcome::ErrorWithDetail { code, message, .. } => {
+            panic!("{code}: {message}")
+        }
+        _ => panic!("unexpected outcome"),
+    }
+}
+
+fn project(id: &str, delete: bool) -> Value {
+    let upsert = if delete {
+        json!([])
+    } else {
+        json!([{"project_id":id,"name":id,"implicit":0,"seed_identity":null,"created_at":1,"updated_at":1}])
+    };
+    let delete = if delete {
+        json!([{ "project_id": id }])
+    } else {
+        json!([])
+    };
+    json!({"op":"project.shared","tables":{"project":{"upsert":upsert,"delete":delete}},"agents":[]})
+}
+
+async fn fixture() -> (
+    Scratch,
+    Arc<IdentityLog<Positions, TestKeys>>,
+    ProjectsHandler,
+    Arc<Recovery>,
+) {
+    let (scratch, mut tail) = tail(0).await;
+    let store = tail.sql.test_store();
+    for (position, writer, body) in [
+        (1, A, part(1, 1)),
+        (2, A, project("pj-shared", false)),
+        (3, A, project("pj-carry", false)),
+        (4, A, project("pj-shared", true)),
+        (5, B, project("pj-lost-foreign", false)),
+    ] {
+        let record = signed(&tail, position, position, writer, body).await;
+        put(&tail, &record);
+        tail.apply(record).await.unwrap();
+    }
+    store.record_first_hub_id(&"ab".repeat(32)).unwrap();
+    let target = signed(&tail, 3, 10, A, project("pj-survivor", false)).await;
+    put(&tail, &target);
+    tail.link
+        .transport
+        .entries
+        .lock()
+        .unwrap()
+        .retain(|pos, _| *pos <= 3);
+    tail.link
+        .transport
+        .reconcile_writes
+        .store(true, Ordering::Release);
+    observe_hub(&tail.health, "ab");
+    store
+        .record_hub_reconcile_incident(
+            &IncidentIdentity {
+                incident_id: "fa".repeat(16),
+                fleet_id: format!("{:032x}", 1),
+                hub_id: "ab".repeat(32),
+                origin: A.into(),
+            },
+            entorhinal_core::hub_reconcile::Cause::HubLogGap,
+            1,
+            Some(3),
+        )
+        .unwrap()
+        .unwrap();
+    let refusal = tail.reconnect().await.unwrap_err();
+    tail.stop(4, refusal).await;
+
+    let mut handler = ProjectsHandler::with_runtime("reconcile-test".into(), crate::unix_millis);
+    handler.store = scratch.1.clone();
+    handler.health = tail.health.clone();
+    let recovery = Arc::new(Recovery {
+        events: Mutex::default(),
+        hold: Mutex::default(),
+        start: Mutex::default(),
+        after_confirm: Mutex::default(),
+        slot: handler.store.clone(),
+    });
+    handler.permission_recovery = recovery.clone();
+    handler.operator_confirmer = recovery.clone();
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    let log = reconcile_log(&tail, handler.health.clone());
+    *handler.hub_shared_log.lock().unwrap() = Some(log.clone());
+    let transport = Arc::downgrade(&tail.link.transport);
+    *tail.link.transport.tail_feed.lock().unwrap() = Some(crate::hub_transport::test_tail_feed(
+        handler.health.clone(),
+        4,
+        move |cursor| {
+            futures_util::stream::unfold(
+                (transport.clone(), cursor + 1),
+                |(transport, cursor)| async move {
+                    loop {
+                        let bytes = transport
+                            .upgrade()?
+                            .entries
+                            .lock()
+                            .unwrap()
+                            .get(&cursor)
+                            .cloned();
+                        if let Some(bytes) = bytes {
+                            return Some((
+                                Some(LogDelivery {
+                                    sequence: cursor,
+                                    bytes,
+                                }),
+                                (transport, cursor + 1),
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                },
+            )
+        },
+    ));
+    store.apply_entry("test.seed_local_reconcile_facts", "{}", "test", None, |tx| tx.execute_batch(
+        "INSERT INTO role_gen_high_water VALUES('executive',13);
+         INSERT INTO project_root(canonical_root,project_id,added_at) VALUES('/reconcile/carry','pj-carry',1);
+         INSERT INTO root_binding(canonical_root,project_id,incarnation,registration_epoch,bound_seq)
+             VALUES('/reconcile/carry','pj-carry','carry-incarnation','carry-binding',1);
+         INSERT INTO root_approval VALUES('carry-binding',1);"
+    )).unwrap();
+    (scratch, log, handler, recovery)
+}
+
+async fn review(handler: &ProjectsHandler) -> Value {
+    let report = result(request(handler, REPORT, json!({})).await);
+    assert_eq!(report["witnesses"], json!([A, B]));
+    assert_eq!(
+        report["permission_recovery"],
+        json!({"phase":"holding","done":"none","blockers":[],"more_blockers":false})
+    );
+    json!({"report_digest":report["report_digest"],"choices":{format!("{:032x}",4):"leave_untouched"}})
+}
+
+#[tokio::test]
+async fn hub_reconcile_report_served_vector_binds_witnesses() {
+    let (_scratch, _log, handler, _) = fixture().await;
+    let value = result(request(&handler, REPORT, json!({})).await);
+    assert_eq!(value["witnesses"], json!([A, B]));
+    crate::served_vectors::published_file("hub-reconcile-v1", "report.json", vec![format!(
+        "  {{\"op\":\"hub.reconcile_report\",\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{}}}",
+        json!({"result":value}),
+    )]);
+}
+
+#[tokio::test]
+async fn hub_reconcile_refuses_fresh_terminal_start_without_resetting() {
+    let (_scratch, _log, handler, recovery) = fixture().await;
+    let params = review(&handler).await;
+    *recovery.start.lock().unwrap() = Some(Ok(HoldOutcome::Finished(
+        crate::hub_reconcile::callosum::TerminalPhase::Complete,
+    )));
+    assert_eq!(
+        crate::served_vectors::refusal(request(&handler, APPLY, params.clone()).await)["code"],
+        "permission_recovery_unavailable"
+    );
+    let store = handler.hub_sql().test_store();
+    let planned = store.hub_reconcile_incident().unwrap().unwrap();
+    assert!(planned.hold_acknowledged);
+    assert!(!planned.start_acknowledged);
+    assert!(planned.recovery_id.is_some());
+    assert!(store.pending_hub_reconcile().unwrap().is_none());
+    assert!(handler.health.hub.movement.fence_cause().is_some());
+    assert_eq!(
+        recovery
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| **event == "start")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn hub_reconcile_reuses_start_plan_after_retryable_start_refusal() {
+    let (_scratch, _log, handler, recovery) = fixture().await;
+    let params = review(&handler).await;
+    *recovery.start.lock().unwrap() = Some(Ok(HoldOutcome::GroupNotReady));
+    assert_eq!(
+        crate::served_vectors::refusal(request(&handler, APPLY, params.clone()).await)["code"],
+        "fed_not_ready"
+    );
+    let planned = handler
+        .hub_sql()
+        .test_store()
+        .hub_reconcile_incident()
+        .unwrap()
+        .unwrap();
+    assert!(!planned.start_acknowledged);
+    let reply = result(request(&handler, APPLY, params).await);
+    assert_eq!(
+        reply["recovery_id"].as_str(),
+        planned.recovery_id.as_deref()
+    );
+    handler.stop_hub_tail().await;
+}
+
+#[tokio::test]
+async fn hub_reconcile_split_detection_durably_acknowledges_only_a_held_reply() {
+    let (scratch, mut tail) = tail(0).await;
+    let store = tail.sql.test_store();
+    let genesis = signed(&tail, 1, 1, A, part(1, 1)).await;
+    put(&tail, &genesis);
+    tail.apply(genesis).await.unwrap();
+    store.record_first_hub_id(&"ab".repeat(32)).unwrap();
+    let recovery = Arc::new(Recovery {
+        events: Mutex::default(),
+        hold: Mutex::new(Some(Ok(HoldOutcome::GroupNotReady))),
+        start: Mutex::default(),
+        after_confirm: Mutex::default(),
+        slot: scratch.1.clone(),
+    });
+    tail.permission_recovery = recovery.clone();
+    tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
+    let waiting = store.hub_reconcile_incident().unwrap().unwrap();
+    assert!(!waiting.hold_acknowledged);
+    tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
+    let held = store.hub_reconcile_incident().unwrap().unwrap();
+    assert_eq!(held.identity, waiting.identity);
+    assert!(held.hold_acknowledged);
+    assert!(!held.start_acknowledged);
+    assert_eq!(
+        *recovery.events.lock().unwrap(),
+        ["capability", "hold", "capability", "hold"]
+    );
+}
+
+#[tokio::test]
+async fn hub_reconcile_rechecks_the_live_digest_after_presence() {
+    let (_scratch, log, handler, recovery) = fixture().await;
+    let params = review(&handler).await;
+    let entry = signed_with(
+        log.link.signer.as_ref(),
+        log.link.vault.as_ref(),
+        3,
+        (A, 0),
+        "project.shared",
+        project("pj-new-hub-branch", false),
+        23,
+    )
+    .await;
+    let transport = log.link.transport.clone();
+    *recovery.after_confirm.lock().unwrap() = Some(Box::new(move || {
+        transport
+            .entries
+            .lock()
+            .unwrap()
+            .insert(entry.sequence, entry.bytes);
+    }));
+    assert_eq!(
+        crate::served_vectors::refusal(request(&handler, APPLY, params).await)["code"],
+        "reconcile_report_stale"
+    );
+    assert_eq!(
+        *recovery.events.lock().unwrap(),
+        [
+            "capability",
+            "status",
+            "capability",
+            "hold",
+            "prompt",
+            "capability"
+        ]
+    );
+    assert!(handler
+        .hub_sql()
+        .test_store()
+        .pending_hub_reconcile()
+        .unwrap()
+        .is_none());
+}
+
+fn assert_completed(store: &RegistryStore, reply: &Value) {
+    assert!(store.hub_reconcile_incident().unwrap().is_none());
+    assert!(store.pending_hub_reconcile().unwrap().is_none());
+    let path = reply["backup_path"].as_str().unwrap();
+    let backup =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let count = |connection: &rusqlite::Connection, sql: &str| {
+        connection
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(
+        count(
+            &backup,
+            "SELECT count(*) FROM project WHERE project_id='pj-lost-foreign'"
+        ),
+        1
+    );
+    let live = rusqlite::Connection::open_with_flags(
+        store.store_folder().join("store.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(count(&live, "SELECT count(*) FROM project WHERE project_id IN ('pj-shared','pj-survivor','pj-carry')"), 3);
+    assert_eq!(
+        count(
+            &live,
+            "SELECT count(*) FROM project WHERE project_id='pj-lost-foreign'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &live,
+            "SELECT gen FROM role_gen_high_water WHERE role='executive'"
+        ),
+        13
+    );
+    assert_eq!(
+        count(
+            &live,
+            "SELECT count(*) FROM root_approval WHERE registration_epoch='carry-binding'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn hub_reconcile_applies_confirmed_changes_and_preserves_backup_floors_and_roots() {
+    let (_scratch, log, handler, recovery) = fixture().await;
+    let params = review(&handler).await;
+    assert_eq!(*recovery.events.lock().unwrap(), ["capability", "status"]);
+    recovery.events.lock().unwrap().clear();
+    let reply = result(request(&handler, APPLY, params.clone()).await);
+    assert_eq!(
+        *recovery.events.lock().unwrap(),
+        ["capability", "hold", "prompt", "capability", "start"]
+    );
+    let carry = format!("{:032x}", 3);
+    assert_eq!(reply["applied_entries"].as_object().unwrap().len(), 1);
+    assert_eq!(reply["applied_entries"][carry]["outcome"], "applied");
+    assert_eq!(reply["target_hub_head"], 3);
+    assert_eq!(reply["restored_roots"], 1);
+    let expected_id = entorhinal_catalog::sha256_hex(format!(
+        "ck-permission-recovery/v1\n{}\n{}",
+        reply["incident_id"].as_str().unwrap(),
+        params["report_digest"].as_str().unwrap()
+    ));
+    assert_eq!(reply["recovery_id"], expected_id);
+    assert_completed(&handler.hub_sql().test_store(), &reply);
+    assert_eq!(handler.health.hub.movement.fence_cause(), None);
+    assert_eq!(*log.link.transport.tail_starts.lock().unwrap(), [4]);
+    wait_until(|| log.membership_ready()).await;
+    let deadline = Instant::now() + READ_BUDGET;
+    let expected = log.log_head(deadline).await.unwrap();
+    wait_for_applied(&log, expected, deadline).await.unwrap();
+    let entry = log
+        .append(
+            PlannedAppend {
+                request_key: "normal-write-after-reconcile",
+                params_digest: "normal-write-digest",
+                writer_ep: 0,
+                expected,
+                body: project("pj-normal-after", false),
+            },
+            |_, body| Ok(Replanned::Body(body.clone())),
+            deadline,
+        )
+        .await
+        .unwrap();
+    wait_for_applied(&log, entry.position.unwrap(), deadline)
+        .await
+        .unwrap();
+    handler.stop_hub_tail().await;
+}
+
+#[tokio::test]
+async fn hub_reconcile_hold_refusals_never_set_acknowledgment_or_prompt() {
+    let (_scratch, _log, handler, recovery) = fixture().await;
+    let params = review(&handler).await;
+    for (outcome, code) in [
+        (
+            Ok(HoldOutcome::GuardsPending {
+                modules: Some(vec!["test-guard".into()]),
+            }),
+            "guards_pending",
+        ),
+        (Ok(HoldOutcome::GroupNotReady), "fed_not_ready"),
+        (
+            Ok(HoldOutcome::Finished(
+                crate::hub_reconcile::callosum::TerminalPhase::Complete,
+            )),
+            "permission_recovery_unavailable",
+        ),
+        (
+            Err(crate::hub_reconcile::callosum::unavailable()),
+            "permission_recovery_unavailable",
+        ),
+    ] {
+        *recovery.hold.lock().unwrap() = Some(outcome);
+        recovery.events.lock().unwrap().clear();
+        match request(&handler, APPLY, params.clone()).await {
+            crate::HandlerOutcome::Error { code: actual, .. } => assert_eq!(actual, code),
+            crate::HandlerOutcome::ErrorWithDetail {
+                code: actual,
+                detail,
+                ..
+            } => {
+                assert_eq!(actual, code);
+                assert_eq!(detail, json!({"modules":["test-guard"]}));
+            }
+            _ => panic!("hold refusal did not refuse apply"),
+        }
+        assert_eq!(*recovery.events.lock().unwrap(), ["capability", "hold"]);
+        let store = handler.hub_sql().test_store();
+        assert!(
+            !store
+                .hub_reconcile_incident()
+                .unwrap()
+                .unwrap()
+                .hold_acknowledged
+        );
+        assert!(store.pending_hub_reconcile().unwrap().is_none());
+        assert!(handler.health.hub.movement.fence_cause().is_some());
+    }
+}
+
+struct ResumeProbe(Arc<IdentityLog<Positions, TestKeys>>);
+
+#[async_trait]
+impl crate::hub_switch::Probe for ResumeProbe {
+    fn activate(&self) {}
+    async fn head(&self, _: Instant) -> Result<u64, HandlerError> {
+        panic!("normal discovery ran during recovery")
+    }
+    async fn local_box(&self, _: Instant) -> Result<String, HandlerError> {
+        Ok(A.into())
+    }
+    async fn start_installed(
+        &self,
+        runtime: &crate::hub_switch::Runtime,
+        deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
+        Some(self.0.start_installed_tail(deadline).await.map(|tail| {
+            *runtime.tail.lock().unwrap() = Some(tail);
+            *runtime.shared.lock().unwrap() = Some(self.0.clone());
+        }))
+    }
+}
+
+#[tokio::test]
+async fn hub_reconcile_startup_resumes_steps_zero_and_one_without_repeating_permission_start() {
+    for step in [0, 1] {
+        let (scratch, log, handler, recovery) = fixture().await;
+        let params = review(&handler).await;
+        let weak = Arc::downgrade(&handler.store);
+        *log.link.transport.reconcile_fault.lock().unwrap() = Some(Arc::new(move || {
+            weak.upgrade()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .pending_hub_reconcile()
+                .unwrap()
+                .is_some_and(|pending| pending.step == step)
+        }));
+        assert!(matches!(
+            request(&handler, APPLY, params).await,
+            crate::HandlerOutcome::Error { .. }
+        ));
+        let pending = handler
+            .hub_sql()
+            .test_store()
+            .pending_hub_reconcile()
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.step, step);
+        let old = handler
+            .hub_sql()
+            .test_store()
+            .hub_reconcile_incident()
+            .unwrap()
+            .unwrap();
+        assert!(old.start_acknowledged);
+        assert_eq!(old.witnesses_json, Some(json!([A, B])));
+        assert!(pending.backup_path.is_file());
+        drop(handler);
+        *log.link.transport.reconcile_fault.lock().unwrap() = None;
+        recovery.slot.lock().unwrap().take();
+        *recovery.slot.lock().unwrap() = Some(RegistryStore::open(&scratch.2).unwrap());
+
+        let mut restarted =
+            ProjectsHandler::with_runtime("reconcile-restarted".into(), crate::unix_millis);
+        restarted.store = recovery.slot.clone();
+        restarted.permission_recovery = recovery.clone();
+        observe_hub(&restarted.health, "ab");
+        let log = Arc::new(IdentityLog::new(
+            restarted.hub_sql(),
+            restarted.health.clone(),
+            restarted.writer.clone(),
+            restarted.commits.clone(),
+            A.parse().unwrap(),
+            0,
+            Link {
+                transport: log.link.transport.clone(),
+                trust: log.link.trust.clone(),
+                signer: log.link.signer.clone(),
+                peers: log.link.peers.clone(),
+                vault: log.link.vault.clone(),
+            },
+        ));
+        *restarted.hub_shared_log.lock().unwrap() = Some(log.clone());
+        restarted.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(
+            ResumeProbe(log.clone()),
+        )));
+        restarted.start_catch_up();
+        wait_until(|| {
+            restarted.health.hub.movement.fence_cause().is_none()
+                && !log.link.transport.tail_starts.lock().unwrap().is_empty()
+        })
+        .await;
+        assert_eq!(
+            recovery
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "start")
+                .count(),
+            1
+        );
+        assert_completed(
+            &restarted.hub_sql().test_store(),
+            &json!({"backup_path":pending.backup_path}),
+        );
+        restarted.stop_hub_tasks().await;
+    }
+}
+
+#[tokio::test]
+async fn hub_reconcile_verified_history_keeps_unlisted_writers_and_readmitted_members() {
+    let (_scratch, tail) = tail(0).await;
+    let signer = TestKeys::new();
+    let mut entries = Vec::new();
+    for (position, writer, kind, body) in [
+        (1, C, "member.set_name", member(C)),
+        (2, B, "member.removed", removed(C, &[&signer])),
+        (
+            3,
+            B,
+            "member.admitted",
+            json!({"box_id":C,"after_removal_id":format!("remove-{C}"),"request_id":"readmit-c"}),
+        ),
+    ] {
+        let record = signed_with(
+            tail.link.signer.as_ref(),
+            tail.link.vault.as_ref(),
+            position,
+            (writer, 0),
+            kind,
+            body,
+            position,
+        )
+        .await;
+        entries.push(entorhinal_core::hub_reconcile::RetainedEntry {
+            bytes: record.bytes,
+            signer: Some(signer.public_hex()),
+        });
+    }
+    let reconcile_members = crate::hub_membership::reconcile_members;
+    assert_eq!(
+        reconcile_members(&entries[..1], &[]).unwrap(),
+        (
+            std::collections::BTreeSet::from([C.into()]),
+            Default::default()
+        )
+    );
+    assert_eq!(
+        reconcile_members(&entries[..2], &[]).unwrap(),
+        (
+            std::collections::BTreeSet::from([B.into()]),
+            std::collections::BTreeSet::from([C.into()])
+        )
+    );
+    assert_eq!(
+        reconcile_members(&entries, &[]).unwrap(),
+        (
+            std::collections::BTreeSet::from([B.into(), C.into()]),
+            Default::default()
+        )
+    );
+}

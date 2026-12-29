@@ -13,6 +13,7 @@ use crate::{
     RegistryError, RegistryStore,
 };
 
+mod roots;
 #[cfg(test)]
 mod tests;
 
@@ -295,19 +296,56 @@ impl RegistryStore {
         &self,
         incident_id: &str,
         recovery_id: &str,
-        witnesses: &Value,
+        witnesses: &[String],
     ) -> Result<(), RegistryError> {
         self.db.with_conn_fenced(|tx| {
-            let witnesses = witnesses.to_string();
-            if tx.execute("UPDATE hub_reconcile_incident SET start_acknowledged=1,recovery_id=?2,witnesses_json=?3
-                WHERE incident_id=?1 AND hold_acknowledged=1 AND
-                (start_acknowledged=0 OR (recovery_id=?2 AND witnesses_json=?3))",
-                params![incident_id,recovery_id,witnesses],
+            if tx.execute("UPDATE hub_reconcile_incident SET start_acknowledged=1
+                WHERE incident_id=?1 AND hold_acknowledged=1 AND recovery_id=?2 AND witnesses_json=?3",
+                params![incident_id,recovery_id,json!(witnesses).to_string()],
             )? != 1 {
                 return Err(permission_unavailable());
             }
             Ok(())
         }).map_err(RegistryError::Store)
+    }
+
+    pub fn record_start_plan(
+        &self,
+        incident_id: &str,
+        recovery_id: &str,
+        witnesses: &[String],
+    ) -> Result<(), RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                let Some(open) =
+                    incident(tx)?.filter(|open| open.identity.incident_id == incident_id)
+                else {
+                    return Ok(Err(stale_report()));
+                };
+                if !open.hold_acknowledged {
+                    return Ok(Err(domain(
+                        "permission_recovery_unavailable",
+                        PERMISSION_RECOVERY_MESSAGE,
+                    )));
+                }
+                let witnesses = json!(witnesses);
+                Ok(match (open.recovery_id, open.witnesses_json) {
+                    (Some(id), Some(prior)) if id == recovery_id && prior == witnesses => Ok(()),
+                    (None, None) if !open.start_acknowledged => {
+                        tx.execute(
+                            "UPDATE hub_reconcile_incident SET recovery_id=?2,witnesses_json=?3
+                        WHERE incident_id=?1",
+                            params![incident_id, recovery_id, witnesses.to_string()],
+                        )?;
+                        Ok(())
+                    }
+                    _ => Err(domain(
+                        "recovery_conflict",
+                        "A different permission recovery start plan is already recorded",
+                    )),
+                })
+            })
+            .map_err(RegistryError::Store)?
     }
 
     pub fn clear_incident_if_started(&self, incident_id: &str) -> Result<(), RegistryError> {
@@ -408,6 +446,39 @@ impl RegistryStore {
             .map_err(RegistryError::Store)
     }
 
+    pub fn update_reconcile_plan(
+        &self,
+        incident_id: &str,
+        plan: &Value,
+    ) -> Result<(), RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                if tx.execute(
+                    "UPDATE pending_reconcile SET plan=?2 WHERE incident_id=?1 AND step=1",
+                    params![incident_id, plan.to_string()],
+                )? != 1
+                {
+                    return Err(stale());
+                }
+                Ok(())
+            })
+            .map_err(RegistryError::Store)
+    }
+
+    pub fn verify_reconcile_backup(
+        &self,
+        checkpoint: &PendingReconcile,
+    ) -> Result<(), RegistryError> {
+        if !is_reconcile_backup(
+            self.store_folder(),
+            &checkpoint.backup_path,
+            &checkpoint.report_digest,
+        ) {
+            return Err(stale_report());
+        }
+        Ok(())
+    }
+
     /// Begin a confirmed same-fleet reset without clearing role generation
     /// floors or vault key provenance. The writer must stay fenced from
     /// revalidation through backup, reset and the subsequent replay.
@@ -435,7 +506,7 @@ impl RegistryStore {
             {
                 return Err(stale());
             }
-            if !open.hold_acknowledged {
+            if !open.hold_acknowledged || !open.start_acknowledged {
                 return Err(permission_unavailable());
             }
             require_no_pending_reconcile(tx)?;
@@ -503,6 +574,7 @@ pub struct RetainedEntry {
 pub struct LocalHistory {
     pub incident: Incident,
     pub entries: Vec<RetainedEntry>,
+    pub anchors: Vec<crate::hub_store::HubAnchor>,
     pub pending: Value,
     pub session_agents: Vec<String>,
     pub roots: Vec<Value>,
@@ -517,6 +589,7 @@ impl RegistryStore {
                 return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer does not have the full applied hub history"))));
             }
             let entries = retained_entries(conn)?;
+            let anchors = crate::hub_store::membership_anchors(conn)?;
             let pending = json!({
                 "pending_entry": rows(conn, "SELECT * FROM pending_entry ORDER BY entry_id")?,
                 "hub_attempt": rows(conn, "SELECT * FROM hub_attempt WHERE outcome IS NULL ORDER BY request_key")?,
@@ -537,7 +610,7 @@ impl RegistryStore {
             if u64::try_from(entries.len()).ok() != Some(applied) {
                 return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer is missing applied hub log entries"))));
             }
-            Ok(Some(Ok(LocalHistory { incident, entries, pending, session_agents, roots, workspace_roots })))
+            Ok(Some(Ok(LocalHistory { incident, entries, anchors, pending, session_agents, roots, workspace_roots })))
         })?.transpose()
     }
 
@@ -552,6 +625,20 @@ impl RegistryStore {
                 "SELECT agent_id,namespace_kind,namespace_key,normalized_name
             FROM agent_name_claim WHERE released_at_ms IS NULL ORDER BY agent_id",
             )
+        })
+    }
+
+    pub fn reconcile_surviving_fonsos(
+        &self,
+        local_sessions: &[String],
+    ) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            let mut query = conn.prepare(
+                "SELECT agent_id FROM agent WHERE terminal_reason IS NULL AND agent_id IN
+                (SELECT value FROM json_each(?1)) ORDER BY agent_id",
+            )?;
+            let agents = query.query_map([json!(local_sessions).to_string()], |row| row.get(0))?;
+            agents.collect()
         })
     }
 

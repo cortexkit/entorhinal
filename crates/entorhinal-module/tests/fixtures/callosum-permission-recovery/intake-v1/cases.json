@@ -1,0 +1,379 @@
+{
+  "cases": [
+    {
+      "caller": "direct",
+      "error": {
+        "code": "fed_not_authorized",
+        "message": "the caller is not authorized for this fleet operation"
+      },
+      "name": "direct_hold",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:claustrum",
+      "error": {
+        "code": "fed_not_authorized",
+        "message": "the caller is not authorized for this fleet operation"
+      },
+      "name": "other_reserved_start",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_not_authorized",
+        "message": "the caller is not authorized for this fleet operation"
+      },
+      "name": "unattested_entorhinal",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_bad_request",
+        "message": "missing field `origin` at line 1 column 172"
+      },
+      "name": "missing_origin",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_bad_request",
+        "message": "origin must be 32 lowercase hex digits"
+      },
+      "name": "invalid_origin",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_bad_request",
+        "message": "witnesses must be sorted, unique machine ids"
+      },
+      "name": "unsorted_witnesses",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000b",
+            "0000000000000000000000000000000a"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_not_ready",
+        "message": "the current fleet is unavailable"
+      },
+      "name": "start_before_first_fleet_answer",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "guards_pending",
+        "detail": {
+          "modules": [
+            "claustrum"
+          ]
+        },
+        "message": "required guards have not established the hold"
+      },
+      "name": "hold_waits_for_current_ack",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_not_ready",
+        "message": "the current fleet is unavailable"
+      },
+      "name": "hold_for_another_fleet",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "name": "start_retry_held_on_other_hub",
+      "reply": {
+        "held": true
+      },
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "recovery_conflict",
+        "message": "the incident already has a different scope or start"
+      },
+      "name": "conflicting_start_after_restart",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "recovery_conflict",
+        "message": "the incident already has a different scope or start"
+      },
+      "name": "different_origin",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_not_ready",
+        "message": "the current fleet is unavailable"
+      },
+      "name": "hold_without_fleet",
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "fed_not_ready",
+        "message": "the current fleet is unavailable"
+      },
+      "name": "start_outside_account",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "name": "complete_hold_retry",
+      "reply": {
+        "held": false,
+        "phase": "complete"
+      },
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "name": "complete_start_retry",
+      "reply": {
+        "held": false,
+        "phase": "complete"
+      },
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "name": "overridden_hold_retry",
+      "reply": {
+        "held": false,
+        "phase": "overridden"
+      },
+      "request": {
+        "method": "callosum.permission_recovery_hold",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "name": "overridden_start_retry",
+      "reply": {
+        "held": false,
+        "phase": "overridden"
+      },
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "cccccccccccccccccccccccccccccccc",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a",
+            "0000000000000000000000000000000b"
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "error": {
+        "code": "recovery_conflict",
+        "message": "the incident already has a different scope or start"
+      },
+      "name": "conflicting_start_after_completion",
+      "request": {
+        "method": "callosum.permission_recovery_start",
+        "params": {
+          "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "incident_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin": "0000000000000000000000000000000b",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "witnesses": [
+            "0000000000000000000000000000000a"
+          ]
+        }
+      }
+    }
+  ],
+  "version": 1
+}

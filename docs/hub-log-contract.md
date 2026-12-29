@@ -16,6 +16,25 @@ Code: `crates/entorhinal-module/src/shared_write.rs` (routing writes),
 `remote_apply.rs`, `enable_state.rs` and `pending.rs` own the shared images,
 local application, snapshot install and durable attempts.
 
+## Reconciling split history
+
+The `ck hub reconcile` command calls Entorhinal to review the surviving log against the history on this
+computer. The report lists the divergent changes, any blockers and computers
+whose permission history Callosum needs. Offline witnesses may still hold
+permission changes. `--json` returns the full report.
+
+Use `ck hub reconcile --apply <report_digest>` with `--choice <entry_id>=<action>`
+for reviewed choices. For destructive changes, choose `apply_again` or
+`leave_untouched` explicitly. For other local changes, use `carry` or `drop`.
+Apply refuses before prompting unless Callosum advertises `permission-recovery/v1`
+and confirms that permission consumers are durably paused for this incident.
+After confirmation and revalidation, apply saves the recovery ID and witness
+list, gets Callosum's acknowledgment that recovery has started, and keeps a
+`store.db.pre-reconcile-*` backup before rebuilding the local store. If
+interrupted after reset, startup resumes the saved plan. The
+backup survives completion, and registry recovery does not imply that all
+permission witnesses have reconnected.
+
 ## What is shared
 
 - Workspace identity: `workspace`.

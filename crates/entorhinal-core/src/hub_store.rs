@@ -243,7 +243,7 @@ fn save_scan_cursor(tx: &Transaction<'_>, through: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
-fn membership_anchors(conn: &Connection) -> rusqlite::Result<Vec<HubAnchor>> {
+pub(crate) fn membership_anchors(conn: &Connection) -> rusqlite::Result<Vec<HubAnchor>> {
     conn.prepare("SELECT box,episode,key_version,pub FROM hub_anchor")?
         .query_map([], |r| {
             Ok(HubAnchor {
@@ -1440,7 +1440,8 @@ impl RegistryStore {
         self.db
             .with_conn_fenced(|tx| {
                 tx.execute(
-                    "DELETE FROM hub_attempt WHERE outcome_at_ms <= ?1",
+                    "DELETE FROM hub_attempt WHERE outcome_at_ms <= ?1 AND NOT (
+                       request_key GLOB 'hub.reconcile:*' AND EXISTS (SELECT 1 FROM pending_reconcile))",
                     [cutoff],
                 )
             })

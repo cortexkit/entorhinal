@@ -175,36 +175,91 @@ impl RegistryStore {
                 if let Err(error) = rename_taken(tx, step, &mut body)? {
                     return Ok(Err(error));
                 }
-                let position: i64 = tx.query_row(
-                    "SELECT last_applied_position FROM identity_log_state WHERE id=1",
-                    [],
-                    |row| row.get(0),
-                )?;
-                let entry = crate::remote_apply::RemoteEntry {
-                    position: position + 1,
-                    entry_id: "hub-join-preview".into(),
-                    author: author.into(),
-                    signer: author.into(),
-                    key_id: "preview".into(),
-                    envelope_version: crate::remote_apply::ENVELOPE_VERSION,
-                    kind: "change".into(),
-                    entry: canonical_bytes(&body),
-                };
-                Ok(
-                    match crate::remote_apply::preview_entry(tx, &entry, &folder)? {
-                        Ok(()) => Ok(body),
-                        Err(cause) => Err(domain(
-                            "join_record_refused",
-                            format!(
-                                "the fleet would refuse this computer's {} record: {cause}",
-                                body["op"].as_str().unwrap_or("")
-                            ),
-                        )),
-                    },
-                )
+                preview_carry(tx, author, body, &folder)
             })
             .map_err(RegistryError::Store)?
     }
+
+    pub fn prepare_hub_reconcile_record(
+        &self,
+        author: &str,
+        machine: &str,
+        saved: &Value,
+    ) -> Result<Value, RegistryError> {
+        let mut body = saved.clone();
+        let folder = self.store_folder();
+        self.db
+            .with_conn_fenced(|tx| {
+                let mut next: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(claim_id),0) FROM agent_name_claim",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let agents: &mut [Value] = if body["op"] == "agent.create" {
+                    std::slice::from_mut(&mut body)
+                } else {
+                    body.get_mut("agents")
+                        .and_then(Value::as_array_mut)
+                        .map_or(&mut [], Vec::as_mut_slice)
+                };
+                for agent in agents
+                    .iter_mut()
+                    .filter(|agent| agent["op"] == "agent.create")
+                {
+                    if let Some(claims) = agent.get_mut("claims").and_then(Value::as_array_mut) {
+                        for claim in claims {
+                            let Some(value) = next.checked_add(1) else {
+                                return Ok(Err(RegistryError::Database(
+                                    "agent claim id exhausted".into(),
+                                )));
+                            };
+                            next = value;
+                            claim["claim_id"] = next.into();
+                        }
+                    }
+                    if let Err(error) = rename_carry(tx, agent, || Ok(Some(machine.to_owned())))? {
+                        return Ok(Err(error));
+                    }
+                }
+                preview_carry(tx, author, body, folder)
+            })
+            .map_err(RegistryError::Store)?
+    }
+}
+
+fn preview_carry(
+    tx: &Transaction<'_>,
+    author: &str,
+    body: Value,
+    folder: &std::path::Path,
+) -> rusqlite::Result<Result<Value, RegistryError>> {
+    let position: i64 = tx.query_row(
+        "SELECT last_applied_position FROM identity_log_state WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    let entry = crate::remote_apply::RemoteEntry {
+        position: position + 1,
+        entry_id: "hub-join-preview".into(),
+        author: author.into(),
+        signer: author.into(),
+        key_id: "preview".into(),
+        envelope_version: crate::remote_apply::ENVELOPE_VERSION,
+        kind: "change".into(),
+        entry: canonical_bytes(&body),
+    };
+    Ok(
+        match crate::remote_apply::preview_entry(tx, &entry, folder)? {
+            Ok(()) => Ok(body),
+            Err(cause) => Err(domain(
+                "join_record_refused",
+                format!(
+                    "the fleet would refuse this computer's {} record: {cause}",
+                    body["op"].as_str().unwrap_or("")
+                ),
+            )),
+        },
+    )
 }
 
 /// Rename an agent whose active name claim is now taken in the store, and
@@ -214,66 +269,25 @@ fn rename_taken(
     step: i64,
     body: &mut Value,
 ) -> rusqlite::Result<Result<(), RegistryError>> {
-    let Some(claim) = body["claims"]
-        .as_array()
-        .and_then(|claims| claims.first())
-        .filter(|claim| body["op"] == "agent.create" && claim["released_at_ms"].is_null())
-        .cloned()
-    else {
-        return Ok(Ok(()));
-    };
-    let taken = |name: &str| -> rusqlite::Result<bool> {
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_name_claim WHERE namespace_kind=?1 AND namespace_key=?2
-               AND name_normalization_version=?3 AND normalized_name=?4 AND released_at_ms IS NULL)",
-            rusqlite::params![
-                claim["namespace_kind"].as_str(),
-                claim["namespace_key"].as_str(),
-                claim["name_normalization_version"].as_i64(),
-                name
-            ],
-            |row| row.get(0),
-        )
-    };
-    if !taken(claim["normalized_name"].as_str().unwrap_or(""))? {
-        return Ok(Ok(()));
-    }
-    let Some(plan) = tx
-        .query_row(
-            "SELECT plan FROM pending_join WHERE id=1 AND step=?1",
-            [step],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-    else {
-        return Ok(Err(domain(
-            "join_report_changed",
-            "the pending join changed",
-        )));
-    };
-    let mut plan: Value = serde_json::from_str(&plan).map_err(decode_error)?;
-    let before = body["row"]["name"].as_str().unwrap_or("").to_owned();
-    let machine = plan["machine_name"].as_str().unwrap_or("").to_owned();
-    // Probe each candidate; a database error ends the search as "taken" and
-    // is reported afterwards.
-    let failure = std::cell::RefCell::new(None);
-    let renamed = renamed(&before, &machine, |name| {
-        taken(name).unwrap_or_else(|error| {
-            failure.borrow_mut().get_or_insert(error);
-            true
-        })
-    });
-    if let Some(error) = failure.into_inner() {
-        return Err(error);
-    }
-    let renamed = match renamed {
-        Ok(renamed) => renamed,
+    let mut plan = Value::Null;
+    let (before, name) = match rename_carry(tx, body, || {
+        let Some(saved) = tx
+            .query_row(
+                "SELECT plan FROM pending_join WHERE id=1 AND step=?1",
+                [step],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        plan = serde_json::from_str(&saved).map_err(decode_error)?;
+        Ok(Some(plan["machine_name"].as_str().unwrap_or("").to_owned()))
+    })? {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Ok(Ok(())),
         Err(error) => return Ok(Err(error)),
     };
-    let name = renamed.stored_name;
-    body["row"]["name"] = name.clone().into();
-    body["claims"][0]["display_name"] = name.clone().into();
-    body["claims"][0]["normalized_name"] = renamed.normalized_name.into();
     let agent = body["agent_id"].clone();
     let index = usize::try_from(step - 3).ok();
     match index.and_then(|index| plan["writes"].get_mut(index)) {
@@ -300,6 +314,65 @@ fn rename_taken(
         rusqlite::params![plan.to_string(), step],
     )?;
     Ok(Ok(()))
+}
+
+fn rename_carry(
+    tx: &Transaction<'_>,
+    body: &mut Value,
+    machine: impl FnOnce() -> rusqlite::Result<Option<String>>,
+) -> rusqlite::Result<Result<Option<(String, String)>, RegistryError>> {
+    let Some(claim) = body["claims"]
+        .as_array()
+        .and_then(|claims| claims.first())
+        .filter(|claim| body["op"] == "agent.create" && claim["released_at_ms"].is_null())
+        .cloned()
+    else {
+        return Ok(Ok(None));
+    };
+    let taken = |name: &str| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_name_claim WHERE namespace_kind=?1 AND namespace_key=?2
+               AND name_normalization_version=?3 AND normalized_name=?4 AND released_at_ms IS NULL)",
+            rusqlite::params![
+                claim["namespace_kind"].as_str(),
+                claim["namespace_key"].as_str(),
+                claim["name_normalization_version"].as_i64(),
+                name
+            ],
+            |row| row.get(0),
+        )
+    };
+    if !taken(claim["normalized_name"].as_str().unwrap_or(""))? {
+        return Ok(Ok(None));
+    }
+    let Some(machine) = machine()? else {
+        return Ok(Err(domain(
+            "join_report_changed",
+            "the pending join changed",
+        )));
+    };
+    let before = body["row"]["name"].as_str().unwrap_or("").to_owned();
+    // Probe each candidate; a database error ends the search as "taken" and
+    // is reported afterwards.
+    let failure = std::cell::RefCell::new(None);
+    let renamed = renamed(&before, &machine, |name| {
+        taken(name).unwrap_or_else(|error| {
+            failure.borrow_mut().get_or_insert(error);
+            true
+        })
+    });
+    if let Some(error) = failure.into_inner() {
+        return Err(error);
+    }
+    let renamed = match renamed {
+        Ok(renamed) => renamed,
+        Err(error) => return Ok(Err(error)),
+    };
+    let name = renamed.stored_name;
+    body["row"]["name"] = name.clone().into();
+    body["claims"][0]["display_name"] = name.clone().into();
+    body["claims"][0]["normalized_name"] = renamed.normalized_name.into();
+    Ok(Ok(Some((before, name))))
 }
 
 fn text<'a>(row: &'a SharedRow, field: &str) -> &'a str {

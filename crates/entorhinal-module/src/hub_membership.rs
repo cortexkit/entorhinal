@@ -308,6 +308,73 @@ impl Timeline {
     }
 }
 
+pub(super) fn reconcile_members(
+    entries: &[entorhinal_core::hub_reconcile::RetainedEntry],
+    anchors: &[HubAnchor],
+) -> Result<(BTreeSet<String>, BTreeSet<String>), HandlerError> {
+    let mut timeline = Timeline::default();
+    let mut proven = BTreeSet::new();
+    let mut unproven = BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let sequence = index as u64 + 1;
+        let record = UnverifiedRecord::parse(LOG_KEY, &entry.bytes)?;
+        let header = record.header();
+        let membership = MEMBERSHIP_OPS.contains(&header.kind.as_str());
+        let Some(signer) = &entry.signer else {
+            if membership {
+                return Err(invalid("applied membership entry is missing its signer"));
+            }
+            // Framed snapshots can backfill raw bytes without journal signers.
+            // The unsigned writer claim cannot prove membership on its own.
+            unproven.insert(header.writer.clone());
+            continue;
+        };
+        let event = membership.then(|| Event::decode(&record)).transpose()?;
+        let record = record.verify(signer)?;
+        let header = record.header();
+        let writer = timeline.before(&header.writer, sequence);
+        if writer.closed.is_some() || writer.episode != header.writer_ep || !box_id(&header.writer)
+        {
+            return Err(episode_invalid());
+        }
+        proven.insert(header.writer.clone());
+        if let Some(event) = event {
+            if let Event::Admitted(admitted) = &event {
+                proven.insert(admitted.box_id.clone());
+            }
+            timeline.transition(sequence, &event)?;
+        }
+    }
+    let after_tip = entries.len() as u64 + 1;
+    for anchor in anchors {
+        let state = timeline.before(&anchor.box_id, after_tip);
+        if box_id(&anchor.box_id) && state.episode == anchor.episode {
+            proven.insert(anchor.box_id.clone());
+        }
+    }
+    let removed: BTreeSet<_> = timeline
+        .boxes
+        .into_iter()
+        .filter_map(|(id, events)| {
+            events
+                .last_key_value()
+                .is_some_and(|(_, state)| state.closed.is_some())
+                .then_some(id)
+        })
+        .collect();
+    if unproven
+        .iter()
+        .any(|id| !proven.contains(id) && !removed.contains(id))
+    {
+        return Err(HandlerError::new(
+            "reconcile_history_incomplete",
+            "Retained history cannot establish every permission witness",
+        ));
+    }
+    proven.retain(|id| !removed.contains(id));
+    Ok((proven, removed))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PeerAnchor {
     pub box_id: String,

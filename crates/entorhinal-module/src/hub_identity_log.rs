@@ -56,7 +56,7 @@ const VOUCH_GATE_RETRY: Duration = Duration::from_secs(30);
 
 mod install_hub;
 mod join;
-mod reconcile;
+pub(super) mod reconcile;
 pub(super) use self::{
     install_hub::fleet_id,
     join::{remove_leftover_scratch, Scratch},
@@ -64,6 +64,10 @@ pub(super) use self::{
 
 pub(super) trait LogTransport: Transport + Send + Sync + 'static {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery>;
+
+    fn for_reconcile(self: &Arc<Self>, _hub: &str, _health: Arc<HealthGauges>) -> Arc<Self> {
+        self.clone()
+    }
 
     fn seed_session(
         &self,
@@ -102,6 +106,10 @@ pub(super) trait LogTransport: Transport + Send + Sync + 'static {
 impl LogTransport for Hub {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
         self.tail(applied)
+    }
+
+    fn for_reconcile(self: &Arc<Self>, hub: &str, health: Arc<HealthGauges>) -> Arc<Self> {
+        Hub::for_reconcile(self, hub, health)
     }
 
     async fn seed_session(&self, deadline: Instant) -> Result<Option<Session>, HandlerError> {
@@ -197,6 +205,7 @@ impl<T: LogTransport, U: Trust> Trust for MemberTrust<'_, T, U> {
 }
 
 pub(super) struct IdentityLog<T, U> {
+    permission_recovery: Arc<dyn crate::hub_reconcile::callosum::PermissionRecoveryClient>,
     link: Arc<Link<T, U>>,
     pub(super) sql: HubSql,
     health: Arc<HealthGauges>,
@@ -275,7 +284,8 @@ impl ProjectsHandler {
             box_id,
             base,
             link,
-        );
+        )
+        .with_permission_recovery(self.permission_recovery.clone());
         let tail = log.start_installed_tail_for_test()?;
         *self.hub_tail_task.lock().unwrap() = Some(tail);
         Ok(log)
@@ -317,6 +327,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             ))
         });
         Self {
+            permission_recovery: crate::hub_reconcile::callosum::default_client(Arc::new(
+                crate::log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
+            )),
             link,
             sql,
             health,
@@ -329,9 +342,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
     }
 
+    pub(super) fn with_permission_recovery(
+        mut self,
+        client: Arc<dyn crate::hub_reconcile::callosum::PermissionRecoveryClient>,
+    ) -> Self {
+        self.permission_recovery = client;
+        self
+    }
+
     fn start_tail(&self, applied: i64, sequence: u64) -> tokio::task::JoinHandle<()> {
         let feed = self.link.transport.tail(sequence).with_durable_cursor();
         let tail = Tail {
+            permission_recovery: self.permission_recovery.clone(),
             link: self.link.clone(),
             sql: self.sql.clone(),
             health: self.health.clone(),
@@ -519,6 +541,19 @@ pub(super) trait SharedLog: Send + Sync {
     async fn reconcile_report(&self, _deadline: Instant) -> Result<Value, HandlerError> {
         Err(crate::hub_reconcile::not_needed())
     }
+    async fn reconcile_review(
+        &self,
+        _deadline: Instant,
+    ) -> Result<reconcile::Review, HandlerError> {
+        Err(crate::hub_reconcile::not_needed())
+    }
+    async fn resume_reconcile(
+        &self,
+        _pending: entorhinal_core::hub_reconcile::PendingReconcile,
+        _deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Err(crate::hub_reconcile::not_needed())
+    }
     async fn live_open_moves(&self, _deadline: Instant) -> Result<Vec<String>, HandlerError> {
         Err(HandlerError::new(
             "hub_unavailable",
@@ -609,7 +644,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         self.review_join(target, now, deadline).await
     }
     async fn reconcile_report(&self, deadline: Instant) -> Result<Value, HandlerError> {
+        Ok(self.reconcile_review(deadline).await?.report)
+    }
+    async fn reconcile_review(&self, deadline: Instant) -> Result<reconcile::Review, HandlerError> {
         Box::pin(self.review_reconcile(deadline)).await
+    }
+    async fn resume_reconcile(
+        &self,
+        pending: entorhinal_core::hub_reconcile::PendingReconcile,
+        deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Box::pin(self.continue_reconcile(pending, deadline)).await
     }
     async fn live_open_moves(&self, deadline: Instant) -> Result<Vec<String>, HandlerError> {
         self.health.hub.require_bucket()?;
@@ -1851,6 +1896,7 @@ struct Snapshot {
 }
 
 struct Tail<T, U> {
+    permission_recovery: Arc<dyn crate::hub_reconcile::callosum::PermissionRecoveryClient>,
     link: Arc<Link<T, U>>,
     sql: HubSql,
     health: Arc<HealthGauges>,
@@ -1876,6 +1922,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         tasks.spawn(watch_own_key(self.link.signer.clone(), keys));
         tasks.spawn(
             KeyPublisher(IdentityLog {
+                permission_recovery: self.permission_recovery.clone(),
                 link: self.link.clone(),
                 sql: self.sql.clone(),
                 health: self.health.clone(),
@@ -3200,6 +3247,7 @@ mod hub_ready_tail_tests {
                 vault: keys,
                 peers,
             }),
+            permission_recovery: Arc::new(crate::hub_reconcile::callosum::Unadvertised),
             sql,
             health: Arc::new(HealthGauges::default()),
             commits: Arc::new(Notify::new()),

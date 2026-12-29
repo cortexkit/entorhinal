@@ -36,9 +36,22 @@ struct Positions {
     seed: Mutex<Option<(async_nats::Client, Arc<HealthGauges>)>>,
     tail_feed: Mutex<Option<Feed<LogDelivery>>>,
     tail_starts: Mutex<Vec<u64>>,
+    reconcile_writes: std::sync::atomic::AtomicBool,
+    reconcile_fault: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 impl LogTransport for Positions {
+    async fn join_keys(&self, prefix: &str, _: Instant) -> Result<Vec<String>, HandlerError> {
+        if prefix == "move." {
+            Ok(vec![])
+        } else {
+            Err(HandlerError::new(
+                "hub_unavailable",
+                "join key listing unavailable",
+            ))
+        }
+    }
+
     async fn seed_session(&self, _: Instant) -> Result<Option<Session>, HandlerError> {
         let seed = self.seed.lock().unwrap().clone();
         Ok(seed.map(|(client, health)| Session::new(client, health)))
@@ -54,6 +67,7 @@ impl LogTransport for Positions {
     }
 }
 
+mod reconcile;
 mod replacement;
 
 impl Transport for Positions {
@@ -62,6 +76,18 @@ impl Transport for Positions {
         sequence: u64,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
+        if self
+            .reconcile_fault
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|fault| fault())
+        {
+            return Err(HandlerError::new(
+                "hub_unavailable",
+                "simulated recovery interruption",
+            ));
+        }
         self.reads.lock().unwrap().push(sequence);
         if *self.expire_on_entry.lock().unwrap() == Some(sequence) {
             *self.expire_on_entry.lock().unwrap() = None;
@@ -103,6 +129,29 @@ impl Transport for Positions {
         _: &str,
         _: Instant,
     ) -> Result<Option<u64>, HandlerError> {
+        if self.reconcile_writes.load(Ordering::Acquire) {
+            if self
+                .reconcile_fault
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|fault| fault())
+            {
+                return Err(HandlerError::new(
+                    "hub_unavailable",
+                    "simulated recovery interruption",
+                ));
+            }
+            let mut entries = self.entries.lock().unwrap();
+            let head = entries
+                .last_key_value()
+                .map_or(0, |(position, _)| *position);
+            if write.expected != head {
+                return Err(hub_write::moved());
+            }
+            entries.insert(head + 1, write.value.clone());
+            return Ok(Some(head + 1));
+        }
         let (started, release) = self
             .publish
             .lock()
@@ -116,7 +165,11 @@ impl Transport for Positions {
     }
 }
 
-struct Scratch(PathBuf, Arc<std::sync::Mutex<Option<RegistryStore>>>);
+struct Scratch(
+    PathBuf,
+    Arc<std::sync::Mutex<Option<RegistryStore>>>,
+    cortexkit_store_types::StorageDescriptor,
+);
 impl Drop for Scratch {
     fn drop(&mut self) {
         self.1.lock().unwrap().take();
@@ -162,8 +215,9 @@ fn tail_with(
         },
     ));
     (
-        Scratch(path, slot),
+        Scratch(path, slot, descriptor),
         Tail {
+            permission_recovery: Arc::new(crate::hub_reconcile::callosum::Unadvertised),
             link: Arc::new(Link {
                 transport,
                 trust: keys.clone(),
@@ -2040,7 +2094,8 @@ async fn hub_identity_log_reconcile_gap_restarts_fenced_and_reports_empty_hub_br
     let report = log
         .review_reconcile(Instant::now() + READ_BUDGET)
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     assert_eq!(report["incident_id"], saved.identity.incident_id);
     assert_eq!(report["common_prefix"], 2);
     assert_eq!(report["hub_head"], 2);
@@ -2098,7 +2153,8 @@ async fn hub_identity_log_reconcile_fork_stops_at_first_mismatch_even_when_later
     let report = log
         .review_reconcile(Instant::now() + READ_BUDGET)
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     assert_eq!(report["common_prefix"], 1);
     assert_eq!(report["hub_head"], 5);
     assert_eq!(report["incident_id"], first.identity.incident_id);
@@ -2109,7 +2165,8 @@ async fn hub_identity_log_reconcile_fork_stops_at_first_mismatch_even_when_later
     let updated = log
         .review_reconcile(Instant::now() + READ_BUDGET)
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     assert_eq!(report["hub_head"], updated["hub_head"]);
     assert_ne!(report["report_digest"], updated["report_digest"]);
 }
