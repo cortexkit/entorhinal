@@ -714,6 +714,90 @@ class ReleaseWorkflow(unittest.TestCase):
             self.assertEqual(workflow["jobs"]["assemble"]["permissions"], {"contents": "read", "actions": "read"})
         for key in ("candidate_run_id", "candidate_checksums_sha256"):
             self.assertIn(f"      {key}: ${{{{ steps.candidate.outputs.{key} }}}}\n", self.job("verify"))
+        self.assertIn(
+            "      darwin_x64_notices_sha256: ${{ steps.darwin_x64_notices.outputs.sha256 }}\n",
+            self.job("verify"),
+        )
+
+    def test_darwin_x64_notices_are_built_in_verify_and_verified_in_build(self):
+        generate = self.step("verify", "Generate darwin-x64 license texts on Linux")
+        self.assertIn("if: steps.candidate.outputs.candidate_run_id == ''\n", generate)
+        self.assertIn("third_party_notices.py generate --target x86_64-apple-darwin", generate)
+
+        collect = self.step("build", "Collect the license texts for the archive")
+        self.assertIn("if: matrix.target != 'darwin-x64'\n", collect)
+        download = self.step("build", "Download darwin-x64 license texts")
+        self.assertIn("if: matrix.target == 'darwin-x64'\n", download)
+        self.assertIn("name: darwin-x64-notices\n", download)
+        check = self.step("build", "Verify darwin-x64 license texts checksum")
+        self.assertIn("if: matrix.target == 'darwin-x64'\n", check)
+        self.assertIn("needs.verify.outputs.darwin_x64_notices_sha256", check)
+        self.assertIn("shasum -a 256 -c -", check)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("git") and shutil.which("jq"), "needs bash, git and jq")
+    def test_publish_ci_gate_requires_all_eight_ci_jobs_and_matching_steps(self):
+        script = self.script("verify", "Require a core floor and green push CI for a publishable tag")
+        script = script.replace("scripts/release/assets.py", f"'{assets.__file__}'")
+        expected_steps = {
+            "Test (ubuntu)": "Test",
+            "Native (macos-latest)": "Test",
+            "Native (macos-15-intel 1/3)": "Test (shard)",
+            "Native (macos-15-intel 2/3)": "Test (shard)",
+            "Native (macos-15-intel 3/3)": "Test (shard)",
+            "Native (windows-latest 1/3)": "Test (shard)",
+            "Native (windows-latest 2/3)": "Test (shard)",
+            "Native (windows-latest 3/3)": "Test (shard)",
+        }
+
+        def run_with(jobs):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp) / "repo"
+                repo.mkdir()
+
+                def git(*args):
+                    return subprocess.run(
+                        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                         *args],
+                        cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+                git("init", "-q")
+                git("commit", "-q", "--allow-empty", "-m", "release")
+                revision = git("rev-parse", "HEAD")
+                git("update-ref", "refs/remotes/origin/release/0.1.188", revision)
+                run_payload = {
+                    "status": "completed", "conclusion": "success", "event": "push",
+                    "headBranch": "release/0.1.188", "headSha": revision,
+                    "jobs": [
+                        {"name": name, "status": "completed", "conclusion": "success",
+                         "steps": [{"name": step_name, "conclusion": "success"}]}
+                        for name, step_name in jobs.items()
+                    ],
+                }
+                gh = Path(tmp) / "gh"
+                gh.write_text(
+                    "#!/bin/sh\n"
+                    "if [ \"$1\" = run ] && [ \"$2\" = list ]; then printf '77\\n'; exit 0; fi\n"
+                    "printf '%s' \"$FAKE_RUN\"\n",
+                    encoding="utf-8",
+                )
+                gh.chmod(0o755)
+                return self.run_script(script, repo, {
+                    "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_RUN": json.dumps(run_payload),
+                    "ENTORHINAL_REQUIRES_CORE": "0.25.37",
+                    "GITHUB_REPOSITORY": "o/r",
+                    "REVISION": revision,
+                    "RELEASE_VERSION": "0.1.188",
+                })
+
+        accepted = run_with(expected_steps)
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        missing_shard = dict(expected_steps)
+        del missing_shard["Native (macos-15-intel 3/3)"]
+        self.assertEqual(run_with(missing_shard).returncode, 1)
+        wrong_step = dict(expected_steps)
+        wrong_step["Native (windows-latest 1/3)"] = "Test (Windows shard)"
+        self.assertEqual(run_with(wrong_step).returncode, 1)
 
     def test_a_candidate_replaces_the_builds_but_still_publishes(self):
         for job in ("build", "verify-macos-15"):
