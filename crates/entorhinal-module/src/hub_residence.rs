@@ -3051,4 +3051,52 @@ pub(crate) mod move_wake_tests {
         handler.store.lock().unwrap().take();
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// A `move_cached` call can read `None` from SQLite just before a deferred
+    /// KV delivery writes the row and inserts its revision into `watched`.
+    /// That stale `None` must report `hub_not_ready`, not absence.
+    #[tokio::test]
+    async fn move_cached_reports_not_ready_when_watched_revision_outruns_empty_sql_read() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-cached-toctou");
+        let handler = ProjectsHandler::with_runtime("move-cached-toctou".into(), || 0);
+        *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+        install_observed_claim(&handler, "agent_0000000000000043", &"a".repeat(32));
+        let residence = handler.residence().unwrap();
+        let key = crate::hub_moves::node_key(&"b".repeat(32));
+        residence
+            .watched
+            .write()
+            .unwrap()
+            .revisions
+            .insert(key.clone(), 9);
+
+        let err = residence
+            .watched_node(&"b".repeat(32))
+            .await
+            .expect_err("watched revision ahead of SQLite read must report hub_not_ready");
+        assert_eq!(err.code, "hub_not_ready");
+
+        // Once SQLite records a tombstone at the same revision, absence is confirmed.
+        handler
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .record_hub_kv(&key, 9, Some((&[], None)), 100)
+            .unwrap();
+        assert!(
+            residence
+                .watched_node(&"b".repeat(32))
+                .await
+                .unwrap()
+                .is_none(),
+            "confirmed tombstone at matching revision should still read as None"
+        );
+
+        handler.hub_residence.lock().unwrap().take();
+        handler.hub_sql.wait().await;
+        handler.store.lock().unwrap().take();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

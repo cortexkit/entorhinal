@@ -59,13 +59,19 @@ impl Residence {
         if !watched.initial || watched.held.contains(key) {
             return Err(self.not_ready());
         }
-        if let Some(row) = &row {
-            if row.integrity_failed {
-                return Err(bad_record("fleet KV key has an integrity mark"));
+        match &row {
+            Some(row) => {
+                if row.integrity_failed {
+                    return Err(bad_record("fleet KV key has an integrity mark"));
+                }
+                if watched.revisions.get(key) != Some(&row.revision) {
+                    return Err(self.not_ready());
+                }
             }
-            if watched.revisions.get(key) != Some(&row.revision) {
-                return Err(self.not_ready());
-            }
+            // A KV delivery can commit its row and record its revision after our
+            // SQLite read returned None; report hub_not_ready rather than absence.
+            None if watched.revisions.contains_key(key) => return Err(self.not_ready()),
+            None => {}
         }
         Ok(row)
     }
