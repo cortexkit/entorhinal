@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{mutations::domain, shared_entry::decode_error, RegistryError, RegistryStore};
 
-mod data;
+pub(crate) mod data;
 pub(crate) use data::{
     public_roots_payload, replay_roots, require_no_locally_archived_agents, LOCAL_ROOTS,
 };
@@ -42,6 +42,12 @@ pub struct PendingJoin {
     pub old_fleet_id: String,
     pub plan: Value,
     pub step: i64,
+}
+
+pub enum HubStartup {
+    Reconcile(crate::hub_reconcile::Incident, Option<i64>),
+    Join(PendingJoin),
+    Normal,
 }
 
 pub struct JoinResult {
@@ -114,23 +120,25 @@ impl RegistryStore {
     }
 
     pub fn pending_hub_join(&self) -> Result<Option<PendingJoin>, RegistryError> {
+        self.read(pending_join)
+    }
+
+    /// Read the startup checkpoints together so a reconcile fence takes
+    /// precedence without an extra store read on every catch-up retry.
+    pub fn hub_startup_checkpoint(&self) -> Result<HubStartup, RegistryError> {
         self.read(|conn| {
-            conn.query_row(
-                "SELECT hub_id,fleet_id,old_fleet_id,plan,step,join_id FROM pending_join WHERE id=1",
-                [],
-                |row| {
-                    Ok(PendingJoin {
-                        hub_id: row.get(0)?,
-                        fleet_id: row.get(1)?,
-                        old_fleet_id: row.get(2)?,
-                        plan: serde_json::from_str(&row.get::<_, String>(3)?)
-                            .map_err(decode_error)?,
-                        step: row.get(4)?,
-                        join_id: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
+            if let Some(incident) = crate::hub_reconcile::incident(conn)? {
+                let base = conn.query_row(
+                    "SELECT hub_log_base FROM identity_log_state WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                return Ok(HubStartup::Reconcile(incident, base));
+            }
+            if crate::hub_leave::reserved(conn)? {
+                return Ok(HubStartup::Normal);
+            }
+            Ok(pending_join(conn)?.map_or(HubStartup::Normal, HubStartup::Join))
         })
     }
 
@@ -308,6 +316,24 @@ impl RegistryStore {
     }
 }
 
+fn pending_join(conn: &Connection) -> rusqlite::Result<Option<PendingJoin>> {
+    conn.query_row(
+        "SELECT hub_id,fleet_id,old_fleet_id,plan,step,join_id FROM pending_join WHERE id=1",
+        [],
+        |row| {
+            Ok(PendingJoin {
+                hub_id: row.get(0)?,
+                fleet_id: row.get(1)?,
+                old_fleet_id: row.get(2)?,
+                plan: serde_json::from_str(&row.get::<_, String>(3)?).map_err(decode_error)?,
+                step: row.get(4)?,
+                join_id: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
 fn bad_step() -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(domain(
         "join_report_changed",
@@ -328,6 +354,7 @@ fn step(tx: &Transaction<'_>, from: i64, to: i64) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    crate::hub_reconcile::require_no_pending_reconcile(tx)?;
     crate::store_origin::clear_local_projections(tx, true)?;
     tx.execute_batch(
         "DELETE FROM registry_journal;

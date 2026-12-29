@@ -300,6 +300,7 @@ impl RegistryStore {
                 tx.execute("INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin) VALUES('store.adopt',?1,'operator',?2,'direct','local','here')", params![serde_json::json!({"storeMachineId":origin,"daemonMachineId":daemon,"resetShared":reset_shared}).to_string(),now])?;
             } else {
                 tx.execute("DELETE FROM computer_replacement", [])?;
+                crate::hub_reconcile::clear_local_reconcile(tx)?;
             }
             tx.execute("DELETE FROM store_origin", [])?;
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;

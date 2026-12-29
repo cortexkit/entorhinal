@@ -1,0 +1,545 @@
+use std::{collections::BTreeSet, sync::Mutex};
+
+use async_trait::async_trait;
+use entorhinal_core::hub_reconcile::{self, Cause, IncidentIdentity, LocalHistory, RetainedEntry};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) fn require_no_incident(
+    health: &HealthGauges,
+    store: &RegistryStore,
+) -> Result<(), HandlerError> {
+    if let Some(incident) = store.hub_reconcile_incident()? {
+        crate::hub_move::restore_reconcile_fence(health, &incident);
+        return Err(HandlerError::new(
+            incident.cause.as_str(),
+            "The installed hub history is fenced",
+        ));
+    }
+    Ok(())
+}
+
+impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
+    pub(super) async fn persist_reconcile_fence(&self, code: &str, head: Option<u64>) {
+        let cause = match code {
+            "hub_log_position_conflict" | "hub_invariant_breach" => Cause::ListsParted,
+            "hub_log_gap" => Cause::HubLogGap,
+            _ => return,
+        };
+        let deadline = Instant::now() + READ_BUDGET;
+        let origin = self.membership.own_box().to_owned();
+        match self
+            .sql
+            .run(deadline, "persist_reconcile_fence", move |store| {
+                if let Some(incident) = store.hub_reconcile_incident()? {
+                    return Ok(Some(incident));
+                }
+                let (Some(hub_id), Some(fleet_id)) =
+                    (store.installed_hub_id()?, store.hub_reconcile_fleet_id()?)
+                else {
+                    return Ok(None);
+                };
+                let identity = IncidentIdentity {
+                    incident_id: entorhinal_core::hub_leave::new_id()?,
+                    fleet_id,
+                    hub_id,
+                    origin,
+                };
+                Ok(store.record_hub_reconcile_incident(
+                    &identity,
+                    cause,
+                    crate::unix_millis(),
+                    head,
+                )?)
+            })
+            .await
+        {
+            Ok(Some(incident)) => crate::hub_move::restore_reconcile_fence(&self.health, &incident),
+            Ok(None) => (),
+            Err(error) => {
+                tracing::error!(target: "identity_log", code = error.code, cause = error.message, "could not persist the split-history fence")
+            }
+        }
+    }
+}
+
+/// A read-only vault view. Ordinary tail readers may import keys as part of
+/// opening a snapshot; a preview can only use keys that the vault already holds.
+struct ReadOnlyVault(Arc<dyn EpochVault>);
+
+#[async_trait]
+impl EpochVault for ReadOnlyVault {
+    async fn seal(
+        &self,
+        _: &[u8],
+        _: &[u8],
+    ) -> Result<crate::fleet_record::SealedBody, HandlerError> {
+        Err(HandlerError::new(
+            "hub_not_ready",
+            "A split-history report cannot seal records",
+        ))
+    }
+
+    async fn open(
+        &self,
+        aad: &[u8],
+        body: &crate::fleet_record::SealedBody,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.0
+            .open(aad, body)
+            .await
+            .map_err(|error| match error.code.as_str() {
+                "epoch_key_unavailable" => crate::hub_join::keys_pending(),
+                _ => error,
+            })
+    }
+}
+
+fn mismatch() -> HandlerError {
+    HandlerError::new(
+        "hub_migration_mismatch",
+        "Connected hub history does not match the installed fleet",
+    )
+}
+
+fn stale() -> HandlerError {
+    HandlerError::new("reconcile_report_stale", "Split-history report has changed")
+}
+
+fn incomplete() -> HandlerError {
+    HandlerError::new(
+        "hub_log_history_incomplete",
+        "This computer does not have the full applied hub history",
+    )
+}
+
+impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
+    pub(super) async fn review_reconcile(&self, deadline: Instant) -> Result<Value, HandlerError> {
+        timeout_at(deadline, self.review_reconcile_inner(deadline))
+            .await
+            .map_err(|_| HandlerError::new("hub_unavailable", "Split-history report timed out"))?
+    }
+
+    async fn review_reconcile_inner(&self, deadline: Instant) -> Result<Value, HandlerError> {
+        let (scratch, copy, local) = self
+            .sql
+            .run(deadline, "reconcile_preview_open", |store| {
+                let local = store
+                    .reconcile_local_history()?
+                    .ok_or_else(crate::hub_reconcile::not_needed)?;
+                let (scratch, copy) = Scratch::open(store)?;
+                Ok((scratch, copy, local))
+            })
+            .await?;
+        let slot = Arc::new(Mutex::new(Some(copy)));
+        let reviewed = self
+            .replay_for_reconcile(self.sql.for_scratch(&slot), local, deadline)
+            .await;
+        slot.lock().unwrap().take();
+        drop(scratch);
+        reviewed
+    }
+
+    async fn replay_for_reconcile(
+        &self,
+        sql: HubSql,
+        local: LocalHistory,
+        deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        let id = &local.incident.identity;
+        let connection = self.health.hub.movement.connection();
+        if connection.moving
+            || connection.hub.as_ref().map(|hub| hub.id.as_str()) != Some(&id.hub_id)
+            || self.membership.own_box() != id.origin
+        {
+            return Err(mismatch());
+        }
+        let head = self.log_head(deadline).await?;
+        let first = self
+            .link
+            .transport
+            .log_entry(1, deadline)
+            .await?
+            .ok_or_else(mismatch)?;
+        if head == 0
+            || local.entries.first().map(|entry| &entry.bytes) != Some(&first)
+            || install_hub::fleet_id(&first).as_deref() != Some(&id.fleet_id)
+        {
+            return Err(mismatch());
+        }
+        let vault = Arc::new(ReadOnlyVault(self.link.vault.clone()));
+        let isolated = Arc::new(IdentityLog::new(
+            sql.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            self.box_id.clone(),
+            0,
+            Link {
+                transport: self.link.transport.clone(),
+                trust: self.link.trust.clone(),
+                signer: self.link.signer.clone(),
+                peers: self.link.peers.clone(),
+                vault: vault.clone(),
+            },
+        ));
+        isolated.membership.discover(head, deadline).await?;
+        let mut tail = isolated
+            .prepare_preview_tail(&id.hub_id, head, &first, deadline)
+            .await?;
+        for sequence in tail.sequence() + 1..=head {
+            let bytes = self
+                .link
+                .transport
+                .log_entry(sequence, deadline)
+                .await?
+                .ok_or_else(stale)?;
+            Box::pin(tail.apply(LogDelivery { sequence, bytes })).await?;
+        }
+        let (target, names) = sql
+            .run(deadline, "reconcile_preview_verify", move |store| {
+                if !store.verify()?.ok || !store.hub_log_wire_complete()? {
+                    return Err(mismatch());
+                }
+                Ok((
+                    store.reconcile_retained_entries()?,
+                    store.reconcile_name_claims()?,
+                ))
+            })
+            .await?;
+        if tail.sequence() != head
+            || target.len() as u64 != head
+            || target.first().map(|e| &e.bytes) != Some(&first)
+        {
+            return Err(stale());
+        }
+        let members = isolated
+            .membership
+            .shared_op_members(head)
+            .ok_or_else(mismatch)?;
+        let epoch = EpochReader::new(
+            self.link.transport.clone(),
+            isolated.membership.clone(),
+            sql,
+            vault.clone(),
+            id.origin.clone(),
+            tail.base,
+            isolated.health.clone(),
+        )
+        .join_committed_epoch(head, deadline)
+        .await?;
+        if self.epoch.is_some() && epoch.is_none() {
+            return Err(crate::hub_join::keys_pending());
+        }
+
+        // A replaced hub can have the same head and a repeated tip. Check that
+        // every byte that the scratch replay verified is still on the selected hub.
+        for (i, entry) in target.iter().enumerate() {
+            if self
+                .link
+                .transport
+                .log_entry(i as u64 + 1, deadline)
+                .await?
+                .as_deref()
+                != Some(&entry.bytes)
+            {
+                return Err(stale());
+            }
+        }
+        if self.log_head(deadline).await? != head
+            || self.health.hub.movement.connection() != connection
+        {
+            return Err(stale());
+        }
+        let prefix = common_prefix(&local.entries, &target);
+        if prefix == local.entries.len() {
+            return Err(crate::hub_reconcile::not_needed());
+        }
+        let hub_branch: BTreeSet<_> = target[prefix..]
+            .iter()
+            .map(|entry| entry.bytes.as_slice())
+            .collect();
+        let mut classified = Classified::default();
+        for (i, entry) in local.entries[prefix..].iter().enumerate() {
+            let parsed = UnverifiedRecord::parse(LOG_KEY, &entry.bytes)?;
+            let verified = parsed.verify(entry.signer.as_deref().ok_or_else(incomplete)?)?;
+            let body: Value = serde_json::from_slice(&verified.open(vault.as_ref()).await?)
+                .map_err(crate::invalid_params)?;
+            let header = verified.header();
+            let already_landed = hub_branch.contains(entry.bytes.as_slice());
+            let removal_reopened = header.kind == "member.removed"
+                && body["box_id"].as_str().is_some_and(|removed| {
+                    isolated.membership.open_episode(removed, head).is_some()
+                });
+            classified.push(
+                &local,
+                &names,
+                LostEntry {
+                    position: (prefix + i + 1) as u64,
+                    header,
+                    body,
+                    already_landed,
+                    removal_reopened,
+                },
+            )?;
+        }
+        Ok(report(local, &target, prefix, members, epoch, classified))
+    }
+}
+
+fn common_prefix(local: &[RetainedEntry], target: &[RetainedEntry]) -> usize {
+    local
+        .iter()
+        .zip(target)
+        .take_while(|(l, h)| l.bytes == h.bytes)
+        .count()
+}
+
+fn branch_sha256(entries: &[RetainedEntry]) -> String {
+    let mut sha = Sha256::new();
+    for entry in entries {
+        sha.update(&entry.bytes);
+    }
+    format!("{:x}", sha.finalize())
+}
+
+fn report(
+    local: LocalHistory,
+    target: &[RetainedEntry],
+    prefix: usize,
+    mut members: Vec<(String, u64)>,
+    epoch: Option<u64>,
+    classified: Classified,
+) -> Value {
+    members.sort_unstable();
+    members.dedup();
+    let id = &local.incident.identity;
+    let mut result = json!({
+        "incident_id": id.incident_id, "fleet_id": id.fleet_id, "hub_id": id.hub_id, "origin": id.origin,
+        "cause": local.incident.cause, "common_prefix": prefix, "local_applied": local.entries.len(),
+        "hub_head": target.len(), "prefix_sha256": branch_sha256(&target[..prefix]),
+        "local_branch_sha256": branch_sha256(&local.entries[prefix..]),
+        "hub_branch_sha256": branch_sha256(&target[prefix..]),
+        "target_tip_sha256": target.last().map(|entry| entorhinal_catalog::sha256_hex(&entry.bytes)),
+        "target_membership": members, "committed_epoch": epoch,
+        "blockers": classified.blockers, "items": classified.items,
+        "permission_witnesses_note": "Computers that are offline may still hold permission changes from the lost history. Those changes cannot be checked until the computers reconnect.",
+    });
+    let mut bound = result.clone();
+    bound["pending_writes"] = local.pending;
+    result["report_digest"] = hub_reconcile::report_digest(&bound).into();
+    result
+}
+
+#[derive(Default)]
+struct Classified {
+    blockers: Vec<Value>,
+    items: Vec<Value>,
+}
+
+struct LostEntry<'a> {
+    position: u64,
+    header: &'a crate::fleet_record::Header,
+    body: Value,
+    already_landed: bool,
+    removal_reopened: bool,
+}
+
+impl Classified {
+    fn push(
+        &mut self,
+        local: &LocalHistory,
+        names: &[Value],
+        lost: LostEntry<'_>,
+    ) -> Result<(), HandlerError> {
+        let LostEntry {
+            position,
+            header,
+            body,
+            already_landed,
+            removal_reopened,
+        } = lost;
+        let kind = header.kind.as_str();
+        let own = header.writer == local.incident.identity.origin;
+        let mut item = json!({"entry_id":header.entry_id,"position":position,"writer":header.writer,"op":kind});
+        if already_landed {
+            item["category"] = json!("already_present");
+            item["default_action"] = json!("leave_untouched");
+        } else if entorhinal_core::hub_store::MEMBERSHIP_OPS.contains(&kind) {
+            if kind == "member.removed" {
+                let removed = body["box_id"].as_str().ok_or_else(mismatch)?;
+                item["removed_box_id"] = json!(removed);
+                if removal_reopened {
+                    item["kind"] = json!("member_removed_reopened");
+                    item["action"] = json!("remove_again_now");
+                    self.blockers.push(item);
+                    return Ok(());
+                }
+                item["category"] = json!("member_not_open");
+                item["default_action"] = json!("leave_untouched");
+            } else {
+                item["kind"] = json!("membership_conflict");
+                self.blockers.push(item);
+                return Ok(());
+            }
+        } else if matches!(
+            kind,
+            "member.set_name" | "member.set_box" | "member_box" | "folder_presence"
+        ) {
+            item["category"] = json!("self_attested_republish");
+            item["default_action"] = json!(if own {
+                "republish"
+            } else {
+                "republish_by_writer"
+            });
+        } else if !own && authority(kind, &body) {
+            item["kind"] = json!("authority_conflict");
+            self.blockers.push(item);
+            return Ok(());
+        } else if own && destructive(kind, &body) {
+            item["category"] = json!("own_destructive");
+            item["default_action"] = json!("require_choice");
+            item["choices"] = json!(["apply_again", "leave_untouched"]);
+        } else if own {
+            item["category"] = json!("own_change");
+            item["default_action"] = json!("carry");
+            item["choices"] = json!(["carry", "drop"]);
+            preview_fonso(local, names, &body, &mut item)?;
+        } else {
+            item["category"] = json!("other_computer_change");
+            item["default_action"] = json!("drop");
+            item["local_effects"] = local_effects(local, &body);
+        }
+        self.items.push(item);
+        Ok(())
+    }
+}
+
+fn destructive(kind: &str, body: &Value) -> bool {
+    matches!(
+        kind,
+        "agent.dispose" | "agent.merge" | "project.remove" | "workspace.remove" | "catalog.remove"
+    ) || ["project", "workspace"].iter().any(|table| {
+        body["tables"][table]["delete"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    }) || embedded_ops(body).any(|op| matches!(op, "agent.dispose" | "agent.merge"))
+}
+
+fn authority(kind: &str, body: &Value) -> bool {
+    fn authority_op(op: &str) -> bool {
+        op.starts_with("member.")
+            || op.starts_with("permission.")
+            || op.starts_with("role.")
+            || op == entorhinal_core::agent::SET_SUPERVISOR_OP
+    }
+    authority_op(kind) || embedded_ops(body).any(authority_op)
+}
+
+fn embedded_ops(body: &Value) -> impl Iterator<Item = &str> {
+    body["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| agent["op"].as_str())
+}
+
+fn preview_fonso(
+    local: &LocalHistory,
+    names: &[Value],
+    body: &Value,
+    item: &mut Value,
+) -> Result<(), HandlerError> {
+    let candidates = if let Some(agents) = body["agents"].as_array() {
+        agents.as_slice()
+    } else {
+        std::slice::from_ref(body)
+    };
+    let mut fonsos = Vec::new();
+    for agent in candidates {
+        let Some(id) = agent["agent_id"].as_str() else {
+            continue;
+        };
+        let mut preview = json!({"agent_id": id, "name": agent["row"]["name"]});
+        if !local.session_agents.iter().any(|agent| agent == id) {
+            preview["no_local_sessions"] = json!(true);
+        }
+        if let Some(claim) = agent["claims"].as_array().and_then(|claims| {
+            claims
+                .iter()
+                .find(|claim| claim["released_at_ms"].is_null())
+        }) {
+            let taken = |name: &str| {
+                names.iter().any(|row| {
+                    row["agent_id"] != id
+                        && row["namespace_kind"] == claim["namespace_kind"]
+                        && row["namespace_key"] == claim["namespace_key"]
+                        && row["normalized_name"] == name
+                })
+            };
+            if claim["normalized_name"].as_str().is_some_and(taken) {
+                let name = agent["row"]["name"].as_str().ok_or_else(mismatch)?;
+                preview["renamed_to"] = json!(RegistryStore::reconcile_rename(
+                    name,
+                    &local.incident.identity.origin,
+                    taken
+                )?);
+            }
+        }
+        fonsos.push(preview);
+    }
+    if let [one] = fonsos.as_slice() {
+        for field in ["renamed_to", "no_local_sessions"] {
+            if let Some(value) = one.get(field) {
+                item[field] = value.clone();
+            }
+        }
+    }
+    if !fonsos.is_empty() {
+        item["fonsos"] = json!(fonsos);
+    }
+    Ok(())
+}
+
+fn local_effects(local: &LocalHistory, body: &Value) -> Value {
+    let mut projects = BTreeSet::new();
+    let mut workspaces = BTreeSet::new();
+    for table in body["tables"]
+        .as_object()
+        .into_iter()
+        .flat_map(|tables| tables.values())
+    {
+        for row in ["upsert", "delete"]
+            .iter()
+            .flat_map(|change| table[change].as_array().into_iter().flatten())
+        {
+            projects.extend(row["project_id"].as_str());
+            workspaces.extend(row["workspace_id"].as_str());
+        }
+    }
+    projects.extend(body["project_id"].as_str());
+    workspaces.extend(body["workspace_id"].as_str());
+    let roots = local.roots.iter().filter(|row| {
+        row["project_id"]
+            .as_str()
+            .is_some_and(|id| projects.contains(id))
+    });
+    let workspace_roots = local.workspace_roots.iter().filter(|row| {
+        row["workspace_id"]
+            .as_str()
+            .is_some_and(|id| workspaces.contains(id))
+    });
+    json!({
+        "files_untouched": true,
+        "message": "Folders and files on this computer stay untouched. Local bindings and approvals shown below detach if their project or workspace no longer survives.",
+        "project_ids": projects,
+        "workspace_ids": workspaces,
+        "local_root_bindings": roots.collect::<Vec<_>>(),
+        "local_workspace_roots": workspace_roots.collect::<Vec<_>>(),
+    })
+}

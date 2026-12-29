@@ -902,6 +902,25 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             "{name}: {table}"
         );
     }
+    // Upgrading does not manufacture a split-history incident or apply checkpoint.
+    let count = after_schema.len();
+    let reconcile = ["hub_reconcile_incident", "pending_reconcile"];
+    after_schema.retain(|item| {
+        !item[2]
+            .as_str()
+            .is_some_and(|table| reconcile.contains(&table))
+    });
+    assert_eq!(
+        count - after_schema.len(),
+        2,
+        "{name}: hub reconciliation schema"
+    );
+    for table in reconcile {
+        assert!(
+            rows(&conn, &format!("SELECT * FROM {table}")).is_empty(),
+            "{name}: {table}"
+        );
+    }
     // Replacing a hub has no effect on captured journal or projection bytes.
     // Check the new local tables separately before comparing the old schema.
     let count = after_schema.len();

@@ -2,6 +2,7 @@
 //! or finishes enabling or joining the hub before that reader can start.
 
 use super::{hub_membership::PeerAnchor, HandlerError, HealthGauges, ProjectsHandler};
+use entorhinal_core::hub_join::HubStartup;
 use futures_util::StreamExt;
 use std::collections::BTreeSet;
 use std::sync::{atomic::Ordering, Arc};
@@ -103,6 +104,9 @@ impl ProjectsHandler {
         if self.health.origin.is_foreign() || self.health.replacement.is_active() {
             return;
         }
+        if let Ok(Some(incident)) = self.with_store(|store| store.hub_reconcile_incident()) {
+            crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+        }
         let Some(switch) = &self.hub_switch else {
             return;
         };
@@ -201,16 +205,30 @@ impl Worker {
             let deadline = Instant::now() + READ_DEADLINE;
             let sql = &self.hub_runtime.sql;
             match sql
-                .run(deadline, "pending_hub_join", |store| {
-                    if store.hub_leave_reserved()? {
-                        Ok(None)
-                    } else {
-                        Ok(store.pending_hub_join()?)
-                    }
+                .run(deadline, "hub_startup_checkpoint", |store| {
+                    Ok(store.hub_startup_checkpoint()?)
                 })
                 .await
             {
-                Ok(Some(pending)) => {
+                Ok(HubStartup::Reconcile(incident, base)) => {
+                    crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+                    // Keep a connected log reader for the preview, but do not
+                    // resume any ordinary join or tail while the fence exists.
+                    let Some(base) = base else {
+                        break;
+                    };
+                    let result = self
+                        .hub_switch
+                        .start_installed(&self.hub_runtime, base, deadline)
+                        .await;
+                    log_switch_result(&mut switch_error, &result);
+                    if result.is_ok() {
+                        break;
+                    }
+                    back_off(&mut hub_retry, &mut backoff);
+                    continue;
+                }
+                Ok(HubStartup::Join(pending)) => {
                     self.health
                         .hub
                         .movement
@@ -234,7 +252,7 @@ impl Worker {
                     back_off(&mut hub_retry, &mut backoff);
                     continue;
                 }
-                Ok(None) => (),
+                Ok(HubStartup::Normal) => (),
                 Err(_) if !sql.available() => break,
                 Err(error) => {
                     log_switch_result(&mut switch_error, &Err::<(), _>(error));

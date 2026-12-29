@@ -56,6 +56,7 @@ const VOUCH_GATE_RETRY: Duration = Duration::from_secs(30);
 
 mod install_hub;
 mod join;
+mod reconcile;
 pub(super) use self::{
     install_hub::fleet_id,
     join::{remove_leftover_scratch, Scratch},
@@ -341,6 +342,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             membership: self.membership.clone(),
             writer: self.writer.clone(),
             connected_head: None,
+            observed_head: None,
             epoch: self.epoch.clone(),
             highest_epoch: None,
         };
@@ -365,6 +367,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let applied = self
             .sql
             .run(deadline, "identity_log_status", move |store| {
+                reconcile::require_no_incident(&health, store)?;
                 let applied = store.identity_log_status()?.last_applied_position;
                 crate::enable::refresh(&health, store);
                 Ok(applied)
@@ -378,6 +381,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         &self,
     ) -> Result<tokio::task::JoinHandle<()>, HandlerError> {
         let store = self.sql.test_store();
+        reconcile::require_no_incident(&self.health, &store)?;
         let applied = store.identity_log_status()?.last_applied_position;
         crate::enable::refresh(&self.health, &store);
         Ok(self.start_tail(applied, hub_sequence(self.base, applied)?))
@@ -512,6 +516,9 @@ pub(super) trait SharedLog: Send + Sync {
         let _ = (target, now, deadline);
         Err(crate::hub_join::unavailable())
     }
+    async fn reconcile_report(&self, _deadline: Instant) -> Result<Value, HandlerError> {
+        Err(crate::hub_reconcile::not_needed())
+    }
     async fn live_open_moves(&self, _deadline: Instant) -> Result<Vec<String>, HandlerError> {
         Err(HandlerError::new(
             "hub_unavailable",
@@ -600,6 +607,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         deadline: Instant,
     ) -> Result<entorhinal_core::hub_join::JoinPlan, HandlerError> {
         self.review_join(target, now, deadline).await
+    }
+    async fn reconcile_report(&self, deadline: Instant) -> Result<Value, HandlerError> {
+        Box::pin(self.review_reconcile(deadline)).await
     }
     async fn live_open_moves(&self, deadline: Instant) -> Result<Vec<String>, HandlerError> {
         self.health.hub.require_bucket()?;
@@ -1851,6 +1861,7 @@ struct Tail<T, U> {
     membership: Arc<Membership<T>>,
     writer: Arc<tokio::sync::Mutex<()>>,
     connected_head: Option<u64>,
+    observed_head: Option<u64>,
     epoch: Option<Arc<EpochReader<T>>>,
     highest_epoch: Option<u64>,
 }
@@ -1898,7 +1909,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let mut kept_rejoin_checked_at: Option<i64> = None;
         loop {
             if !self.sql.available() {
-                self.stop(self.sequence() + 1, hub_write::store_unavailable());
+                tasks.abort_all();
+                self.stop(self.sequence() + 1, hub_write::store_unavailable())
+                    .await;
                 return;
             }
             let anchor_change;
@@ -1932,7 +1945,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                             Err(error) if self.retryable(&error) => {
                                 retry_at = Some(tail_retry.retry(&self.health, "reconnect", &error));
                             }
-                            Err(error) => { self.stop(self.sequence() + 1, error); return; }
+                            Err(error) => { tasks.abort_all(); self.stop(self.sequence() + 1, error).await; return; }
                         }
                     }
                     // Keep polling for a reconnect, but do not apply anything
@@ -1983,7 +1996,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 self.snapshot = Snapshot::default();
                                 retry_at = Some(tail_retry.retry(&self.health, "apply", &error));
                             }
-                            Err(error) => { self.stop(sequence, error); return; }
+                            Err(error) => { tasks.abort_all(); self.stop(sequence, error).await; return; }
                         }
                     }
                 }},
@@ -2063,7 +2076,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     }
                 }
                 Err(error) if !self.retryable(&error) && !public_key_read_failed(&error) => {
-                    self.stop(self.sequence() + 1, error);
+                    tasks.abort_all();
+                    self.stop(self.sequence() + 1, error).await;
                     return;
                 }
                 _ => {}
@@ -2136,7 +2150,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         )
     }
 
-    fn stop(&self, sequence: u64, error: HandlerError) {
+    async fn stop(&self, sequence: u64, error: HandlerError) {
         self.set_barrier(false);
         self.health.hub.set_log_hold(None);
         self.health.hub.set_tail_retry_error(None);
@@ -2160,6 +2174,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         }
         self.health.log_state.store(state, Ordering::Release);
         self.commits.notify_waiters();
+        self.persist_reconcile_fence(&error.code, self.observed_head)
+            .await;
         // Name the cause `cause`: a field named `message` replaces the event's
         // own message, which would hide that the tail stopped.
         tracing::warn!(
@@ -2209,6 +2225,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
 
     async fn reconnect(&mut self) -> Result<(), HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
+        self.observed_head = None;
         let installed = self
             .sql
             .run(deadline, "installed_hub_id", |store| {
@@ -2217,6 +2234,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             .await?;
         self.health.hub.movement.set_installed(installed.clone());
         let head = self.link.transport.log_head(deadline).await?;
+        // Keep the observed head for an incident even if the remaining checks
+        // refuse to reconnect. No readiness barrier is raised until success.
+        self.observed_head = Some(head);
         let mut first_hub = None;
         if let Some(hub) = self.health.hub.movement.connection().hub {
             if let Some(target) = self.health.hub.movement.join_target() {
@@ -3189,6 +3209,7 @@ mod hub_ready_tail_tests {
             membership,
             writer: Arc::default(),
             connected_head: None,
+            observed_head: None,
             epoch: None,
             highest_epoch: None,
         };

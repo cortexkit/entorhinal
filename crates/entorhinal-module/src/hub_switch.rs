@@ -299,6 +299,21 @@ impl Switch {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.probe.activate();
+        if let Some(incident) = runtime
+            .sql
+            .run(deadline, "hub_reconcile_incident", |store| {
+                Ok(store.hub_reconcile_incident()?)
+            })
+            .await?
+        {
+            crate::hub_move::restore_reconcile_fence(&runtime.health, &incident);
+            let needs_log = runtime.shared.lock().unwrap().is_none();
+            if needs_log {
+                let log = self.identity_log(runtime, base, deadline).await?;
+                *runtime.shared.lock().unwrap() = Some(log);
+            }
+            return Ok(());
+        }
         {
             let tail = runtime.tail.lock().unwrap();
             if tail.as_ref().is_some_and(|tail| !tail.is_finished()) {

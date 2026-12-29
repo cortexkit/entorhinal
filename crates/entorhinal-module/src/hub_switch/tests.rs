@@ -51,8 +51,11 @@ async fn hub_reader_regression_installed_switch_restarts_a_finished_tail() {
         }
     }
 
+    let (_dir, descriptor) = crate::tests::scratch_descriptor("switch-restart");
+    let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
     let switch = Switch::with_probe(Arc::new(EmptyHub));
     let handler = ProjectsHandler::with_runtime("switch-restart".into(), || 100);
+    *handler.store.lock().unwrap() = Some(store);
     let runtime = Runtime::new(&handler);
     let mut finished = tokio::spawn(async {});
     (&mut finished).await.unwrap();

@@ -136,6 +136,7 @@ mod hub_leave;
 mod hub_membership;
 mod hub_move;
 mod hub_moves;
+mod hub_reconcile;
 mod hub_residence;
 mod hub_switch;
 // The hub backend starts this transport only when the store selects it.
@@ -1205,6 +1206,7 @@ const MUTATING_METHODS: &[&str] = &[
     hub_move::CANCEL,
     hub_move::COMMITTED,
     hub_join::APPLY,
+    hub_reconcile::APPLY,
     hub_join::CANCEL,
     hub_leave::PREPARE,
     hub_leave::FINALIZE,
@@ -1306,6 +1308,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || method == "identity_log.enable"
         || hub_move::WRITES.contains(&method)
         || hub_join::WRITES.contains(&method)
+        || hub_reconcile::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
         || matches!(
             method,
@@ -1641,6 +1644,9 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
         admission.admit_peer_hub_move(Some(method))?;
+        if matches!(method, hub_reconcile::REPORT | hub_reconcile::APPLY) {
+            hub_reconcile::admit(&admission)?;
+        }
         if hub_leave::METHODS.contains(&method) || method == hub_move::COMMITTED {
             hub_leave::admit(&admission)?;
             return Ok((admission, None));
@@ -2414,6 +2420,12 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == hub_reconcile::REPORT {
+            return match Box::pin(self.hub_reconcile_report(request.params, key, received)).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if hub_leave::METHODS.contains(&request.method.as_str())
             || request.method == hub_move::COMMITTED
         {
@@ -2682,6 +2694,8 @@ impl ProjectsHandler {
                 .await
         } else if request.method == hub_join::APPLY {
             Box::pin(self.hub_join_apply(request.params, key, received)).await
+        } else if request.method == hub_reconcile::APPLY {
+            self.hub_reconcile_apply(request.params, key)
         } else if request.method == hub_join::CANCEL {
             Box::pin(self.hub_join_cancel(request.params, key, received)).await
         } else if request.method == move_ops::ABORT {
@@ -3024,6 +3038,10 @@ impl ProjectsHandler {
             hub_join::REPORT | hub_join::APPLY | hub_join::CANCEL => Err(HandlerError::new(
                 "hub_unavailable",
                 "hub join needs the asynchronous serving path",
+            )),
+            hub_reconcile::REPORT | hub_reconcile::APPLY => Err(HandlerError::new(
+                "served_path_required",
+                "split-history reconciliation requires the asynchronous serving path",
             )),
             move_ops::REFS => self.move_refs(request.params),
             move_ops::MOVES => self.moves(request.params),
@@ -4044,6 +4062,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_membership::METHOD, ManagementOperationKind::Query, "Read verified fleet member keys and removals from this computer's cache without contacting the hub; Direct or reserved:callosum."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's Fonsos and projects to the selected fleet; Direct only."),
+                management_operation(hub_reconcile::REPORT, ManagementOperationKind::Query, "Review the split in this computer's installed hub history; Direct only."),
+                management_operation(hub_reconcile::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed split-history reconciliation; Direct only, with operator presence and Connected Devices permission recovery."),
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, after Verify it's you."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and Fonso identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and Fonso identifier changes in join order."),
@@ -5355,6 +5375,7 @@ mod tests {
                 || *method == "identity_log.enable"
                 || hub_move::WRITES.contains(method)
                 || hub_join::WRITES.contains(method)
+                || hub_reconcile::WRITES.contains(method)
                 || *method == "placement.backfill"
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
@@ -7725,6 +7746,8 @@ mod tests {
             (hub_membership::METHOD, "query"),
             (hub_join::REPORT, "query"),
             (hub_join::APPLY, "mutate"),
+            (hub_reconcile::REPORT, "query"),
+            (hub_reconcile::APPLY, "mutate"),
             (hub_join::CANCEL, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),

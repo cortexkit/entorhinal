@@ -285,6 +285,27 @@ impl MoveState {
     }
 }
 
+pub(super) fn restore_reconcile_fence(
+    health: &crate::HealthGauges,
+    incident: &entorhinal_core::hub_reconcile::Incident,
+) {
+    use entorhinal_core::hub_reconcile::Cause;
+    let movement = &health.hub.movement;
+    movement.set_installed(Some(incident.identity.hub_id.clone()));
+    movement.set_fence_cause(incident.cause.as_str());
+    movement
+        .breach
+        .store(incident.cause == Cause::ListsParted, Ordering::Release);
+    health.hub_membership.store(1, Ordering::Release);
+    health.log_state.store(
+        match incident.cause {
+            Cause::ListsParted => 6,
+            Cause::HubLogGap => 4,
+        },
+        Ordering::Release,
+    );
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Admit {
@@ -456,15 +477,19 @@ impl ProjectsHandler {
     pub(super) fn hub_move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
         self.wake_uninstalled_catch_up();
-        let saved =
-            self.with_store(|store| store.hub_move_status(self.hub_move_clock_ms(store)?))?;
+        let (saved, incident) = self.with_store(|store| {
+            Ok((
+                store.hub_move_status(self.hub_move_clock_ms(store)?)?,
+                store.hub_reconcile_incident()?,
+            ))
+        })?;
         let hub = &self.health.hub;
         let bucket_reset = hub.bucket_was_reset() && !hub.movement.seeding();
         let log_state = self
             .health
             .log_state
             .load(std::sync::atomic::Ordering::Acquire);
-        let state = if bucket_reset || matches!(log_state, 4..=6) {
+        let state = if incident.is_some() || bucket_reset || matches!(log_state, 4..=6) {
             "fenced"
         } else if hub.movement.join_target().is_some()
             || hub.movement.join_applying.load(Ordering::Acquire)
@@ -486,7 +511,12 @@ impl ProjectsHandler {
             result["hold_until_ms"] = json!(until);
         }
         if state == "fenced" {
-            let cause = if hub.movement.breach.load(Ordering::Acquire) {
+            let cause = if let Some(incident) = incident {
+                Some(match incident.cause {
+                    entorhinal_core::hub_reconcile::Cause::ListsParted => "lists_parted",
+                    entorhinal_core::hub_reconcile::Cause::HubLogGap => "log_gap",
+                })
+            } else if hub.movement.breach.load(Ordering::Acquire) {
                 Some("lists_parted")
             } else if bucket_reset {
                 Some("bucket_reset")

@@ -188,6 +188,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 membership: isolated.membership.clone(),
                 writer: isolated.writer.clone(),
                 connected_head: Some(head),
+                observed_head: Some(head),
                 epoch: None,
                 highest_epoch: None,
             };
@@ -851,61 +852,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         {
             return Err(hub_join::removed());
         }
-        if sql
-            .run(deadline, "hub_join_base", |store| Ok(store.hub_log_base()?))
-            .await?
-            .is_none()
-        {
-            let bootstrap = UnverifiedRecord::parse(LOG_KEY, &first)?.header().kind == SNAPSHOT;
-            let framed = if bootstrap {
-                let (_, _, plaintext) = isolated.open_bootstrap_part(1, deadline).await?;
-                serde_json::from_slice::<Value>(&plaintext)
-                    .map_err(crate::invalid_params)?
-                    .get("engram_through")
-                    .is_some()
-            } else {
-                false
-            };
-            if framed {
-                if !Box::pin(crate::hub_switch::snapshot::transfer_join(
-                    &isolated, deadline,
-                ))
-                .await?
-                {
-                    return Err(hub_join::unavailable());
-                }
-            } else {
-                let hub = hub.to_owned();
-                sql.run(deadline, "initialize_hub_join_replay", move |store| {
-                    Ok(store.initialize_hub_join_replay(&hub)?)
-                })
-                .await?;
-            }
-        }
-        let (base, applied) = sql
-            .run(deadline, "hub_join_cursor", |store| {
-                Ok((
-                    store.hub_log_base()?.ok_or_else(hub_join::unavailable)?,
-                    store.identity_log_status()?.last_applied_position,
-                ))
-            })
+        let mut tail = isolated
+            .prepare_preview_tail(hub, head, &first, deadline)
             .await?;
-        let mut tail = Tail {
-            link: isolated.link.clone(),
-            sql: sql.clone(),
-            health: isolated.health.clone(),
-            commits: isolated.commits.clone(),
-            base,
-            applied,
-            snapshot: Snapshot::default(),
-            membership: isolated.membership.clone(),
-            writer: isolated.writer.clone(),
-            connected_head: Some(head),
-            epoch: None,
-            highest_epoch: None,
-        };
-        // Snapshot installation records the cursor before its wire-byte backfill.
-        tail.backfill().await?;
         for sequence in tail.sequence() + 1..=head {
             let bytes = tail
                 .link
@@ -967,10 +916,73 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             writer: isolated.writer.clone(),
             commits: isolated.commits.clone(),
             box_id: isolated.box_id.clone(),
-            base,
+            base: tail.base,
             membership: isolated.membership.clone(),
             epoch: isolated.epoch.clone(),
         })
+    }
+
+    pub(super) async fn prepare_preview_tail(
+        self: &Arc<Self>,
+        hub: &str,
+        head: u64,
+        first: &[u8],
+        deadline: Instant,
+    ) -> Result<Tail<T, U>, HandlerError> {
+        let sql = &self.sql;
+        if sql
+            .run(deadline, "hub_join_base", |store| Ok(store.hub_log_base()?))
+            .await?
+            .is_none()
+        {
+            let bootstrap = UnverifiedRecord::parse(LOG_KEY, first)?.header().kind == SNAPSHOT;
+            let framed = if bootstrap {
+                let (_, _, plaintext) = self.open_bootstrap_part(1, deadline).await?;
+                serde_json::from_slice::<Value>(&plaintext)
+                    .map_err(crate::invalid_params)?
+                    .get("engram_through")
+                    .is_some()
+            } else {
+                false
+            };
+            if framed {
+                if !Box::pin(crate::hub_switch::snapshot::transfer_join(self, deadline)).await? {
+                    return Err(hub_join::unavailable());
+                }
+            } else {
+                let hub = hub.to_owned();
+                sql.run(deadline, "initialize_hub_join_replay", move |store| {
+                    Ok(store.initialize_hub_join_replay(&hub)?)
+                })
+                .await?;
+            }
+        }
+        let (base, applied) = sql
+            .run(deadline, "hub_join_cursor", |store| {
+                Ok((
+                    store.hub_log_base()?.ok_or_else(hub_join::unavailable)?,
+                    store.identity_log_status()?.last_applied_position,
+                ))
+            })
+            .await?;
+        let mut tail = Tail {
+            link: self.link.clone(),
+            sql: sql.clone(),
+            health: self.health.clone(),
+            commits: self.commits.clone(),
+            base,
+            applied,
+            snapshot: Snapshot::default(),
+            membership: self.membership.clone(),
+            writer: self.writer.clone(),
+            connected_head: Some(head),
+            observed_head: Some(head),
+            epoch: None,
+            highest_epoch: None,
+        };
+        // Snapshot installation records the cursor before backfilling the log bytes.
+        tail.backfill().await?;
+        Ok(tail)
     }
 }
 

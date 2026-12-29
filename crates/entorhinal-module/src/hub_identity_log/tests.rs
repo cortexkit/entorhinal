@@ -93,8 +93,9 @@ impl Transport for Positions {
     async fn kv_entry(&self, _: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
         unreachable!()
     }
-    async fn kv_fence_entry(&self, _: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
-        unreachable!()
+    async fn kv_fence_entry(&self, key: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
+        assert_eq!(key, "epoch");
+        Ok(None)
     }
     async fn send(
         &self,
@@ -179,6 +180,7 @@ fn tail_with(
             membership,
             writer: Arc::default(),
             connected_head: None,
+            observed_head: None,
             epoch: None,
             highest_epoch: None,
         },
@@ -785,7 +787,7 @@ async fn hub_membership_cold_join_verifies_rotated_removed_snapshot_signer_and_s
     assert_eq!(tail.membership.open_episode(A, 3), None);
     let error = tail.apply(forged).await.unwrap_err();
     assert_eq!(error.code, "member_episode_invalid");
-    tail.stop(4, error);
+    tail.stop(4, error).await;
     assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 5);
     assert_eq!(
         tail.sql
@@ -1574,7 +1576,7 @@ async fn hub_identity_log_stop_records_only_explicit_fence_causes() {
             .hub
             .movement
             .set_fence_cause("record_unreadable");
-        tail.stop(1, HandlerError::new(code, "test stop"));
+        tail.stop(1, HandlerError::new(code, "test stop")).await;
 
         assert_eq!(
             tail.health.log_state.load(Ordering::Relaxed),
@@ -1640,7 +1642,8 @@ async fn hub_identity_log_start_tail_clears_fence_cause() {
     use futures_util::stream;
 
     let (_scratch, tail) = tail_with(0, A, vec![anchor(B, &TestKeys::new())]);
-    tail.stop(1, HandlerError::new("record_invalid", "bad record"));
+    tail.stop(1, HandlerError::new("record_invalid", "bad record"))
+        .await;
     assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 6);
     assert_eq!(
         tail.health.hub.movement.fence_cause(),
@@ -1960,8 +1963,153 @@ async fn hub_identity_log_reconnect_fences_when_applied_tip_diverges_on_same_hub
         err.message
     );
 
-    tail.stop(3, err);
+    tail.stop(3, err).await;
     assert_eq!(tail.health.log_state.load(Ordering::Relaxed), 6);
     assert_eq!(tail.health.hub.movement.fence_cause(), Some("lists_parted"));
     assert!(tail.health.hub.movement.breach.load(Ordering::Acquire));
+}
+
+fn reconcile_log(
+    tail: &Tail<Positions, TestKeys>,
+    health: Arc<HealthGauges>,
+) -> Arc<IdentityLog<Positions, TestKeys>> {
+    Arc::new(IdentityLog::new(
+        tail.sql.clone(),
+        health,
+        Arc::default(),
+        Arc::default(),
+        A.parse().unwrap(),
+        tail.base,
+        Link {
+            transport: tail.link.transport.clone(),
+            trust: tail.link.trust.clone(),
+            signer: tail.link.signer.clone(),
+            peers: tail.link.peers.clone(),
+            vault: tail.link.vault.clone(),
+        },
+    ))
+}
+
+#[tokio::test]
+async fn hub_identity_log_reconcile_gap_restarts_fenced_and_reports_empty_hub_branch() {
+    let (_scratch, mut tail) = tail(0).await;
+    for (position, body) in [(1, part(1, 1)), (2, member(A)), (3, member(A))] {
+        let entry = signed(&tail, position, position, A, body).await;
+        put(&tail, &entry);
+        assert!(tail.apply(entry).await.unwrap());
+    }
+    let removal = signed_with(
+        tail.link.signer.as_ref(),
+        tail.link.vault.as_ref(),
+        4,
+        (A, 0),
+        "member.removed",
+        removed(B, &[&TestKeys::new()]),
+        4,
+    )
+    .await;
+    put(&tail, &removal);
+    assert!(tail.apply(removal).await.unwrap());
+    let store = tail.sql.test_store();
+    store.record_first_hub_id(&"ab".repeat(32)).unwrap();
+    observe_hub(&tail.health, "ab");
+    tail.link
+        .transport
+        .entries
+        .lock()
+        .unwrap()
+        .retain(|position, _| *position <= 2);
+    let error = tail.reconnect().await.unwrap_err();
+    assert_eq!(error.code, "hub_log_gap");
+    tail.stop(5, error).await;
+    let saved = store.hub_reconcile_incident().unwrap().unwrap();
+    assert_eq!(saved.hub_head_at_detection, Some(2));
+    assert_eq!(saved.local_applied_position, 4);
+    assert_eq!(saved.identity.origin, A);
+    assert!(entorhinal_catalog::is_hex(&saved.identity.incident_id, 32));
+
+    let restarted: Arc<HealthGauges> = Arc::default();
+    observe_hub(&restarted, "ab");
+    let log = reconcile_log(&tail, restarted.clone());
+    let Err(error) = log.start_installed_tail_for_test() else {
+        panic!("a fenced store started tailing")
+    };
+    assert_eq!(error.code, "hub_log_gap");
+    assert_eq!(restarted.log_state.load(Ordering::Acquire), 4);
+    assert!(tail.link.transport.tail_starts.lock().unwrap().is_empty());
+    let report = log
+        .review_reconcile(Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    assert_eq!(report["incident_id"], saved.identity.incident_id);
+    assert_eq!(report["common_prefix"], 2);
+    assert_eq!(report["hub_head"], 2);
+    assert_eq!(
+        report["hub_branch_sha256"],
+        entorhinal_catalog::sha256_hex([])
+    );
+    assert_eq!(report["items"].as_array().unwrap().len(), 1);
+    assert_eq!(report["items"][0]["category"], "self_attested_republish");
+    assert_eq!(report["items"][0]["position"], 3);
+    assert_eq!(report["blockers"][0]["kind"], "member_removed_reopened");
+    assert_eq!(report["blockers"][0]["removed_box_id"], B);
+    assert_eq!(report["blockers"][0]["action"], "remove_again_now");
+    assert_eq!(
+        store.identity_log_status().unwrap().last_applied_position,
+        4
+    );
+    assert_eq!(store.hub_reconcile_incident().unwrap(), Some(saved));
+}
+
+#[tokio::test]
+async fn hub_identity_log_reconcile_fork_stops_at_first_mismatch_even_when_later_bytes_repeat() {
+    let (_scratch, mut tail) = tail(0).await;
+    for (position, body) in [
+        (1, part(1, 1)),
+        (2, member(A)),
+        (3, member(A)),
+        (4, member(A)),
+    ] {
+        let entry = signed(&tail, position, position, A, body).await;
+        put(&tail, &entry);
+        assert!(tail.apply(entry).await.unwrap());
+    }
+    let store = tail.sql.test_store();
+    store.record_first_hub_id(&"ab".repeat(32)).unwrap();
+    observe_hub(&tail.health, "ab");
+    for (position, id) in [(2, 22), (4, 24), (5, 25)] {
+        let forked = signed(&tail, position, id, A, member(A)).await;
+        put(&tail, &forked);
+    }
+    let error = tail.reconnect().await.unwrap_err();
+    assert_eq!(error.code, "hub_log_position_conflict");
+    tail.stop(5, error).await;
+    let first = store.hub_reconcile_incident().unwrap().unwrap();
+    let error = tail.reconnect().await.unwrap_err();
+    tail.stop(5, error).await;
+    assert_eq!(store.hub_reconcile_incident().unwrap(), Some(first.clone()));
+
+    let restarted: Arc<HealthGauges> = Arc::default();
+    observe_hub(&restarted, "ab");
+    let log = reconcile_log(&tail, restarted.clone());
+    assert!(log.start_installed_tail_for_test().is_err());
+    assert_eq!(restarted.log_state.load(Ordering::Acquire), 6);
+    assert!(restarted.hub.movement.breach.load(Ordering::Acquire));
+    let report = log
+        .review_reconcile(Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    assert_eq!(report["common_prefix"], 1);
+    assert_eq!(report["hub_head"], 5);
+    assert_eq!(report["incident_id"], first.identity.incident_id);
+    assert_eq!(report["items"].as_array().unwrap().len(), 3);
+    assert_eq!(report["items"][1]["position"], 3);
+    let changed = signed(&tail, 5, 55, A, member(A)).await;
+    put(&tail, &changed);
+    let updated = log
+        .review_reconcile(Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    assert_eq!(report["hub_head"], updated["hub_head"]);
+    assert_ne!(report["report_digest"], updated["report_digest"]);
 }

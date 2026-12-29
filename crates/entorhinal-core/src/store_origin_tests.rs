@@ -378,9 +378,12 @@ fn seed_hub_tables(store: &RegistryStore) {
         INSERT INTO hub_move_committed_hold VALUES(1,'move-receipt-1');
         INSERT INTO hub_leave_reservation VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_leave_receipt VALUES('leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
+        INSERT INTO hub_reconcile_incident(id,incident_id,fleet_id,hub_id,origin,cause,detected_at_ms,local_applied_position)
+            VALUES(1,'incident-1','fleet-old','hub-old','origin','lists_parted',100,12);
         INSERT INTO hub_seed_epoch_marker VALUES(1,'hub-old',3,'mint-1');
         INSERT INTO pending_entry VALUES('pending-hub-1',12);
          INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step) VALUES(1,'hub-new','fleet-new','fleet-old','{}',2);
+        INSERT INTO pending_reconcile VALUES(1,'incident-1','fleet-old','hub-old','report',10,12,'tip','backup','{}',2);
         INSERT INTO role_gen_high_water VALUES('head',5);
         INSERT INTO agent_waiting_discard VALUES('agent-1','broca','session-1',100);
         INSERT INTO project_pack_resolution VALUES('pack-1','[]');
@@ -429,6 +432,7 @@ fn adopt_store_clears_hub_tables_and_resets_identity_log_columns() {
     }
     for table in [
         "role_gen_high_water",
+        "pending_reconcile",
         "agent_waiting_discard",
         "project_pack_resolution",
         "project_pack_certification",
@@ -442,6 +446,7 @@ fn adopt_store_clears_hub_tables_and_resets_identity_log_columns() {
     for table in &hubs {
         assert_eq!(count(&f.store, table), 0, "adoption must clear hub table {table}");
     }
+    assert_eq!(count(&f.store, "pending_reconcile"), 0);
     for table in crate::store_origin::LOCAL_TABLES {
         if *table != "move_setting" {
             assert_eq!(count(&f.store, table), 0, "adoption must clear {table}");
@@ -540,11 +545,15 @@ fn identity_log_column_names(store: &RegistryStore) -> Vec<String> {
 // that adoption silently leaves behind on a new computer (or deletes twice).
 // Tables here are not cleared through LOCAL_TABLES: either the store keeps them
 // (journal, provenance header, migration/lease metadata, SQLite's sequence table),
-// or a singleton row must survive with specific handling noted beside it.
+// or a table needs specific handling noted beside it.
 const SPECIAL_TABLES: &[&str] = &[
     "registry_journal",
     "store_origin",
     "identity_log_state",
+    // Both checkpoints are cleared with the old hub identity on restore or
+    // adoption, including when adoption retains other machine-local data.
+    "hub_reconcile_incident",
+    "pending_reconcile",
     "cortexkit_schema_version",
     "cortexkit_schema_needed",
     "cortexkit_owner",

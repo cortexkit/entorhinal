@@ -1777,6 +1777,7 @@ pub(crate) mod tests {
                         || *method == "move_root_to_new_project"
                         || crate::hub_move::WRITES.contains(method)
                         || crate::hub_join::WRITES.contains(method)
+                        || crate::hub_reconcile::WRITES.contains(method)
                         || *method == crate::project_pack::SEED
                         || crate::catalog_ops::WRITES
                             .iter()
