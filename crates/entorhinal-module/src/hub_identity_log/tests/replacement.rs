@@ -99,7 +99,7 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
         .status()
         .unwrap()
         .success());
-    let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
+    let root = RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
     store
         .register(RegisterRequest {
             project_id: Some("pj-existing".into()),
@@ -263,6 +263,7 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
         );
     }
     assert_eq!(handler.health.log_state.load(Ordering::Acquire), 0);
+    assert!(store.kept_hub_rejoin_plan().unwrap().is_none());
     assert!(!handler.health.replacement.is_active());
     assert!(handler.require_not_replaced().is_ok());
     assert_eq!(trust(), approved);
@@ -411,7 +412,7 @@ async fn legacy_01186_ra_kept_store_verifies_preview_before_recovering_fonsos_an
         .status()
         .unwrap()
         .success());
-    let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
+    let root = RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
     let (_, before_project) = source
         .apply_entry("fixture", "{}", "test", None, |tx| {
             entorhinal_core::shared_entry::SharedState::capture(tx)
@@ -529,21 +530,50 @@ async fn legacy_01186_ra_kept_store_verifies_preview_before_recovering_fonsos_an
             &snapshot_bytes,
         ),
     });
-    let wrong_first = signed_with(
+    // Wrong fleet: a valid signed snapshot for a different enable_id so
+    // snapshot::transfer accepts it into the disposable preview copy, leaving
+    // verify_kept_rejoin_preview's expected_first_entry_id check to refuse it.
+    let other_enable_id = "ef".repeat(16);
+    let other_snap_part = json!({
+        "v": 1,
+        "id": other_enable_id,
+        "part": 0,
+        "parts": 1,
+        "engram_through": 0,
+        "excluded": [],
+        "snapshot_digest": empty_plan.snapshot_digest,
+        "chunk": base64::engine::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &snapshot_bytes,
+        ),
+    });
+    let other_entry_id: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(format!("hub-snapshot-v1:{other_enable_id}:0").as_bytes())
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let wrong_first = fleet_record::prepare(
         signer.as_ref(),
         keys.as_ref(),
-        99,
-        (A, 0),
-        SNAPSHOT,
-        snap_part.clone(),
-        1,
+        &Header {
+            kind: SNAPSHOT.into(),
+            key: LOG_KEY.into(),
+            writer: A.into(),
+            writer_ep: 0,
+            entry_id: other_entry_id,
+        },
+        &other_snap_part,
     )
-    .await;
+    .await
+    .unwrap();
     transport
         .entries
         .lock()
         .unwrap()
-        .insert(1, wrong_first.bytes);
+        .insert(1, wrong_first.into_bytes());
 
     let mut handler = ProjectsHandler::with_runtime(A.into(), || 700);
     crate::install_store(

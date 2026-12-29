@@ -86,6 +86,9 @@ impl RegistryStore {
         self.db
             .with_conn(|conn| conn.execute("VACUUM INTO ?1", [temp_str]))
             .map_err(RegistryError::Store)?;
+        // Windows `rename` fails with AlreadyExists when replacing an existing
+        // backup from an interrupted earlier attempt.
+        let _ = std::fs::remove_file(&target);
         std::fs::rename(&temp, &target).map_err(|error| {
             let _ = std::fs::remove_file(&temp);
             RegistryError::Database(format!("could not finalize kept rejoin backup: {error}"))

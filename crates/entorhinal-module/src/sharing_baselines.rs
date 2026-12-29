@@ -1389,6 +1389,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             ", same_key INTEGER CHECK (same_key IN (0, 1))",
             ", rejoin_pending INTEGER NOT NULL DEFAULT 0 CHECK (rejoin_pending IN (0, 1))",
             ", kept_journal_seq INTEGER, rejoin_roots TEXT",
+            ", rejoin_target_position INTEGER",
             ")"
         )),
     ]);
