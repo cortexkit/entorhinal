@@ -5,7 +5,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cortexkit_causes::{Cause, Group, MAX_CAUSES};
 use entorhinal_core::relocate_root::Plan;
-use getrandom_hold as getrandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_client_rs::CallOptions;
@@ -13,7 +12,7 @@ use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::time::timeout;
 
 use crate::{
-    log_client::{encode_hex, service_call_error, SubcConnector, TransportError},
+    log_client::{encode_hex, service_call_error, warn_call_error, SubcConnector, TransportError},
     HandlerError, ProjectsHandler,
 };
 
@@ -48,7 +47,10 @@ impl FolderFollowTransport for SubcConnector {
                 CallOptions::default(),
             )
             .await
-            .map_err(service_call_error)
+            .map_err(|error| {
+                warn_call_error(MODULE, "management_surface", method, &error);
+                service_call_error(error)
+            })
     }
 }
 
@@ -226,7 +228,7 @@ impl ProjectsHandler {
     pub(super) async fn hold_coordinator_folder(&self, plan: &Plan) -> Result<i64, HandlerError> {
         for _ in 0..2 {
             let mut random = [0; 16];
-            getrandom::fill(&mut random).map_err(|error| {
+            getrandom::getrandom(&mut random).map_err(|error| {
                 tracing::warn!(%error, "could not generate a project folder hold key");
                 coordinator_unavailable()
             })?;
