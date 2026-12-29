@@ -146,6 +146,10 @@ async fn catalog_use_wire_and_disjoint_reports_replan() {
             .await;
         world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;
+        // B is a joined fleet member running an older build that has not
+        // advertised `catalog.install_set` yet.
+        b.publish_node().await;
+        super::project_unplace::advertise(&world, &b, &[]).await;
         claim_ready(&a, "held_here").await;
         let mut records = Vec::new();
         let old_peer = record(&mut records, &a, "missing-capability", SET, set("gate", "initial", agent()), Some("peer_build_too_old")).await;

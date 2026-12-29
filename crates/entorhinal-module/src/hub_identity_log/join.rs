@@ -677,6 +677,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 now,
             )?;
             Box::pin(preview.require_claims_not_archived(target, &plan, deadline)).await?;
+            Box::pin(preview.require_join_shared_ops(target, &plan, deadline)).await?;
             Ok(plan)
         }
         .await;
@@ -739,6 +740,51 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         } else {
             Err(plan.archived_in_fleet(&archived).into())
         }
+    }
+
+    /// Refuse a reviewed plan during preview (before adopting keys or wiping
+    /// the local store) if any carried write requires a shared operation that a
+    /// joined member of the selected fleet does not advertise.
+    async fn require_join_shared_ops(
+        &self,
+        target: &Target,
+        plan: &JoinPlan,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let mut required = Vec::new();
+        for record in &plan.writes {
+            for op in Self::required_shared_ops_for_body(record)? {
+                if !required.contains(&op) {
+                    required.push(op);
+                }
+            }
+        }
+        if required.is_empty() {
+            return Ok(());
+        }
+        let session = self
+            .link
+            .transport
+            .seed_session(deadline)
+            .await?
+            .ok_or_else(hub_join::unavailable)?;
+        if session.hub.as_ref() != Some(&target.hub) {
+            return Err(hub_join::changed());
+        }
+        let applied = self.applied_sequence(deadline).await?;
+        for op in required {
+            let session = &session;
+            self.require_members_shared_op_with(
+                op,
+                applied,
+                false,
+                true,
+                |key| async move { session.kv_fence_entry(&key, deadline).await },
+                deadline,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Replay the selected fleet's log into `sql`. Returns the caught-up log

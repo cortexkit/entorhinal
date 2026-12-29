@@ -101,6 +101,7 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
         applying.summary.as_deref(),
         Some("Copying shared records to a new hub.")
     );
+
     handler
         .health
         .hub
@@ -124,6 +125,37 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
             .code,
         "hub_not_ready"
     );
+
+    // After the hub switch settles (`seeding() == false`, `join_target` cleared)
+    // while `pending_join` is still publishing writes or claiming Fonsos, health
+    // must keep reporting `hub_seeding` instead of flipping to Ok.
+    handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(true, Ordering::Release);
+    handler.health.hub.movement.set_join_target(None);
+    handler
+        .health
+        .hub
+        .movement
+        .set_installed(Some(target.hub.id.clone()));
+    assert!(!handler.health.hub.movement.seeding());
+    assert!(!handler.health.hub.movement.join_waiting_confirmation());
+    let mid_apply = handler.health().await;
+    assert_eq!(mid_apply.status, HealthStatus::Degraded);
+    assert_eq!(mid_apply.detail.as_deref(), Some("hub_seeding"));
+    assert_eq!(
+        mid_apply.summary.as_deref(),
+        Some("Copying shared records to a new hub.")
+    );
+    handler
+        .health
+        .hub
+        .movement
+        .join_applying
+        .store(false, Ordering::Release);
     handler
         .health
         .hub

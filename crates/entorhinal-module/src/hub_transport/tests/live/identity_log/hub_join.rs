@@ -2472,3 +2472,160 @@ async fn join_apply_open_install_generation_guard() {
         "complete install generation reply: {reply}"
     );
 }
+
+fn rootless_project(id: &str, name: &str, workspace: &str) -> Value {
+    json!({"op":"project.shared","tables":{
+        "project":{"upsert":[{"project_id":id,"name":name,"implicit":0,"rootless":1,"seed_identity":null,"created_at":700,"updated_at":700}],"delete":[]},
+        "project_workspace":{"upsert":[{"project_id":id,"workspace_id":workspace}],"delete":[]}
+    }})
+}
+
+#[tokio::test]
+async fn hub_join_carries_rootless_project_past_unjoined_peer_and_own_missing_node() {
+    Box::pin(join_rootless_past_unjoined_peer()).await;
+}
+
+async fn join_rootless_past_unjoined_peer() {
+    let Some(mut local) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    // Target fleet has B (Quay, joined and advertising `project.rootless`),
+    // C (Moss, paired in roster but never joined: no `member.key`, no `node.<C>`),
+    // and A (Thyme, joining now with no `node.<A>` yet).
+    let mut fleet = IdentityRig::new_with_members(&[A, B, C]).await.unwrap();
+    seed_registry(&fleet.b, B, "Quay").await;
+    fleet
+        .advertise_shared_ops(
+            B,
+            Some(&[entorhinal_core::PROJECT_ROOTLESS_OP]),
+            "31".repeat(16),
+        )
+        .await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Thyme").await;
+    local
+        .advertise_shared_ops(
+            A,
+            Some(&[entorhinal_core::PROJECT_ROOTLESS_OP]),
+            "32".repeat(16),
+        )
+        .await;
+    local
+        .advertise_shared_ops(
+            B,
+            Some(&[entorhinal_core::PROJECT_ROOTLESS_OP]),
+            "33".repeat(16),
+        )
+        .await;
+    append(&local.a, rootless_project(OLD_PROJECT, "Rover", "Work")).await;
+    let rover = add_agent(
+        &local.a,
+        21,
+        "Rover",
+        json!({"role":"head","project_id":OLD_PROJECT}),
+    )
+    .await;
+    residence_on_old_hub(&local.a, &rover, A, 1);
+
+    let _keys = switch_to_fleet(&local, &mut fleet, "rootless-unjoined-peer").await;
+    let node = &mut local.a;
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest": report["report_digest"]});
+    confirm(&mut node.handler);
+    let applied = Box::pin(while_serving(
+        &server,
+        served(&node.handler, hub_join::APPLY, request),
+    ))
+    .await;
+    result(applied);
+    assert!(node
+        .handler
+        .with_store(|s| s.pending_hub_join())
+        .unwrap()
+        .is_none());
+    let local_projects = result(served(&node.handler, "enumerate", json!({})).await);
+    assert!(
+        local_projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Rover" && p["rootless"] == true),
+        "carried rootless project should survive join: {local_projects}"
+    );
+    assert!(
+        fleet_residence(&fleet, &rover).await.is_some(),
+        "carried Fonso should be claimed on target fleet"
+    );
+}
+
+#[tokio::test]
+async fn hub_join_report_refuses_old_fleet_member_before_wiping_local_store() {
+    Box::pin(join_report_refuses_old_fleet_member()).await;
+}
+
+async fn join_report_refuses_old_fleet_member() {
+    let Some(mut local) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new_with_members(&[A, B]).await.unwrap();
+    seed_registry(&fleet.b, B, "Quay").await;
+    fleet
+        .advertise_shared_ops(B, Some(&[]), "34".repeat(16))
+        .await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Thyme").await;
+    local
+        .advertise_shared_ops(
+            A,
+            Some(&[entorhinal_core::PROJECT_ROOTLESS_OP]),
+            "35".repeat(16),
+        )
+        .await;
+    local
+        .advertise_shared_ops(
+            B,
+            Some(&[entorhinal_core::PROJECT_ROOTLESS_OP]),
+            "36".repeat(16),
+        )
+        .await;
+    append(&local.a, rootless_project(OLD_PROJECT, "Rover", "Work")).await;
+    let rover = add_agent(
+        &local.a,
+        22,
+        "Rover",
+        json!({"role":"head","project_id":OLD_PROJECT}),
+    )
+    .await;
+    residence_on_old_hub(&local.a, &rover, A, 1);
+
+    let keys = switch_to_fleet(&local, &mut fleet, "rootless-old-peer").await;
+    let node = &mut local.a;
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let before = join_state(node, &fleet, &keys).await;
+    let outcome = Box::pin(ready_report(&node.handler, &server)).await;
+    match outcome {
+        HandlerOutcome::ErrorWithDetail {
+            ref code,
+            ref detail,
+            ..
+        } => {
+            assert_eq!(code, "peer_build_too_old");
+            assert_eq!(detail["op"], entorhinal_core::PROJECT_ROOTLESS_OP);
+        }
+        other => panic!("expected peer_build_too_old during join report, got {other:?}"),
+    }
+    let after = join_state(node, &fleet, &keys).await;
+    assert_eq!(after["adopted"], false);
+    assert_eq!(after["drops"], json!([]));
+    assert_eq!(after["generation"], before["generation"]);
+    assert_eq!(after["head"], before["head"]);
+    assert_eq!(after["step"], Value::Null);
+    assert!(node
+        .handler
+        .with_store(|store| store.enumerate(None))
+        .unwrap()
+        .projects
+        .iter()
+        .any(|project| project.name == "Rover" && project.rootless));
+}

@@ -931,90 +931,81 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         self.membership.current_member_episodes(applied)
     }
 
+    fn shared_op_capability(op: &str) -> Option<&'static str> {
+        match op {
+            entorhinal_core::agent::SET_SUPERVISOR_OP => {
+                Some(entorhinal_core::agent::SET_SUPERVISOR_OP)
+            }
+            entorhinal_core::catalog_auto_updates::SET_OP => {
+                Some(entorhinal_core::catalog_auto_updates::SET_OP)
+            }
+            entorhinal_core::catalog_auto_updates::TRIED_OP => {
+                Some(entorhinal_core::catalog_auto_updates::TRIED_OP)
+            }
+            entorhinal_core::UNPLACE_PROJECT_OP => Some(entorhinal_core::UNPLACE_PROJECT_OP),
+            entorhinal_core::folder_presence::OP => Some(entorhinal_core::folder_presence::OP),
+            entorhinal_core::catalog_remove::OP
+            | entorhinal_core::catalog_cutover::OP
+            | entorhinal_core::project_pack::SET_OP
+            | entorhinal_core::project_pack::defaults::ENTRY_OP => {
+                Some(entorhinal_core::catalog_install_target::CUTOVER)
+            }
+            entorhinal_core::catalog_install_target::SET_OP
+            | entorhinal_core::catalog_use::ENTRY_OP => {
+                Some(entorhinal_core::catalog_install_target::INSTALL_SET)
+            }
+            _ => None,
+        }
+    }
+
     #[inline(never)]
     fn check_shared_op<'a>(
         &'a self,
         op: &'a str,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
-        let capability = match op {
-            entorhinal_core::agent::SET_SUPERVISOR_OP
-            | entorhinal_core::catalog_auto_updates::SET_OP
-            | entorhinal_core::catalog_auto_updates::TRIED_OP
-            | entorhinal_core::UNPLACE_PROJECT_OP
-            | entorhinal_core::folder_presence::OP => op,
-            entorhinal_core::catalog_remove::OP
-            | entorhinal_core::catalog_cutover::OP
-            | entorhinal_core::project_pack::SET_OP
-            | entorhinal_core::project_pack::defaults::ENTRY_OP => {
-                entorhinal_core::catalog_install_target::CUTOVER
-            }
-            entorhinal_core::catalog_install_target::SET_OP
-            | entorhinal_core::catalog_use::ENTRY_OP => {
-                entorhinal_core::catalog_install_target::INSTALL_SET
-            }
-            _ => return Box::pin(std::future::ready(Ok(()))),
+        let Some(capability) = Self::shared_op_capability(op) else {
+            return Box::pin(std::future::ready(Ok(())));
         };
         Box::pin(self.require_shared_op(capability, deadline))
     }
 
-    async fn check_shared_fields(
-        &self,
-        body: &mut Value,
-        deadline: Instant,
-    ) -> Result<(), HandlerError> {
+    fn field_shared_ops(body: &Value) -> Result<Vec<&'static str>, HandlerError> {
         use entorhinal_core::catalog_install_target::{
-            requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, SET_OP,
+            requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, INSTALL_SET, SET_OP,
         };
         use entorhinal_core::project_removal_receipt as receipt;
+        let mut ops = Vec::new();
+        let mut push = |op: &'static str| {
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        };
         for (table, capability) in entorhinal_core::catalog_auto_updates::TABLE_OPS {
             if body["tables"].get(table).is_some() {
-                self.require_shared_op(capability, deadline).await?;
+                push(capability);
             }
         }
         use entorhinal_core::catalog_auto_updates::{AUDIT_OP, SET_OP as SWITCH_OP, TRIED_OP};
         if body["op"] == SWITCH_OP && body["on"] == true {
-            self.require_shared_op(AUDIT_OP, deadline).await?;
-            self.require_shared_op(TRIED_OP, deadline).await?;
+            push(AUDIT_OP);
+            push(TRIED_OP);
         }
         if body.get("automatic_audit").is_some() {
-            self.require_shared_op(AUDIT_OP, deadline).await?;
-        }
-        if body.get("automatic_tried").is_some() {
-            match self.require_shared_op(TRIED_OP, deadline).await {
-                Ok(()) => (),
-                Err(error) if error.code == "peer_build_too_old" => {
-                    // Older peers can apply the manual edit, but not its tried markers.
-                    if let Some(Value::Array(rows)) = body
-                        .as_object_mut()
-                        .and_then(|object| object.remove("automatic_tried"))
-                    {
-                        for row in rows {
-                            tracing::info!(package = %row["package"], version = %row["version"],
-                                "a fleet peer could not record the manual catalog tried marker");
-                        }
-                    }
-                }
-                Err(error) => return Err(error),
-            }
+            push(AUDIT_OP);
         }
         if body["tables"].get(receipt::TABLE).is_some() {
-            self.require_shared_op(receipt::SHARED_OP, deadline).await?;
+            push(receipt::SHARED_OP);
         }
         if entorhinal_core::catalog_default_install::gated_fields(body) {
-            self.require_shared_op(
-                entorhinal_core::catalog_default_install::SHARED_OP,
-                deadline,
-            )
-            .await?;
+            push(entorhinal_core::catalog_default_install::SHARED_OP);
         }
         if body
             .pointer("/tables/project/upsert")
             .and_then(Value::as_array)
             .is_some_and(|rows| rows.iter().any(|row| row.get("rootless").is_some()))
         {
-            self.require_shared_op(entorhinal_core::PROJECT_ROOTLESS_OP, deadline)
-                .await?;
+            push(entorhinal_core::PROJECT_ROOTLESS_OP);
         }
         let github = |pin: &Value| pin["source"] == "github";
         if [
@@ -1037,8 +1028,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     .any(|pin| github(&pin))
             })
         {
-            self.require_shared_op(entorhinal_core::catalog_pin_source::SHARED_OP, deadline)
-                .await?;
+            push(entorhinal_core::catalog_pin_source::SHARED_OP);
         }
         if body
             .pointer("/selection/closure")
@@ -1053,14 +1043,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                         .any(crate::hub_switch::snapshot::pin_has_connect_ref)
                 })
         {
-            self.require_shared_op(CONNECT_REF_OP, deadline).await?;
+            push(CONNECT_REF_OP);
         }
         if body["op"] == SET_OP {
             if let Some(pins) = body.pointer("/selection/pins") {
                 let pins: Vec<InstallPin> =
                     serde_json::from_value(pins.clone()).map_err(crate::invalid_params)?;
                 if pins.iter().any(requires_cutover) {
-                    self.require_shared_op(CUTOVER, deadline).await?;
+                    push(CUTOVER);
                 }
             }
         }
@@ -1069,18 +1059,68 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             Some(entorhinal_core::project_pack::defaults::ENTRY_OP | CUTOVER)
         ) && body["selection"].is_object()
         {
-            self.require_shared_op(
-                entorhinal_core::catalog_install_target::INSTALL_SET,
-                deadline,
-            )
-            .await?;
+            push(INSTALL_SET);
+        }
+        Ok(ops)
+    }
+
+    pub(super) fn required_shared_ops_for_body(
+        body: &Value,
+    ) -> Result<Vec<&'static str>, HandlerError> {
+        let mut ops = Vec::new();
+        if let Some(op) = body["op"].as_str().and_then(Self::shared_op_capability) {
+            ops.push(op);
+        }
+        for op in Self::field_shared_ops(body)? {
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        }
+        Ok(ops)
+    }
+
+    async fn check_shared_fields(
+        &self,
+        body: &mut Value,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        // Optional tried markers degrade gracefully on older peers instead of
+        // blocking a manual catalog edit.
+        if body.get("automatic_tried").is_some() {
+            match self
+                .require_shared_op(entorhinal_core::catalog_auto_updates::TRIED_OP, deadline)
+                .await
+            {
+                Ok(()) => (),
+                Err(error) if error.code == "peer_build_too_old" => {
+                    if let Some(Value::Array(rows)) = body
+                        .as_object_mut()
+                        .and_then(|object| object.remove("automatic_tried"))
+                    {
+                        for row in rows {
+                            tracing::info!(package = %row["package"], version = %row["version"],
+                                "a fleet peer could not record the manual catalog tried marker");
+                        }
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        for op in Self::field_shared_ops(body)? {
+            self.require_shared_op(op, deadline).await?;
         }
         Ok(())
     }
 
     async fn require_shared_op(&self, op: &str, deadline: Instant) -> Result<(), HandlerError> {
         let applied = self.applied_sequence(deadline).await?;
-        self.require_members_shared_op(op, applied, false, deadline)
+        let skip_self = self
+            .health
+            .hub
+            .movement
+            .join_applying
+            .load(Ordering::Acquire);
+        self.require_members_shared_op(op, applied, false, skip_self, deadline)
             .await
     }
 
@@ -1090,7 +1130,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         head: u64,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        self.require_members_shared_op(op, head, true, deadline)
+        self.require_members_shared_op(op, head, true, true, deadline)
             .await
     }
 
@@ -1099,8 +1139,33 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         op: &str,
         applied: u64,
         bootstrap: bool,
+        skip_self: bool,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        self.require_members_shared_op_with(
+            op,
+            applied,
+            bootstrap,
+            skip_self,
+            |key| async move { self.kv_fence_entry(&key, deadline).await },
+            deadline,
+        )
+        .await
+    }
+
+    pub(super) async fn require_members_shared_op_with<F, Fut>(
+        &self,
+        op: &str,
+        applied: u64,
+        bootstrap: bool,
+        skip_self: bool,
+        fetch_kv: F,
+        deadline: Instant,
+    ) -> Result<(), HandlerError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<crate::hub_write::KvEntry>, HandlerError>>,
+    {
         let members = self.membership.shared_op_members(applied).ok_or_else(|| {
             HandlerError::new("hub_not_ready", "hub membership barrier has not passed")
         })?;
@@ -1113,25 +1178,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
         let mut computers = Vec::new();
         let mut unknown = Vec::new();
-        let self_id = bootstrap.then(|| self.box_id.to_string());
+        let self_id = skip_self.then(|| self.box_id.to_string());
         for ((box_id, episode), name) in members.into_iter().zip(names) {
-            // The seeding computer cannot sign a node advertisement before it
-            // installs the log, but its running code already supports the fields.
+            // Skip this computer while bootstrapping an empty hub or during a
+            // hub join (preview and apply): its own `node.<self>` publisher is
+            // paused until the log is installed and the join finishes, while
+            // its running code already supports every op it emits.
             if self_id.as_deref() == Some(box_id.as_str()) {
                 continue;
             }
             let key = crate::hub_moves::node_key(&box_id);
             let supports: Result<bool, HandlerError> = async {
-                let Some(bytes) = self
-                    .kv_fence_entry(&key, deadline)
-                    .await?
-                    .and_then(|entry| entry.value)
-                else {
-                    // A computer publishes both its key and this record only
-                    // after it has caught up with the log. One that has done
-                    // neither may be waiting for this very vouch, and an older
-                    // build there isn't following the log anyway.
-                    return Ok(op == MEMBER_VOUCH
+                let Some(bytes) = fetch_kv(key.clone()).await?.and_then(|entry| entry.value) else {
+                    // A paired computer publishes both a key entry in the log
+                    // and its `node.<id>` advertisement only after joining this
+                    // hub. During live writes (not initial empty-hub bootstrap)
+                    // a peer with neither is not following this hub's log yet,
+                    // so it must not block fleet writes or joins.
+                    return Ok(!bootstrap
                         && !self
                             .membership
                             .published_in_open_episode(&box_id, episode, applied));

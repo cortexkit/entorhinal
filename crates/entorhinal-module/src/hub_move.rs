@@ -148,8 +148,14 @@ impl MoveState {
         matches!((&connection.hub, &*installed), (Some(hub), Some(installed)) if &hub.id != installed)
     }
 
+    /// True while switching hubs or while a confirmed hub join still has
+    /// unpublished checkpoints in SQLite (`pending_join`).
+    pub fn join_or_seeding(&self) -> bool {
+        self.seeding() || self.join_applying.load(Ordering::Acquire)
+    }
+
     pub fn moves_held(&self) -> bool {
-        self.connection().moving || self.seeding() || self.join_applying.load(Ordering::Acquire)
+        self.connection().moving || self.join_or_seeding()
     }
 
     /// Record why the log tail stopped with `log_state` 6 when the error names

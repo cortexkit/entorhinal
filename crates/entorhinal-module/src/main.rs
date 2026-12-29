@@ -2122,7 +2122,7 @@ impl ModuleHandler for ProjectsHandler {
             degraded("This computer can't reach the local message bus.")
         } else if self.health.hub.movement.join_waiting_confirmation() {
             degraded("Joining another hub waits for your confirmation on this computer.")
-        } else if self.health.hub.movement.seeding() {
+        } else if self.health.hub.movement.join_or_seeding() {
             degraded("Copying shared records to a new hub.")
         } else if self.health.hub.bucket_was_reset() {
             degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
@@ -2152,7 +2152,7 @@ impl ModuleHandler for ProjectsHandler {
             && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
         {
             Some("hub_join_pending".to_string())
-        } else if self.health.hub.movement.seeding()
+        } else if self.health.hub.movement.join_or_seeding()
             && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
         {
             Some("hub_seeding".to_string())
