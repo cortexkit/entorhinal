@@ -41,7 +41,7 @@ cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
 cortexkit-cli-output = "0.1.0"
-cortexkit-doctor = "0.7.8"
+cortexkit-doctor = "0.7.9"
 cortexkit-causes = "0.1.0"
 cortexkit-restore = "0.1.6"
 rusqlite = { workspace = true }
@@ -71,7 +71,7 @@ cortexkit-windows-program-info = "0.1"
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.2.1"
-cortexkit-doctor-conformance = "0.7.8"
+cortexkit-doctor-conformance = "0.7.9"
 # Signs test permissions the way a person's device does.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 cortexkit-bus-testkit = { workspace = true }

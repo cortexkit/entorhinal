@@ -139,6 +139,56 @@ fn move_summary(name: &str, id: &str, peer: &str) -> String {
     )
 }
 
+fn module_display_name(module: &str, display_names: &BTreeMap<String, String>) -> String {
+    if let Some(name) = display_names
+        .get(module)
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+    {
+        return name.to_owned();
+    }
+    if module == "entorhinal" {
+        return "Fonsos and Projects".to_owned();
+    }
+    let title = module
+        .split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().unwrap();
+            format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        module.to_owned()
+    } else {
+        title
+    }
+}
+
+fn move_confirmation_for_modules(
+    name: &str,
+    id: &str,
+    peer: &str,
+    own: &str,
+    waiting: &[&str],
+    staying: &[&str],
+    display_names: &BTreeMap<String, String>,
+) -> Result<String, HandlerError> {
+    let waiting: Vec<_> = waiting
+        .iter()
+        .map(|module| module_display_name(module, display_names))
+        .collect();
+    let staying: Vec<_> = staying
+        .iter()
+        .map(|module| module_display_name(module, display_names))
+        .collect();
+    let waiting: Vec<_> = waiting.iter().map(String::as_str).collect();
+    let staying: Vec<_> = staying.iter().map(String::as_str).collect();
+    move_confirmation(name, id, peer, own, &waiting, &staying)
+}
+
 /// The whole confirmation of a move: what moves where, the modules in `waiting`
 /// that the Fonso can't use on `peer` until they are installed there, and the
 /// modules in `staying` whose data stays on `own`. The prompt clips a longer
@@ -196,6 +246,46 @@ fn move_confirmation(
                 "the move does not fit in one presence prompt",
             )
         })
+}
+
+#[test]
+fn move_confirmation_uses_module_display_names() {
+    let names = BTreeMap::from([
+        (
+            "cerebellum".to_owned(),
+            " Browser and Computer Use ".to_owned(),
+        ),
+        ("unsafe".to_owned(), "Unsafe\nName".to_owned()),
+        ("word-guard".to_owned(), "  ".to_owned()),
+    ]);
+    let text = move_confirmation_for_modules(
+        "Ada",
+        "ID",
+        "desk",
+        "home",
+        &["cerebellum"],
+        &["cerebellum"],
+        &names,
+    )
+    .unwrap();
+    assert_eq!(text, "move Fonso \"Ada\" (\"ID\") to \"desk\"; Ada can't use Browser and Computer Use on desk until it's installed there; Browser and Computer Use data stays on home");
+    let text = move_confirmation_for_modules(
+        "Ada",
+        "ID",
+        "desk",
+        "home",
+        &["word-guard"],
+        &["unsafe"],
+        &names,
+    )
+    .unwrap();
+    assert_eq!(text, "move Fonso \"Ada\" (\"ID\") to \"desk\"; Ada can't use Word Guard on desk until it's installed there; Unsafe\\u{a}Name data stays on home");
+    assert_eq!(
+        module_display_name("entorhinal", &names),
+        "Fonsos and Projects"
+    );
+    assert_eq!(module_display_name("--__", &names), "--__");
+    assert_eq!(module_display_name("MIXED_case", &names), "Mixed Case");
 }
 
 #[test]
@@ -573,13 +663,14 @@ impl ProjectsHandler {
                     }
                 }
             }
-            let summary = move_confirmation(
+            let summary = move_confirmation_for_modules(
                 &agent.name,
                 &agent.agent_id,
                 &peer_name,
                 &own,
                 &waiting,
                 &staying,
+                &discovered.display_names,
             )?;
             let mut guard = self.confirm_move_control(&summary, key, received).await?;
             let recheck = async {
@@ -1008,15 +1099,7 @@ fn check_receiver_support(
     peer_name: Option<&str>,
 ) -> Result<(), HandlerError> {
     let unreadable = |module: &str, kind: &str, format: &str| {
-        let module_label = display_names
-            .get(module)
-            .map(String::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(if module == "entorhinal" {
-                "Fonsos and Projects"
-            } else {
-                module
-            });
+        let module_label = module_display_name(module, display_names);
         let message = if let Some(name) = peer_name.map(str::trim).filter(|name| !name.is_empty()) {
             format!("{name} has an older version of {module_label}. Update CortexKit on {name}, then move {agent_name} again.")
         } else {
@@ -2518,7 +2601,7 @@ mod tests {
             Some("  "),
         )
         .unwrap_err();
-        assert_eq!(error.message, "The target computer has an older version of basal. Update CortexKit on the target computer, then move fern-shop again.");
+        assert_eq!(error.message, "The target computer has an older version of Basal. Update CortexKit on the target computer, then move fern-shop again.");
 
         let error = check_receiver_support(&[], &target, true, &BTreeMap::new(), "fern-shop", None)
             .unwrap_err();
@@ -2550,7 +2633,7 @@ mod tests {
             panic!("expected a format refusal: {outcome:?}");
         };
         assert_eq!(code, "receiver_format_unsupported");
-        assert_eq!(message, "The target computer has an older version of data. Update CortexKit on the target computer, then move ENTO again.");
+        assert_eq!(message, "The target computer has an older version of Data. Update CortexKit on the target computer, then move ENTO again.");
         assert_eq!(
             detail,
             json!({"module":"data","ref_kind":"agent","format":"data/2"})
