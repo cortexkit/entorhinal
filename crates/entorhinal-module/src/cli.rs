@@ -2472,7 +2472,7 @@ fn call(
                         method,
                         &error,
                     );
-                    management_call_failure(error)
+                    management_call_failure_for(method, &params, error)
                 })?;
             let envelope = serde_json::from_slice(&bytes)
                 .map_err(|error| (EXIT_TRANSPORT, format!("decode response: {error}")))?;
@@ -2481,15 +2481,72 @@ fn call(
     })
 }
 
-fn management_call_failure(error: subc_client_rs::CallError) -> (u8, String) {
+fn management_call_failure_for(
+    method: &str,
+    params: &Value,
+    error: subc_client_rs::CallError,
+) -> (u8, String) {
     match error {
         // Preserve the registry's code so the operator can distinguish a
         // missing record from a store that could not open.
         subc_client_rs::CallError::Module(body) => {
+            if let Some(root) = approve_rebind_hint_root(method, params, &body) {
+                return (
+                    EXIT_REFUSED,
+                    format!(
+                        "{}: {}; run ck projects rebind {} and then approve it again",
+                        body.code,
+                        body.message,
+                        quote_folder(root)
+                    ),
+                );
+            }
             (EXIT_REFUSED, format!("{}: {}", body.code, body.message))
         }
         other => (EXIT_TRANSPORT, format!("call: {other}")),
     }
+}
+
+/// Extract the folder path when single-folder `ck projects approve` fails
+/// because the folder needs `ck projects rebind` first, matching the batch
+/// `approve_projects` preview advice without changing wire error messages.
+fn approve_rebind_hint_root<'a>(
+    method: &str,
+    params: &'a Value,
+    body: &'a subc_protocol::ErrorBody,
+) -> Option<&'a str> {
+    if !matches!(method, "approve_project" | "approve_root") {
+        return None;
+    }
+    let needs_rebind = body.code == "root_replaced"
+        || (body.code == "root_not_bound"
+            && (body.message.ends_with(" is replaced; nothing is approved")
+                || body.message.ends_with(" is unbound; nothing is approved")
+                || body.message.ends_with(" is not bound; nothing is approved")));
+    if !needs_rebind {
+        return None;
+    }
+    for suffix in [
+        " is replaced; nothing is approved",
+        " is unbound; nothing is approved",
+        " is not bound; nothing is approved",
+    ] {
+        if let Some(root) = body.message.strip_suffix(suffix) {
+            if !root.is_empty() {
+                return Some(root);
+            }
+        }
+    }
+    params
+        .get("canonicalRoot")
+        .or_else(|| params.get("root"))
+        .and_then(Value::as_str)
+        .filter(|root| !root.is_empty())
+}
+
+#[cfg(test)]
+fn management_call_failure(error: subc_client_rs::CallError) -> (u8, String) {
+    management_call_failure_for("", &Value::Null, error)
 }
 
 #[cfg(test)]
@@ -7017,5 +7074,70 @@ mod catalog_publish_cli_tests {
             }
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn single_folder_approve_refusal_adds_rebind_hint_for_replaced_and_unbound_roots() {
+        let replaced = subc_protocol::ErrorBody {
+            code: "root_not_bound".into(),
+            message: r"C:\Users\Demo\my project is replaced; nothing is approved".into(),
+            detail: None,
+        };
+        let (code, text) = management_call_failure_for(
+            "approve_project",
+            &json!({"canonicalRoot": r"C:\Users\Demo\my project"}),
+            subc_client_rs::CallError::Module(replaced),
+        );
+        assert_eq!(code, EXIT_REFUSED);
+        assert_eq!(
+            text,
+            r#"root_not_bound: C:\Users\Demo\my project is replaced; nothing is approved; run ck projects rebind "C:\Users\Demo\my project" and then approve it again"#
+        );
+
+        let unbound = subc_protocol::ErrorBody {
+            code: "root_not_bound".into(),
+            message: "/tmp/demo is not bound; nothing is approved".into(),
+            detail: None,
+        };
+        let (_, text) = management_call_failure_for(
+            "approve_root",
+            &json!({"root": "/tmp/demo"}),
+            subc_client_rs::CallError::Module(unbound),
+        );
+        assert_eq!(
+            text,
+            "root_not_bound: /tmp/demo is not bound; nothing is approved; run ck projects rebind \"/tmp/demo\" and then approve it again"
+        );
+
+        // Missing-folder and non-approve refusals keep their original wording.
+        let missing = subc_protocol::ErrorBody {
+            code: "root_not_bound".into(),
+            message: "/tmp/demo: the project folder does not exist; nothing is approved".into(),
+            detail: Some(json!({"reason": "folder_missing"})),
+        };
+        let (_, text) = management_call_failure_for(
+            "approve_project",
+            &json!({"canonicalRoot": "/tmp/demo"}),
+            subc_client_rs::CallError::Module(missing),
+        );
+        assert_eq!(
+            text,
+            "root_not_bound: /tmp/demo: the project folder does not exist; nothing is approved"
+        );
+
+        let other = subc_protocol::ErrorBody {
+            code: "root_not_bound".into(),
+            message: "/tmp/demo is replaced; nothing is approved".into(),
+            detail: None,
+        };
+        let (_, text) = management_call_failure_for(
+            "trust",
+            &json!({"canonicalRoot": "/tmp/demo"}),
+            subc_client_rs::CallError::Module(other),
+        );
+        assert_eq!(
+            text,
+            "root_not_bound: /tmp/demo is replaced; nothing is approved"
+        );
     }
 }
