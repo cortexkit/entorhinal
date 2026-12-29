@@ -10,6 +10,11 @@ show `code`, `message`, and `detail`. The fixture paths are rendered under
 incarnations, and tokens are replaced with stable opaque values. Check byte-exact
 replay on the real handler before normalizing the recorded examples.
 
+When Agent Coordination supports folder following, Projects checks whether
+chats can move before Verify it's you, obtains a hold after verification, and
+commits before the hold expires. If Agent Coordination reports blockers at
+either step, Projects does not commit and relays the blocker details and causes.
+
 | File | What it shows |
 | --- | --- |
 | `local-success.json` | Enumerate the missing bound source, rewrite an idle Fonso's session path, and enumerate the approved destination. |
@@ -20,7 +25,7 @@ replay on the real handler before normalizing the recorded examples.
 | `stale-target-now-matches.json` | A changed target that now matches still refuses an old token. |
 | `different-repository.json` | A repointed Git remote refuses even when the checkout marker matches. |
 | `root-busy.json` | Unknown, active, moving, and archiving Fonsos prevent relocation. |
-| `chats-cannot-follow.json` | When Agent Coordination cannot move chats to the new folder, relocation stops before any prompt, with one cause and no chat details. |
+| `chats-cannot-follow.json` | Missing readiness or capability, an old chat program, and running work all refuse before Verify it's you. A turn that starts before the hold refuses after the prompt. Blocked replies relay Agent Coordination causes and details. |
 | `reuse-old-path-same-name.json` | A new project at the old path can reuse the name, but gets its own project ID and registration epoch. |
 | `cached-replay.json` | An exact retry returns the saved reply without another prompt, even with both paths gone. |
 | `retry-refusals.json` | A changed request, a key bound to a different operation, and a missing source after journal reset. |

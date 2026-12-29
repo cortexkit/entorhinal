@@ -534,14 +534,24 @@ the holding computer.
 
 `project.relocate_root` takes `{projectId, fromRoot, toRoot, requestKey?, expectedRegistrationRevision?, confirmToken?, actor?}` and returns `{project, fromRoot, toRoot, replacedRoots, affectedAgents}`. The source matches the stored path without following links; the destination must be an existing canonical directory. Repository ownership is never changed. Submit the source's `registrationRevision` from `enumerate` as `expectedRegistrationRevision` to refuse with `binding_stale` if the registration changed, even when it had no binding. An unproven destination returns `different_target` with a `detail.confirmToken` to submit after reviewing the folder; a changed target returns `different_target_stale`, even if it now matches. Busy sessions or Fonso moves and archives return `root_busy`. Folder-specific refusals identify the argument with `detail.which` and `detail.root`. Retry with the identical `requestKey` and inputs to recover a committed reply without prompting again.
 
-In 0.1.187, `project.relocate_root` returns `chats_cannot_follow` before Verify
-it's you if Agent Coordination is configured or running, or if daemon discovery
-cannot establish that it is absent. `detail.causes` contains one cause and no
-chat names or counts: `agent_coordination_not_running` (`wait`) if discovery
-failed or Agent Coordination is not ready, `agent_coordination_too_old`
-(`update`) if it is ready but does not advertise `project-folder-follow/v1`,
-or `agents_and_projects_too_old` (`update`) if it is ready and advertises the
-capability but Projects cannot use it yet.
+If Agent Coordination is neither configured nor running, Projects relocates the
+folder without coordinating chats. Otherwise, Agent Coordination must be ready
+and advertise `project-folder-follow/v1`. Projects first calls
+`project.folder_check` with the registered source path, even if the old folder is
+gone. If chats or local activity block the move, Projects refuses before Verify
+it's you. After verification, Projects calls `project.folder_hold` to reserve a
+window for the move. Projects commits only while that hold is still valid. If
+the hold has less than ten seconds left, Projects tries once more with a fresh
+hold key before refusing. The changes feed wakes as soon as the move commits.
+
+When Agent Coordination reports blockers, `chats_cannot_follow` includes
+`detail.blocked` and a list of up to eight distinct causes in `detail.causes`.
+Relayed causes name `prefrontal` as their module unless they already identify a
+module. Other `chats_cannot_follow` replies include one cause and no blocker
+details: `agent_coordination_not_running` (`wait`) when discovery or the call
+fails, or Agent Coordination is not ready; `agent_coordination_too_old`
+(`update`) when the capability is missing; or `project_folder_changing`
+(`wait`, module `prefrontal`) when a hold is busy, too short, or expired.
 
 After a successful relocation: If you watch files or Git repositories in the
 old folder, set up those watches again for the new folder.
