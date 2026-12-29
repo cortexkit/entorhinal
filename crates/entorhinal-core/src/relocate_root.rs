@@ -204,6 +204,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn project_id(&self) -> &str {
+        &self.request.project_id
+    }
+
     pub fn from_root(&self) -> &str {
         &self.request.from_root
     }

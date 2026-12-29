@@ -904,6 +904,7 @@ struct ProjectsHandler {
     /// route, and once more before refusing a cached mismatch or unbound answer.
     provider_resolver: Arc<dyn sessions::ProviderResolver>,
     pack_preview_transport: Arc<dyn project_pack::PreviewTransport>,
+    pub(crate) folder_follow: Arc<dyn relocate_root::coordinator::FolderFollowTransport>,
     operator_confirmer: Arc<dyn agent_ops::OperatorConfirmer>,
     folder_access_probe: shared_write::FolderAccessProbe,
     confirmation_slot: Arc<Mutex<Option<agent_ops::ConfirmationSlot>>>,
@@ -1485,7 +1486,8 @@ impl ProjectsHandler {
             provider_resolver: Arc::new(fake_daemon::FakeDaemon::new(
                 fake_daemon::DaemonSnapshot::new(0, vec![], vec![]),
             )),
-            pack_preview_transport: client,
+            pack_preview_transport: client.clone(),
+            folder_follow: client,
             operator_confirmer,
             folder_access_probe: Arc::new(shared_write::probe_directory),
             confirmation_slot: Arc::new(Mutex::new(None)),

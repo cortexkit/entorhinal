@@ -5,9 +5,12 @@ use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     liveness_bus::Update,
-    relocate_root::METHOD,
+    relocate_root::{coordinator::tests::recording_reply, METHOD},
 };
 use std::{collections::BTreeMap, fs, sync::Mutex};
+
+mod folder_follow;
+use folder_follow::{capable_daemon, FollowReply, FollowScript};
 
 const DIR: &str = "project-relocate-v1";
 const PROJECT: &str = "pj-0123456789abcdef";
@@ -108,6 +111,12 @@ impl Scenario {
 
     fn connection(&self) -> Connection {
         Connection::open(self.f.dir.join("store.db")).unwrap()
+    }
+
+    fn registered_root(&self) -> String {
+        self.connection()
+            .query_row("SELECT canonical_root FROM project_root", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn session(&self, root: &str) {
@@ -410,8 +419,6 @@ async fn relocate_root_served_chats_cannot_follow_before_busy_check_or_prompt() 
     let running = json!({
         "module_id": "prefrontal", "ready": true, "roles": [], "control_ops": [],
     });
-    let mut capable = running.clone();
-    capable["capabilities"] = json!({"provides": ["project-folder-follow/v1"], "requires": []});
     let cases = [
         (
             "agent-coordination-too-old",
@@ -433,13 +440,6 @@ async fn relocate_root_served_chats_cannot_follow_before_busy_check_or_prompt() 
             "agent_coordination_not_running",
             "wait",
         ),
-        (
-            "agents-and-projects-too-old",
-            DaemonSnapshot::new(1, vec![], vec![capable]),
-            "Update Agents and Projects before relocating this folder.",
-            "agents_and_projects_too_old",
-            "update",
-        ),
     ];
     for (case, snapshot, message, cause, group) in cases {
         s.f.handler.participant_discovery = Arc::new(FakeDaemon::new(snapshot));
@@ -451,6 +451,57 @@ async fn relocate_root_served_chats_cannot_follow_before_busy_check_or_prompt() 
                    "detail": {"causes": [{"code": cause, "group": group}]}}),
             "{case}",
         );
+    }
+    s.f.handler.participant_discovery = capable_daemon();
+    for (case, file, cause, group, prompt_count, script) in [
+        (
+            "folder-check-runner-too-old",
+            "runner-too-old.json",
+            "chat_program_too_old",
+            "update",
+            0,
+            vec![FollowReply::Recording("runner-too-old.json")],
+        ),
+        (
+            "folder-check-work-running",
+            "work-running.json",
+            "work_running",
+            "wait",
+            0,
+            vec![FollowReply::Recording("work-running.json")],
+        ),
+        (
+            "folder-hold-turn-running",
+            "turn-running.json",
+            "turn_running",
+            "wait",
+            1,
+            vec![
+                FollowReply::Recording("ready.json"),
+                FollowReply::Recording("turn-running.json"),
+            ],
+        ),
+    ] {
+        if prompt_count == 1 {
+            s.activity("idle");
+        }
+        let transport = FollowScript::install(&mut s, &from, script);
+        let (reply, _, prompts) = s.record(case, DIRECT, METHOD, request(&from, &to)).await;
+        assert_eq!(prompts.len(), prompt_count, "{case}");
+        assert_eq!(transport.hold_keys().len(), prompt_count, "{case}");
+        assert_eq!(reply["code"], "chats_cannot_follow", "{case}");
+        let causes = reply["detail"]["causes"].as_array().unwrap();
+        assert_eq!(causes.len(), 1, "{case}");
+        assert_eq!(causes[0]["code"], cause, "{case}");
+        assert_eq!(causes[0]["group"], group, "{case}");
+        assert_eq!(causes[0]["module"], "prefrontal", "{case}");
+        let recorded: Value = serde_json::from_slice(&recording_reply(file)).unwrap();
+        let mut blocked = recorded["result"]["blocked"].clone();
+        for item in blocked.as_array_mut().unwrap() {
+            item["causes"][0]["module"] = json!("prefrontal");
+        }
+        assert_eq!(reply["detail"]["blocked"], blocked, "{case}");
+        assert_eq!(s.registered_root(), from, "{case}");
     }
     s.publish("chats-cannot-follow.json");
 }
