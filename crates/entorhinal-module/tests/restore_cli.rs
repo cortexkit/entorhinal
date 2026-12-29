@@ -2,7 +2,7 @@ use std::{
     ffi::OsString,
     fs,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use cortexkit_restore::{
@@ -80,6 +80,33 @@ fn restore_cli_binary_here_reads_empty_running_and_unreadable_stores() {
     drop(store);
     fs::write(data.join("store.db"), [0; 128]).unwrap();
     assert_eq!(read().here_now, [HereNow::unreadable_store()]);
+}
+
+#[test]
+fn restore_cli_binary_places_store_with_closed_stdout() {
+    for json in [false, true] {
+        let scratch = ScratchDir::new("restore-cli-closed-stdout");
+        let root = scratch.path();
+        let folder = root.join("handoff");
+        support::handoff(&folder, &root.join("undo"), &root.join("old-project"));
+        let data = root.join("cortexkit/entorhinal");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = child(root);
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd
+            .arg(folder)
+            .stdout(Stdio::from(writer))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(json)), "{output:?}");
+        assert!(data.join("store.db").is_file(), "the restore must finish");
+        let store = RegistryStore::open(&support::descriptor(&data)).unwrap();
+        let restored = store.enumerate(None).unwrap();
+        assert_eq!(restored.projects[0].project_id, "pj-0123456789abcd01");
+    }
 }
 
 #[test]

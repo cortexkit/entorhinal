@@ -11,6 +11,7 @@ use std::{
 };
 
 use cortexkit_causes::{Cause, Group};
+use cortexkit_cli_output::{errln, Report};
 use cortexkit_restore::{
     answer::{codes, Answer, AnswerError, AnswerResult, CountRow, HereNow, Progress},
     call::{Call, CallKind, EXIT_WRONG_CALL},
@@ -210,7 +211,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("Could not start the restore command: {error}");
+            errln!("Could not start the restore command: {error}");
             return ExitCode::from(1);
         }
     };
@@ -227,7 +228,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     )) {
         Ok(code) => ExitCode::from(code as u8),
         Err(error) => {
-            eprintln!("Could not write the restore answer: {error}");
+            errln!("Could not write the restore answer: {error}");
             ExitCode::from(1)
         }
     }
@@ -238,24 +239,35 @@ async fn write_call<W: Write>(
     client: &dyn RestoreRunClient,
     joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
-    mut writer: W,
+    writer: W,
 ) -> Result<i32, AnswerError> {
     if call.json {
         let mut progress = Progress::new(writer, What::FONSOS);
+        let mut output_error = None;
         let answer = execute(
             call,
             client,
             joined,
             default_data_dir,
-            &mut |done, total| progress.worked(done, total).map(|_| ()),
+            &mut |done, total| {
+                // Finish the restore even if a progress line cannot be delivered.
+                // A later successful answer cannot repair that incomplete stream.
+                if output_error.is_none() {
+                    output_error = progress.worked(done, total).err();
+                }
+            },
         )
         .await;
-        answer.validate()?;
+        if let Some(error) = output_error {
+            return Err(error);
+        }
         progress.write_answer(&answer)
     } else {
-        let answer = execute(call, client, joined, default_data_dir, &mut |_, _| Ok(())).await;
+        let answer = execute(call, client, joined, default_data_dir, &mut |_, _| {}).await;
         answer.validate()?;
-        writeln!(writer, "{}", answer.sentence)?;
+        let mut report = Report::new(writer);
+        writeln!(report, "{}", answer.sentence)?;
+        report.flush()?;
         Ok(answer.exit_code())
     }
 }
@@ -265,7 +277,7 @@ async fn execute(
     client: &dyn RestoreRunClient,
     joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
-    progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Answer {
     let outcome = execute_call(call, client, joined, default_data_dir, progress).await;
     outcome.unwrap_or_else(|answer| *answer)
@@ -276,7 +288,7 @@ async fn execute_call(
     client: &dyn RestoreRunClient,
     joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
-    progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Decision<Answer> {
     let phase = match call.kind {
         CallKind::Here => Phase::Here,
@@ -343,7 +355,7 @@ async fn execute_joined(
     run: &str,
     plan: &Plan,
     joined: &dyn JoinedRestoreRpc,
-    progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Decision<Answer> {
     match phase {
         Phase::Here => {
@@ -384,7 +396,7 @@ async fn execute_joined(
                     (answer, reply)
                 } else {
                     let done = (reply.taken.len() + reply.retired.len()) as u64;
-                    report_progress(progress, done, Some(done));
+                    progress(done, Some(done));
                     (
                         Answer::new(
                             AnswerResult::Placed,
@@ -409,16 +421,6 @@ async fn execute_joined(
             Ok(answer)
         }
         _ => Err(joined_refusal(codes::RUN_UNKNOWN, None)),
-    }
-}
-
-fn report_progress(
-    progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
-    done: u64,
-    total: Option<u64>,
-) {
-    if let Err(error) = progress(done, total) {
-        tracing::warn!(%error, "could not write restore progress");
     }
 }
 
@@ -642,7 +644,7 @@ impl OfflineCall<'_> {
         folder: &Path,
         check_only: bool,
         replace: bool,
-        progress: &mut dyn FnMut(u64, Option<u64>) -> Result<(), AnswerError>,
+        progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Decision<Answer> {
         let step = self.verified.map(|(_, step)| step);
         if let Some(step) = step {
@@ -727,7 +729,7 @@ impl OfflineCall<'_> {
                 undo_dir,
                 &self.descriptor,
                 adoption,
-                Some(&mut |done, total| report_progress(progress, done, Some(total))),
+                Some(&mut |done, total| progress(done, Some(total))),
                 |inspection| {
                     under_lease = self.authorize(inspection, false, replace);
                     under_lease.is_ok()
@@ -749,3 +751,80 @@ impl OfflineCall<'_> {
 mod test_support;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cli_output_tests {
+    use super::*;
+    use crate::{cli_output_tests::FailingWriter, restore_ops::UnavailableRestoreRunClient};
+    use cortexkit_test_support::ScratchDir;
+    use std::io::ErrorKind;
+
+    #[tokio::test]
+    async fn restore_cli_reports_ignore_only_broken_pipes_and_json_requires_a_flush() {
+        let scratch = ScratchDir::new("restore-cli-output");
+        let mut call = Call::parse(&[OsString::from("--here")]).unwrap();
+        for json in [false, true] {
+            call.json = json;
+            for fail in [FailingWriter::Write, FailingWriter::Flush] {
+                for kind in [ErrorKind::BrokenPipe, ErrorKind::Other] {
+                    let result = write_call(
+                        &call,
+                        &UnavailableRestoreRunClient,
+                        &LiveJoinedRestoreRpc,
+                        Some(scratch.path().to_path_buf()),
+                        fail(kind),
+                    )
+                    .await;
+                    if !json && kind == ErrorKind::BrokenPipe {
+                        assert_eq!(result.unwrap(), 0);
+                    } else {
+                        assert!(matches!(result, Err(AnswerError::Io { .. })), "{result:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_cli_keeps_progress_flush_failure_after_placing_store() {
+        #[derive(Default)]
+        struct FailFirstFlush {
+            bytes: Vec<u8>,
+            flushed: bool,
+        }
+        impl Write for FailFirstFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if std::mem::replace(&mut self.flushed, true) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("progress flush failed"))
+                }
+            }
+        }
+
+        let scratch = ScratchDir::new("restore-cli-progress-flush");
+        let root = scratch.path();
+        let folder = root.join("handoff");
+        let data = root.join("data");
+        test_support::handoff(&folder, &root.join("undo"), &root.join("old-project"));
+        let call = Call::parse(&[folder.into_os_string(), "--json".into()]).unwrap();
+        let mut writer = FailFirstFlush::default();
+        let result = write_call(
+            &call,
+            &UnavailableRestoreRunClient,
+            &LiveJoinedRestoreRpc,
+            Some(data.clone()),
+            &mut writer,
+        )
+        .await;
+        assert!(data.join("store.db").is_file(), "the restore must finish");
+        let first = writer.bytes.split(|&byte| byte == b'\n').next().unwrap();
+        let progress: Value = serde_json::from_slice(first).unwrap();
+        assert!(progress.get("progress").is_some(), "{progress}");
+        assert!(matches!(result, Err(AnswerError::Io { .. })), "{result:?}");
+    }
+}

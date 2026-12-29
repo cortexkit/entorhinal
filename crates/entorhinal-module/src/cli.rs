@@ -20,10 +20,12 @@
 //! so a mistyped command can never claim the module's identity and sit there
 //! looking healthy.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use cortexkit_cli_output::{errln, Report};
 use entorhinal_core::{folder_approval::quote_folder, prompt_text::quote_verbatim};
 use serde_json::{json, Value};
 
@@ -611,12 +613,13 @@ fn run_with_directory(
     read: super::current_directory::CwdReader,
     stderr: &mut impl std::io::Write,
 ) -> ExitCode {
-    run_command(command, read, stderr, call)
+    run_command(command, read, io::stdout(), stderr, call)
 }
 
 fn run_command(
     command: Command,
     read: super::current_directory::CwdReader,
+    stdout: impl Write,
     stderr: &mut impl std::io::Write,
     call: impl Fn(Option<&Path>, &Command, &str, Value) -> Result<Value, (u8, String)>,
 ) -> ExitCode {
@@ -664,8 +667,7 @@ fn run_command(
                     }
                 }
             }
-            render(&command, &value);
-            ExitCode::SUCCESS
+            crate::output_status(render(&command, &value, stdout))
         }
         Err(failure) => {
             let _ = writeln!(stderr, "{}", failure.1);
@@ -1432,7 +1434,7 @@ async fn execute_roles(
             .as_i64()
             .ok_or_else(|| (EXIT_TRANSPORT, "role.read reply has no epoch".into()))?;
         params["expected_epoch"] = json!(epoch);
-        eprintln!("{AGENT_WRITE_NOTICE}");
+        errln!("{AGENT_WRITE_NOTICE}");
     }
     let options = subc_client_rs::CallOptions {
         timeout: Duration::from_secs(if method == "role.take" { 300 } else { 30 }),
@@ -1980,6 +1982,7 @@ async fn execute_pack_seed(
     }
     if !ready {
         writeln!(stderr, "nothing to seed").map_err(output)?;
+        stderr.flush().map_err(output)?;
         return Ok(json!({"projects":rows}));
     }
     writeln!(stderr, "{AGENT_WRITE_NOTICE}").map_err(output)?;
@@ -2016,6 +2019,7 @@ async fn execute_kind_seed(
     };
     if projects.is_empty() {
         writeln!(stderr, "nothing to seed").map_err(output)?;
+        stderr.flush().map_err(output)?;
         return Ok(json!({"domain":params["domain"],"projects":[]}));
     }
     for row in projects {
@@ -2307,7 +2311,7 @@ async fn execute_agents(
     let args = retry_args(command, &params);
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let retry = retry_quote::render_retry(&words, cfg!(windows));
-    eprintln!("{AGENT_WRITE_NOTICE}");
+    errln!("{AGENT_WRITE_NOTICE}");
     caller.call(method, params, subc_client_rs::CallOptions {
         timeout: Duration::from_secs(300),
         ..subc_client_rs::CallOptions::default()
@@ -2449,7 +2453,7 @@ fn call(
                 .map_err(|error| (EXIT_TRANSPORT, format!("serialize request: {error}")))?;
             let options = placement_call_options(method);
             if may_ask_operator(method, &params) {
-                eprintln!("{AGENT_WRITE_NOTICE}");
+                errln!("{AGENT_WRITE_NOTICE}");
             }
             let bytes = consumer
                 .call(
@@ -2500,6 +2504,7 @@ pub(super) fn log_status_against(
     let exit = run_command(
         command,
         std::env::current_dir,
+        io::sink(),
         &mut stderr,
         |_, _, method, params| {
             Err(management_call_failure(subc_client_rs::CallError::Module(
@@ -2663,16 +2668,21 @@ fn format_workspace_root(value: &Value) -> String {
     format!("Workspace {workspace} root {root}: {outcome}.")
 }
 
-fn render(command: &Command, value: &Value) {
+fn render(command: &Command, value: &Value, stdout: impl Write) -> io::Result<()> {
     if command.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(value).unwrap_or_default()
-        );
-        return;
+        return crate::write_document(stdout, &serde_json::to_vec_pretty(value)?);
+    }
+    let mut report = Report::new(stdout);
+    render_report(command, value, &mut report)?;
+    report.flush()
+}
+
+fn render_report(command: &Command, value: &Value, report: &mut impl Write) -> io::Result<()> {
+    macro_rules! line {
+        ($($arg:tt)*) => { writeln!(report, $($arg)*)? };
     }
     match (command.face, command.verb.as_str()) {
-        (Face::Projects, "refresh-key") => println!("{}", format_refresh_key(value)),
+        (Face::Projects, "refresh-key") => line!("{}", format_refresh_key(value)),
         (Face::Projects, "kind") => match command.args.first().map(String::as_str) {
             Some("list") => {
                 let kinds = value["kinds"]
@@ -2680,7 +2690,7 @@ fn render(command: &Command, value: &Value) {
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 if kinds.is_empty() {
-                    println!("no project kinds");
+                    line!("no project kinds");
                 }
                 for kind in kinds {
                     let sources = kind["sources"]
@@ -2691,12 +2701,12 @@ fn render(command: &Command, value: &Value) {
                         .collect::<Vec<_>>()
                         .join(", ");
                     if let Some(pack) = kind["default_pack"]["name"].as_str() {
-                        println!(
+                        line!(
                             "{} ({sources}; default pack: {pack})",
                             text(&kind["domain"])
                         );
                     } else {
-                        println!("{} ({sources})", text(&kind["domain"]));
+                        line!("{} ({sources})", text(&kind["domain"]));
                     }
                 }
             }
@@ -2704,13 +2714,13 @@ fn render(command: &Command, value: &Value) {
                 for row in value["projects"].as_array().into_iter().flatten() {
                     let name = quote_verbatim(&text(&row["project_name"]));
                     if row["status"] == "set" {
-                        println!("set {name}: {}", text(&value["domain"]));
+                        line!("set {name}: {}", text(&value["domain"]));
                     } else {
-                        println!("skipped {name}: {}", text(&row["reason"]));
+                        line!("skipped {name}: {}", text(&row["reason"]));
                     }
                 }
             }
-            _ => println!(
+            _ => line!(
                 "{}: {}",
                 text(&value["project_id"]),
                 value["domain"].as_str().unwrap_or("no kind")
@@ -2724,20 +2734,20 @@ fn render(command: &Command, value: &Value) {
                 .filter(|row| row["status"] == "set")
                 .count();
             if count > 0 {
-                println!("Seeded {count} project memory pack(s).");
+                line!("Seeded {count} project memory pack(s).");
             }
         }
         (Face::Projects, "pack") => {
             let pack = &value["pack"];
             if value["state"] == "unset" {
-                println!("{}: no recorded memory pack", text(&value["project_id"]));
+                line!("{}: no recorded memory pack", text(&value["project_id"]));
             } else {
                 let available = if value["local"] == true {
                     "local"
                 } else {
                     "missing locally"
                 };
-                println!(
+                line!(
                     "{}: {}@{} ({available})",
                     text(&value["project_id"]),
                     text(&pack["name"]),
@@ -2745,45 +2755,45 @@ fn render(command: &Command, value: &Value) {
                 );
             }
         }
-        (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
+        (Face::Projects, "move-root") => line!("{}", format_move_root(value)),
         (Face::Projects, "relocate") => {
-            println!(
+            line!(
                 "Relocated project {} from {} to {} and approved the folder.",
                 entorhinal_core::prompt_text::quote_verbatim(&text(&value["project"]["name"])),
                 entorhinal_core::prompt_text::quote_path(&text(&value["fromRoot"])),
                 entorhinal_core::prompt_text::quote_path(&text(&value["toRoot"])),
             );
-            println!("Your permissions and \"Don't allow\" rules for this project move with it.");
-            println!("If you watch files or Git repositories in the old folder, set up those watches again for the new folder.");
+            line!("Your permissions and \"Don't allow\" rules for this project move with it.");
+            line!("If you watch files or Git repositories in the old folder, set up those watches again for the new folder.");
         }
-        (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
-        (Face::Agents, "take") => println!("{}", format_agent_take(value)),
-        (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
-        (Face::Agents, "archives") => println!("{}", format_archives(value)),
-        (Face::Agents, "archive-cancel") => println!("{}", format_archive_status("archive", value)),
-        (Face::Agents, "restore-cancel") => println!("{}", format_archive_status("restore", value)),
-        (Face::Agents, "avatars") => println!("{}", format_avatar_manifest(value)),
+        (Face::Agents, "list" | "show") => line!("{}", format_agents(&command.verb, value)),
+        (Face::Agents, "take") => line!("{}", format_agent_take(value)),
+        (Face::Agents, "moves") => line!("{}", format_agent_moves(value)),
+        (Face::Agents, "archives") => line!("{}", format_archives(value)),
+        (Face::Agents, "archive-cancel") => line!("{}", format_archive_status("archive", value)),
+        (Face::Agents, "restore-cancel") => line!("{}", format_archive_status("restore", value)),
+        (Face::Agents, "avatars") => line!("{}", format_avatar_manifest(value)),
         (Face::Agents, "retire") if value["agents"].is_array() => {
-            println!("{}", format_retirements(value));
+            line!("{}", format_retirements(value));
         }
         (Face::Workspaces, "root" | "set-root" | "clear-root" | "approve" | "unapprove") => {
-            println!("{}", format_workspace_root(value));
+            line!("{}", format_workspace_root(value));
         }
         (Face::Workspaces, "list") => {
             let workspaces = value["workspaces"].as_array().cloned().unwrap_or_default();
             if workspaces.is_empty() {
-                println!("no workspaces");
-                return;
+                line!("no workspaces");
+                return Ok(());
             }
             for workspace in &workspaces {
-                println!(
+                line!(
                     "{:<28} {:<20} {}",
                     text(&workspace["workspaceId"]),
                     text(&workspace["name"]),
                     text(&workspace["root"])
                 );
             }
-            println!("\n{} workspace(s)", workspaces.len());
+            line!("\n{} workspace(s)", workspaces.len());
         }
         (Face::Projects, "list") => {
             let projects = value["projects"].as_array().cloned().unwrap_or_default();
@@ -2792,19 +2802,19 @@ fn render(command: &Command, value: &Value) {
                 // situations, and a bare blank screen is the shape that reads as
                 // a broken command. Say which one this is.
                 match command.args.first() {
-                    Some(workspace) => println!("no projects in workspace '{workspace}'"),
-                    None => println!("no projects registered"),
+                    Some(workspace) => line!("no projects in workspace '{workspace}'"),
+                    None => line!("no projects registered"),
                 }
-                return;
+                return Ok(());
             }
             for project in &projects {
-                println!(
+                line!(
                     "{:<28} {}",
                     text(&project["projectId"]),
                     text(&project["name"])
                 );
             }
-            println!("\n{} project(s)", projects.len());
+            line!("\n{} project(s)", projects.len());
         }
         (Face::Projects, "resolve") => {
             // Field names are the REGISTRY's, not this renderer's guesses.
@@ -2812,12 +2822,12 @@ fn render(command: &Command, value: &Value) {
             // a project that has one -- absence and a wrong key look identical
             // on screen, which is why the verb-to-field mapping is pinned by a
             // test against the module's own schema rather than by memory.
-            println!("project:   {}", text(&value["projectId"]));
-            println!("name:      {}", text(&value["projectName"]));
-            println!("workspace: {}", text(&value["workspaceId"]));
+            line!("project:   {}", text(&value["projectId"]));
+            line!("name:      {}", text(&value["projectName"]));
+            line!("workspace: {}", text(&value["workspaceId"]));
             // Labelled apart from the `root: GONE` line below, which is about
             // the project's own directory, not its workspace's.
-            println!("ws root:   {}", text(&value["workspaceRoot"]));
+            line!("ws root:   {}", text(&value["workspaceRoot"]));
             // AN IMPLICIT PROJECT IS NOT A REGISTERED ONE. The registry always
             // answers `resolve` -- an unregistered directory gets a derived id
             // with `via: "implicit"` and nothing stored behind it. Rendered
@@ -2826,24 +2836,24 @@ fn render(command: &Command, value: &Value) {
             // whether a directory is registered would read "yes" from a reply
             // that means "no".
             if value["via"].as_str() == Some("implicit") {
-                println!("status:    NOT REGISTERED (derived id; nothing stored)");
+                line!("status:    NOT REGISTERED (derived id; nothing stored)");
             }
             // `gone` marks a project whose root no longer exists. Rendering it
             // only when true keeps the common case quiet, and silence here
             // means the root was present rather than that nothing was checked.
             if value["gone"].as_bool() == Some(true) {
-                println!("root:      GONE (registered directory no longer exists)");
+                line!("root:      GONE (registered directory no longer exists)");
             }
         }
         (Face::Projects, "trust") => {
-            println!("project:   {}", text(&value["projectId"]));
-            println!("via:       {}", text(&value["via"]));
+            line!("project:   {}", text(&value["projectId"]));
+            line!("via:       {}", text(&value["via"]));
             let records = value["rootRecords"].as_array().cloned().unwrap_or_default();
             if records.is_empty() {
-                println!("roots:     none (this directory authorizes nothing)");
+                line!("roots:     none (this directory authorizes nothing)");
             }
             for record in &records {
-                println!(
+                line!(
                     "  {}  {}  {}",
                     text(&record["approval"]["state"]),
                     text(&record["identity"]),
@@ -2853,7 +2863,7 @@ fn render(command: &Command, value: &Value) {
         }
         (Face::Projects, "approve") if command.args.len() > 1 => {
             for line in format_batch_approval(value) {
-                println!("{line}");
+                line!("{line}");
             }
         }
         (Face::Projects, "approve" | "unapprove") => {
@@ -2862,18 +2872,18 @@ fn render(command: &Command, value: &Value) {
                 value["projectName"].as_str(),
                 command.verb == "approve",
             ) {
-                println!("{line}");
+                line!("{line}");
             }
         }
-        (Face::Projects, "rebind") => println!("{}", format_rebind(value)),
+        (Face::Projects, "rebind") => line!("{}", format_rebind(value)),
         (Face::Projects, "register" | "add-root") => {
-            println!("project:   {}", text(&value["projectId"]));
+            line!("project:   {}", text(&value["projectId"]));
             for line in format_folder_approvals(value) {
-                println!("{line}");
+                line!("{line}");
             }
         }
-        (Face::Projects, "verify") => println!("{}", format_verify(value)),
-        (Face::Projects, "attach") => println!(
+        (Face::Projects, "verify") => line!("{}", format_verify(value)),
+        (Face::Projects, "attach") => line!(
             "{}",
             format_attach(
                 value,
@@ -2881,15 +2891,16 @@ fn render(command: &Command, value: &Value) {
                 command.args.iter().any(|arg| arg == "--yes"),
             )
         ),
-        (Face::Projects, "owned-remotes") => println!("{}", format_owned_remotes(value)),
+        (Face::Projects, "owned-remotes") => line!("{}", format_owned_remotes(value)),
         (Face::Catalog, "withdraw" | "unwithdraw") => {
-            println!("{}", catalog::format_status_change(value));
+            line!("{}", catalog::format_status_change(value));
         }
-        _ => println!(
+        _ => line!(
             "{}",
             serde_json::to_string_pretty(value).unwrap_or_default()
         ),
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2909,7 +2920,71 @@ fn sharing_baseline_cli_render_child() {
     render(
         &command,
         &serde_json::from_str(&input.into_string().unwrap()).unwrap(),
-    );
+        io::stdout().lock(),
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+mod cli_output_tests {
+    use super::*;
+    use crate::{cli_output_tests::FailingWriter, output_status};
+    use std::io::ErrorKind;
+
+    #[test]
+    fn cli_render_requires_json_but_tolerates_a_closed_human_pipe() {
+        let value = json!({"projects": []});
+        for json in [false, true] {
+            let args = if json {
+                vec!["list", "--json"]
+            } else {
+                vec!["list"]
+            };
+            let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+            let Invocation::Command(command) = parse(Face::Projects, &args) else {
+                panic!("expected projects list");
+            };
+            for fail in [FailingWriter::Write, FailingWriter::Flush] {
+                assert_eq!(
+                    output_status(render(&command, &value, fail(ErrorKind::BrokenPipe))),
+                    if json {
+                        ExitCode::FAILURE
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                );
+                assert_eq!(
+                    output_status(render(&command, &value, fail(ErrorKind::Other))),
+                    ExitCode::FAILURE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cli_mutation_completes_rpc_with_closed_stdout() {
+        let Invocation::Command(command) =
+            parse(Face::Workspaces, &["clear-root".into(), "fixture".into()])
+        else {
+            panic!("expected workspaces clear-root");
+        };
+        let called = std::cell::Cell::new(false);
+        let code = run_command(
+            command,
+            std::env::current_dir,
+            FailingWriter::Write(ErrorKind::BrokenPipe),
+            &mut Vec::new(),
+            |_, _, method, params| {
+                assert_eq!(method, "set_workspace_root");
+                assert_eq!(params["workspaceId"], "fixture");
+                assert!(params["root"].is_null());
+                called.set(true);
+                Ok(json!({"name": "fixture"}))
+            },
+        );
+        assert!(called.get(), "the mutation reached the RPC");
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
 }
 
 fn format_refresh_key(value: &Value) -> String {
@@ -4594,7 +4669,9 @@ mod tests {
                     show_source: false,
                 },
                 &serde_json::to_value(reply).unwrap(),
-            );
+                io::stdout().lock(),
+            )
+            .unwrap();
             return;
         }
 

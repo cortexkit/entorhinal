@@ -1,5 +1,5 @@
 use cortexkit_test_support::{ckdev_binary, ScratchDir};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 // Read the same command inventory as the binary, but assert on the process's
 // stdout and exit status rather than calling the help renderer here.
@@ -139,6 +139,70 @@ fn cli_help_walks_every_verb_and_subverb_without_a_daemon() {
     ] {
         check(&scratch, face, &mut Vec::new(), verbs);
     }
+}
+
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    // Close the reader before spawning, so even a one-line answer hits the closed pipe.
+    drop(reader);
+    writer.into()
+}
+
+#[test]
+fn cli_human_output_succeeds_with_closed_stdout() {
+    let scratch = ScratchDir::new("entorhinal-cli-closed-stdout");
+    for (face, args) in [
+        ("entorhinal", &["--help"][..]),
+        ("entorhinal", &["--version"]),
+        ("entorhinal", &["doctor", "--help"]),
+        ("entorhinal", &["doctor", "check", "--help"]),
+        ("entorhinal", &["restore", "--here"]),
+        ("projects", &["list", "--help"]),
+        ("projects", &["--ck-domain"]),
+        ("workspaces", &["--ck-domain"]),
+        ("agents", &["--ck-domain"]),
+        ("roles", &["--ck-domain"]),
+        ("packages", &["--ck-domain"]),
+    ] {
+        let output = child(&scratch, face)
+            .env("XDG_DATA_HOME", scratch.path())
+            .args(args)
+            .stdout(closed_pipe())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{face} {args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{face} {args:?}: {output:?}");
+    }
+}
+
+#[test]
+fn cli_machine_output_fails_with_closed_stdout() {
+    let scratch = ScratchDir::new("entorhinal-cli-closed-json");
+    for args in [
+        &["--manifest"][..],
+        &["doctor", "manifest"],
+        &["doctor", "check", "--json"],
+        &["restore", "--here", "--json"],
+    ] {
+        let output = child(&scratch, "entorhinal")
+            .env("XDG_DATA_HOME", scratch.path())
+            .args(args)
+            .stdout(closed_pipe())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    }
+}
+
+#[test]
+fn cli_refusal_keeps_usage_exit_with_closed_stderr() {
+    let scratch = ScratchDir::new("entorhinal-cli-closed-stderr");
+    let status = child(&scratch, "projects")
+        .arg("typo")
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(64));
 }
 
 #[test]

@@ -136,8 +136,7 @@ pub(super) async fn execute(
         lines.push(format!("  - {}", effect.words()?));
     }
     lines.push(AGENT_WRITE_NOTICE.into());
-    writeln!(output, "{}", lines.join("\n"))
-        .and_then(|()| output.flush())
+    crate::write_document(output, lines.join("\n").as_bytes())
         .map_err(|error| (EXIT_TRANSPORT, format!("write removal preview: {error}")))?;
     params["plan_digest"] = json!(preview.plan_digest);
     params["request_key"] = json!(project_request_key().map_err(|error| (EXIT_TRANSPORT, error))?);

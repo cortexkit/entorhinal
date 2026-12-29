@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::{
+    io::{self, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
@@ -16,6 +18,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use cortexkit_cli_output::{errln, Report};
 use cortexkit_store_types::StorageDescriptor;
 #[cfg(test)]
 use cortexkit_store_types::{Isolation, StorageBackend};
@@ -227,7 +230,7 @@ fn install_test_tls_provider() {
 // exits. Without the split, a mistyped operator command would fall through to
 // `serve`, claim the module's identity against the daemon, and sit there
 // looking healthy while doing nothing the operator asked for.
-fn main() -> std::process::ExitCode {
+fn main() -> ExitCode {
     let mut args = std::env::args_os();
     if args.nth(1).is_some_and(|verb| verb == "doctor") {
         return doctor::run(&args.collect::<Vec<_>>());
@@ -249,33 +252,27 @@ fn main() -> std::process::ExitCode {
     let arguments = match unicode_arguments(std::env::args_os()) {
         Ok(arguments) => arguments,
         Err(error) => {
-            eprintln!("{error}");
-            return std::process::ExitCode::from(64);
+            errln!("{error}");
+            return ExitCode::from(64);
         }
     };
     let face = cli::face_from_argv0(arguments.first().map(String::as_str));
     let arguments: Vec<String> = arguments.into_iter().skip(1).collect();
     match cli::parse(face, &arguments) {
-        cli::Invocation::Report(text) => {
-            println!("{text}");
-            std::process::ExitCode::SUCCESS
-        }
+        cli::Invocation::Report(text) => output_status(write_report(io::stdout().lock(), &text)),
         // Refusals go to stderr and exit nonzero. A mistyped flag that exits 0
         // reports success for a command that never ran, which any wrapper
         // checking the status code would believe.
         cli::Invocation::Refuse(text) => {
-            eprintln!("{text}");
-            std::process::ExitCode::from(64)
+            errln!("{text}");
+            ExitCode::from(64)
         }
         cli::Invocation::Command(command) => cli::run(command),
         cli::Invocation::Manifest => match printed_manifest() {
-            Ok(json) => {
-                println!("{json}");
-                std::process::ExitCode::SUCCESS
-            }
+            Ok(json) => output_status(write_document(io::stdout().lock(), json.as_bytes())),
             Err(error) => {
-                eprintln!("ck-entorhinal: cannot serialize the manifest: {error}");
-                std::process::ExitCode::FAILURE
+                errln!("ck-entorhinal: cannot serialize the manifest: {error}");
+                ExitCode::FAILURE
             }
         },
         cli::Invocation::Module => {
@@ -289,15 +286,105 @@ fn main() -> std::process::ExitCode {
             let _logger = match cortexkit_log::init_from_env() {
                 Ok(handle) => handle,
                 Err(error) => {
-                    eprintln!("ck-entorhinal: cannot start the fleet logger: {error}");
-                    return std::process::ExitCode::FAILURE;
+                    errln!("ck-entorhinal: cannot start the fleet logger: {error}");
+                    return ExitCode::FAILURE;
                 }
             };
             tracing::info!("entorhinal module starting");
             match serve_module(module_started_at) {
-                Ok(()) => std::process::ExitCode::SUCCESS,
-                Err(error) => report_module_exit(error, &mut std::io::stderr()),
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => report_module_exit(error, &mut io::stderr()),
             }
+        }
+    }
+}
+
+fn write_report(writer: impl Write, text: &str) -> io::Result<()> {
+    let mut report = Report::new(writer);
+    writeln!(report, "{text}")?;
+    report.flush()
+}
+
+fn write_document(mut writer: impl Write, bytes: &[u8]) -> io::Result<()> {
+    writer.write_all(bytes)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+fn output_status(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            errln!("The output could not be written: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_output_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum FailingWriter {
+        Write(ErrorKind),
+        Flush(ErrorKind),
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self {
+                Self::Write(kind) => Err((*kind).into()),
+                Self::Flush(_) => Ok(bytes.len()),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            match self {
+                Self::Write(_) => Ok(()),
+                Self::Flush(kind) => Err((*kind).into()),
+            }
+        }
+    }
+
+    #[test]
+    fn cli_help_version_and_domain_distinguish_pipe_closure_from_other_errors() {
+        for args in [
+            &["--help"][..],
+            &["list", "--help"],
+            &["--version"],
+            &["--ck-domain"],
+        ] {
+            let args = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
+            let cli::Invocation::Report(text) = cli::parse(cli::Face::Projects, &args) else {
+                panic!("expected a report for {args:?}");
+            };
+            for fail in [FailingWriter::Write, FailingWriter::Flush] {
+                assert_eq!(
+                    output_status(write_report(fail(ErrorKind::BrokenPipe), &text)),
+                    ExitCode::SUCCESS
+                );
+                assert_eq!(
+                    output_status(write_report(fail(ErrorKind::Other), &text)),
+                    ExitCode::FAILURE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cli_manifest_requires_complete_output() {
+        let json = printed_manifest().unwrap();
+        for failure in [
+            FailingWriter::Write(ErrorKind::BrokenPipe),
+            FailingWriter::Flush(ErrorKind::BrokenPipe),
+            FailingWriter::Flush(ErrorKind::Other),
+        ] {
+            assert_eq!(
+                output_status(write_document(failure, json.as_bytes())),
+                ExitCode::FAILURE
+            );
         }
     }
 }
@@ -325,7 +412,7 @@ fn build_module_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 /// from a thread the runtime owns.
 fn protect_runtime_thread() {
     if let Err(error) = subc_os::protect_current_thread() {
-        eprintln!("ck-entorhinal: cannot protect runtime thread: {error}");
+        errln!("ck-entorhinal: cannot protect runtime thread: {error}");
         std::process::exit(1);
     }
 }

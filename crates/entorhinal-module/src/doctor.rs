@@ -2,7 +2,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs::{self, File},
-    io::{self, ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::mpsc,
@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cortexkit_cli_output::errln;
 use cortexkit_doctor::{
     module::{self, CheckError, FixOutcome, FixRefusal},
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
@@ -39,7 +40,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
                 None => Err("XDG_DATA_HOME is not set".into()),
             };
             result.map_err(|error| {
-                let _ = writeln!(io::stderr().lock(), "ck-entorhinal doctor: {error}");
+                errln!("ck-entorhinal doctor: {error}");
                 CheckError
             })
         },
