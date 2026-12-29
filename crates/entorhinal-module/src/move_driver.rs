@@ -395,7 +395,9 @@ pub(crate) struct MoveDriver {
 /// including a worker in the middle of a poll: it must poll again after using
 /// an old connection.
 pub(crate) struct MoveWake {
-    local: tokio::sync::Notify,
+    /// Monotonic local-wake generation so every `MoveSignals` subscriber sees
+    /// every wake without one task stealing another's `Notify` permit.
+    local: tokio::sync::watch::Sender<u64>,
     receiver_holds: tokio::sync::Notify,
     reconnect: tokio::sync::watch::Sender<u64>,
     hub: std::sync::Mutex<Option<Weak<crate::hub_residence::Residence>>>,
@@ -414,7 +416,7 @@ pub(crate) struct MoveWake {
 impl Default for MoveWake {
     fn default() -> Self {
         Self {
-            local: tokio::sync::Notify::new(),
+            local: tokio::sync::watch::channel(0).0,
             receiver_holds: tokio::sync::Notify::new(),
             reconnect: tokio::sync::watch::channel(0).0,
             hub: std::sync::Mutex::new(None),
@@ -454,18 +456,23 @@ impl MoveWake {
     }
 
     pub(crate) fn notify_one(&self) {
-        self.local.notify_one();
+        self.local
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     pub(crate) fn notify_waiters(&self) {
-        self.local.notify_waiters();
+        self.notify_one();
     }
 
     pub(crate) fn subscribe(self: &Arc<Self>) -> MoveSignals {
+        let mut local = self.local.subscribe();
+        let _ = *local.borrow_and_update();
         let mut reconnect = self.reconnect.subscribe();
         let handled = *reconnect.borrow_and_update();
         MoveSignals {
+            #[cfg(test)]
             wake: self.clone(),
+            local,
             reconnect,
             handled,
         }
@@ -473,7 +480,9 @@ impl MoveWake {
 }
 
 pub(crate) struct MoveSignals {
+    #[cfg(test)]
     wake: Arc<MoveWake>,
+    local: tokio::sync::watch::Receiver<u64>,
     reconnect: tokio::sync::watch::Receiver<u64>,
     /// The hub generation when a wake-up was last handled.
     handled: u64,
@@ -482,7 +491,7 @@ pub(crate) struct MoveSignals {
 impl MoveSignals {
     pub(crate) async fn notified(&mut self) {
         tokio::select! {
-            _ = self.wake.local.notified() => {},
+            _ = self.local.changed() => {},
             _ = self.reconnect.changed() => {},
         }
     }
@@ -494,9 +503,11 @@ impl MoveSignals {
     /// Like [`Self::handled`], and also returns whether the hub changed since
     /// the previous call of either.
     pub(crate) fn take_hub_change(&mut self) -> bool {
-        // Mark the latest reconnect generation before polling, even if a timer
-        // or local notification selected the poll. A replacement during the poll
-        // then leaves a newer, unseen generation for the next notified() call.
+        // Mark the latest local and reconnect generations before polling, even
+        // if a timer or another signal selected the poll. A wake arriving while
+        // the poll runs then leaves a newer, unseen generation for the next
+        // notified() call instead of being dropped.
+        let _ = *self.local.borrow_and_update();
         let generation = *self.reconnect.borrow_and_update();
         std::mem::replace(&mut self.handled, generation) != generation
     }
@@ -1825,6 +1836,174 @@ mod tests {
         *handler.store.lock().unwrap() = None;
         std::fs::remove_dir_all(dir).unwrap();
         assert!(retried, "the panicked move never ran again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notify_one_wakes_move_driver_with_head_handover_waiting() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-wake-head-handover");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let handler = Arc::new(ProjectsHandler::with_runtime(
+            "move-wake-head-handover".into(),
+            || 0,
+        ));
+        let _ = handler.this.set(Arc::downgrade(&handler));
+        *handler.store.lock().unwrap() = Some(store);
+        handler.health.store_ready.store(true, Ordering::Release);
+
+        // Start head_handover before the move driver, matching startup order.
+        handler.start_head_handover();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        handler.start_move_driver();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        handler
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .insert_agent_move(&AgentMove {
+                cut_id: "cut-handover-wake".into(),
+                agent_id: "agent-handover-wake".into(),
+                side: MoveSide::Source,
+                peer: "peer".into(),
+                step: MoveStep::Preparing,
+                plan: serde_json::json!({}),
+                request_body: None,
+                record_version: 0,
+                claim_version: None,
+                claim_take_body: None,
+                claim_take_version: None,
+                claim_landed_version: None,
+                seal_sent: false,
+                abort_requested: None,
+                hold: None,
+                cut_accept: None,
+                reason: None,
+                detail: None,
+                request_key: None,
+                attempts: 0,
+                activated_at_ms: None,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                kind: None,
+                archive_id: None,
+                protection_ticket: None,
+            })
+            .unwrap();
+
+        let mut started = handler.move_wake.started.subscribe();
+        handler.move_wake.notify_one();
+
+        let woke = tokio::time::timeout(
+            Duration::from_secs(5),
+            started.wait_for(|count| *count >= 1),
+        )
+        .await
+        .is_ok();
+        handler.stop_head_handover().await;
+        handler.stop_move_driver().await;
+        *handler.store.lock().unwrap() = None;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            woke,
+            "move driver missed notify_one while head_handover was waiting"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notify_one_reaches_move_driver_alongside_another_subscriber() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-wake-multi-sub");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let handler = ProjectsHandler::with_runtime("move-wake-multi-sub".into(), || 0);
+        *handler.store.lock().unwrap() = Some(store);
+
+        let mut peer_signals = handler.move_wake.subscribe();
+        let peer_task = tokio::spawn(async move {
+            peer_signals.notified().await;
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        handler.start_move_driver();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        handler
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .insert_agent_move(&AgentMove {
+                cut_id: "cut-multi-sub".into(),
+                agent_id: "agent-multi-sub".into(),
+                side: MoveSide::Source,
+                peer: "peer".into(),
+                step: MoveStep::Preparing,
+                plan: serde_json::json!({}),
+                request_body: None,
+                record_version: 0,
+                claim_version: None,
+                claim_take_body: None,
+                claim_take_version: None,
+                claim_landed_version: None,
+                seal_sent: false,
+                abort_requested: None,
+                hold: None,
+                cut_accept: None,
+                reason: None,
+                detail: None,
+                request_key: None,
+                attempts: 0,
+                activated_at_ms: None,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                kind: None,
+                archive_id: None,
+                protection_ticket: None,
+            })
+            .unwrap();
+
+        let mut started = handler.move_wake.started.subscribe();
+        handler.move_wake.notify_one();
+
+        let driver_woke = tokio::time::timeout(
+            Duration::from_secs(5),
+            started.wait_for(|count| *count >= 1),
+        )
+        .await
+        .is_ok();
+        let peer_woke = tokio::time::timeout(Duration::from_secs(5), peer_task)
+            .await
+            .is_ok();
+        handler.stop_move_driver().await;
+        *handler.store.lock().unwrap() = None;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            driver_woke,
+            "move driver missed notify_one while another MoveSignals subscriber was waiting"
+        );
+        assert!(peer_woke, "second MoveSignals subscriber missed notify_one");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notify_during_active_poll_wakes_the_next_wait() {
+        let wake = Arc::new(MoveWake::default());
+        let mut signals = wake.subscribe();
+        signals.handled();
+        wake.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), signals.notified())
+                .await
+                .is_ok(),
+            "wake arriving between handled() and notified() was lost"
+        );
     }
 
     #[tokio::test]
