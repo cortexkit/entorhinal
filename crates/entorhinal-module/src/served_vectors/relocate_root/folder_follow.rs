@@ -190,6 +190,43 @@ fn wire_error(code: &str, detail: Option<Value>) -> FollowReply {
 }
 
 #[tokio::test]
+async fn relocate_root_served_chats_cannot_follow_after_confirm() {
+    let (mut s, from, to) = moved().await;
+    let cause = json!({"code":"turn_running","group":"wait","module":"prefrontal"});
+    for (case, response, detail) in [
+        (
+            "folder-hold-fonso-turn-running",
+            FollowReply::Recording("turn-running-fonso.json"),
+            json!({"causes":[cause],"blocked":[{
+                "kind":"fonso", "agent_id":"agent_0123456789abcdef", "name":"pearl",
+                "causes":[cause]
+            }]}),
+        ),
+        (
+            "folder-hold-chats-changed",
+            wire_error(
+                "busy",
+                Some(json!({"reason":"chats_changed","retryable":true})),
+            ),
+            json!({"causes":[{"code":"project_folder_changing","group":"wait","module":"prefrontal"}]}),
+        ),
+    ] {
+        let transport = FollowScript::install(
+            &mut s,
+            &from,
+            vec![FollowReply::Recording("ready.json"), response],
+        );
+        let (reply, _, prompts) = s.record(case, DIRECT, METHOD, request(&from, &to)).await;
+        assert_eq!(prompts.len(), 1, "{case}");
+        assert_eq!(transport.hold_keys().len(), 1, "{case}");
+        assert_eq!(reply["code"], "chats_cannot_follow", "{case}");
+        assert_eq!(reply["detail"], detail, "{case}");
+        assert_eq!(s.registered_root(), from, "{case}");
+    }
+    s.publish("chats-cannot-follow-after-confirm.json");
+}
+
+#[tokio::test]
 async fn folder_follow_hold_busy_never_commits() {
     let (mut s, from, to) = moved().await;
     let mut keys = std::collections::BTreeSet::new();

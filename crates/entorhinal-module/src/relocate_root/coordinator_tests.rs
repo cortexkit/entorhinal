@@ -9,12 +9,13 @@ macro_rules! recordings {
     };
 }
 
-const RECORDINGS: [(&str, &[u8]); 7] = recordings![
+const RECORDINGS: [(&str, &[u8]); 8] = recordings![
     "caller-forbidden.json",
     "held.json",
     "ready.json",
     "repeat.json",
     "runner-too-old.json",
+    "turn-running-fonso.json",
     "turn-running.json",
     "work-running.json",
 ];
@@ -71,6 +72,14 @@ fn folder_follow_replays_agent_coordination_recordings() {
         panic!("the running turn did not block the hold");
     };
     assert_eq!(blocked.len(), 2);
+    assert_eq!(blocked[0].causes[0].code, "turn_running");
+
+    let HoldOutcome::Blocked { blocked } =
+        decode_hold(&recording_reply("turn-running-fonso.json")).unwrap()
+    else {
+        panic!("the Fonso's running turn did not block the hold");
+    };
+    assert_eq!(blocked.len(), 1);
     assert_eq!(blocked[0].causes[0].code, "turn_running");
 
     for name in ["held.json", "repeat.json"] {

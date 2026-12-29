@@ -1,0 +1,27 @@
+{
+  "method": "project.folder_hold",
+  "reply": {
+    "result": {
+      "blocked": [
+        {
+          "agent_id": "agent_0123456789abcdef",
+          "causes": [
+            {
+              "code": "turn_running",
+              "group": "wait"
+            }
+          ],
+          "kind": "fonso",
+          "name": "pearl"
+        }
+      ],
+      "chats": 1,
+      "ready": false
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "request_key": "pearl-busy",
+    "root": "/work/orchard"
+  }
+}

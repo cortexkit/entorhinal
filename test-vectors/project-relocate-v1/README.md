@@ -26,6 +26,7 @@ either step, Projects does not commit and relays the blocker details and causes.
 | `different-repository.json` | A repointed Git remote refuses even when the checkout marker matches. |
 | `root-busy.json` | Unknown, active, moving, and archiving Fonsos prevent relocation. |
 | `chats-cannot-follow.json` | Missing readiness or capability, an old chat program, and running work all refuse before Verify it's you. A turn that starts before the hold refuses after the prompt. Blocked replies relay Agent Coordination causes and details. |
+| `chats-cannot-follow-after-confirm.json` | After verification, a running turn identifies one named Fonso; a concurrent chat change causes the relocation request to refuse without a blocked list. |
 | `reuse-old-path-same-name.json` | A new project at the old path can reuse the name, but gets its own project ID and registration epoch. |
 | `cached-replay.json` | An exact retry returns the saved reply without another prompt, even with both paths gone. |
 | `retry-refusals.json` | A changed request, a key bound to a different operation, and a missing source after journal reset. |
