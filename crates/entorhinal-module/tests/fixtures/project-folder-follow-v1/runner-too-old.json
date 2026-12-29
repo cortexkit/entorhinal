@@ -1,0 +1,47 @@
+{
+  "method": "project.folder_check",
+  "reply": {
+    "result": {
+      "blocked": [
+        {
+          "causes": [
+            {
+              "code": "chat_program_too_old",
+              "group": "update",
+              "values": {
+                "program": {
+                  "id": "broca"
+                }
+              }
+            }
+          ],
+          "kind": "quick_session",
+          "name": "qs_orchard",
+          "session_id": "qs_orchard"
+        },
+        {
+          "causes": [
+            {
+              "code": "chat_program_too_old",
+              "group": "update",
+              "values": {
+                "program": {
+                  "id": "broca"
+                }
+              }
+            }
+          ],
+          "kind": "quick_session",
+          "name": "qs_orchard_two",
+          "session_id": "qs_orchard_two"
+        }
+      ],
+      "chats": 2,
+      "ready": false
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "root": "/work/orchard"
+  }
+}

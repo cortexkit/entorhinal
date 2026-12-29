@@ -1,0 +1,28 @@
+{
+  "method": "project.folder_check",
+  "reply": {
+    "result": {
+      "blocked": [
+        {
+          "causes": [
+            {
+              "code": "work_running",
+              "group": "wait",
+              "values": {
+                "count": 1
+              }
+            }
+          ],
+          "count": 1,
+          "kind": "work"
+        }
+      ],
+      "chats": 2,
+      "ready": false
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "root": "/work/orchard"
+  }
+}

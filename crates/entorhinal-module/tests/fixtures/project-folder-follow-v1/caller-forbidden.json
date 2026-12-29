@@ -1,0 +1,12 @@
+{
+  "method": "project.folder_hold",
+  "reply": {
+    "code": "caller_forbidden",
+    "message": "Only Fonsos and Projects may hold a project's folder. The apps may ask for the check."
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "request_key": "orchard-move",
+    "root": "/work/orchard"
+  }
+}

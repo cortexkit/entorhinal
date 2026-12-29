@@ -1,0 +1,14 @@
+{
+  "method": "project.folder_check",
+  "reply": {
+    "result": {
+      "blocked": [],
+      "chats": 2,
+      "ready": true
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "root": "/work/orchard"
+  }
+}

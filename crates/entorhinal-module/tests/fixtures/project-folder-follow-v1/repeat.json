@@ -1,0 +1,15 @@
+{
+  "method": "project.folder_hold",
+  "reply": {
+    "result": {
+      "chats": 2,
+      "held": true,
+      "held_until_ms": 1700000060000
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "request_key": "orchard-move",
+    "root": "/work/orchard"
+  }
+}

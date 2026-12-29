@@ -1,0 +1,38 @@
+{
+  "method": "project.folder_hold",
+  "reply": {
+    "result": {
+      "blocked": [
+        {
+          "causes": [
+            {
+              "code": "turn_running",
+              "group": "wait"
+            }
+          ],
+          "kind": "quick_session",
+          "name": "qs_orchard",
+          "session_id": "qs_orchard"
+        },
+        {
+          "causes": [
+            {
+              "code": "turn_running",
+              "group": "wait"
+            }
+          ],
+          "kind": "quick_session",
+          "name": "qs_orchard_two",
+          "session_id": "qs_orchard_two"
+        }
+      ],
+      "chats": 2,
+      "ready": false
+    }
+  },
+  "request": {
+    "project_id": "pj-0123456789abcdef",
+    "request_key": "orchard-blocked",
+    "root": "/work/orchard"
+  }
+}
