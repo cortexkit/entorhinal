@@ -1943,6 +1943,7 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
 fn node_with_install_readiness(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
     body["shared_ops"] = json!([
+        "agent.head_handover",
         "agent.move.waiting",
         "agent.set_supervisor",
         "catalog.auto_update_audit",

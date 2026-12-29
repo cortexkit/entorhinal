@@ -1284,6 +1284,15 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
         };
         header.writer_ep = request.writer_ep;
         header.entry_id = op_id.clone();
+        // A create can gain or lose an inline handover after the head moves.
+        // The continuation step is still the same initial residence claim.
+        if row.write.step == "continue:agent.create"
+            && crate::hub_residence::create_after_image(&body).is_some()
+        {
+            if let Some(op) = body["op"].as_str() {
+                header.kind = op.to_owned();
+            }
+        }
         let saved = UnverifiedRecord::parse(&row.write.key, &row.write.value)?;
         let epoch = self.fence(&header, deadline).await?;
         if saved.epoch() > epoch {

@@ -1,12 +1,85 @@
 use std::collections::HashSet;
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, Transaction};
 use serde_json::json;
 
-use super::{load_row, AgentMutationError};
-use crate::{RegistryError, RegistryStore};
+use super::{
+    journal, load_row,
+    store::{require_cutover, write_row},
+    AgentChangeEntry, AgentMutationError,
+};
+use crate::{mutations::Action, JournalWriter, RegistryError, RegistryStore};
 
 pub const SET_OP: &str = "agent.set_supervisor";
+pub const HEAD_HANDOVER_OP: &str = "agent.head_handover";
+
+const REPORTS_FROM: &str = "\
+    FROM agent report
+    JOIN agent supervisor ON supervisor.agent_id = report.supervisor_agent_id";
+const ORPHAN_PREDICATE: &str = "\
+    report.terminal_reason IS NULL
+      AND supervisor.role = 'head'
+      AND supervisor.project_id = report.project_id
+      AND supervisor.terminal_reason IS NOT NULL";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct OrphanedProjectReports {
+    pub project_id: String,
+    pub live_head_agent_id: String,
+    /// Pairs of report ID and previous supervisor ID, ordered by report ID.
+    pub reports: Vec<(String, String)>,
+}
+
+pub(super) fn orphaned_reports(
+    conn: &Connection,
+    project_id: &str,
+    head_id: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    conn.prepare(&format!(
+        "SELECT report.agent_id, supervisor.agent_id {REPORTS_FROM}
+         WHERE report.project_id = ?1 AND report.agent_id != ?2 AND {ORPHAN_PREDICATE}
+         ORDER BY report.agent_id"
+    ))?
+    .query_map([project_id, head_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+pub(super) fn adopt_reports(
+    tx: &Transaction<'_>,
+    head_id: &str,
+    reports: &[(String, String)],
+    actor: &str,
+    last_key: Option<&str>,
+    now: i64,
+    principal: &str,
+) -> Result<Option<Action>, AgentMutationError> {
+    let mut last = None;
+    for (index, (id, _)) in reports.iter().enumerate() {
+        let mut row = load_row(tx, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        row.supervisor_agent_id = Some(head_id.to_owned());
+        row.agent_generation = row
+            .agent_generation
+            .checked_add(1)
+            .ok_or_else(|| AgentMutationError::new("storage_error", "Fonso generation overflow"))?;
+        row.updated_at_ms = now;
+        write_row(tx, &row)?;
+        let action = journal::record(
+            tx,
+            AgentChangeEntry::new(SET_OP, row, vec![]),
+            json!({"changed":true,"moved":reports.len()}),
+            actor,
+            (index + 1 == reports.len()).then_some(last_key).flatten(),
+            now,
+            principal,
+        )?;
+        tx.execute(
+            "UPDATE registry_journal SET payload_json=?1 WHERE seq=?2",
+            params![action.payload.to_string(), action.seq],
+        )?;
+        last = Some(action);
+    }
+    Ok(last)
+}
 
 pub(super) fn validate_link(
     conn: &Connection,
@@ -96,10 +169,126 @@ pub(crate) fn ensure_project_links_stay_in_workspace(
 }
 
 impl RegistryStore {
+    /// List projects whose current head can take over reports of an ended head.
+    pub fn orphaned_project_reports(
+        &self,
+    ) -> Result<Vec<OrphanedProjectReports>, AgentMutationError> {
+        self.read_agent(|conn| {
+            if let Err(error) = require_cutover(conn) {
+                return if error.code == "authority_not_cut_over" {
+                    Ok(vec![])
+                } else {
+                    Err(error)
+                };
+            }
+            let mut stmt = conn.prepare(&format!(
+                "SELECT head.project_id, head.agent_id, report.agent_id, supervisor.agent_id
+                 {REPORTS_FROM}
+                 JOIN agent head ON head.project_id = report.project_id
+                                AND head.role = 'head' AND head.terminal_reason IS NULL
+                 WHERE report.agent_id != head.agent_id AND {ORPHAN_PREDICATE}
+                 ORDER BY head.project_id, report.agent_id"
+            ))?;
+            let mut rows = stmt.query([])?;
+            let mut plans: Vec<OrphanedProjectReports> = Vec::new();
+            while let Some(row) = rows.next()? {
+                let project_id: String = row.get(0)?;
+                if plans
+                    .last()
+                    .is_none_or(|plan| plan.project_id != project_id)
+                {
+                    plans.push(OrphanedProjectReports {
+                        project_id,
+                        live_head_agent_id: row.get(1)?,
+                        reports: vec![],
+                    });
+                }
+                plans
+                    .last_mut()
+                    .unwrap()
+                    .reports
+                    .push((row.get(2)?, row.get(3)?));
+            }
+            Ok(plans)
+        })
+    }
+
     pub fn ensure_agent_has_no_live_reports(
         &self,
         agent_id: &str,
     ) -> Result<(), AgentMutationError> {
         self.read_agent(|conn| ensure_no_live_reports(conn, agent_id))
+    }
+}
+
+impl JournalWriter<'_> {
+    /// Recheck the plan under the writer lock. The caller selected the head by
+    /// residence and derived the request key from these exact report links.
+    pub fn adopt_orphaned_project_reports(
+        &self,
+        plan: &OrphanedProjectReports,
+        request_key: &str,
+        now: i64,
+    ) -> Result<Vec<u8>, AgentMutationError> {
+        self.adopt_project_reports(plan, request_key, now, false)
+    }
+
+    /// Mixed-version fleets can only publish one report per log entry.
+    pub fn adopt_orphaned_project_report(
+        &self,
+        plan: &OrphanedProjectReports,
+        request_key: &str,
+        now: i64,
+    ) -> Result<Vec<u8>, AgentMutationError> {
+        if plan.reports.len() != 1 {
+            return Err(AgentMutationError::new(
+                "invalid_request",
+                "expected one orphaned report",
+            ));
+        }
+        self.adopt_project_reports(plan, request_key, now, true)
+    }
+
+    fn adopt_project_reports(
+        &self,
+        plan: &OrphanedProjectReports,
+        request_key: &str,
+        now: i64,
+        single: bool,
+    ) -> Result<Vec<u8>, AgentMutationError> {
+        self.mutation_with_error(SET_OP, Some(request_key), |tx| {
+            require_cutover(tx)?;
+            let still_head: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent WHERE project_id=?1 AND agent_id=?2
+                 AND role='head' AND terminal_reason IS NULL)",
+                params![plan.project_id, plan.live_head_agent_id],
+                |r| r.get(0),
+            )?;
+            if still_head {
+                let mut reports = orphaned_reports(tx, &plan.project_id, &plan.live_head_agent_id)?;
+                if single {
+                    reports.retain(|report| report.0 == plan.reports[0].0);
+                }
+                if reports == plan.reports {
+                    if let Some(action) = adopt_reports(
+                        tx,
+                        &plan.live_head_agent_id,
+                        &reports,
+                        "module",
+                        Some(request_key),
+                        now,
+                        self.principal,
+                    )? {
+                        return Ok(action);
+                    }
+                }
+            }
+            Ok(Action {
+                changed: false,
+                seq: None,
+                value: json!({"changed":false,"moved":0}),
+                payload: json!({}),
+            })
+        })
     }
 }

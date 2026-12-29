@@ -94,6 +94,8 @@ impl ProjectsHandler {
         self.move_wake.notify_one();
         self.catalog_poll_wake.notify_one();
         self.start_session_upkeep();
+        self.start_head_handover();
+        self.move_wake.hub_changed();
         self.start_project_folder_recovery();
         #[cfg(not(test))]
         {

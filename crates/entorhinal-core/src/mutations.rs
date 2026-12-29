@@ -487,18 +487,40 @@ pub(crate) const PLACEMENT_METHODS: &[&str] = &[
     "seed_import",
 ];
 
-/// The after-images of the `agent.set_namespace` rows appended after journal
-/// position `head`, that is, by the transaction that is still open: the
-/// agents a placement carried or the workspace correction changed.
-fn carried_agents(tx: &Connection, head: i64) -> rusqlite::Result<Vec<AgentChangeEntry>> {
-    tx.prepare("SELECT payload_json FROM registry_journal WHERE seq>?1 AND op='agent.set_namespace' ORDER BY seq")?
-        .query_map([head], |r| r.get::<_, String>(0))?
+/// Read additional agent after-images from this transaction. Workspace carries
+/// already have every payload on disk. A team handover keeps the primary
+/// entry in memory until its response and any consent evidence are finalized.
+fn carried_agents(
+    tx: &Connection,
+    head: i64,
+    op: &str,
+    seq: i64,
+    payload: &Value,
+) -> rusqlite::Result<Vec<AgentChangeEntry>> {
+    let supervisor = crate::agent::SET_SUPERVISOR_OP;
+    let handover = op == "agent.create" || op == supervisor;
+    let mut agents = tx
+        .prepare(
+            "SELECT payload_json FROM registry_journal WHERE seq>?1
+         AND (op='agent.set_namespace' OR (?2 AND op=?3 AND seq<>?4)) ORDER BY seq",
+        )?
+        .query_map(params![head, handover, supervisor, seq], |r| {
+            r.get::<_, String>(0)
+        })?
         .map(|payload| {
-            let payload: Value = serde_json::from_str(&payload?)
-                .map_err(super::shared_entry::decode_error)?;
-            serde_json::from_value(payload["entry"].clone()).map_err(super::shared_entry::decode_error)
+            let payload: Value =
+                serde_json::from_str(&payload?).map_err(super::shared_entry::decode_error)?;
+            serde_json::from_value(payload["entry"].clone())
+                .map_err(super::shared_entry::decode_error)
         })
-        .collect()
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if handover && !agents.is_empty() {
+        agents.push(
+            serde_json::from_value(payload["entry"].clone())
+                .map_err(super::shared_entry::decode_error)?,
+        );
+    }
+    Ok(agents)
 }
 
 fn wire(value: Value) -> Result<Vec<u8>, RegistryError> {
@@ -734,13 +756,14 @@ impl super::JournalWriter<'_> {
                         &action.payload.to_string(),
                         &before,
                         &after,
-                        carried_agents(tx, head)?,
+                        carried_agents(tx, head, op, seq, &action.payload)?,
                     )?;
                 }
             }
-            // Root assignment and folder approval can append rows after the
-            // operation row whose response is cached. Return the latest journal sequence.
+            // Placement and head creation can append rows after the operation
+            // row whose response is cached. Return the latest journal sequence.
             let generation = if super::log_schema::log_enabled(tx)?
+                || op == "agent.create"
                 || action.value.get("folderApprovals").is_some()
                 || (op == "set_workspace_root" && action.value.get("approval").is_some())
             {

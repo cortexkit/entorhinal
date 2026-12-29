@@ -697,7 +697,8 @@ impl RegistryStore {
     ) -> Result<Option<(i64, crate::agent::AgentRow)>, RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                "SELECT j.seq,json_extract(j.payload_json,'$.entry.row') FROM registry_journal j
+                "SELECT j.seq + MAX(0, COALESCE(json_array_length(CAST(j.entry AS TEXT),'$.agents'),0) - 1),
+                        json_extract(j.payload_json,'$.entry.row') FROM registry_journal j
                    JOIN hub_attempt_send s ON s.op_id=j.entry_id
                    JOIN hub_log_writer w ON w.position=j.log_position AND w.entry_id=j.entry_id
                   WHERE s.request_key=?1 AND j.op='agent.create' LIMIT 1",

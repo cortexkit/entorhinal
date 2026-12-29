@@ -188,6 +188,9 @@ trait Backend: Send + Sync {
     async fn applied(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn writer_episode(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn log_head(&self, deadline: Instant) -> Result<u64, HandlerError>;
+    async fn check_head_handover(&self, _deadline: Instant) -> Result<(), HandlerError> {
+        Err(not_ready())
+    }
     async fn kv_fence_entry(
         &self,
         key: &str,
@@ -234,6 +237,10 @@ trait Backend: Send + Sync {
 
 #[async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> Backend for IdentityLog<T, U> {
+    async fn check_head_handover(&self, deadline: Instant) -> Result<(), HandlerError> {
+        self.require_head_handover(deadline).await
+    }
+
     async fn kv_published_at(
         &self,
         key: &str,
@@ -2118,9 +2125,46 @@ pub(super) fn delete_allowed_without_epoch(key: &str, last: Option<&Value>) -> b
 pub(super) type CreatePreview =
     Arc<dyn Fn(&RegistryStore, Option<&Value>) -> Result<Value, HandlerError> + Send + Sync>;
 
+pub(super) fn create_after_image(body: &Value) -> Option<&Value> {
+    if body["op"] == CREATE {
+        Some(body)
+    } else if body["op"] == "project.shared" && body["agents"][0]["op"] == CREATE {
+        body["agents"].get(0)
+    } else {
+        None
+    }
+}
+
 struct CreateReplan<'a> {
     residence: &'a Residence,
     preview: CreatePreview,
+}
+
+impl CreateReplan<'_> {
+    async fn body(&self, saved: Option<Value>, deadline: Instant) -> Result<Value, HandlerError> {
+        let preview = self.preview.clone();
+        let body = self
+            .residence
+            .sql
+            .run(deadline, "preview_agent_create", move |store| {
+                preview(store, saved.as_ref())
+            })
+            .await?;
+        if body["op"] == "project.shared" {
+            match self.residence.backend.check_head_handover(deadline).await {
+                Ok(()) => (),
+                Err(error) if crate::head_handover::bundle_unsupported(&error) => {
+                    // The preview rolled back. Publish only the already-drawn
+                    // head and let its residence holder adopt the reports.
+                    return create_after_image(&body).cloned().ok_or_else(|| {
+                        bad_record("head handover preview has no create after-image")
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(body)
+    }
 }
 
 impl LogReplan for CreateReplan<'_> {
@@ -2138,16 +2182,13 @@ impl LogReplan for CreateReplan<'_> {
         _id: String,
         deadline: Instant,
     ) -> futures_util::future::BoxFuture<'_, Result<Replanned, HandlerError>> {
-        let preview = self.preview.clone();
-        Box::pin(self.residence.sql.run(
-            deadline,
-            "replan_agent_create",
-            move |store| match preview(store, Some(&saved)) {
+        Box::pin(async move {
+            match self.body(Some(saved), deadline).await {
                 Ok(body) => Ok(Replanned::Body(body)),
                 Err(error) if deferred(&error) => Err(error),
                 Err(error) => Ok(Replanned::Refused(error)),
-            },
-        ))
+            }
+        })
     }
 }
 
@@ -2201,41 +2242,41 @@ impl Residence {
             return Err(self.not_ready());
         }
         let writer_ep = self.request_episode(attempt, deadline).await?;
+        let replan = preview.map(|preview| CreateReplan {
+            residence: self,
+            preview,
+        });
         let first = if attempt.is_some() {
             resume_only()
         } else {
             let expected = self.backend.applied(deadline).await?;
-            let preview = preview
-                .clone()
+            let replan = replan
+                .as_ref()
                 .ok_or_else(|| bad_record("create preview missing"))?;
-            let body = self
-                .sql
-                .run(deadline, "preview_agent_create", move |store| {
-                    preview(store, None)
-                })
-                .await?;
+            let body = replan.body(None, deadline).await?;
+            let kind = if body["op"] == "project.shared" {
+                "project.shared"
+            } else {
+                CREATE
+            };
             Step {
                 name: CREATE.into(),
                 key: LOG_KEY.into(),
                 expected,
                 payload: Payload::Record {
-                    kind: CREATE.into(),
+                    kind: kind.into(),
                     body,
                     snapshot_id: None,
                 },
             }
         };
         let next = |saved: &Value| {
-            let agent = saved["agent_id"]
-                .as_str()
+            let agent = create_after_image(saved)
+                .and_then(|entry| entry["agent_id"].as_str())
                 .filter(|id| entorhinal_core::agent::valid_agent_id(id))
                 .ok_or_else(|| bad_record("saved create has no valid Fonso id"))?;
             Ok(Record::new(&self.box_id, writer_ep, 1, false).step(CREATE_KV, key(agent), 0))
         };
-        let replan = preview.map(|preview| CreateReplan {
-            residence: self,
-            preview,
-        });
         self.backend
             .write(
                 &hub_write::Request {

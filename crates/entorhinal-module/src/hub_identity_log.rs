@@ -981,6 +981,22 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 ops.push(op);
             }
         };
+        if body["op"] == "project.shared" {
+            if let Some(agents) = body["agents"].as_array() {
+                if agents
+                    .iter()
+                    .any(|agent| agent["op"] != "agent.set_namespace")
+                {
+                    push(entorhinal_core::agent::HEAD_HANDOVER_OP);
+                }
+                if agents
+                    .iter()
+                    .any(|agent| agent["op"] == entorhinal_core::agent::SET_SUPERVISOR_OP)
+                {
+                    push(entorhinal_core::agent::SET_SUPERVISOR_OP);
+                }
+            }
+        }
         for (table, capability) in entorhinal_core::catalog_auto_updates::TABLE_OPS {
             if body["tables"].get(table).is_some() {
                 push(capability);
@@ -1121,6 +1137,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .join_applying
             .load(Ordering::Acquire);
         self.require_members_shared_op(op, applied, false, skip_self, deadline)
+            .await
+    }
+
+    pub(super) async fn require_head_handover(
+        &self,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.require_shared_op(entorhinal_core::agent::HEAD_HANDOVER_OP, deadline)
+            .await?;
+        self.require_shared_op(entorhinal_core::agent::SET_SUPERVISOR_OP, deadline)
             .await
     }
 

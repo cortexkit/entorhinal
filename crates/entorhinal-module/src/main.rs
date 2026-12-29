@@ -189,6 +189,7 @@ mod participant_client_thalamus_v3_samples_tests;
 #[cfg(test)]
 mod participant_client_thalamus_v4_samples_tests;
 // The move driver uses discovery on admission, not at module startup.
+mod head_handover;
 #[allow(dead_code)]
 mod participant_discovery;
 mod permissions;
@@ -976,6 +977,7 @@ struct ProjectsHandler {
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
     root_maintenance_sql: Arc<move_driver::SqlOperations>,
+    head_handover_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
     move_driver_task: Mutex<Option<move_driver::MoveDriver>>,
@@ -1554,6 +1556,7 @@ impl ProjectsHandler {
             catalog_update_checks: Arc::default(),
             catalog_sql,
             root_maintenance_sql: Arc::default(),
+            head_handover_task: Mutex::new(None),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
             )),
@@ -1822,6 +1825,7 @@ impl ProjectsHandler {
     }
 
     async fn stop_store_tasks(&self) {
+        self.stop_head_handover().await;
         self.stop_replacement_watch().await;
         self.root_maintenance_sql.wait().await;
         self.project_folders.stop().await;
@@ -2025,6 +2029,7 @@ impl ModuleHandler for ProjectsHandler {
                     root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
+                    move_wake.hub_changed();
                     move_wake.notify_one();
                     move_wake.notify_waiters();
                     catalog_poll_wake.notify_one();
@@ -2051,6 +2056,7 @@ impl ModuleHandler for ProjectsHandler {
         }
         self.start_replacement_watch();
         self.start_catch_up();
+        self.start_head_handover();
         self.start_catalog_poll();
         self.start_catalog_browse();
         self.start_catalog_install_target();

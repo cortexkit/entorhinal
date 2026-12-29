@@ -1311,19 +1311,23 @@ fn install_agent(
     Ok((seq, payload))
 }
 
-/// Applies a `project.shared` entry that carries agents (a placement carry or
-/// the workspace correction) the way the writer journaled it: the project row
-/// first when the entry changes project tables, then one `agent.set_namespace`
-/// row per agent, so this machine's `agent.changes` serves those rows too.
-/// The received entry is recorded on the project row, or on the last agent
-/// row when there is no project row; rebuild restores everything from it, so
-/// the other agent rows are marked as received and not replayed on their own.
+/// Applies a `project.shared` entry that carries agents: the project row first
+/// when the entry changes project tables, then one row per agent in wire order,
+/// so this machine's `agent.changes` serves them too. A handover puts the new
+/// head first, before any report's supervisor foreign key refers to it.
+/// The project row, the create row, or (for a batch of edits only) the last
+/// agent row records the entry. Rebuild uses that entry, not the other received
+/// rows, which are kept to serve the change feed.
 fn apply_carried(
     tx: &Transaction<'_>,
     project: &ProjectEntry,
     entry: &RemoteEntry,
 ) -> rusqlite::Result<i64> {
     let mut tagged = None;
+    let creates_head = project
+        .agents
+        .first()
+        .is_some_and(|agent| agent.op == "agent.create");
     if !project.tables.is_empty() {
         let seq = append(tx, &project.op, &json!({}), "log", None, 0, "entorhinal")?;
         project.apply(tx, seq)?;
@@ -1335,7 +1339,9 @@ fn apply_carried(
             "UPDATE registry_journal SET payload_json=?1,origin='log' WHERE seq=?2",
             params![String::from_utf8(canonical_bytes(&payload)).unwrap(), seq],
         )?;
-        if project.tables.is_empty() {
+        // The create row identifies the creator for the initial residence claim
+        // and recovers the create reply if that claim's acknowledgement is lost.
+        if project.tables.is_empty() && (!creates_head || agent.op == "agent.create") {
             tagged = Some((seq, payload));
         }
     }
@@ -1346,6 +1352,8 @@ fn apply_carried(
 
 #[cfg(test)]
 mod tests {
+    mod head_handover_tests;
+
     use super::*;
     use crate::{
         mutations::tests::Fixture,

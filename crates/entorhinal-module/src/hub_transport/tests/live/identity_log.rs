@@ -760,6 +760,7 @@ impl IdentityRig {
 
 mod avatar_manifest;
 mod epochs;
+mod head_handover;
 mod hub_join;
 mod hub_move;
 mod residence;

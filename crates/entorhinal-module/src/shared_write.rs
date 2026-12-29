@@ -2516,6 +2516,7 @@ struct InstallTargetWrite {
 
 #[derive(Clone)]
 enum Write {
+    AdoptOrphans(Arc<super::head_handover::Adoption>),
     PlacementBackfill(entorhinal_core::placement::BackfillRequest),
     ManifestAvatar(Arc<agent_ops::AvatarBatchApproval>, usize),
     Retire(Arc<agent_ops::RetirementBatchApproval>, usize),
@@ -2774,6 +2775,7 @@ impl Write {
         principal: &str,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
         let key = match self {
+            Self::AdoptOrphans(adoption) => Some(adoption.request_key.as_str()),
             Self::PlacementBackfill(r) => r.request_key.as_deref(),
             Self::User(req) => return store.probe_user_set(req).map_err(Into::into),
             Self::AutoUpdates(..) => unreachable!("automatic updates probe before confirmation"),
@@ -2843,6 +2845,7 @@ impl Write {
             .with_create_avatar(avatar)
             .with_confirmation(confirmation);
         match self {
+            Self::AdoptOrphans(adoption) => return adoption.apply_shared(store, now),
             Self::PlacementBackfill(r) => writer.placement_backfill(r, now),
             Self::User(req) => writer.user_set(req, now, approval),
             Self::AutoUpdates(req, computer) => {
@@ -4531,6 +4534,7 @@ impl ProjectsHandler {
             let now = (self.clock)();
             let write = prepared.expect("create is a shared write");
             let preview = move |store: &RegistryStore, saved: Option<&Value>| {
+                let saved = saved.and_then(super::hub_residence::create_after_image);
                 let id = saved
                     .and_then(|body| body["agent_id"].as_str())
                     .unwrap_or(&agent_id);
@@ -4889,6 +4893,35 @@ impl ProjectsHandler {
         ))
     }
 
+    pub(super) async fn write_head_adoption(
+        &self,
+        adoption: Arc<super::head_handover::Adoption>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let request = WireRequest {
+            method: entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
+            params: json!({"request_key":adoption.request_key}),
+        };
+        match self
+            .hub_shared_write(
+                &request,
+                Write::AdoptOrphans(adoption),
+                super::head_handover::PRINCIPAL,
+                None,
+                None,
+                deadline,
+            )
+            .await
+        {
+            Ok(reply) => {
+                self.record_mutation(Ok(reply))?;
+                Ok(())
+            }
+            Err(error) if error.code == "head_moved" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn hub_shared_write(
         &self,
         request: &WireRequest,
@@ -4944,6 +4977,7 @@ impl ProjectsHandler {
         };
         let now = saved_time.unwrap_or_else(self.clock);
         let principal = principal.to_owned();
+        let head_adoption = matches!(write, Write::AdoptOrphans(_));
         let preview = Arc::new(
             move |store: &RegistryStore, _: Option<&Value>, entry_id: &str| {
                 let consent = match &write {
@@ -5005,6 +5039,7 @@ impl ProjectsHandler {
             Ok(HubPreview::Local(_)) => Ok(crate::hub_write::Replanned::Refused(
                 HandlerError::new("head_moved", "operation no longer needs a shared entry"),
             )),
+            Err(error) if head_adoption && super::head_handover::retryable(&error) => Err(error),
             Err(error) => Ok(crate::hub_write::Replanned::Refused(error)),
         };
         hub_reply(

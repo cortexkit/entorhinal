@@ -37,7 +37,7 @@ pub use store::{
     OperatorApproval, PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
 };
 pub(crate) use store::{load_row, require_workspace};
-pub use supervisors::SET_OP as SET_SUPERVISOR_OP;
+pub use supervisors::{OrphanedProjectReports, HEAD_HANDOVER_OP, SET_OP as SET_SUPERVISOR_OP};
 pub use validate::*;
 
 use std::fmt;

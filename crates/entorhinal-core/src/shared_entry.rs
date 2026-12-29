@@ -422,11 +422,8 @@ pub fn canonical_bytes(value: &impl Serialize) -> Vec<u8> {
 }
 
 /// Mark the journal row at `seq` as this transaction's one shared entry.
-/// `agents` are the after-images of the `agent.set_namespace` rows the
-/// transaction appended (a placement carry or the workspace correction). When
-/// there are any, the entry is a `project.shared` entry holding them in agent
-/// id order next to the project delta (empty for the correction), so the log
-/// receives the project change and every carried agent as one entry.
+/// When the transaction carried agents or handed over a team, encode every
+/// after-image with the project delta in one `project.shared` entry.
 pub(crate) fn record_local_entry(
     tx: &Transaction<'_>,
     op: &str,
@@ -476,7 +473,10 @@ pub(crate) fn record_local_entry(
             Ok(())
         };
         let body = if !agents.is_empty() {
-            agents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+            // Install the new supervisor before writing any foreign keys to it.
+            agents.sort_by(|a, b| {
+                (a.op != "agent.create", &a.agent_id).cmp(&(b.op != "agent.create", &b.agent_id))
+            });
             let mut entry = before.project_delta(after, tx)?;
             entry.agents = agents;
             attribution(&mut entry)?;
@@ -645,21 +645,16 @@ impl ProjectEntry {
     }
 
     pub fn validate(&self, conn: &Connection) -> rusqlite::Result<()> {
-        // A `project.shared` entry carries agents only for a placement carry or
-        // the workspace correction, whose agent changes are all
-        // `agent.set_namespace`.
         if !matches!(
             self.op.as_str(),
             "project.shared" | "shared.snapshot" | crate::UNPLACE_PROJECT_OP
         ) || (self.op == "project.shared"
             && (self.member_name.is_some() || self.member_box.is_some()))
-            || (self.op == "project.shared"
-                && self
-                    .agents
-                    .iter()
-                    .any(|agent| agent.op != "agent.set_namespace"))
         {
             return Err(invalid("unsupported project entry op"));
+        }
+        if self.op == "project.shared" {
+            self.validate_carried_agents()?;
         }
         if self.op == crate::UNPLACE_PROJECT_OP {
             self.validate_unplace(conn)?;
@@ -791,6 +786,48 @@ impl ProjectEntry {
         }
         if let Some(member_box) = &self.member_box {
             member_box.validate()?;
+        }
+        Ok(())
+    }
+
+    fn validate_carried_agents(&self) -> rusqlite::Result<()> {
+        if self
+            .agents
+            .iter()
+            .all(|agent| agent.op == "agent.set_namespace")
+        {
+            return Ok(());
+        }
+        if self.agents.iter().any(|agent| {
+            !matches!(
+                agent.op.as_str(),
+                "agent.set_namespace" | "agent.create" | crate::agent::SET_SUPERVISOR_OP
+            )
+        }) {
+            return Err(invalid("unsupported project entry op"));
+        }
+        let invalid = || invalid("invalid head handover bundle");
+        if !self.tables.is_empty() {
+            return Err(invalid());
+        }
+        let first = &self.agents[0];
+        let project_id = first.row.project_id.as_ref().ok_or_else(invalid)?;
+        let (head, reports) = if first.op == "agent.create" {
+            if first.row.role != "head" || first.row.status != "live" {
+                return Err(invalid());
+            }
+            (Some(&first.row.agent_id), &self.agents[1..])
+        } else {
+            (None, self.agents.as_slice())
+        };
+        if reports.is_empty()
+            || reports.iter().any(|agent| {
+                agent.op != crate::agent::SET_SUPERVISOR_OP
+                    || agent.row.project_id.as_ref() != Some(project_id)
+                    || head.is_some_and(|head| agent.row.supervisor_agent_id.as_ref() != Some(head))
+            })
+        {
+            return Err(invalid());
         }
         Ok(())
     }

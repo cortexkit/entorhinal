@@ -1501,23 +1501,37 @@ impl JournalWriter<'_> {
                 entry.old_display_name = old_name;
                 entry.new_display_name = Some(entry.row.name.clone());
             }
+            let actor = actor.as_deref().unwrap_or("module");
+            let principal = if approval.is_some() {
+                "direct"
+            } else {
+                self.principal
+            };
+            let handover = if matches!(request, Mutation::Create(_)) && entry.row.role == "head" {
+                let project = entry.row.project_id.as_deref().expect("head has a project");
+                let reports = super::supervisors::orphaned_reports(tx, project, &entry.agent_id)?;
+                Some((entry.agent_id.clone(), reports))
+            } else {
+                None
+            };
             let mut action = journal::record(
                 tx,
                 entry,
                 value,
-                actor.as_deref().unwrap_or("module"),
+                actor,
                 if self.consent.is_some() {
                     None
                 } else {
                     Some(key)
                 },
                 now,
-                if approval.is_some() {
-                    "direct"
-                } else {
-                    self.principal
-                },
+                principal,
             )?;
+            if let Some((head, reports)) = handover {
+                super::supervisors::adopt_reports(
+                    tx, &head, &reports, actor, None, now, principal,
+                )?;
+            }
             if approval.is_some() {
                 action.payload["operator_confirmed"] = json!(true);
             }
