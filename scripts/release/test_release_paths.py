@@ -669,6 +669,7 @@ class ReleaseWorkflow(unittest.TestCase):
         "Verify release version and source",
         "Build darwin-arm64", "Build darwin-x64", "Build linux-x64", "Build linux-arm64",
         "Build windows-x64", "Build windows-arm64",
+        "Test windows-arm64 (1/3)", "Test windows-arm64 (2/3)", "Test windows-arm64 (3/3)",
         "Verify notarized darwin-arm64 app starts on macOS 15",
         "Verify notarized darwin-x64 app starts on macOS 15",
         "Verify all assets and generate the release manifest",
@@ -705,7 +706,10 @@ class ReleaseWorkflow(unittest.TestCase):
             self.assertNotIn("\t", self.TEXT)
         else:
             workflow = yaml.safe_load(self.TEXT)
-            self.assertEqual(set(workflow["jobs"]), {"verify", "build", "verify-macos-15", "assemble", "publish"})
+            self.assertEqual(
+                set(workflow["jobs"]),
+                {"verify", "build", "test-windows-arm64", "verify-macos-15", "assemble", "publish"},
+            )
             # YAML 1.1 reads the bare key `on` as true.
             inputs = workflow[True]["workflow_dispatch"]["inputs"]
             self.assertEqual(set(inputs), {"candidate_run_id", "candidate_checksums_sha256"})
@@ -733,6 +737,21 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn("if: matrix.target == 'darwin-x64'\n", check)
         self.assertIn("needs.verify.outputs.darwin_x64_notices_sha256", check)
         self.assertIn("shasum -a 256 -c -", check)
+
+    def test_windows_arm64_tests_run_sharded_in_parallel_with_build(self):
+        inline_test = self.step("build", "Test natively on ARM64")
+        self.assertIn("if: matrix.target == 'linux-arm64'\n", inline_test)
+        self.assertNotIn("windows-arm64", inline_test)
+
+        arm_job = self.job("test-windows-arm64")
+        self.assertIn("runs-on: windows-11-arm\n", arm_job)
+        self.assertIn("shard: [1, 2, 3]\n", arm_job)
+        self.assertIn("taiki-e/install-action@nextest\n", arm_job)
+        shard_step = self.step("test-windows-arm64", "Test natively on ARM64 (shard)")
+        self.assertIn(
+            "cargo nextest run --workspace --locked --no-fail-fast --partition hash:${{ matrix.shard }}/${{ matrix.shards }}",
+            shard_step,
+        )
 
     @unittest.skipUnless(shutil.which("bash") and shutil.which("git") and shutil.which("jq"), "needs bash, git and jq")
     def test_publish_ci_gate_requires_all_eight_ci_jobs_and_matching_steps(self):
@@ -800,13 +819,14 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(run_with(wrong_step).returncode, 1)
 
     def test_a_candidate_replaces_the_builds_but_still_publishes(self):
-        for job in ("build", "verify-macos-15"):
+        for job in ("build", "test-windows-arm64", "verify-macos-15"):
             self.assertEqual(self.job_condition(job), "needs.verify.outputs.candidate_run_id == ''")
         self.assertEqual(
             self.job_condition("assemble"),
             "${{ !failure() && !cancelled() && needs.verify.result == 'success' && "
             "(needs.verify.outputs.candidate_run_id != '' || "
-            "(needs.build.result == 'success' && needs.verify-macos-15.result == 'success')) }}")
+            "(needs.build.result == 'success' && needs.verify-macos-15.result == 'success' && "
+            "needs.test-windows-arm64.result == 'success')) }}")
         # Without a status function, GitHub skips a job when any job earlier in
         # its needs chain was skipped, as the builds are for a reused candidate.
         self.assertEqual(

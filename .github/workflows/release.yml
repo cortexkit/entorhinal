@@ -121,6 +121,7 @@ jobs:
                   "Verify release version and source",
                   "Build darwin-arm64", "Build darwin-x64", "Build linux-x64", "Build linux-arm64",
                   "Build windows-x64", "Build windows-arm64",
+                  "Test windows-arm64 (1/3)", "Test windows-arm64 (2/3)", "Test windows-arm64 (3/3)",
                   "Verify notarized darwin-arm64 app starts on macOS 15",
                   "Verify notarized darwin-x64 app starts on macOS 15",
                   "Verify all assets and generate the release manifest"
@@ -128,7 +129,7 @@ jobs:
                 | [$run.jobs[] | select(.name == $name) | .conclusion] == ["success"]
               )')
           if [[ "$complete" != true ]]; then
-            echo "::error::run $CANDIDATE_RUN_ID is not a successful manual Release run of $REVISION with all ten candidate jobs"
+            echo "::error::run $CANDIDATE_RUN_ID is not a successful manual Release run of $REVISION with all thirteen candidate jobs"
             exit 1
           fi
           echo "Verified candidate run $CANDIDATE_RUN_ID for $REVISION"
@@ -209,7 +210,7 @@ jobs:
     needs: verify
     if: needs.verify.outputs.candidate_run_id == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.target == 'windows-arm64' && 90 || ((matrix.target == 'linux-arm64' || matrix.target == 'darwin-x64') && 60 || 45) }}
+    timeout-minutes: ${{ (matrix.target == 'linux-arm64' || matrix.target == 'darwin-x64') && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -287,9 +288,10 @@ jobs:
             Write-Output "::warning::Defender exclusions not applied: $($_.Exception.Message)"
           }
 
-      # Push CI does not cover these two native targets.
+      # Push CI does not cover linux-arm64; windows-arm64 runs sharded in parallel
+      # in test-windows-arm64 so the single build job stays well inside its budget.
       - name: Test natively on ARM64
-        if: matrix.target == 'linux-arm64' || matrix.target == 'windows-arm64'
+        if: matrix.target == 'linux-arm64'
         run: cargo test --workspace --locked
 
       - uses: actions/setup-python@v5
@@ -459,6 +461,65 @@ jobs:
           path: target/release-assets/
           if-no-files-found: error
 
+  test-windows-arm64:
+    name: Test windows-arm64 (${{ matrix.shard }}/${{ matrix.shards }})
+    needs: verify
+    if: needs.verify.outputs.candidate_run_id == ''
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        shards: [3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Require the native runner and Rust toolchain
+        run: |
+          host=$(rustc --print host-tuple)
+          if [[ "$RUNNER_ARCH:$host" != "ARM64:aarch64-pc-windows-msvc" ]]; then
+            echo "::error::windows-arm64 requires a native runner and Rust toolchain; found $RUNNER_ARCH / $host"
+            exit 1
+          fi
+
+      - name: Require PowerShell 7.3+ on PATH
+        shell: pwsh
+        run: |
+          if ($PSVersionTable.PSVersion -lt [version]"7.3") {
+            throw "missing pwsh 7.3+ on PATH"
+          }
+          $PSVersionTable.PSVersion.ToString()
+
+      # Match Windows push CI so Defender does not scan every test binary
+      # and temporary SQLite file the suite creates on this disposable runner.
+      - name: Exclude the build and temp folders from Defender
+        shell: pwsh
+        run: |
+          # This only speeds the build up. Some hosted runners have no running
+          # Defender service (0x800106ba), so a failure here must not fail the job.
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo" -ErrorAction Stop
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+          } catch {
+            Write-Output "::warning::Defender exclusions not applied: $($_.Exception.Message)"
+          }
+
+      - uses: taiki-e/install-action@nextest
+
+      # Split the native ARM64 suite across three parallel shards alongside the
+      # release build instead of running it serially inside Build windows-arm64.
+      - name: Test natively on ARM64 (shard)
+        run: cargo nextest run --workspace --locked --no-fail-fast --partition hash:${{ matrix.shard }}/${{ matrix.shards }}
+
   verify-macos-15:
     name: Verify notarized ${{ matrix.target }} app starts on macOS 15
     needs: [verify, build]
@@ -504,10 +565,10 @@ jobs:
 
   assemble:
     name: Verify all assets and generate the release manifest
-    needs: [verify, build, verify-macos-15]
-    # Reusing a candidate skips both build jobs, and a job is skipped along with
-    # its needs unless its condition calls a status function.
-    if: ${{ !failure() && !cancelled() && needs.verify.result == 'success' && (needs.verify.outputs.candidate_run_id != '' || (needs.build.result == 'success' && needs.verify-macos-15.result == 'success')) }}
+    needs: [verify, build, verify-macos-15, test-windows-arm64]
+    # Reusing a candidate skips all build and test jobs, and a job is skipped along
+    # with its needs unless its condition calls a status function.
+    if: ${{ !failure() && !cancelled() && needs.verify.result == 'success' && (needs.verify.outputs.candidate_run_id != '' || (needs.build.result == 'success' && needs.verify-macos-15.result == 'success' && needs.test-windows-arm64.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
