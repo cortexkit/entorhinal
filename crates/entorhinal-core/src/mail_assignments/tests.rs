@@ -1,7 +1,7 @@
 use super::*;
 use crate::mutations::tests::{result, Fixture};
 use crate::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
-use crate::shared_entry::{canonical_bytes, SharedState};
+use crate::shared_entry::{canonical_bytes, ProjectEntry, SharedState};
 use serde_json::json;
 
 const BOX: &str = "01010101010101010101010101010101";
@@ -707,7 +707,7 @@ fn mail_snapshot_after_images_keep_mail_but_not_local_reviews() {
     assert!(dest.store.verify().unwrap().ok);
     assert!(dest.store.rebuild().unwrap().replay.ok);
 
-    let mut malformed = body;
+    let mut malformed = body.clone();
     malformed.tables.get_mut("mail_assignment").unwrap().upsert[0].insert(
         "rule_json".into(),
         json!(r#"{"all_new":false,"all_new":true}"#),
@@ -716,6 +716,43 @@ fn mail_snapshot_after_images_keep_mail_but_not_local_reviews() {
         dest.store
             .apply_remote_entry(&envelope(2, "snapshot", canonical_bytes(&malformed)), None),
         "apply_failed",
+    );
+    let supersede = |body: &ProjectEntry| {
+        let mut value = serde_json::to_value(body).unwrap();
+        value["snapshot_id"] = json!("snap-2");
+        value["part"] = json!(1);
+        value["parts"] = json!(1);
+        value["supersedes_through"] = json!(1);
+        envelope(2, "snapshot", serde_json::to_vec(&value).unwrap())
+    };
+    let mut drops_restriction = body.clone();
+    for table in [
+        "mail_restriction",
+        "mail_assignment",
+        "mail_assignment_history",
+        "mail_computer_ack",
+    ] {
+        drops_restriction.tables.remove(table);
+    }
+    let err = dest
+        .store
+        .apply_remote_snapshot(&[supersede(&drops_restriction)], None)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Snapshot forgets mail restrictions or assignment IDs"),
+        "unexpected error: {err}"
+    );
+    let mut drops_tombstone = body;
+    drops_tombstone.tables.remove("mail_assignment_tombstone");
+    let err = dest
+        .store
+        .apply_remote_snapshot(&[supersede(&drops_tombstone)], None)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Snapshot forgets mail restrictions or assignment IDs"),
+        "unexpected error: {err}"
     );
     assert_eq!(snapshot(&dest, &a), snapshot(&f, &a));
 }
