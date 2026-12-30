@@ -17,6 +17,7 @@ cingulate-grant = { workspace = true }
 chrono-tz = { version = "0.10", default-features = false }
 cortexkit-paths = { workspace = true }
 cortexkit-lease = { workspace = true }
+cortexkit-mail-source = { workspace = true }
 cortexkit-store = { workspace = true }
 cortexkit-store-types = { workspace = true }
 getrandom = { workspace = true }
