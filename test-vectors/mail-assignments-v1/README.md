@@ -2,12 +2,11 @@
 
 Each JSON file records the request, reply, and daemon-assigned caller
 identity (a direct client or a named module) for one `mail-assignments/v1`
-management operation from the Entorhinal module. The
-fixture uses a fixed clock, deterministic IDs, and simulated Gmail and Apple
-Mail source-address replies. The `active.json` snapshot has no rows: the
-fixture is local-only, so `agent.where` does not identify this computer as
-the agent's current holder. The active commit and provider access recordings
-show an active assignment independently of the agent's whereabouts.
+management operation from the Entorhinal module. The fixture uses a fixed
+clock, deterministic IDs, and simulated Gmail and Apple Mail
+`mail.source_addresses` replies. Because the fixture runs in local-only mode
+with no remote hub, `sync_state` is `current` and `active.json` includes
+the active local assignment.
 
 Regenerate the samples and their checksums with:
 

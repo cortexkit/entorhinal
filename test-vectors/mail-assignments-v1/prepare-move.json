@@ -2,9 +2,23 @@
   "caller": "direct",
   "reply": {
     "result": {
+      "address": "billing@example.com",
       "agent_id": "agent_1123456789abcdef",
+      "change": {
+        "address_id": "adr-1",
+        "assignment_id": "00000000000000000000000000000002",
+        "computer_id": "01010101010101010101010101010101",
+        "expected_owner": "agent_0123456789abcdef",
+        "expected_revision": "1",
+        "kind": "move",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      },
       "change_kind": "move",
-      "digest": "2650cae4a29c951e017d8018b787cf04362fb1b5a4896e067aa03a10aea7f74b",
+      "digest": "7589490d6d65b34e0b7e24cbbf0710c91f10e2ebb9ac634a511bfc35bfc1bb8e",
       "expires_at_ms": 300700,
       "limits_now": [
         {
@@ -40,7 +54,10 @@
       "agent_id": "agent_1123456789abcdef",
       "change": {
         "address_id": "adr-1",
+        "assignment_id": "00000000000000000000000000000002",
         "computer_id": "01010101010101010101010101010101",
+        "expected_owner": "agent_0123456789abcdef",
+        "expected_revision": "1",
         "kind": "move",
         "module_id": "plexus",
         "rule": {

@@ -1,0 +1,20 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "assignment_id": "00000000000000000000000000000004",
+      "change_kind": "assign",
+      "effective_ms": 700,
+      "restriction_revision": "1",
+      "revision": "1",
+      "state": "active",
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "active"
+    }
+  }
+}

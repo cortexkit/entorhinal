@@ -25,7 +25,7 @@ use super::{
     fake_mail_source::FakeMailSource,
     provider_client::{Availability, MailSourceClient},
 };
-use super::{ACCESS, ACK, ACTIVE, COMMIT, PREPARE, READ, RESTRICTIONS, WATCH};
+use super::{ACCESS, ACK, ACTIVE, COMMIT, PREPARE, READ, RESTRICTIONS, RESULT, WATCH};
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     hub_identity_log::{LocalReplan, SharedLog},
@@ -218,7 +218,7 @@ async fn served_admission_uses_route_principal_and_device_scope_only() {
     f.bind(flow, reserved("plexus"), Some(&flow_stamp(Some("flow-x"))));
     f.bind(non_provider, reserved("basal"), None);
     for route in [fonso, flow, paired_fonso] {
-        for method in [PREPARE, COMMIT, ACTIVE] {
+        for method in [PREPARE, COMMIT, RESULT, ACTIVE] {
             let reply = f.request(route, method, json!({})).await;
             assert_eq!(
                 reply["error"]["code"], "caller_forbidden",
@@ -241,6 +241,10 @@ async fn served_admission_uses_route_principal_and_device_scope_only() {
     for route in [PLEXUS, CEREB] {
         let reply = f.request(route, ACTIVE, json!({})).await;
         assert_eq!(reply["error"]["code"], "caller_forbidden");
+        let res = f
+            .request(route, RESULT, json!({"request_id":"missing"}))
+            .await;
+        assert_eq!(res["error"]["code"], "caller_forbidden");
         f.ok(route, RESTRICTIONS, json!({})).await;
     }
     let spoof = f
@@ -343,6 +347,14 @@ async fn commit_rechecks_source_and_replays_changed_since_review_without_prompti
     assert_eq!(failure["error"]["code"], "changed_since_review");
     *f.source.gmail.lock().unwrap() = GMAIL.as_bytes().to_vec();
     assert_eq!(f.request(DIRECT, COMMIT, request).await, failure);
+    assert_eq!(
+        f.ok(DIRECT, RESULT, json!({"request_id":"changed"})).await,
+        json!({"status":"not_done","code":"changed_since_review"})
+    );
+    assert_eq!(
+        f.ok(APP, RESULT, json!({"request_id":"changed"})).await,
+        json!({"status":"unknown"})
+    );
     assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
     assert!(f
         .store()
@@ -713,6 +725,9 @@ async fn served_vectors() {
 
     let mut take = assign();
     take["kind"] = json!("move");
+    take["assignment_id"] = id.clone();
+    take["expected_revision"] = json!("1");
+    take["expected_owner"] = json!(AGENT);
     let mov = record(
         &f,
         &mut records,
@@ -725,6 +740,44 @@ async fn served_vectors() {
     assert_eq!(mov["previous"]["assignment_id"], id);
     assert_eq!(mov["needs_presence"], true);
     f.ok(DIRECT, COMMIT, commit(&mov, "move")).await;
+    assert_eq!(
+        record(
+            &f,
+            &mut records,
+            "result-done.json",
+            DIRECT,
+            RESULT,
+            json!({"request_id":"active"})
+        )
+        .await["status"],
+        "done"
+    );
+    assert_eq!(
+        record(
+            &f,
+            &mut records,
+            "result-unknown.json",
+            DIRECT,
+            RESULT,
+            json!({"request_id":"never-sent"})
+        )
+        .await["status"],
+        "unknown"
+    );
+    let mut wrong_move = assign();
+    wrong_move["kind"] = json!("move");
+    wrong_move["assignment_id"] = id.clone();
+    wrong_move["expected_revision"] = json!("1");
+    wrong_move["expected_owner"] = json!(OTHER);
+    assert_eq!(
+        f.request(
+            DIRECT,
+            PREPARE,
+            json!({"agent_id":AGENT,"change":wrong_move})
+        )
+        .await["error"]["code"],
+        "changed_since_review"
+    );
     let taken = record(
         &f,
         &mut records,
@@ -804,7 +857,11 @@ async fn served_vectors() {
         json!({"agent_id":AGENT}),
     )
     .await;
-    record(&f, &mut records, "active.json", DIRECT, ACTIVE, json!({})).await;
+    let active_list = record(&f, &mut records, "active.json", DIRECT, ACTIVE, json!({})).await;
+    assert_eq!(active_list["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(active_list["sync_state"], "current");
+    let paged = f.ok(CEREB, RESTRICTIONS, json!({"limit":1})).await;
+    assert!(paged["next_cursor"].is_string());
     record(
         &f,
         &mut records,
@@ -823,6 +880,40 @@ async fn served_vectors() {
         json!({"agent_id":AGENT,"fresh":true}),
     )
     .await;
+    // Record a deterministic not_done receipt via mail.result after a mid-commit mismatch.
+    let mismatch_review = f
+        .prepare(
+            DIRECT,
+            AGENT,
+            json!({"kind":"edit","assignment_id":assigned,"expected_revision":"2","rule":{"from":["narrow@example.org"]}}),
+        )
+        .await;
+    let source = f.source.clone();
+    *f.prompt.on_confirm.lock().unwrap() = None;
+    let prev = source.discovery.lock().unwrap().as_ref().unwrap().clone();
+    source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert("cerebellum".into(), Availability::TooOld);
+    let _ = f
+        .request(DIRECT, COMMIT, commit(&mismatch_review, "not-done"))
+        .await;
+    *source.discovery.lock().unwrap() = Ok(prev);
+    assert_eq!(
+        record(
+            &f,
+            &mut records,
+            "result-not-done.json",
+            DIRECT,
+            RESULT,
+            json!({"request_id":"not-done"})
+        )
+        .await,
+        json!({"status":"not_done","code":"changed_since_review"})
+    );
     publish_vectors(records);
 }
 

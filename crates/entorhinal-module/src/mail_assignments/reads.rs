@@ -74,7 +74,8 @@ fn access_row(row: &MailAssignment) -> Value {
 
 fn sync_state(log: &IdentityLogStatus, connected: bool, checked: bool) -> &'static str {
     if log.state == "disabled" && !checked && !connected {
-        "local"
+        // In local-only mode the local store is authoritative.
+        "current"
     } else if log.state != "enabled" || !connected {
         "offline"
     } else if checked || log.last_applied_position >= log.last_seen_head {
@@ -333,7 +334,9 @@ impl ProjectsHandler {
                 let mut value = json!({"restrictions":rows.restrictions.iter().map(|row| json!({
                     "agent_id":row.agent_id,"restriction_revision":row.restriction_revision,"broad_access_restricted":row.broad_access_restricted
                 })).collect::<Vec<_>>()});
-                if let Some(next) = rows.next { value["next"] = json!(next); }
+                if let Some(next) = rows.next {
+                    value["next_cursor"] = json!(next);
+                }
                 Ok(value)
             })
         }).await
@@ -352,6 +355,7 @@ impl ProjectsHandler {
         let shared = self.hub_backend_selected();
         self.mail_sql().run(deadline, super::ACTIVE, move |store| {
             snapshot(store, connected, false, |log| {
+                let local_only = residence.is_none() && !shared && log.state == "disabled";
                 let mut held = Vec::new();
                 for id in store.mail_active_agents(&local)? {
                     let location = match &residence {
@@ -359,13 +363,17 @@ impl ProjectsHandler {
                         None if shared || log.state != "disabled" => store.agent_where_from(&id, AgentWhereSource::HubStarting),
                         None => store.agent_where_from(&id, AgentWhereSource::Local),
                     }?;
-                    if location.status == "held_here" && !location.stale && location.moving.is_none() {
+                    let here = location.status == "held_here"
+                        || (local_only && location.status == "unclaimed");
+                    if here && !location.stale && location.moving.is_none() {
                         held.push(id);
                     }
                 }
                 let page = store.mail_active_page(&local, &held, page.cursor.as_ref(), limit)?;
                 let mut value = json!({"assignments":page.assignments.iter().map(assignment_row).collect::<Vec<_>>()});
-                if let Some(next) = page.next { value["next"] = json!(next); }
+                if let Some(next) = page.next {
+                    value["next_cursor"] = json!(next);
+                }
                 Ok(value)
             })
         }).await

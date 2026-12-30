@@ -2,7 +2,16 @@
   "caller": "direct",
   "reply": {
     "result": {
+      "address": "billing+uk@example.com",
       "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "assignment_id": "00000000000000000000000000000004",
+        "expected_revision": "2",
+        "kind": "edit",
+        "rule": {
+          "all_new": true
+        }
+      },
       "change_kind": "edit",
       "digest": "845d0d17e7df65c572750c5d47f8eaff5d02ee662f64671075f46c86008bf104",
       "expires_at_ms": 300700,

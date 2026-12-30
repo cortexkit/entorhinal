@@ -36,12 +36,9 @@ pub(super) enum Change {
     Move {
         #[serde(flatten)]
         target: Target,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        expected_previous_agent_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        expected_previous_assignment_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        expected_previous_revision: Option<String>,
+        assignment_id: String,
+        expected_revision: String,
+        expected_owner: String,
     },
     Edit {
         assignment_id: String,
@@ -73,10 +70,24 @@ impl Change {
 
     fn normalize(&mut self) -> Result<(), HandlerError> {
         let rule = match self {
-            Self::Assign(target) | Self::Move { target, .. } => {
+            Self::Assign(target) => {
                 validate_id(&target.module_id)?;
                 validate_id(&target.computer_id)?;
                 validate_id(&target.address_id)?;
+                &mut target.rule
+            }
+            Self::Move {
+                target,
+                assignment_id,
+                expected_revision,
+                expected_owner,
+            } => {
+                validate_id(&target.module_id)?;
+                validate_id(&target.computer_id)?;
+                validate_id(&target.address_id)?;
+                validate_id(assignment_id)?;
+                revision(expected_revision)?;
+                validate_id(expected_owner)?;
                 &mut target.rule
             }
             Self::Edit {
@@ -180,23 +191,17 @@ fn read_store(
         }
         Change::Move {
             target,
-            expected_previous_agent_id,
-            expected_previous_assignment_id,
-            expected_previous_revision,
+            assignment_id,
+            expected_revision,
+            expected_owner,
         } => {
             let owner = store
                 .mail_address_assignment(&target.computer_id, target.source, &target.address_id)?
                 .filter(|row| row.agent_id != agent)
                 .ok_or_else(changed)?;
-            if expected_previous_agent_id
-                .as_ref()
-                .is_some_and(|id| id != &owner.agent_id)
-                || expected_previous_assignment_id
-                    .as_ref()
-                    .is_some_and(|id| id != &owner.assignment_id)
-                || expected_previous_revision
-                    .as_ref()
-                    .is_some_and(|rev| rev != &owner.revision)
+            if &owner.agent_id != expected_owner
+                || &owner.assignment_id != assignment_id
+                || &owner.revision != expected_revision
             {
                 return Err(changed());
             }
@@ -513,9 +518,12 @@ impl ProjectsHandler {
             .collect::<Vec<_>>();
         let mut reply = json!({
             "review_id":review_id,"digest":digest,"expires_at_ms":expires_at_ms,"agent_id":request.agent_id,
-            "change_kind":change_kind,"rule_change":rule_change,"needs_presence":needs_presence,
-            "limits_now":limits_now,"waiting":waiting,
+            "change":request.change,"change_kind":change_kind,"rule_change":rule_change,
+            "needs_presence":needs_presence,"limits_now":limits_now,"waiting":waiting,
         });
+        if let Some(address) = live.address.as_ref() {
+            reply["address"] = json!(address.address);
+        }
         if change_kind == ChangeKind::Move {
             reply["previous"] = previous(inspected.previous.as_ref().ok_or_else(changed)?);
         }

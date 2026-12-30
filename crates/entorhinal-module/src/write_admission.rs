@@ -1,6 +1,7 @@
 use crate::{
     archive_ops, catalog_agent, catalog_install_target, catalog_use, claims, hub_leave, hub_move,
-    hub_residence, member, move_admission, move_ops, permissions, role_leases, roles, sessions,
+    hub_residence, mail_assignments, member, move_admission, move_ops, permissions, role_leases,
+    roles, sessions,
 };
 
 /// Writes that have their own route admission instead of the usual operator
@@ -35,4 +36,7 @@ pub(super) const SELF_ADMITTED_METHODS: &[&str] = &[
     hub_leave::PREPARE,
     hub_leave::FINALIZE,
     hub_leave::ABORT,
+    mail_assignments::PREPARE,
+    mail_assignments::COMMIT,
+    mail_assignments::ACK,
 ];

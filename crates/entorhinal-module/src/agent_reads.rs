@@ -2168,6 +2168,12 @@ mod tests {
             "role.read",
             "role.fence",
             "role.lease",
+            "mail.assignments_read",
+            "mail.assignments_watch",
+            "mail.result",
+            "mail.active",
+            "mail.restrictions",
+            "mail.access",
         ];
         let expected_mutations = [
             "placement.backfill",
@@ -2270,6 +2276,9 @@ mod tests {
             "role.lease.release",
             "role.lease.yield",
             "agent.take",
+            "mail.prepare",
+            "mail.commit",
+            "mail.restriction_ack",
         ];
         for (kind, names) in [
             ("query", expected_queries.as_slice()),
@@ -2339,7 +2348,9 @@ mod tests {
                 "agent-data-refs/v1",
                 "hub-move-callosum/v1",
                 "hub-admit-target/v1",
-                "hub-leave/v1"
+                "hub-leave/v1",
+                "mail-assignments/v1",
+                "operator-app/v1"
             ])
         );
         assert_eq!(manifest["capabilities"]["requires"], json!([]));
@@ -2364,6 +2375,7 @@ mod tests {
                 "project.computers_watch",
                 "project.folder_jobs_watch",
                 "role.lease",
+                "mail.assignments_watch",
             ])
         );
     }

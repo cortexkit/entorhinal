@@ -1,0 +1,14 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "status": "unknown"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "never-sent"
+    }
+  }
+}

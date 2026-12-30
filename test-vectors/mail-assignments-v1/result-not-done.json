@@ -1,0 +1,15 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "code": "changed_since_review",
+      "status": "not_done"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "not-done"
+    }
+  }
+}

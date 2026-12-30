@@ -3,6 +3,11 @@
   "reply": {
     "result": {
       "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "assignment_id": "00000000000000000000000000000004",
+        "expected_revision": "2",
+        "kind": "unassign"
+      },
       "change_kind": "unassign",
       "digest": "ecbf98cfa357fe60da26f472a109fcd40a27406d7f4a1afe9a21ec693872b8a6",
       "expires_at_ms": 300700,

@@ -34,6 +34,7 @@ use provider_client::{MailSourceClient, Providers};
 
 pub(super) const PREPARE: &str = "mail.prepare";
 pub(super) const COMMIT: &str = "mail.commit";
+pub(super) const RESULT: &str = "mail.result";
 pub(super) const READ: &str = "mail.assignments_read";
 pub(super) const WATCH: &str = "mail.assignments_watch";
 pub(super) const ACTIVE: &str = "mail.active";
@@ -51,6 +52,11 @@ pub(super) const OPERATIONS: &[(&str, bool, &str)] = &[
         COMMIT,
         true,
         "Commit a reviewed mail assignment change after required operator verification.",
+    ),
+    (
+        RESULT,
+        false,
+        "Read the recorded outcome of a mail assignment commit request.",
     ),
     (
         READ,
@@ -312,6 +318,10 @@ impl ProjectsHandler {
                     received,
                 )
                 .await
+            }
+            RESULT => {
+                self.mail_result(params, operator(&admission)?, deadline)
+                    .await
             }
             READ => {
                 admit_read(&admission)?;

@@ -29,15 +29,25 @@ struct Commit {
     request_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResultRequest {
+    request_id: String,
+}
+
+fn commit_key(caller: &str, request_id: &str) -> String {
+    // The local receipt and hub request tables have flat key spaces.
+    // Namespacing the caller's key keeps the same request ID independent
+    // across paired operators and other shared operations.
+    format!(
+        "{:x}",
+        Sha256::digest(json!(["mail.commit", caller, request_id]).to_string())
+    )
+}
+
 impl Commit {
     fn key(&self, caller: &str) -> String {
-        // The local receipt and hub request tables have flat key spaces.
-        // Namespacing the caller's key keeps the same request ID independent
-        // across paired operators and other shared operations.
-        format!(
-            "{:x}",
-            Sha256::digest(json!(["mail.commit", caller, self.request_id]).to_string())
-        )
+        commit_key(caller, &self.request_id)
     }
 
     fn proof(&self) -> String {
@@ -101,6 +111,36 @@ fn receipt_reply(receipt: &MailCommitReceipt) -> Result<Vec<u8>, HandlerError> {
 }
 
 impl ProjectsHandler {
+    pub(super) async fn mail_result(
+        &self,
+        params: Value,
+        caller: String,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: ResultRequest = decode(params)?;
+        validate_id(&request.request_id)?;
+        let key = commit_key(&caller, &request.request_id);
+        self.mail_sql()
+            .run(deadline, super::RESULT, move |store| {
+                let Some(receipt) = store.load_mail_commit_receipt(&key, &caller, None)? else {
+                    return encode_result(json!({"status":"unknown"}));
+                };
+                let mut result: Value =
+                    serde_json::from_str(&receipt.result_json).map_err(crate::invalid_params)?;
+                if receipt.status == MailReceiptStatus::Done {
+                    result["status"] = json!("done");
+                    encode_result(result)
+                } else {
+                    let mut reply = json!({"status":"not_done"});
+                    if let Some(code) = result.get("code") {
+                        reply["code"] = code.clone();
+                    }
+                    encode_result(reply)
+                }
+            })
+            .await
+    }
+
     pub(super) async fn mail_commit(
         &self,
         params: Value,

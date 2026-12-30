@@ -33,7 +33,7 @@
         "waiting": []
       },
       "log_position": "9",
-      "sync_state": "local"
+      "sync_state": "current"
     }
   },
   "request": {
