@@ -74,7 +74,10 @@ fn request_key_reused() -> RegistryError {
     )
 }
 
-fn receipt(conn: &Connection, request_id: &str) -> rusqlite::Result<Option<MailCommitReceipt>> {
+pub(super) fn receipt(
+    conn: &Connection,
+    request_id: &str,
+) -> rusqlite::Result<Option<MailCommitReceipt>> {
     conn.query_row(
         "SELECT caller_app,review_id,digest,status,result_json,recorded_at_ms
          FROM mail_commit_receipt WHERE request_id=?1",
@@ -97,6 +100,44 @@ fn receipt(conn: &Connection, request_id: &str) -> rusqlite::Result<Option<MailC
         },
     )
     .optional()
+}
+
+pub(super) fn insert_receipt(conn: &Connection, saved: &MailCommitReceipt) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO mail_commit_receipt VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            saved.request_id,
+            saved.caller_app,
+            saved.review_id,
+            saved.digest,
+            saved.status.as_str(),
+            saved.result_json,
+            saved.recorded_at_ms
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn consume_review(
+    conn: &Connection,
+    saved: &MailCommitReceipt,
+) -> Result<(), RegistryError> {
+    let updated = conn.execute(
+        "UPDATE mail_review SET consumed_request_id=?4
+         WHERE review_id=?1 AND caller_app=?2 AND digest=?3 AND expires_at_ms>?5
+           AND consumed_request_id IS NULL",
+        params![
+            saved.review_id,
+            saved.caller_app,
+            saved.digest,
+            saved.request_id,
+            saved.recorded_at_ms
+        ],
+    )?;
+    if updated != 1 {
+        return Err(review_ended());
+    }
+    Ok(())
 }
 
 impl RegistryStore {
@@ -204,6 +245,23 @@ impl RegistryStore {
         &self,
         saved: &MailCommitReceipt,
     ) -> Result<MailCommitReceipt, RegistryError> {
+        self.store_mail_commit_receipt(saved, false)
+    }
+
+    /// Save a terminal receipt and close its review together. The original
+    /// review may already have expired when a committed hub reply is recovered.
+    pub fn finish_mail_review(
+        &self,
+        saved: &MailCommitReceipt,
+    ) -> Result<MailCommitReceipt, RegistryError> {
+        self.store_mail_commit_receipt(saved, true)
+    }
+
+    fn store_mail_commit_receipt(
+        &self,
+        saved: &MailCommitReceipt,
+        close_review: bool,
+    ) -> Result<MailCommitReceipt, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
                 if let Some(existing) = receipt(tx, &saved.request_id)? {
@@ -218,18 +276,14 @@ impl RegistryStore {
                         },
                     );
                 }
-                tx.execute(
-                    "INSERT INTO mail_commit_receipt VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                    params![
-                        saved.request_id,
-                        saved.caller_app,
-                        saved.review_id,
-                        saved.digest,
-                        saved.status.as_str(),
-                        saved.result_json,
-                        saved.recorded_at_ms
-                    ],
-                )?;
+                insert_receipt(tx, saved)?;
+                if close_review {
+                    tx.execute(
+                        "UPDATE mail_review SET consumed_request_id=?4
+                         WHERE review_id=?1 AND caller_app=?2 AND digest=?3 AND consumed_request_id IS NULL",
+                        params![saved.review_id, saved.caller_app, saved.digest, saved.request_id],
+                    )?;
+                }
                 Ok(Ok(saved.clone()))
             })
             .map_err(RegistryError::Store)?

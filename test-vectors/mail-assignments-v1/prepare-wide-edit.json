@@ -1,0 +1,30 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "change_kind": "edit",
+      "digest": "845d0d17e7df65c572750c5d47f8eaff5d02ee662f64671075f46c86008bf104",
+      "expires_at_ms": 300700,
+      "limits_now": [],
+      "needs_presence": true,
+      "review_id": "00000000000000000000000000000009",
+      "rule_change": "wider",
+      "waiting": []
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "assignment_id": "00000000000000000000000000000004",
+        "expected_revision": "2",
+        "kind": "edit",
+        "rule": {
+          "all_new": true
+        }
+      }
+    }
+  }
+}

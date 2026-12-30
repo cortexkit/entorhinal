@@ -1,0 +1,45 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "assignments": [
+        {
+          "address": "billing+uk@example.com",
+          "address_id": "address-1",
+          "agent_id": "agent_0123456789abcdef",
+          "assignment_id": "00000000000000000000000000000004",
+          "computer_id": "01010101010101010101010101010101",
+          "effective_ms": 700,
+          "module_id": "cerebellum",
+          "revision": "2",
+          "rule": {
+            "from": [
+              "partner@example.org"
+            ]
+          },
+          "source": "apple_mail",
+          "state": "active"
+        }
+      ],
+      "limit": {
+        "active": [
+          {
+            "computer_id": "01010101010101010101010101010101"
+          }
+        ],
+        "restricted": true,
+        "restriction_revision": "1",
+        "waiting": []
+      },
+      "log_position": "9",
+      "sync_state": "local"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_read",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  }
+}

@@ -263,6 +263,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | crate::project_folder::WATCH
             | SESSIONS
             | crate::role_leases::WATCH
+            | crate::mail_assignments::WATCH
     )
 }
 
@@ -316,6 +317,9 @@ impl ProjectsHandler {
             let installed = request.method == CATALOG_INSTALLED;
             let computers = request.method == PROJECT_COMPUTERS;
             let folders = request.method == crate::project_folder::WATCH;
+            let mail = (request.method == crate::mail_assignments::WATCH)
+                .then(|| crate::mail_assignments::watch_agent(request.params.clone()))
+                .transpose()?;
             if installed || computers || folders {
                 crate::catalog_installed::expect_empty(&request.method, request.params.clone())?;
             }
@@ -411,6 +415,8 @@ impl ProjectsHandler {
                         self.catalog_installed_watch(transport).await
                     } else if computers {
                         self.project_computers_watch(transport).await
+                    } else if let Some(agent) = mail {
+                        self.mail_assignments_watch(transport, agent).await
                     } else if folders {
                         self.project_folder_watch(transport).await
                     } else if let Some((request, receiver, initial)) = sessions {
@@ -769,6 +775,24 @@ impl ProjectsHandler {
                 json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
             self.notice(transport, resync.clone(), resync).await?;
             seq += 1;
+            changed.await;
+            debounce(&self.commits).await;
+        }
+    }
+
+    async fn mail_assignments_watch(
+        &self,
+        transport: &impl WatchTransport,
+        agent: String,
+    ) -> Result<(), HandlerError> {
+        let mut seq = 0u64;
+        loop {
+            let changed = self.commits.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let notice = json!({"kind":"resync","agent_id":agent,"cursor":{"incarnation":self.incarnation,"seq":seq}});
+            self.notice(transport, notice.clone(), notice).await?;
+            seq = seq.saturating_add(1);
             changed.await;
             debounce(&self.commits).await;
         }

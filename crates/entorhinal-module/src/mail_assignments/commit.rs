@@ -1,0 +1,427 @@
+use std::sync::Arc;
+
+use entorhinal_core::mail_assignments::{
+    AssignmentInput, AssignmentState, MailCommitReceipt, MailMutation, MailReceiptStatus,
+    MailReview,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::time::{timeout_at, Instant};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    changed, decode, hub_not_ready,
+    prepare::{inspect_store, Change, LiveReview, StoreReview},
+    revision, validate_id, BOUND,
+};
+use crate::{
+    encode_result,
+    shared_write::{hub_reply, MailPlan, MailWrite, OPERATOR_BOUND},
+    HandlerError, ProjectsHandler, RouteKey,
+};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Commit {
+    review_id: String,
+    digest: String,
+    request_id: String,
+}
+
+impl Commit {
+    fn key(&self, caller: &str) -> String {
+        // The local receipt and hub request tables have flat key spaces.
+        // Namespacing the caller's key keeps the same request ID independent
+        // across paired operators and other shared operations.
+        format!(
+            "{:x}",
+            Sha256::digest(json!(["mail.commit", caller, self.request_id]).to_string())
+        )
+    }
+
+    fn proof(&self) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(json!([self.review_id, self.digest]).to_string())
+        )
+    }
+
+    fn receipt(
+        &self,
+        caller: &str,
+        now: i64,
+        status: MailReceiptStatus,
+        result: &Value,
+    ) -> MailCommitReceipt {
+        MailCommitReceipt {
+            request_id: self.key(caller),
+            caller_app: caller.into(),
+            review_id: self.review_id.clone(),
+            digest: self.digest.clone(),
+            status,
+            result_json: result.to_string(),
+            recorded_at_ms: now,
+        }
+    }
+}
+
+fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+    let address = snapshot["live"]["address"]["address"]
+        .as_str()
+        .map(escape)
+        .unwrap_or_default();
+    let agent = escape(
+        snapshot["store"]["agent_name"]
+            .as_str()
+            .unwrap_or(&review.agent_id),
+    );
+    let scope = "Wider access through managed Gmail and Apple Mail tools will be blocked for this Fonso across your joined computers, including other mail accounts.";
+    match change {
+        Change::Assign(_) => format!("Assign mail from {address} to Fonso {agent}? {scope}"),
+        Change::Move { .. } => format!(
+            "Move mail from {address} to Fonso {agent} and remove the previous assignment? {scope}"
+        ),
+        Change::Edit { .. } => {
+            format!("Change which messages at {address} Fonso {agent} can read? {scope}")
+        }
+        Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}? {scope}"),
+    }
+}
+
+fn receipt_reply(receipt: &MailCommitReceipt) -> Result<Vec<u8>, HandlerError> {
+    let result: Value =
+        serde_json::from_str(&receipt.result_json).map_err(crate::invalid_params)?;
+    if receipt.status == MailReceiptStatus::Done {
+        encode_result(result)
+    } else {
+        Err(changed())
+    }
+}
+
+impl ProjectsHandler {
+    pub(super) async fn mail_commit(
+        &self,
+        params: Value,
+        caller: String,
+        route: RouteKey,
+        disconnected: CancellationToken,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: Commit = decode(params)?;
+        validate_id(&request.review_id)?;
+        validate_id(&request.digest)?;
+        validate_id(&request.request_id)?;
+        let _commit = timeout_at(received + BOUND, self.mail.commit.lock())
+            .await
+            .map_err(|_| HandlerError::new("busy", "Another mail review is being committed"))?;
+        let sql = self.mail_sql();
+        let lookup = request.clone();
+        let operator = caller.clone();
+        let now = (self.clock)();
+        let loaded = sql
+            .run(received + BOUND, super::COMMIT, move |store| {
+                if let Some(receipt) = store.load_mail_commit_receipt(
+                    &lookup.key(&operator),
+                    &operator,
+                    Some((&lookup.review_id, &lookup.digest)),
+                )? {
+                    return Ok(Loaded::Replay(receipt_reply(&receipt)?));
+                }
+                // A hub apply can finish after the caller has already lost the
+                // response. Its saved hub reply is also proof of the result.
+                match store.hub_local_reply(&lookup.key(&operator), &lookup.proof()) {
+                    Ok(Some(body)) => return Ok(Loaded::Replay(hub_reply(body)?)),
+                    Err(error) => {
+                        let error: HandlerError = error.into();
+                        if error.code == "request_key_conflict" {
+                            return Err(request_key_reused());
+                        }
+                        return Err(error);
+                    }
+                    Ok(None) => (),
+                }
+                Ok(Loaded::Review(store.load_mail_review(
+                    &lookup.review_id,
+                    &operator,
+                    &lookup.digest,
+                    now,
+                )?))
+            })
+            .await?;
+        let review = match loaded {
+            Loaded::Replay(bytes) => return Ok(bytes),
+            Loaded::Review(review) => review,
+        };
+        let change: Change =
+            serde_json::from_str(&review.change_json).map_err(crate::invalid_params)?;
+        let snapshot: Value =
+            serde_json::from_str(&review.snapshot_json).map_err(crate::invalid_params)?;
+        if review.needs_presence {
+            let summary = summary(&review, &change, &snapshot);
+            let confirmed = tokio::select! {
+                biased;
+                _ = disconnected.cancelled() => false,
+                result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, route)) => matches!(result, Ok(Ok(()))),
+            };
+            if !confirmed {
+                return Err(HandlerError::new(
+                    "not_verified",
+                    "The mail change was not verified",
+                ));
+            }
+        }
+        let deadline = Instant::now() + BOUND;
+        let now = (self.clock)();
+        if now >= review.expires_at_ms {
+            return Err(HandlerError::new(
+                "review_ended",
+                "The mail review is no longer available",
+            ));
+        }
+        let local = self.mail_box()?;
+        let checked = async {
+            self.mail_check_fleet(deadline).await?;
+            let agent = review.agent_id.clone();
+            let change = change.clone();
+            let rows = sql
+                .run(deadline, super::COMMIT, {
+                    let change = change.clone();
+                    move |store| inspect_store(store, &agent, &change)
+                })
+                .await?;
+            let live = self
+                .mail_live_review(&change, &rows, &local, deadline)
+                .await?;
+            if snapshot["store"] != rows.fingerprint() || snapshot["live"] != json!(live) {
+                return Err(changed());
+            }
+            Ok(live)
+        }
+        .await;
+        let live = match checked {
+            Ok(live) => live,
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "changed_since_review"
+                        | "address_taken"
+                        | "too_many"
+                        | "gone"
+                        | "unknown_agent"
+                        | "source_unavailable"
+                        | "too_old"
+                        | "computer_unreachable"
+                ) =>
+            {
+                return self.mail_not_done(&request, &caller, now, deadline).await;
+            }
+            Err(error) if error.code == "request_key_conflict" => return Err(request_key_reused()),
+            Err(error) => return Err(error),
+        };
+        if disconnected.is_cancelled() {
+            return Err(HandlerError::new(
+                "not_verified",
+                "The mail review route closed",
+            ));
+        }
+        let assignment_id = self.mail_id()?;
+        let principal = crate::principal_label(self.admission_for(route).principal.as_ref());
+        let log = self.hub_shared_log.lock().unwrap().clone();
+        let saved = request.clone();
+        let operator = caller.clone();
+        let plan: MailPlan = Arc::new(move |store| {
+            if super::sync::members_at(store, log.as_deref(), &local)? != live.members {
+                return Err(changed());
+            }
+            let rows =
+                inspect_store(store, &review.agent_id, &change).map_err(|error| {
+                    match error.code.as_str() {
+                        "changed_since_review"
+                        | "address_taken"
+                        | "too_many"
+                        | "gone"
+                        | "unknown_agent" => changed(),
+                        _ => error,
+                    }
+                })?;
+            if snapshot["store"] != rows.fingerprint() {
+                return Err(changed());
+            }
+            let (mutation, reply) = plan_mutation(
+                &review.agent_id,
+                &change,
+                &rows,
+                &live,
+                &local,
+                &assignment_id,
+                now,
+            )?;
+            let receipt = saved.receipt(&operator, now, MailReceiptStatus::Done, &reply);
+            Ok(MailWrite {
+                mutation,
+                reply,
+                receipt: Some(receipt),
+            })
+        });
+        let body = match self
+            .write_mail_mutation(
+                request.key(&caller),
+                request.proof(),
+                principal,
+                plan,
+                deadline,
+            )
+            .await
+        {
+            Ok(body) => body,
+            Err(error) if error.code == "changed_since_review" || error.code == "too_old" => {
+                return self.mail_not_done(&request, &caller, now, deadline).await;
+            }
+            Err(error) if error.code == "request_key_conflict" => return Err(request_key_reused()),
+            Err(error) => return Err(error),
+        };
+        let result: Value = serde_json::from_slice(&body).map_err(crate::invalid_params)?;
+        let receipt = request.receipt(&caller, now, MailReceiptStatus::Done, &result["result"]);
+        self.mail.wake.notify_one();
+        sql.run(deadline, super::COMMIT, move |store| {
+            let receipt = store.finish_mail_review(&receipt)?;
+            receipt_reply(&receipt)
+        })
+        .await
+    }
+
+    async fn mail_not_done(
+        &self,
+        request: &Commit,
+        caller: &str,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let receipt = request.receipt(
+            caller,
+            now,
+            MailReceiptStatus::NotDone,
+            &json!({"code":"changed_since_review"}),
+        );
+        self.mail_sql()
+            .run(deadline, super::COMMIT, move |store| {
+                // A different request cannot commit a review that already ended
+                // in a mismatch, even if the provider later reports the original address.
+                let saved = store.finish_mail_review(&receipt)?;
+                receipt_reply(&saved)
+            })
+            .await
+    }
+}
+
+fn request_key_reused() -> HandlerError {
+    HandlerError::new("request_key_reused", "The request ID is already bound")
+}
+
+enum Loaded {
+    Replay(Vec<u8>),
+    Review(MailReview),
+}
+
+fn plan_mutation(
+    agent: &str,
+    change: &Change,
+    rows: &StoreReview,
+    live: &LiveReview,
+    local: &str,
+    assignment_id: &str,
+    now: i64,
+) -> Result<(MailMutation, Value), HandlerError> {
+    let kind = change.kind();
+    let current_restriction = rows.restriction();
+    let mut restriction = current_restriction;
+    let mut state = AssignmentState::Pending;
+    let mut effective = None;
+    let (mutation, id, revision_now) = if let Some(target) = change.target() {
+        let provider_ack =
+            super::sync::confirmation(&live.providers, &rows.local_acks, current_restriction);
+        if super::sync::all_computers_confirmed(
+            &live.members,
+            &rows.rows.computer_acks,
+            current_restriction,
+        ) && super::sync::reported_confirmation_matches(
+            &provider_ack,
+            &rows.rows.computer_acks,
+            local,
+            current_restriction,
+        ) {
+            state = AssignmentState::Active;
+            effective = Some(now);
+        }
+        if current_restriction == "0" {
+            restriction = "1";
+        }
+        let assignment = AssignmentInput {
+            assignment_id: assignment_id.into(),
+            agent_id: agent.into(),
+            source: target.source,
+            module_id: target.module_id.clone(),
+            computer_id: target.computer_id.clone(),
+            address_id: target.address_id.clone(),
+            address: live
+                .address
+                .as_ref()
+                .ok_or_else(hub_not_ready)?
+                .address
+                .clone(),
+            rule_json: target.rule.to_string(),
+            state,
+            effective_ms: effective,
+            updated_at_ms: now,
+        };
+        let mutation = match rows.previous.as_ref() {
+            Some(old) => MailMutation::Move {
+                assignment,
+                expected_previous_agent_id: old.agent_id.clone(),
+                expected_previous_assignment_id: old.assignment_id.clone(),
+                expected_previous_revision: revision(&old.revision)?,
+            },
+            None => MailMutation::Assign(assignment),
+        };
+        (mutation, assignment_id, "1".into())
+    } else {
+        let old = rows.previous.as_ref().ok_or_else(changed)?;
+        let expected = revision(&old.revision)?;
+        match change {
+            Change::Edit { rule, .. } => {
+                state = old.state;
+                effective = (state == AssignmentState::Active).then_some(now);
+                let new_revision = expected.checked_add(1).ok_or_else(changed)?;
+                (
+                    MailMutation::Edit {
+                        assignment_id: old.assignment_id.clone(),
+                        expected_revision: expected,
+                        rule_json: rule.to_string(),
+                        now_ms: now,
+                    },
+                    old.assignment_id.as_str(),
+                    new_revision.to_string(),
+                )
+            }
+            Change::Unassign { .. } => {
+                let reply = json!({"status":"done","change_kind":kind,"assignment_id":old.assignment_id,"removed":true,"restriction_revision":restriction});
+                return Ok((
+                    MailMutation::Unassign {
+                        assignment_id: old.assignment_id.clone(),
+                        expected_revision: expected,
+                        now_ms: now,
+                    },
+                    reply,
+                ));
+            }
+            _ => return Err(changed()),
+        }
+    };
+    let mut reply = json!({"status":"done","change_kind":kind,"assignment_id":id,"revision":revision_now,"state":state,"restriction_revision":restriction});
+    if let Some(ms) = effective {
+        reply["effective_ms"] = json!(ms);
+    }
+    Ok((mutation, reply))
+}

@@ -131,12 +131,27 @@ impl JournalWriter<'_> {
     /// performed by the caller; ownership and revision are checked under the writer lock.
     pub fn apply_mail_mutation(
         &self,
+        change: MailMutation,
+        actor: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.apply_reviewed_mail_mutation(change, actor, None)
+    }
+
+    /// Commits the local reply and consumes the review in the same transaction
+    /// as the assignment, so a lost response cannot repeat the change.
+    pub fn apply_reviewed_mail_mutation(
+        &self,
         mut change: MailMutation,
         actor: &str,
+        receipt: Option<&super::MailCommitReceipt>,
     ) -> Result<Vec<u8>, RegistryError> {
         change.normalize()?;
         let op = change.op();
         self.mutation(op, None, |tx| {
+            if let Some(receipt) = receipt {
+                super::local::consume_review(tx, receipt)?;
+                super::local::insert_receipt(tx, receipt)?;
+            }
             let value = change.apply(tx)?;
             let payload = json!({"entry":change});
             let seq = append(tx, op, &payload, actor, None, change.time(), self.principal)?;

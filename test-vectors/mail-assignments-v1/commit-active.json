@@ -1,0 +1,22 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "assignment_id": "00000000000000000000000000000004",
+      "change_kind": "assign",
+      "effective_ms": 700,
+      "restriction_revision": "1",
+      "revision": "1",
+      "state": "active",
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "8eb296dc8fb1fadc1d4c5c29bf4c8c42816b0fa7129f884214d86019cce37dab",
+      "request_id": "active",
+      "review_id": "00000000000000000000000000000003"
+    }
+  }
+}

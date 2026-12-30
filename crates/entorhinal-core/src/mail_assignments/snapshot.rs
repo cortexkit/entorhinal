@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::operations::sql_error;
 use super::rules::read_enum;
-use super::{parse_rule, AssignmentState, MailAckReason, MailAckStatus, MailSource};
+use super::{parse_rule, refusal, AssignmentState, MailAckReason, MailAckStatus, MailSource};
 use crate::{RegistryError, RegistryStore};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +70,8 @@ pub struct MailComputerAck {
     pub module_id: Option<String>,
     pub provider_set: Vec<String>,
     pub updated_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writer_episode: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -189,6 +191,38 @@ fn page_size(limit: usize) -> i64 {
 }
 
 impl RegistryStore {
+    pub fn live_mail_agent_name(&self, agent_id: &str) -> Result<String, RegistryError> {
+        let row = self.read(|conn| crate::agent::load_row(conn, agent_id))?;
+        let row = row.ok_or_else(|| refusal("unknown_agent", "Unknown Fonso", None))?;
+        if row.status != "live" {
+            return Err(refusal("gone", "Fonso is gone", row.gone()));
+        }
+        Ok(row.name)
+    }
+
+    pub fn mail_address_assignment(
+        &self,
+        computer: &str,
+        source: MailSource,
+        address_id: &str,
+    ) -> Result<Option<MailAssignment>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {ASSIGNMENT_COLUMNS} FROM mail_assignment WHERE computer_id=?1 AND source=?2 AND address_id=?3"),
+                params![computer, source.as_str(), address_id],
+                decode_assignment,
+            ).optional()
+        })
+    }
+
+    pub fn mail_active_agents(&self, computer: &str) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare("SELECT DISTINCT agent_id FROM mail_assignment WHERE computer_id=?1 AND state='active'")?
+                .query_map([computer], |row| row.get(0))?
+                .collect()
+        })
+    }
+
     pub fn mail_assignments_for_agent(
         &self,
         agent_id: &str,
@@ -201,8 +235,13 @@ impl RegistryStore {
                 [agent_id], decode_restriction,
             ).optional()?;
             let computer_acks = conn.prepare(
-                "SELECT computer_id,restriction_revision,status,reason,module_id,provider_set_json,updated_at_ms
-                 FROM mail_computer_ack WHERE agent_id=?1 ORDER BY computer_id",
+                "SELECT a.computer_id,a.restriction_revision,a.status,a.reason,a.module_id,a.provider_set_json,a.updated_at_ms,
+                    (SELECT w.episode FROM registry_journal j JOIN hub_log_writer w
+                       ON w.position=j.log_position AND w.entry_id=j.entry_id
+                     WHERE j.op='mail.computer_ack' AND w.box=a.computer_id AND j.created_at=a.updated_at_ms
+                       AND json_extract(j.payload_json,'$.entry.agent_id')=a.agent_id
+                     ORDER BY j.log_position DESC LIMIT 1)
+                 FROM mail_computer_ack a WHERE a.agent_id=?1 ORDER BY a.computer_id",
             )?.query_map([agent_id], |r| {
                 Ok(MailComputerAck {
                     agent_id: agent_id.into(),
@@ -213,6 +252,9 @@ impl RegistryStore {
                     module_id: r.get(4)?,
                     provider_set: serde_json::from_str(r.get_ref(5)?.as_str()?).map_err(crate::shared_entry::decode_error)?,
                     updated_at_ms: r.get(6)?,
+                    writer_episode: r.get::<_, Option<i64>>(7)?
+                        .map(|episode| u64::try_from(episode).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, episode)))
+                        .transpose()?,
                 })
             })?.collect::<rusqlite::Result<_>>()?;
             Ok(MailAssignmentsForAgent { agent_id:agent_id.into(), assignments:rows, restriction, computer_acks })

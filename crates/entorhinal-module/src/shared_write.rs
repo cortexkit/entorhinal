@@ -5117,6 +5117,137 @@ pub(super) enum HubPreview {
     Shared(Value, Box<entorhinal_core::HubContinuation>),
 }
 
+pub(super) struct MailWrite {
+    pub mutation: entorhinal_core::mail_assignments::MailMutation,
+    pub reply: Value,
+    pub receipt: Option<entorhinal_core::mail_assignments::MailCommitReceipt>,
+}
+
+pub(super) type MailPlan =
+    Arc<dyn Fn(&RegistryStore) -> Result<MailWrite, HandlerError> + Send + Sync>;
+
+impl ProjectsHandler {
+    pub(super) async fn write_mail_mutation(
+        &self,
+        key: String,
+        digest: String,
+        principal: String,
+        plan: MailPlan,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit_store_write()?;
+        let sql = self.served_hub_sql();
+        let writer = timeout_at(deadline, self.writer.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                HandlerError::new("identity_log_contended", "writer lock deadline expired")
+            })?;
+        let local = sql
+            .run(deadline, "mail_write_mode", |store| {
+                Ok(store.identity_log_status()?.state == "disabled")
+            })
+            .await?;
+        let now = (self.clock)();
+        let body = if local && !self.hub_backend_selected() {
+            let commits = self.commits.clone();
+            sql.run(deadline, "mail_write_local", move |store| {
+                // Keep the writer guard until the SQL job actually finishes,
+                // even if the request times out while the job is running.
+                let _writer = writer;
+                let write = plan(store)?;
+                let body = encode_result(write.reply)?;
+                store
+                    .with_principal(&principal)
+                    .apply_reviewed_mail_mutation(
+                        write.mutation,
+                        "entorhinal",
+                        write.receipt.as_ref(),
+                    )?;
+                commits.notify_waiters();
+                Ok(body)
+            })
+            .await?
+        } else {
+            drop(writer);
+            self.health.hub.require_not_seeding()?;
+            let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+                HandlerError::new("hub_not_ready", "hub identity writer is not installed")
+            })?;
+            let preview = Arc::new(move |store: &RegistryStore, entry_id: &str| {
+                let write = plan(store)?;
+                let mut preview = preview_local(store, entry_id, None, None, now, || {
+                    Ok(store
+                        .with_principal(&principal)
+                        .apply_mail_mutation(write.mutation, "entorhinal")?)
+                })?;
+                if let HubPreview::Shared(_, local) = &mut preview {
+                    local.reply = json!({"result":write.reply});
+                }
+                Ok::<_, HandlerError>(preview)
+            });
+            let (expected, body, continuation) = if let Some(attempt) =
+                sql.attempt(&key, deadline).await?
+            {
+                let saved = crate::fleet_record::UnverifiedRecord::parse(
+                    &attempt.write.key,
+                    &attempt.write.value,
+                )?;
+                (
+                    attempt.write.expected,
+                    json!({"op":saved.header().kind}),
+                    None,
+                )
+            } else {
+                log.catch_up(deadline).await?;
+                let expected = log.applied(deadline).await?;
+                let plan = preview.clone();
+                match sql
+                    .run(deadline, "preview_mail_write", move |store| {
+                        plan(store, &crate::hub_write::new_op_id()?)
+                    })
+                    .await?
+                {
+                    HubPreview::Shared(body, continuation) => (expected, body, Some(continuation)),
+                    HubPreview::Local(_) => {
+                        return Err(HandlerError::new(
+                            "hub_not_ready",
+                            "mail write did not produce a shared entry",
+                        ))
+                    }
+                }
+            };
+            let replan = move |store: &RegistryStore, _: &Value, entry: &str| {
+                Ok(match preview(store, entry) {
+                    Ok(HubPreview::Shared(body, local)) => {
+                        crate::hub_write::Replanned::WithLocal(body, local)
+                    }
+                    Ok(HubPreview::Local(_)) => {
+                        crate::hub_write::Replanned::Refused(HandlerError::new(
+                            "hub_not_ready",
+                            "mail write did not produce a shared entry",
+                        ))
+                    }
+                    Err(error) => crate::hub_write::Replanned::Refused(error),
+                })
+            };
+            hub_reply(
+                log.append_local(
+                    &key,
+                    &digest,
+                    expected,
+                    body,
+                    continuation.as_deref(),
+                    Arc::new(replan),
+                    deadline,
+                )
+                .await?,
+            )?
+        };
+        self.commits.notify_waiters();
+        self.record_mutation(Ok(body))
+    }
+}
+
 pub(super) fn preview_local(
     store: &RegistryStore,
     entry_id: &str,

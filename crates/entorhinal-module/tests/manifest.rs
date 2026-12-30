@@ -92,9 +92,14 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "agent-data-refs/v1",
             "hub-move-callosum/v1",
             "hub-admit-target/v1",
-            "hub-leave/v1"
+            "hub-leave/v1",
+            "mail-assignments/v1",
+            "operator-app/v1"
         ])
     );
+    assert!(subc_protocol::manifest::is_valid_capability_identifier(
+        "mail-assignments/v1"
+    ));
     assert_eq!(
         manifest["provides"][2],
         serde_json::json!({
@@ -117,11 +122,24 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         ("project.removals", "query"),
         ("project.removal_receipt", "query"),
         ("project.removal_receipts", "query"),
+        ("mail.prepare", "mutate"),
+        ("mail.commit", "mutate"),
+        ("mail.assignments_read", "query"),
+        ("mail.assignments_watch", "query"),
+        ("mail.active", "query"),
+        ("mail.restrictions", "query"),
+        ("mail.access", "query"),
+        ("mail.restriction_ack", "mutate"),
     ] {
         let matched: Vec<_> = operations.iter().filter(|op| op["name"] == name).collect();
         assert_eq!(matched.len(), 1, "{name}");
         assert_eq!(matched[0]["kind"], kind, "{name}");
     }
+    assert!(!manifest["confirm_operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == "mail.commit"));
     let rebind: Vec<_> = operations
         .iter()
         .filter(|op| op["name"] == "rebind_root")

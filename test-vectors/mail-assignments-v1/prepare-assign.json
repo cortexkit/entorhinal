@@ -1,0 +1,48 @@
+{
+  "caller": "direct",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "change_kind": "assign",
+      "digest": "52c0a6a3dd99cf69cb276dad1914aaa730051e8374af8f9e3ccddc87aa60f3db",
+      "expires_at_ms": 300700,
+      "limits_now": [
+        {
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "cerebellum",
+          "source": "apple_mail"
+        },
+        {
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "plexus",
+          "source": "gmail"
+        }
+      ],
+      "needs_presence": true,
+      "review_id": "00000000000000000000000000000001",
+      "rule_change": "none",
+      "waiting": [
+        {
+          "computer_id": "01010101010101010101010101010101",
+          "reason": "not_confirmed"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "address_id": "adr-1",
+        "computer_id": "01010101010101010101010101010101",
+        "kind": "assign",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      }
+    }
+  }
+}

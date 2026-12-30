@@ -1,0 +1,29 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "too_old",
+      "detail": {
+        "computer_id": "01010101010101010101010101010101",
+        "module_id": "cerebellum"
+      },
+      "message": "Update the mail provider before changing assignments"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_1123456789abcdef",
+      "change": {
+        "address_id": "adr-2",
+        "computer_id": "01010101010101010101010101010101",
+        "kind": "assign",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      }
+    }
+  }
+}

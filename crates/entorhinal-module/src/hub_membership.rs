@@ -1215,6 +1215,18 @@ impl<T: Transport> Membership<T> {
         Some(members)
     }
 
+    /// Paired computers do not participate in mail enforcement until they
+    /// have published a key for their current identity-log membership episode.
+    pub(super) fn joined_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        let mut members = self.shared_op_members(applied)?;
+        members.retain(|(id, episode)| {
+            id == self.own_box() || self.published_in_open_episode(id, *episode, applied)
+        });
+        members.sort_unstable();
+        members.dedup();
+        Some(members)
+    }
+
     pub(super) fn require_known_member(
         &self,
         box_id: &str,

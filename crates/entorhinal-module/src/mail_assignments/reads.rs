@@ -1,0 +1,373 @@
+use std::sync::{atomic::Ordering, Arc};
+
+use entorhinal_core::{
+    claim_cache::AgentWhereSource,
+    mail_assignments::{MailActiveCursor, MailAssignment, MailLocalProviderAck},
+    IdentityLogStatus, RegistryStore,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::{
+    sync::watch,
+    time::{timeout_at, Instant},
+};
+
+use super::{
+    decode, hub_not_ready, revision, validate_id, watch_agent, ProjectsHandler, RouteAdmission,
+};
+use crate::{encode_result, hub_identity_log::SharedLog, HandlerError};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page<C> {
+    cursor: Option<C>,
+    limit: Option<usize>,
+}
+
+impl<C> Page<C> {
+    fn limit(&self) -> Result<usize, HandlerError> {
+        let limit = self.limit.unwrap_or(64);
+        if !(1..=128).contains(&limit) {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "Mail page limit must be from 1 to 128",
+            ));
+        }
+        Ok(limit)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Access {
+    agent_id: String,
+    module_id: Option<String>,
+    #[serde(default)]
+    fresh: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ack {
+    agent_id: String,
+    restriction_revision: String,
+}
+
+fn assignment_row(row: &MailAssignment) -> Value {
+    json!({
+        "agent_id":row.agent_id,"assignment_id":row.assignment_id,"revision":row.revision,
+        "address":row.address,"source":row.source,"module_id":row.module_id,"computer_id":row.computer_id
+    })
+}
+
+fn access_row(row: &MailAssignment) -> Value {
+    let mut value = assignment_row(row);
+    value["address_id"] = json!(row.address_id);
+    value["state"] = json!(row.state);
+    value["rule"] = json!(row.rule);
+    value["history"] = json!(row.history);
+    if let Some(time) = row.effective_ms {
+        value["effective_ms"] = json!(time);
+    }
+    value
+}
+
+fn sync_state(log: &IdentityLogStatus, connected: bool, checked: bool) -> &'static str {
+    if log.state == "disabled" && !checked && !connected {
+        "local"
+    } else if log.state != "enabled" || !connected {
+        "offline"
+    } else if checked || log.last_applied_position >= log.last_seen_head {
+        "current"
+    } else {
+        "stale"
+    }
+}
+
+fn snapshot(
+    store: &RegistryStore,
+    connected: bool,
+    checked: bool,
+    mut query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
+) -> Result<Vec<u8>, HandlerError> {
+    // The core projection and log cursor have separate short read transactions.
+    // Never return a page with metadata from a different projection.
+    for _ in 0..3 {
+        let cursor = store.generation()?;
+        let log = store.identity_log_status()?;
+        let mut value = query(&log)?;
+        if cursor == store.generation()? && log == store.identity_log_status()? {
+            let state = sync_state(&log, connected, checked);
+            if checked && state != "current" {
+                return Err(hub_not_ready());
+            }
+            value["sync_state"] = json!(state);
+            let position = if log.state == "disabled" {
+                cursor
+            } else {
+                log.last_applied_position
+            };
+            value["log_position"] = json!(position.to_string());
+            return encode_result(value);
+        }
+    }
+    Err(hub_not_ready())
+}
+
+impl ProjectsHandler {
+    async fn fresh_mail_head(
+        &self,
+        log: &Arc<dyn SharedLog>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let mut flight = {
+            let mut slot = self.mail.fresh.lock().unwrap();
+            if slot
+                .as_ref()
+                .is_none_or(|flight| !Arc::ptr_eq(&flight.log, log))
+            {
+                let (send, receive) = watch::channel(None);
+                let flight = self.mail.fresh.clone();
+                let expected = log.clone();
+                let ticket = receive.clone();
+                *slot = Some(super::FreshFlight {
+                    log: log.clone(),
+                    ready: receive,
+                });
+                tokio::spawn(async move {
+                    // This call reads one live head and waits for the tail to
+                    // apply it. No result is kept for callers arriving later.
+                    let caught_up = matches!(
+                        timeout_at(deadline, expected.catch_up(deadline)).await,
+                        Ok(Ok(()))
+                    );
+                    let mut slot = flight.lock().unwrap();
+                    if slot
+                        .as_ref()
+                        .is_some_and(|flight| ticket.same_channel(&flight.ready))
+                    {
+                        *slot = None;
+                    }
+                    send.send_replace(Some(caught_up));
+                });
+            }
+            slot.as_ref()
+                .expect("created an in-flight check")
+                .ready
+                .clone()
+        };
+        #[cfg(test)]
+        self.mail.fresh_joined.fetch_add(1, Ordering::Release);
+        let ready = timeout_at(deadline, flight.wait_for(Option::is_some))
+            .await
+            .map_err(|_| hub_not_ready())?
+            .map_err(|_| hub_not_ready())?;
+        if *ready == Some(true) {
+            Ok(())
+        } else {
+            Err(hub_not_ready())
+        }
+    }
+
+    fn mail_connected(&self) -> bool {
+        self.hub_shared_log.lock().unwrap().is_some()
+            && !matches!(self.health.log_state.load(Ordering::Acquire), 4..=6)
+    }
+
+    pub(super) async fn mail_access(
+        &self,
+        params: Value,
+        admission: &RouteAdmission,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: Access = decode(params)?;
+        validate_id(&request.agent_id)?;
+        let module = self
+            .mail_provider(admission, request.module_id, true, deadline)
+            .await?;
+        let local = self.mail_box()?;
+        let sql = self.mail_sql();
+        let checked = request.fresh
+            && (self.hub_backend_selected()
+                || sql
+                    .run(deadline, super::ACCESS, |s| {
+                        Ok(s.identity_log_status()?.state != "disabled")
+                    })
+                    .await?);
+        let checked_log = if checked {
+            let log = self
+                .hub_shared_log
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(hub_not_ready)?;
+            self.fresh_mail_head(&log, deadline).await?;
+            Some(log)
+        } else {
+            None
+        };
+        let connected = self.mail_connected();
+        let reply = sql
+            .run(deadline, super::ACCESS, move |store| {
+                snapshot(store, connected, checked, |log| {
+                    if request.fresh && !checked && log.state != "disabled" {
+                        return Err(hub_not_ready());
+                    }
+                    let result =
+                        store.mail_access_for_provider(&request.agent_id, &local, &module)?;
+                    Ok(json!({
+                        "restriction_revision":result.restriction_revision,
+                        "broad_access_restricted":result.broad_access_restricted,
+                        "assignments":result.assignments.iter().map(access_row).collect::<Vec<_>>(),
+                    }))
+                })
+            })
+            .await?;
+        // A refresh of a previous hub cannot authorize the replacement's data.
+        if checked_log.is_some_and(|expected| {
+            self.hub_shared_log
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, &expected))
+        }) {
+            return Err(hub_not_ready());
+        }
+        Ok(reply)
+    }
+
+    pub(super) async fn mail_restriction_ack(
+        &self,
+        params: Value,
+        admission: &RouteAdmission,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: Ack = decode(params)?;
+        validate_id(&request.agent_id)?;
+        let rev = revision(&request.restriction_revision)?;
+        let module_id = self.mail_provider(admission, None, false, deadline).await?;
+        let local = self.mail_box()?;
+        let ack = MailLocalProviderAck {
+            agent_id: request.agent_id,
+            module_id,
+            restriction_revision: rev,
+            acked_at_ms: (self.clock)(),
+        };
+        let marker = self.mail.ack_revision.clone();
+        let commits = self.commits.clone();
+        let wake = self.mail.wake.clone();
+        self.mail_sql()
+            .run(deadline, super::ACK, move |store| {
+                let access =
+                    store.mail_access_for_provider(&ack.agent_id, &local, &ack.module_id)?;
+                if request.restriction_revision != access.restriction_revision {
+                    return Err(super::changed());
+                }
+                store.record_mail_local_provider_ack(&ack)?;
+                marker.fetch_add(1, Ordering::Release);
+                commits.notify_waiters();
+                wake.notify_one();
+                encode_result(
+                    json!({"acked":true,"restriction_revision":request.restriction_revision}),
+                )
+            })
+            .await
+    }
+
+    pub(super) async fn mail_assignments_read(
+        &self,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let agent = watch_agent(params)?;
+        let local = self.mail_box()?;
+        let log = self.hub_shared_log.lock().unwrap().clone();
+        let connected = self.mail_connected();
+        self.mail_sql().run(deadline, super::READ, move |store| {
+            snapshot(store, connected, false, |_| {
+                let rows = store.mail_assignments_for_agent(&agent)?;
+                let members = super::sync::members_at(store, log.as_deref(), &local).ok();
+                let rev = rows.restriction.as_ref().map_or("0", |r| r.restriction_revision.as_str());
+                let mut active = Vec::new();
+                let mut waiting = Vec::new();
+                if rows.restriction.is_some() {
+                    for (computer, episode) in members.iter().flatten() {
+                        if super::sync::all_computers_confirmed(
+                            &[(computer.clone(), *episode)], &rows.computer_acks, rev,
+                        ) {
+                            active.push(json!({"computer_id":computer}));
+                            continue;
+                        }
+                        waiting.push(super::prepare::waiting(computer, rev, &rows.computer_acks));
+                    }
+                    if members.is_none() {
+                        waiting.push(json!({"computer_id":local,"reason":"not_confirmed"}));
+                    }
+                }
+                let assignments = rows.assignments.iter().map(|row| {
+                    let mut value = access_row(row);
+                    value.as_object_mut().unwrap().remove("history");
+                    if row.state == entorhinal_core::mail_assignments::AssignmentState::Pending {
+                        value["waiting"] = json!(waiting);
+                    }
+                    value
+                }).collect::<Vec<_>>();
+                Ok(json!({"agent_id":agent,"assignments":assignments,"limit":{
+                    "restricted":rows.restriction.is_some(),"restriction_revision":rev,"active":active,"waiting":waiting
+                }}))
+            })
+        }).await
+    }
+
+    pub(super) async fn mail_restrictions(
+        &self,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let page: Page<String> = decode(params)?;
+        let limit = page.limit()?;
+        let connected = self.mail_connected();
+        self.mail_sql().run(deadline, super::RESTRICTIONS, move |store| {
+            snapshot(store, connected, false, |_| {
+                let rows = store.mail_restrictions_page(page.cursor.as_deref(), limit)?;
+                let mut value = json!({"restrictions":rows.restrictions.iter().map(|row| json!({
+                    "agent_id":row.agent_id,"restriction_revision":row.restriction_revision,"broad_access_restricted":row.broad_access_restricted
+                })).collect::<Vec<_>>()});
+                if let Some(next) = rows.next { value["next"] = json!(next); }
+                Ok(value)
+            })
+        }).await
+    }
+
+    pub(super) async fn mail_active(
+        &self,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let page: Page<MailActiveCursor> = decode(params)?;
+        let limit = page.limit()?;
+        let local = self.mail_box()?;
+        let residence = self.residence();
+        let connected = self.mail_connected();
+        let shared = self.hub_backend_selected();
+        self.mail_sql().run(deadline, super::ACTIVE, move |store| {
+            snapshot(store, connected, false, |log| {
+                let mut held = Vec::new();
+                for id in store.mail_active_agents(&local)? {
+                    let location = match &residence {
+                        Some(residence) => residence.with_context(|ctx| store.agent_where_from(&id, AgentWhereSource::Hub(ctx))),
+                        None if shared || log.state != "disabled" => store.agent_where_from(&id, AgentWhereSource::HubStarting),
+                        None => store.agent_where_from(&id, AgentWhereSource::Local),
+                    }?;
+                    if location.status == "held_here" && !location.stale && location.moving.is_none() {
+                        held.push(id);
+                    }
+                }
+                let page = store.mail_active_page(&local, &held, page.cursor.as_ref(), limit)?;
+                let mut value = json!({"assignments":page.assignments.iter().map(assignment_row).collect::<Vec<_>>()});
+                if let Some(next) = page.next { value["next"] = json!(next); }
+                Ok(value)
+            })
+        }).await
+    }
+}

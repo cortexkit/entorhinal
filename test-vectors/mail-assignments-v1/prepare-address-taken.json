@@ -1,0 +1,30 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "address_taken",
+      "detail": {
+        "agent_id": "agent_1123456789abcdef",
+        "assignment_id": "00000000000000000000000000000006",
+        "revision": "1"
+      },
+      "message": "This address is already assigned"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "address_id": "adr-1",
+        "computer_id": "01010101010101010101010101010101",
+        "kind": "assign",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      }
+    }
+  }
+}

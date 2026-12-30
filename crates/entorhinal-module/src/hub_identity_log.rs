@@ -566,6 +566,12 @@ pub(super) trait SharedLog: Send + Sync {
     ) -> Result<tokio::task::JoinHandle<()>, HandlerError>;
     async fn applied(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn catch_up(&self, deadline: Instant) -> Result<(), HandlerError>;
+    fn mail_members(&self, _applied: u64) -> Option<Vec<(String, u64)>> {
+        None
+    }
+    fn mail_membership_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     async fn require_capability_for_write(
         &self,
         _op: &str,
@@ -614,6 +620,14 @@ pub(super) trait SharedLog: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
+    fn mail_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        self.membership.joined_members(applied)
+    }
+
+    fn mail_membership_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.membership.changes())
+    }
+
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
         Some((self.base, self.membership.cached_roster()?))
     }
@@ -999,6 +1013,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             }
             entorhinal_core::UNPLACE_PROJECT_OP => Some(entorhinal_core::UNPLACE_PROJECT_OP),
             entorhinal_core::folder_presence::OP => Some(entorhinal_core::folder_presence::OP),
+            "mail.assign" | "mail.move" | "mail.edit" | "mail.unassign" | "mail.activate"
+            | "mail.computer_ack" => Some(entorhinal_core::mail_assignments::SHARED_OP),
             entorhinal_core::catalog_remove::OP
             | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP
@@ -1309,6 +1325,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await;
             match supports {
                 Ok(true) => (),
+                Ok(false) if op == entorhinal_core::mail_assignments::SHARED_OP => {
+                    return Err(HandlerError {
+                        code: "too_old".into(),
+                        message: "A joined computer does not support mail assignments".into(),
+                        detail: Some(serde_json::json!({"computer_id": box_id})),
+                    });
+                }
                 Ok(false) => computers.push(name),
                 Err(error) => {
                     tracing::warn!(

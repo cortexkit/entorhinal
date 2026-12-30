@@ -243,6 +243,7 @@ struct Worker {
     health: Arc<HealthGauges>,
     incarnation: String,
     commits: Arc<Notify>,
+    mail_ack_revision: Arc<std::sync::atomic::AtomicI64>,
     watches: Arc<super::watches::Watches>,
     providers: Arc<dyn super::sessions::ProviderResolver>,
     sql: Arc<SqlOperations>,
@@ -259,6 +260,7 @@ impl ProjectsHandler {
             health: self.health.clone(),
             incarnation: self.incarnation.clone(),
             commits: self.commits.clone(),
+            mail_ack_revision: self.mail.ack_revision.clone(),
             watches: self.watches.clone(),
             providers: self.provider_resolver.clone(),
             sql: self.bus_changes_sql.clone(),
@@ -380,6 +382,7 @@ impl Worker {
         let slot = self.store.clone();
         let incarnation = self.incarnation.clone();
         let commits = self.commits.clone();
+        let mail_ack = self.mail_ack_revision.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
                 return Ok(None);
@@ -403,6 +406,18 @@ impl Worker {
                 "registry",
                 encode(&Generation {
                     generation: store.generation().map_err(|e| e.to_string())?,
+                    incarnation: &incarnation,
+                })?,
+            );
+            // The journal generation also covers retirement and replacement
+            // snapshots, which can change mail without a "mail.*" entry.
+            values.insert(
+                "mail",
+                encode(&Generation {
+                    generation: store
+                        .generation()
+                        .map_err(|e| e.to_string())?
+                        .saturating_add(mail_ack.load(std::sync::atomic::Ordering::Acquire)),
                     incarnation: &incarnation,
                 })?,
             );

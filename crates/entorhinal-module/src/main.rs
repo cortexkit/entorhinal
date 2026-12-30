@@ -98,6 +98,7 @@ mod fleet_epoch_current;
 mod folder_presence;
 mod grant_revokes;
 mod liveness_bus;
+mod mail_assignments;
 mod paired_app;
 mod project_folder;
 mod replacement_watch;
@@ -923,6 +924,7 @@ struct ProjectsHandler {
     fleet_keybook: Arc<dyn hub_membership::peers::FleetKeybook>,
     agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
+    mail: mail_assignments::Mail,
     folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     callosum_identity: Arc<dyn hub_membership::peers::IdentityRead>,
     member_name_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1117,6 +1119,9 @@ const PROJECTS_GENERATION_CONTROL_OP: &str = "projects.generation";
 const CONTROL_ENUMERATE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MUTATING_METHODS: &[&str] = &[
+    mail_assignments::PREPARE,
+    mail_assignments::COMMIT,
+    mail_assignments::ACK,
     restore_ops::TAKE_ALL,
     project_folder::ADD,
     project_folder::CANCEL,
@@ -1520,6 +1525,7 @@ impl ProjectsHandler {
             )),
             replacement_watch: replacement_watch::Worker::new(permission_connector),
             commits: Arc::new(tokio::sync::Notify::new()),
+            mail: mail_assignments::Mail::default(),
             bus_changes_task: Mutex::new(None),
             folder_presence_task: Mutex::new(None),
             project_folders: Arc::default(),
@@ -1650,6 +1656,11 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
         admission.admit_peer_hub_move(Some(method))?;
+        if method == mail_assignments::WATCH {
+            self.admit_store_write()?;
+            mail_assignments::admit_read(&admission)?;
+            return Ok((admission, None));
+        }
         if matches!(method, hub_reconcile::REPORT | hub_reconcile::APPLY) {
             hub_reconcile::admit(&admission)?;
         }
@@ -1855,6 +1866,7 @@ impl ProjectsHandler {
     }
 
     async fn stop_store_tasks(&self) {
+        self.stop_mail_sync().await;
         self.stop_head_handover().await;
         self.stop_replacement_watch().await;
         self.root_maintenance_sql.wait().await;
@@ -2055,6 +2067,7 @@ impl ModuleHandler for ProjectsHandler {
                     health.store_opening.store(false, Ordering::Release);
                     if let Some(handler) = handler.and_then(|handler| handler.upgrade()) {
                         handler.start_replacement_watch();
+                        handler.start_mail_sync();
                     }
                     root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
                     project_folder::recover_after_install(project_folders, &store, &health);
@@ -2094,6 +2107,7 @@ impl ModuleHandler for ProjectsHandler {
         self.move_wake.notify_one();
         self.move_wake.notify_waiters();
         self.start_session_upkeep();
+        self.start_mail_sync();
         self.start_project_folder_recovery();
         // Tests that exercise the buses or role declarations start their
         // workers with fixture transports.
@@ -2360,6 +2374,18 @@ impl ProjectsHandler {
         };
         if let Some(error) = catalog_retired::refusal(&request.method, &request.params) {
             return error.into_outcome();
+        }
+        if mail_assignments::OPERATIONS
+            .iter()
+            .any(|(method, _, _)| *method == request.method)
+            && request.method != mail_assignments::WATCH
+        {
+            return match Box::pin(self.serve_mail(&request.method, request.params, key, received))
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
         }
         if let Err(error) = self
             .admission_for(key)
@@ -3676,28 +3702,28 @@ struct PhoneOperationDetails {
 /// module serves. Titles and descriptions are customer-facing labels shown
 /// where paired devices grant access to these operations.
 const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
-    ("add_root", PhoneOperationDetails { audience: &["app"], title: "Add a root folder", description: "Add and approve a project root folder on this computer after Verify it's you." }),
-    ("assign_workspace", PhoneOperationDetails { audience: &["app"], title: "Assign a project to a workspace", description: "Move a project into a workspace or clear its placement after Verify it's you." }),
+    ("add_root", PhoneOperationDetails { audience: &["app"], title: "Add a root folder", description: "Add and approve a local project root after Verify it's you." }),
+    ("assign_workspace", PhoneOperationDetails { audience: &["app"], title: "Assign a project to a workspace", description: "Place or unplace a project after Verify it's you." }),
     (archive_ops::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Archive a Fonso", description: "Archive a Fonso held on this computer once its current turn finishes." }),
-    (archive_ops::ARCHIVE_CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a Fonso archive", description: "Cancel a Fonso archive on this computer before its data move begins." }),
-    (archive_ops::ARCHIVE_STATUS, PhoneOperationDetails { audience: &["app"], title: "Check Fonso archive progress", description: "Read the current progress and state of a Fonso archive on this computer." }),
-    (archive_targets::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers for an archived Fonso", description: "See which computers could restore a Fonso from an archive made on this computer." }),
-    (watches::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Follow Fonso archive progress", description: "Get live updates as a Fonso archive on this computer progresses until it ends." }),
-    (archive_ops::ARCHIVES, PhoneOperationDetails { audience: &["app"], title: "List Fonso archives and restores", description: "Read open local archive and restore cuts followed by the last 32 finished ones." }),
+    (archive_ops::ARCHIVE_CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a Fonso archive", description: "Cancel a local archive before its data move starts." }),
+    (archive_ops::ARCHIVE_STATUS, PhoneOperationDetails { audience: &["app"], title: "Check Fonso archive progress", description: "Read local archive status and progress." }),
+    (archive_targets::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers for an archived Fonso", description: "See where an archive made here can be restored." }),
+    (watches::ARCHIVE, PhoneOperationDetails { audience: &["app"], title: "Follow Fonso archive progress", description: "Follow a local archive live until it ends." }),
+    (archive_ops::ARCHIVES, PhoneOperationDetails { audience: &["app"], title: "List Fonso archives and restores", description: "List open and the last 32 finished local archives and restores." }),
     ("agent.avatar_read", PhoneOperationDetails { audience: &["phone"], title: "View Fonso avatars", description: "Read profile pictures for up to 64 Fonsos at once." }),
-    ("agent.fleet_identity", PhoneOperationDetails { audience: &["phone"], title: "List Fonsos and their placement", description: "List active Fonsos across your computers with their project and workspace placement." }),
-    ("agent.fleet_identity_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso list changes", description: "Get live updates when the list of Fonsos or their placement changes." }),
+    ("agent.fleet_identity", PhoneOperationDetails { audience: &["phone"], title: "List Fonsos and their placement", description: "List active Fonsos with project and workspace placement." }),
+    ("agent.fleet_identity_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso list changes", description: "Follow Fonso list and placement changes live." }),
     ("agent.for_session", PhoneOperationDetails { audience: &["app"], title: "Find the Fonso for a session", description: "Look up which Fonso and session reference belong to a session id." }),
     (move_admission::MOVE, PhoneOperationDetails { audience: &["app", "phone"], title: "Move a Fonso to another computer", description: "Move an idle Fonso from this computer to another computer in your fleet." }),
-    (move_ops::ABORT, PhoneOperationDetails { audience: &["app", "phone"], title: "Cancel a Fonso move", description: "Cancel a Fonso move before it becomes final and clean up its temporary state." }),
+    (move_ops::ABORT, PhoneOperationDetails { audience: &["app", "phone"], title: "Cancel a Fonso move", description: "Cancel a move before it is final and clear its temporary state." }),
     (move_ops::STATUS, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a Fonso move", description: "Read the progress, holds, and warnings for a Fonso move on this computer." }),
     (move_ops::MOVES, PhoneOperationDetails { audience: &["app", "phone"], title: "List recent Fonso moves", description: "List open Fonso moves and the last 32 finished moves on this computer." }),
     ("agent.session_for_harness", PhoneOperationDetails { audience: &["app", "phone"], title: "Find a Fonso by session id", description: "Find the Fonso, project folder, and network access history for a session." }),
     ("agent.sessions", PhoneOperationDetails { audience: &["app", "phone"], title: "List a Fonso's sessions", description: "List a Fonso's recent sessions with their activity status and network access." }),
-    ("agent.sessions_watch", PhoneOperationDetails { audience: &["app"], title: "Follow a Fonso's session changes", description: "Get live updates when a Fonso's session bindings change, including moves." }),
+    ("agent.sessions_watch", PhoneOperationDetails { audience: &["app"], title: "Follow a Fonso's session changes", description: "Follow session binding changes and moves live." }),
     ("agent.where", PhoneOperationDetails { audience: &["phone"], title: "Find where a Fonso is running", description: "See which computer is holding a Fonso and whether that location is known." }),
     ("agent.where_many", PhoneOperationDetails { audience: &["phone"], title: "Find where several Fonsos are", description: "See which computers are holding up to 64 Fonsos, in the order you ask." }),
-    ("agent.where_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso locations", description: "Get live updates when the computers holding your Fonsos change." }),
+    ("agent.where_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso locations", description: "Follow changes to which computers hold your Fonsos." }),
     ("approve_project", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve a project", description: "Approve every folder of a project after Verify it's you, if all are identified." }),
     ("approve_projects", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve several projects", description: "Approve the remaining folders of up to 100 projects with one Verify it's you." }),
     ("approve_root", PhoneOperationDetails { audience: &["app", "phone"], title: "Approve a project folder", description: "Approve a project folder for autonomous work after Verify it's you." }),
@@ -3706,29 +3732,33 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (workspace_approval::APPROVE_CONFIRMED, PhoneOperationDetails { audience: &["app", "phone"], title: "Confirm and approve a workspace folder", description: "Approve a workspace folder after Verify it's you, if it still matches what you saw." }),
     ("attach_root", PhoneOperationDetails { audience: &["app", "phone"], title: "Attach a folder to a project", description: "Attach a folder on this computer to a project root and approve it after Verify it's you." }),
     (catalog_install_target::SET, PhoneOperationDetails { audience: &["phone"], title: "Add, remove, or update packages", description: "Change which packages are installed on this computer after Verify it's you." }),
-    (catalog_install_target::UPDATE_PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview package updates", description: "Preview the verified file changes and package usage affected by a package update." }),
-    (catalog_installed::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List installed packages", description: "List the packages installed on this computer and which Fonsos use them." }),
-    (catalog_auto_updates::SET, PhoneOperationDetails { audience: &["app", "phone"], title: "Turn automatic package updates on or off", description: "Change your fleet's automatic package updates setting after Verify it's you." }),
-    (catalog_poll::CHECK_UPDATES, PhoneOperationDetails { audience: &["app", "phone"], title: "Check for package updates", description: "Start or join a check for installable package updates on this computer." }),
+    (catalog_install_target::UPDATE_PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview package updates", description: "See verified file changes and affected package usage." }),
+    (catalog_installed::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List installed packages", description: "List local packages and the Fonsos that use them." }),
+    (catalog_auto_updates::SET, PhoneOperationDetails { audience: &["app", "phone"], title: "Turn automatic package updates on or off", description: "Change fleet-wide package auto-updates after Verify it's you." }),
+    (catalog_poll::CHECK_UPDATES, PhoneOperationDetails { audience: &["app", "phone"], title: "Check for package updates", description: "Start or join a local check for installable updates." }),
     (catalog_install_target::review_v2::APPLY, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed package change", description: "Apply a reviewed package install, update, or removal after Verify it's you." }),
     (catalog_install_target::review_v2::APPLY_CHECKED, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed install or update", description: "Apply a reviewed package install or update, but not a removal, after Verify it's you." }),
-    (catalog_install_target::review_v2::COMPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Compare files in a package review", description: "Compare a package's verified files between two versions in a package review." }),
-    (catalog_install_target::review_v2::GET, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a package review", description: "Read the details of a saved package install or update review by its id." }),
-    (catalog_install_target::review_v2::PICKED_GRANTS, PhoneOperationDetails { audience: &["app", "phone"], title: "Read the permissions to sign", description: "Read the permissions behind the choices ticked in a package review, ready for signing." }),
-    (catalog_install_target::review_v2::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Prepare a package review", description: "Prepare a review of what a package install, update, or removal would change." }),
-    (catalog_install_target::review_v2::SOURCE, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a script in a package review", description: "Read a script named in a package review to inspect it before applying it." }),
-    (catalog_install_target::review_v2::STATUS, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a package review result", description: "Read the outcome of applying a package review by request key or review id." }),
+    (catalog_install_target::review_v2::COMPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Compare files in a package review", description: "Compare verified files across the two reviewed versions." }),
+    (catalog_install_target::review_v2::GET, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a package review", description: "Read a saved install or update review by ID." }),
+    (catalog_install_target::review_v2::PICKED_GRANTS, PhoneOperationDetails { audience: &["app", "phone"], title: "Read the permissions to sign", description: "Read the selected permissions ready to sign." }),
+    (catalog_install_target::review_v2::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Prepare a package review", description: "Review a proposed package install, update, or removal." }),
+    (catalog_install_target::review_v2::SOURCE, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a script in a package review", description: "Inspect a reviewed script before applying it." }),
+    (catalog_install_target::review_v2::STATUS, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a package review result", description: "Read the apply result by request key or review ID." }),
     (catalog_publish::PREVIEW_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview a package release", description: "Pack and check package folders on this computer to preview a release." }),
-    (catalog_publish::PUBLISH_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Publish a package release", description: "Confirm a previewed release after Verify it's you to sign and upload its packages." }),
-    (catalog_publish::PUBLISHABLE_SCOPES, PhoneOperationDetails { audience: &["app", "phone"], title: "List publisher scopes you can use", description: "List the publisher scopes you can publish packages to from this computer." }),
-    (watches::CATALOG_INSTALLED, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow installed package changes", description: "Get live updates when the packages installed on this computer change." }),
-    ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List all registered projects with their workspace assignments and tags." }),
-    (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See which computers in your fleet hold folders for each project or workspace." }),
-    (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Get live updates when the computers listed for projects or workspaces may change." }),
+    (catalog_publish::PUBLISH_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Publish a package release", description: "Sign and upload a previewed release after Verify it's you." }),
+    (catalog_publish::PUBLISHABLE_SCOPES, PhoneOperationDetails { audience: &["app", "phone"], title: "List publisher scopes you can use", description: "List scopes you can publish to from this computer." }),
+    (watches::CATALOG_INSTALLED, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow installed package changes", description: "Follow local package changes live." }),
+    ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List registered projects, their workspaces and tags." }),
+    (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See where project and workspace folders are held." }),
+    (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Follow changes to project and workspace computers live." }),
+    (mail_assignments::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview a mail assignment", description: "Review a Fonso's proposed mail access and limits." }),
+    (mail_assignments::COMMIT, PhoneOperationDetails { audience: &["app", "phone"], title: "Change a Fonso mail assignment", description: "Apply a reviewed change after any required verification." }),
+    (mail_assignments::READ, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a Fonso's mail assignments", description: "Read mail assignments and restriction progress." }),
+    (mail_assignments::WATCH, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow Fonso mail assignment changes", description: "Follow mail assignment and restriction changes live." }),
     (project_folder::ADD, PhoneOperationDetails { audience: &["app"], title: "Create or clone a project folder", description: "Create or clone a project folder under an approved workspace folder after Verify it's you." }),
-    (project_folder::JOB, PhoneOperationDetails { audience: &["app"], title: "Check a project folder task", description: "Read the progress and result of creating or cloning a project folder." }),
-    (project_folder::WATCH, PhoneOperationDetails { audience: &["app"], title: "Follow project folder tasks", description: "Get live updates on project folder tasks running on this computer." }),
-    (project_folder::CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a project folder task", description: "Stop creating or cloning a project folder and remove its temporary files." }),
+    (project_folder::JOB, PhoneOperationDetails { audience: &["app"], title: "Check a project folder task", description: "Read folder creation or cloning progress and results." }),
+    (project_folder::WATCH, PhoneOperationDetails { audience: &["app"], title: "Follow project folder tasks", description: "Follow local project folder tasks live." }),
+    (project_folder::CANCEL, PhoneOperationDetails { audience: &["app"], title: "Cancel a project folder task", description: "Cancel folder creation or cloning and clear temporary files." }),
     (project_pack::CLEAR, PhoneOperationDetails { audience: &["phone"], title: "Clear a project's memory pack", description: "Remove a project's recorded memory pack after Verify it's you." }),
     ("project.get_domain", PhoneOperationDetails { audience: &["phone"], title: "Read a project's kind", description: "Read a project's recorded kind, or null if it has no kind set." }),
     ("project.get_pack", PhoneOperationDetails { audience: &["phone"], title: "Read a project's memory pack", description: "Read which memory pack a project uses and whether it is available on this computer." }),
@@ -3736,23 +3766,23 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_pack::PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview a memory pack change", description: "Preview a project's new memory pack and how many memories upkeep would skip." }),
     ("project.set_domain", PhoneOperationDetails { audience: &["phone"], title: "Set a project's kind", description: "Set or clear a project's kind after Verify it's you." }),
     (project_pack::SET, PhoneOperationDetails { audience: &["phone"], title: "Set a project's memory pack", description: "Assign an installed memory pack to a project after Verify it's you." }),
-    (project_remove::PROJECT_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a project", description: "Preview removing a project's registration and choosing what happens to its data, keeping files." }),
-    (project_remove::WORKSPACE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a workspace", description: "Preview removing a workspace while keeping its projects registered and all files." }),
-    (project_remove::PROJECT, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a project registration", description: "Remove a project from your registered projects without deleting its files or folders." }),
-    (project_remove::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a workspace", description: "Remove a previewed workspace, keeping its projects registered and all files intact." }),
-    (project_remove::MERGE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview merging two projects", description: "Preview merging one project into another and reassigning folders without moving files." }),
+    (project_remove::PROJECT_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a project", description: "Review project removal and data choices without deleting files." }),
+    (project_remove::WORKSPACE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview removing a workspace", description: "Review workspace removal while keeping projects and files." }),
+    (project_remove::PROJECT, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a project registration", description: "Unregister a project without deleting its files or folders." }),
+    (project_remove::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Remove a workspace", description: "Remove a reviewed workspace, keeping projects and files." }),
+    (project_remove::MERGE_PREVIEW, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview merging two projects", description: "Review a project merge and folder changes without moving files." }),
     (project_remove::MERGE, PhoneOperationDetails { audience: &["app", "phone"], title: "Merge two projects", description: "Merge a project into another project you previewed, keeping all folders and files." }),
     (project_remove::REMOVED, PhoneOperationDetails { audience: &["app", "phone"], title: "List removed projects", description: "List previously removed projects with their last known names and removal times." }),
-    (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read the recorded outcome and choices for a past project removal by its id." }),
-    (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List past project removals and their recorded outcomes, optionally for one project." }),
+    (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read a past removal's result and choices by ID." }),
+    (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List removal outcomes, optionally for one project." }),
     ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
     (register_many::METHOD, PhoneOperationDetails { audience: &["app"], title: "Register several projects", description: "Register up to 200 projects and create their new workspaces with one Verify it's you." }),
     (relocate_root::METHOD, PhoneOperationDetails { audience: &["app"], title: "Locate a moved project folder", description: "Replace and approve a project's folder on this computer after Verify it's you." }),
     ("remove_root", PhoneOperationDetails { audience: &["app"], title: "Remove a root folder", description: "Remove a root folder from a project, retiring its binding and worker containers." }),
     ("resolve", PhoneOperationDetails { audience: &["app"], title: "Find the project for a folder", description: "Find which registered project and root folder contain a given folder path." }),
     ("set_workspace_root", PhoneOperationDetails { audience: &["app"], title: "Set a workspace's root folder", description: "Set and approve a workspace's folder on this computer, or clear its folder." }),
-    ("user.get", PhoneOperationDetails { audience: &["phone"], title: "Read your profile and preferences", description: "Read your shared profile details and expertise notes for projects or workspaces." }),
-    ("user.set", PhoneOperationDetails { audience: &["phone"], title: "Update your profile", description: "Update your name, pronouns, time zone, or expertise notes shared across your Fonsos." }),
+    ("user.get", PhoneOperationDetails { audience: &["phone"], title: "Read your profile and preferences", description: "Read your shared profile and project or workspace expertise." }),
+    ("user.set", PhoneOperationDetails { audience: &["phone"], title: "Update your profile", description: "Share updated name, pronouns, time zone or expertise with your Fonsos." }),
 ];
 
 /// The provider-owned entries entorhinal requests in its manifest.
@@ -4121,6 +4151,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(retired_chats::METHOD, ManagementOperationKind::Query, agent_operation_description(retired_chats::METHOD)),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
+            })).chain(mail_assignments::OPERATIONS.iter().map(|&(method, write, description)| {
+                let kind = if write { ManagementOperationKind::Mutate } else { ManagementOperationKind::Query };
+                management_operation(method, kind, description)
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain(sessions::READ_METHODS.iter().map(|method| {
@@ -4222,6 +4255,8 @@ fn manifest() -> ModuleManifest {
             "hub-move-callosum/v1".to_owned(),
             "hub-admit-target/v1".to_owned(),
             "hub-leave/v1".to_owned(),
+            mail_assignments::CAPABILITY.to_owned(),
+            subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -4254,6 +4289,7 @@ fn manifest() -> ModuleManifest {
         (project_folder::WATCH.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
+        (mail_assignments::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
     .build()
 }
@@ -7476,6 +7512,10 @@ mod tests {
                 "catalog.review_status",
                 "catalog.update_preview",
                 "enumerate",
+                mail_assignments::PREPARE,
+                mail_assignments::COMMIT,
+                mail_assignments::READ,
+                mail_assignments::WATCH,
                 "project.clear_pack",
                 "project.computers",
                 "project.computers_watch",
@@ -7625,6 +7665,11 @@ mod tests {
 
         // Titles and descriptions must still fit the daemon's compact JSON
         // budget per provider entry, or HELLO is refused at registration.
+        let declaration_bytes = serde_json::to_vec(declared).unwrap().len();
+        assert!(
+            declaration_bytes <= 16_384 - 512,
+            "Callosum declarations use {declaration_bytes} bytes and need 512 bytes of headroom"
+        );
         subc_protocol::provider_declarations::validate_hello_provider_declarations(
             &json!({"manifest": value}),
         )
