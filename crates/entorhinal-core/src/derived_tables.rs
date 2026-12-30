@@ -2,6 +2,11 @@
 // and repair use the same list, so verify checks everything rebuild restores.
 // Machine-local driver checkpoints and settings are not journal-derived.
 pub(crate) const DERIVED_TABLES: &[&str] = &[
+    "mail_assignment_history",
+    "mail_assignment",
+    "mail_assignment_tombstone",
+    "mail_computer_ack",
+    "mail_restriction",
     "hub_membership",
     "placement_fact",
     "placement_state",

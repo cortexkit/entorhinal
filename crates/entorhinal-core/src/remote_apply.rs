@@ -59,6 +59,7 @@ enum Decoded {
     User(crate::user_profile::UserEntry),
     AutoUpdates(crate::catalog_auto_updates::SwitchEntry),
     AutoUpdateTried(crate::catalog_auto_updates::TriedEntry),
+    Mail(Box<crate::mail_assignments::MailMutation>),
     Membership(Value),
 }
 
@@ -828,6 +829,12 @@ fn apply(
                 Decoded::FolderPresence(presence)
             }
             ("change", "catalog.pin") => Decoded::RetiredPins(value),
+            ("change", op) if crate::mail_assignments::OPS.contains(&op) => {
+                let change: crate::mail_assignments::MailMutation =
+                    serde_json::from_slice(&entry.entry).map_err(decode_error)?;
+                change.check_author(&entry.author)?;
+                Decoded::Mail(Box::new(change))
+            }
             ("change", crate::catalog_cutover::OP) => {
                 Decoded::CatalogCutover(serde_json::from_value(value).map_err(decode_error)?)
             }
@@ -932,6 +939,21 @@ fn apply(
         // the same snapshot. Validate those references against the final state.
         tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
         match decoded {
+            Decoded::Mail(change) => {
+                change.restore(tx)?;
+                let payload = json!({"entry":change,"signer":entry.signer,"key_id":entry.key_id});
+                let seq = append(
+                    tx,
+                    change.op(),
+                    &payload,
+                    "log",
+                    None,
+                    change.time(),
+                    "entorhinal",
+                )?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
             Decoded::FolderPresence(presence) => {
                 let payload = json!({"entry":presence});
                 let seq = append(

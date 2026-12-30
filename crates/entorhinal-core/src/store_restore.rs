@@ -897,6 +897,7 @@ pub(crate) fn clear_restore_projections(
         DELETE FROM member_name;
         DELETE FROM member_box;
         DELETE FROM folder_presence;
+        DELETE FROM mail_computer_ack;
         DELETE FROM catalog_default_install_fleet;",
     )?;
     if !this_computer {

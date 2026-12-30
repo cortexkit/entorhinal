@@ -54,6 +54,7 @@ pub mod context;
 mod derived_tables;
 pub mod folder_approval;
 pub mod grant_revoke;
+pub mod mail_assignments;
 mod memory;
 pub mod project_folder;
 pub mod project_kind;
@@ -331,7 +332,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 82] = [
+const MIGRATIONS: [Migration; 83] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -659,6 +660,10 @@ const MIGRATIONS: [Migration; 82] = [
     Migration {
         version: 82,
         statements: hub_reconcile::V82_HUB_RECONCILE_STATUS,
+    },
+    Migration {
+        version: 83,
+        statements: mail_assignments::V83_MAIL_ASSIGNMENTS,
     },
 ];
 
@@ -1181,7 +1186,7 @@ impl RegistryStore {
             let mut statement = conn.prepare(&format!(
                 "SELECT seq, op, payload_json, actor, request_key, created_at, principal
                  FROM registry_journal
-                  WHERE seq > ?1 AND op NOT IN ({}, '{}', '{}', '{}', 'user.set', 'store.adopt',
+                  WHERE seq > ?1 AND op NOT LIKE 'mail.%' AND op NOT IN ({}, '{}', '{}', '{}', 'user.set', 'store.adopt',
                      'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}', '{}', '{}', '{}')
                  ORDER BY seq
                  LIMIT ?2",

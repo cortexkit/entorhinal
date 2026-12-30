@@ -102,6 +102,9 @@ pub(crate) fn clear_local_projections(
 /// (`agent_waiting_marker`, `catalog_install_marker`, `session_registration_clock`)
 /// are also excluded because their rows must survive.
 pub(crate) const LOCAL_TABLES: &[&str] = &[
+    "mail_review",
+    "mail_commit_receipt",
+    "mail_local_provider_ack",
     "computer_replacement",
     "self_identity",
     "member_name_sync",

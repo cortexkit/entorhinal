@@ -537,6 +537,7 @@ impl RegistryStore {
                 [json!(surviving_fonsos).to_string()],
             )?;
             crate::store_origin::clear_local_projections(tx, true)?;
+            crate::mail_assignments::clear_local(tx)?;
             tx.execute_batch(
                 "DELETE FROM registry_journal;
                  DELETE FROM relocate_root_receipt;

@@ -2273,7 +2273,14 @@ pub(crate) fn replay_journal(
             enabled = true;
             continue;
         }
-        if origin == "here" && op != "project.shared" && op != "shared.snapshot" {
+        // Mail commands check their predecessors and cannot be applied twice.
+        let mail_from_shared_log =
+            stream == "shared" && crate::mail_assignments::OPS.contains(&op.as_str());
+        if origin == "here"
+            && op != "project.shared"
+            && op != "shared.snapshot"
+            && !mail_from_shared_log
+        {
             if op == crate::folder_presence::OP {
                 crate::folder_presence::replay(tx, request)?;
             } else if op == crate::pending::HUB_LOCAL {
@@ -2952,6 +2959,7 @@ fn typed_replay(op: &str) -> Option<Replay> {
         crate::catalog_auto_updates::SET_OP => crate::catalog_auto_updates::replay,
         crate::catalog_auto_updates::TRIED_OP => crate::catalog_auto_updates::replay_tried,
         crate::folder_presence::OP => crate::folder_presence::replay,
+        op if crate::mail_assignments::OPS.contains(&op) => crate::mail_assignments::replay,
         _ => return crate::catalog_replay::for_op(op),
     })
 }

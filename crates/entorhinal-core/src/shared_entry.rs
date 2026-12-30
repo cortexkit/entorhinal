@@ -38,6 +38,11 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     crate::catalog_auto_updates::AUDIT_TABLE,
     crate::catalog_auto_updates::PROVENANCE_TABLE,
     crate::catalog_auto_updates::TRIED_TABLE,
+    "mail_restriction",
+    "mail_assignment",
+    "mail_assignment_history",
+    "mail_assignment_tombstone",
+    "mail_computer_ack",
 ];
 const INSTALL_SET_TABLES: &[&str] = &[
     "catalog_use",
@@ -55,7 +60,8 @@ pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
 }
 
 pub(crate) fn optional_snapshot_table(table: &str) -> bool {
-    table == crate::project_removal_receipt::TABLE
+    crate::mail_assignments::TABLES.contains(&table)
+        || table == crate::project_removal_receipt::TABLE
         || crate::catalog_auto_updates::TABLE_OPS
             .iter()
             .any(|(name, _)| *name == table)
@@ -241,6 +247,7 @@ impl SharedState {
             let (names, keys) = columns(conn, table)?;
             if names.is_empty()
                 && (INSTALL_SET_TABLES.contains(table)
+                    || crate::mail_assignments::TABLES.contains(table)
                     || SELF_ATTESTED_SHARED_TABLES.contains(table)
                     || *table == crate::project_removal_receipt::TABLE
                     || crate::catalog_auto_updates::TABLE_OPS
@@ -324,8 +331,10 @@ impl SharedState {
     pub fn project_delta(&self, after: &Self, conn: &Connection) -> rusqlite::Result<ProjectEntry> {
         let mut tables = BTreeMap::new();
         for table in PROJECT_SHARED_TABLES {
-            // These pins have their own operations. A project delete cascades to packs.
-            if optional_install_snapshot_table(table) {
+            // Pins and assignments have their own operations, not project changes.
+            if optional_install_snapshot_table(table)
+                || crate::mail_assignments::TABLES.contains(table)
+            {
                 continue;
             }
             let (_, keys) = columns(conn, table)?;
@@ -434,7 +443,9 @@ pub(crate) fn record_local_entry(
     mut agents: Vec<AgentChangeEntry>,
 ) -> rusqlite::Result<()> {
     if crate::log_schema::log_enabled(tx)?
-        && (before != after || op == crate::project_pack::SET_OP)
+        && (before != after
+            || op == crate::project_pack::SET_OP
+            || crate::mail_assignments::OPS.contains(&op))
         && !matches!(
             op,
             "agent.import"
@@ -482,6 +493,7 @@ pub(crate) fn record_local_entry(
             attribution(&mut entry)?;
             canonical_bytes(&entry)
         } else if op.starts_with("agent.")
+            || crate::mail_assignments::OPS.contains(&op)
             || matches!(
                 op,
                 "member.set_name"
@@ -627,6 +639,7 @@ impl ProjectEntry {
         conn: &Connection,
         before: &SharedState,
     ) -> rusqlite::Result<()> {
+        crate::mail_assignments::validate_supersede(before, self)?;
         for table in PROJECT_SHARED_TABLES {
             let (_, keys) = columns(conn, table)?;
             let changes = self.tables.entry((*table).into()).or_default();
@@ -709,6 +722,10 @@ impl ProjectEntry {
             if !PROJECT_SHARED_TABLES.contains(&table.as_str()) {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
+            let mail_table = crate::mail_assignments::TABLES.contains(&table.as_str());
+            if mail_table && (self.op != "shared.snapshot" || !changes.delete.is_empty()) {
+                return Err(invalid("mail tables require mail operations or a snapshot"));
+            }
             if table == crate::project_removal_receipt::TABLE {
                 if !changes.delete.is_empty() {
                     return Err(invalid("project removal receipts cannot be deleted"));
@@ -724,6 +741,9 @@ impl ProjectEntry {
                 .collect::<Vec<_>>();
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
+                if mail_table {
+                    crate::mail_assignments::validate_snapshot_row(table, row)?;
+                }
                 if table == crate::project_removal_receipt::TABLE {
                     crate::project_removal_receipt::validate_shared_row(row)?;
                     if self.op != "shared.snapshot"
@@ -942,6 +962,13 @@ impl ProjectEntry {
                 &agent.op,
                 &serde_json::to_value(agent).map_err(decode_error)?,
             )?;
+        }
+        if self
+            .tables
+            .keys()
+            .any(|name| crate::mail_assignments::TABLES.contains(&name.as_str()))
+        {
+            crate::mail_assignments::validate_snapshot_projection(tx)?;
         }
         let install = crate::catalog_install_target::read(tx)?;
         install.digest()?;
@@ -1213,6 +1240,9 @@ mod tests {
                     "catalog_review_v2_attempt",
                     // Which permission ids this computer's reviews offered and used.
                     "catalog_review_grant_id",
+                    "mail_review",
+                    "mail_commit_receipt",
+                    "mail_local_provider_ack",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

@@ -195,6 +195,11 @@ impl RegistryStore {
                 if count != 0 {
                     return Ok(Err(unsettled(count)));
                 }
+                if fleet != old_fleet {
+                    if let Some(error) = check_mail_restrictions(tx, plan)? {
+                        return Ok(Err(error));
+                    }
+                }
                 let inserted = tx.execute(
                     "INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step,join_id)
                      VALUES(1,?1,?2,?3,?4,0,?5) ON CONFLICT(id) DO NOTHING",
@@ -236,6 +241,13 @@ impl RegistryStore {
             let count = pending_writes(tx)?;
             if count != 0 {
                 return Ok(Err(unsettled(count)));
+            }
+            if let Some(saved) = pending_join(tx)? {
+                if saved.fleet_id != saved.old_fleet_id {
+                    if let Some(error) = check_mail_restrictions(tx, &saved.plan)? {
+                        return Ok(Err(error));
+                    }
+                }
             }
             step(tx, from, to)?;
             reset(tx)?;
@@ -316,6 +328,28 @@ impl RegistryStore {
     }
 }
 
+fn check_mail_restrictions(
+    conn: &rusqlite::Connection,
+    plan: &Value,
+) -> rusqlite::Result<Option<RegistryError>> {
+    let restricted = conn
+        .prepare(
+            "SELECT agent_id FROM mail_restriction
+         WHERE agent_id IN (SELECT value->>'agent_id' FROM json_each(?1)) ORDER BY agent_id",
+        )?
+        .query_map([plan["report"]["agents"].to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(mail_restricted_agents_refusal(restricted))
+}
+
+fn mail_restricted_agents_refusal(agent_ids: Vec<String>) -> Option<RegistryError> {
+    (!agent_ids.is_empty()).then(|| RegistryError::Domain {
+        code: "join_mail_restricted_agents_present".into(),
+        message: "Joining would carry Fonsos whose mail restrictions cannot be transferred".into(),
+        detail: Some(serde_json::json!({"agent_ids":agent_ids})),
+    })
+}
+
 fn pending_join(conn: &Connection) -> rusqlite::Result<Option<PendingJoin>> {
     conn.query_row(
         "SELECT hub_id,fleet_id,old_fleet_id,plan,step,join_id FROM pending_join WHERE id=1",
@@ -356,6 +390,7 @@ fn step(tx: &Transaction<'_>, from: i64, to: i64) -> rusqlite::Result<()> {
 pub(crate) fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     crate::hub_reconcile::require_no_pending_reconcile(tx)?;
     crate::store_origin::clear_local_projections(tx, true)?;
+    crate::mail_assignments::clear_local(tx)?;
     tx.execute_batch(
         "DELETE FROM registry_journal;
          DELETE FROM relocate_root_receipt;

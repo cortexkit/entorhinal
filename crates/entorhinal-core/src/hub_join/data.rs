@@ -973,6 +973,22 @@ impl JoinPlan {
             };
             carried.push(AgentChangeEntry::new(op, entry.row, entry.claims));
         }
+        // Do not carry a Fonso with a mail restriction: the target fleet will
+        // not inherit the restriction and could restore broad mail access.
+        let included: BTreeSet<_> = agents
+            .iter()
+            .filter_map(|row| row["agent_id"].as_str())
+            .collect();
+        let restricted = a
+            .rows("mail_restriction")
+            .iter()
+            .map(|r| text(r, "agent_id"))
+            .filter(|id| included.contains(id))
+            .map(str::to_owned)
+            .collect();
+        if let Some(error) = super::mail_restricted_agents_refusal(restricted) {
+            return Err(error);
+        }
         let mut emitted: BTreeSet<_> = fleet.agents.iter().map(|a| a.agent_id.clone()).collect();
         while !carried.is_empty() {
             let index = carried
