@@ -955,6 +955,25 @@ the revoke. The direct `permissions.revoke` operation is unchanged. See the
 [consent contract](consent-contract.md#5-grants) for outcomes and startup behavior
 and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodies.
 
+## Restoring wider mail access
+
+The verified local operator app can call `mail.prepare` with
+`{agent_id, change: {kind: "lift_limit"}}` to review lifting a Fonso's shared
+Gmail and Apple Mail limit. Preparation refuses `not_restricted` if no limit
+applies and `assignments_present` (with `detail.addresses`) if any address
+remains assigned, including a pending assignment on another computer.
+
+`mail.commit {review_id, digest, request_id}` requires operator presence for
+the exact review. A successful commit records `limit.restricted: false` at a
+higher restriction revision, with `limit.active` and `limit.waiting` reporting
+computer confirmation. `mail.result {request_id}` recovers the original result
+after a lost reply. Lifting the limit does not grant any provider permission.
+
+`mail.lift_limit` is a shared log operation under `mail.assignments`, not a
+callable method. `mail.restrictions` and `mail.access` retain the explicit
+unrestricted row at the new revision. A later assignment requires confirmation
+of a newer restriction revision before it can activate.
+
 ## Hub moves
 
 | Operation | Kind | Who | What it does |

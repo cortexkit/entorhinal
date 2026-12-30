@@ -97,6 +97,7 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
             format!("Change which messages at {address} Fonso {agent} can read? {scope}")
         }
         Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}? {scope}"),
+        Change::LiftLimit => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
     }
 }
 
@@ -198,7 +199,21 @@ impl ProjectsHandler {
             serde_json::from_str(&review.change_json).map_err(crate::invalid_params)?;
         let snapshot: Value =
             serde_json::from_str(&review.snapshot_json).map_err(crate::invalid_params)?;
-        if review.needs_presence {
+        let lifting = matches!(change, Change::LiftLimit);
+        if lifting {
+            let deadline = received + BOUND;
+            self.mail_check_fleet(deadline).await?;
+            let agent = review.agent_id.clone();
+            let rows = sql
+                .run(deadline, super::COMMIT, move |store| {
+                    inspect_store(store, &agent, &Change::LiftLimit)
+                })
+                .await?;
+            if snapshot["store"] != rows.fingerprint() {
+                return self.mail_not_done(&request, &caller, now, deadline).await;
+            }
+        }
+        if review.needs_presence || lifting {
             let summary = summary(&review, &change, &snapshot);
             let confirmed = tokio::select! {
                 biased;
@@ -243,17 +258,18 @@ impl ProjectsHandler {
         let live = match checked {
             Ok(live) => live,
             Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "changed_since_review"
-                        | "address_taken"
-                        | "too_many"
-                        | "gone"
-                        | "unknown_agent"
-                        | "source_unavailable"
-                        | "too_old"
-                        | "computer_unreachable"
-                ) =>
+                if (!lifting || error.code == "changed_since_review")
+                    && matches!(
+                        error.code.as_str(),
+                        "changed_since_review"
+                            | "address_taken"
+                            | "too_many"
+                            | "gone"
+                            | "unknown_agent"
+                            | "source_unavailable"
+                            | "too_old"
+                            | "computer_unreachable"
+                    ) =>
             {
                 return self.mail_not_done(&request, &caller, now, deadline).await;
             }
@@ -266,7 +282,11 @@ impl ProjectsHandler {
                 "The mail review route closed",
             ));
         }
-        let assignment_id = self.mail_id()?;
+        let assignment_id = if lifting {
+            String::new()
+        } else {
+            self.mail_id()?
+        };
         let principal = crate::principal_label(self.admission_for(route).principal.as_ref());
         let log = self.hub_shared_log.lock().unwrap().clone();
         let saved = request.clone();
@@ -278,11 +298,18 @@ impl ProjectsHandler {
             let rows =
                 inspect_store(store, &review.agent_id, &change).map_err(|error| {
                     match error.code.as_str() {
-                        "changed_since_review"
-                        | "address_taken"
-                        | "too_many"
-                        | "gone"
-                        | "unknown_agent" => changed(),
+                        code if !lifting
+                            && matches!(
+                                code,
+                                "changed_since_review"
+                                    | "address_taken"
+                                    | "too_many"
+                                    | "gone"
+                                    | "unknown_agent"
+                            ) =>
+                        {
+                            changed()
+                        }
                         _ => error,
                     }
                 })?;
@@ -303,6 +330,7 @@ impl ProjectsHandler {
                 mutation,
                 reply,
                 receipt: Some(receipt),
+                expected_mail_generation: rows.mail_generation,
             })
         });
         let body = match self
@@ -376,27 +404,48 @@ fn plan_mutation(
 ) -> Result<(MailMutation, Value), HandlerError> {
     let kind = change.kind();
     let current_restriction = rows.restriction();
-    let mut restriction = current_restriction;
+    if matches!(change, Change::LiftLimit) {
+        let next = rows.next_restriction_revision()?.to_string();
+        let waiting = live
+            .members
+            .iter()
+            .map(|(computer, _)| super::prepare::waiting(computer, &next, &rows.rows.computer_acks))
+            .collect::<Vec<_>>();
+        return Ok((
+            MailMutation::LiftLimit {
+                agent_id: agent.into(),
+                expected_restriction_revision: revision(current_restriction)?,
+                now_ms: now,
+            },
+            json!({"agent_id":agent,"change_kind":kind,"limit":{
+                "restricted":false,"restriction_revision":next,"active":[],"waiting":waiting
+            }}),
+        ));
+    }
+    let mut restriction = current_restriction.to_owned();
     let mut state = AssignmentState::Pending;
     let mut effective = None;
     let (mutation, id, revision_now) = if let Some(target) = change.target() {
         let provider_ack =
             super::sync::confirmation(&live.providers, &rows.local_acks, current_restriction);
-        if super::sync::all_computers_confirmed(
-            &live.members,
-            &rows.rows.computer_acks,
-            current_restriction,
-        ) && super::sync::reported_confirmation_matches(
-            &provider_ack,
-            &rows.rows.computer_acks,
-            local,
-            current_restriction,
-        ) {
+        if rows.restricted()
+            && super::sync::all_computers_confirmed(
+                &live.members,
+                &rows.rows.computer_acks,
+                current_restriction,
+            )
+            && super::sync::reported_confirmation_matches(
+                &provider_ack,
+                &rows.rows.computer_acks,
+                local,
+                current_restriction,
+            )
+        {
             state = AssignmentState::Active;
             effective = Some(now);
         }
-        if current_restriction == "0" {
-            restriction = "1";
+        if !rows.restricted() {
+            restriction = rows.next_restriction_revision()?.to_string();
         }
         let assignment = AssignmentInput {
             assignment_id: assignment_id.into(),

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
@@ -61,7 +61,9 @@ pub(crate) fn validate_snapshot_row(table: &str, row: &SharedRow) -> rusqlite::R
             number("removed_at_ms")?;
         }
         "mail_restriction" => {
-            if number("restriction_revision")? < 1 || number("broad_access_restricted")? != 1 {
+            if number("restriction_revision")? < 1
+                || !matches!(number("broad_access_restricted")?, 0 | 1)
+            {
                 return Err(bad_row());
             }
             number("updated_at_ms")?;
@@ -103,17 +105,37 @@ pub(crate) fn validate_supersede(
             .filter_map(|row| row.get(key).and_then(Value::as_str))
             .collect::<BTreeSet<_>>()
     };
-    let restrictions = keys("mail_restriction", "agent_id");
+    let restriction = |row: &SharedRow| {
+        Some((
+            row.get("restriction_revision")?.as_i64()?,
+            row.get("broad_access_restricted")?.as_i64()?,
+        ))
+    };
+    let restrictions = after
+        .tables
+        .get("mail_restriction")
+        .into_iter()
+        .flat_map(|changes| &changes.upsert)
+        .filter_map(|row| Some((row.get("agent_id")?.as_str()?, restriction(row)?)))
+        .collect::<BTreeMap<_, _>>();
+    for row in before.rows("mail_restriction") {
+        let next = row
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .and_then(|id| restrictions.get(id));
+        // At the same revision, enforcement wins over a conflicting lift.
+        if !matches!((restriction(row), next), (Some(old), Some(new)) if new >= &old) {
+            return Err(sql_error(invalid(
+                "Snapshot forgets mail restrictions or assignment IDs",
+            )));
+        }
+    }
     let assigned = keys("mail_assignment", "assignment_id");
     let removed = keys("mail_assignment_tombstone", "assignment_id");
     if before
-        .rows("mail_restriction")
+        .rows("mail_assignment_tombstone")
         .iter()
-        .any(|row| !restrictions.contains(row["agent_id"].as_str().unwrap_or_default()))
-        || before
-            .rows("mail_assignment_tombstone")
-            .iter()
-            .any(|row| !removed.contains(row["assignment_id"].as_str().unwrap_or_default()))
+        .any(|row| !removed.contains(row["assignment_id"].as_str().unwrap_or_default()))
         || before.rows("mail_assignment").iter().any(|row| {
             let id = row["assignment_id"].as_str().unwrap_or_default();
             !removed.contains(id) && !assigned.contains(id)
@@ -133,7 +155,8 @@ pub(crate) fn validate_snapshot_projection(tx: &Transaction<'_>) -> rusqlite::Re
             SELECT 1 FROM mail_assignment a LEFT JOIN agent f USING(agent_id)
             LEFT JOIN mail_restriction r USING(agent_id)
             LEFT JOIN mail_assignment_tombstone t USING(assignment_id)
-            WHERE f.agent_id IS NULL OR f.terminal_reason IS NOT NULL OR r.agent_id IS NULL OR t.assignment_id IS NOT NULL
+            WHERE f.agent_id IS NULL OR f.terminal_reason IS NOT NULL
+                OR r.agent_id IS NULL OR r.broad_access_restricted != 1 OR t.assignment_id IS NOT NULL
          ) OR EXISTS(
             SELECT 1 FROM mail_assignment GROUP BY agent_id HAVING count(*)>?1
          ) OR EXISTS(

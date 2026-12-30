@@ -10,6 +10,7 @@ mod snapshot_validation;
 mod tests;
 
 pub use local::*;
+pub(crate) use local::{complete_landed_review, complete_review};
 pub use operations::*;
 pub use rules::*;
 pub use snapshot::*;
@@ -44,15 +45,39 @@ fn invalid(message: impl Into<String>) -> RegistryError {
     refusal("invalid_params", message, None)
 }
 
+pub fn not_restricted() -> RegistryError {
+    refusal(
+        "not_restricted",
+        "This Fonso is not restricted to assigned mail",
+        None,
+    )
+}
+
+pub fn assignments_present(addresses: Vec<String>) -> RegistryError {
+    refusal(
+        "assignments_present",
+        "Unassign every mail address before allowing all mail again",
+        Some(serde_json::json!({"addresses": addresses})),
+    )
+}
+
 fn serialize_revision<S: serde::Serializer>(revision: &i64, s: S) -> Result<S::Ok, S::Error> {
     s.collect_str(revision)
 }
 
 fn deserialize_revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let revision = deserialize_unsigned_revision(d)?;
+    if revision == 0 {
+        return Err(serde::de::Error::custom("invalid revision"));
+    }
+    Ok(revision)
+}
+
+fn deserialize_unsigned_revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     let text = <String as serde::Deserialize>::deserialize(d)?;
     text.parse::<i64>()
         .ok()
-        .filter(|value| *value > 0 && value.to_string() == text)
+        .filter(|value| *value >= 0 && value.to_string() == text)
         .ok_or_else(|| serde::de::Error::custom("invalid revision"))
 }
 
@@ -97,7 +122,7 @@ CREATE TABLE mail_assignment_tombstone (
 CREATE TABLE mail_restriction (
     agent_id TEXT PRIMARY KEY NOT NULL,
     restriction_revision INTEGER NOT NULL CHECK(restriction_revision >= 1),
-    broad_access_restricted INTEGER NOT NULL CHECK(broad_access_restricted = 1),
+    broad_access_restricted INTEGER NOT NULL CHECK(broad_access_restricted IN (0, 1)),
     updated_at_ms INTEGER NOT NULL
 );
 CREATE TABLE mail_computer_ack (

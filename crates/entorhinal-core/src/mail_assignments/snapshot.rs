@@ -190,34 +190,43 @@ fn page_size(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1)
 }
 
+/// Retiring or merging an agent can remove assignments through a trigger.
+/// A snapshot can change served mail state without replaying mail entries.
+/// `mail.computer_ack` is omitted so provider confirmations never wake
+/// `entorhinal.changes` readers; Desktop tracks confirmation status on
+/// `mail.assignments_watch` instead.
+pub(super) fn current_mail_change_generation(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM mail_restriction) THEN
+             COALESCE((SELECT MAX(seq) FROM registry_journal
+              WHERE op IN ('mail.assign', 'mail.move', 'mail.edit', 'mail.unassign',
+                           'mail.lift_limit', 'mail.activate', 'agent.dispose', 'agent.merge',
+                           'shared.snapshot', 'hub.snapshot')), 0)
+         ELSE 0 END",
+        [],
+        |row| row.get(0),
+    )
+}
+
+pub(super) fn live_mail_agent_name(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<String, RegistryError> {
+    let row = crate::agent::load_row(conn, agent_id)?
+        .ok_or_else(|| refusal("unknown_agent", "Unknown Fonso", None))?;
+    if row.status != "live" {
+        return Err(refusal("gone", "Fonso is gone", row.gone()));
+    }
+    Ok(row.name)
+}
+
 impl RegistryStore {
-    /// Retiring or merging an agent can remove assignments through a trigger.
-    /// A snapshot can change served mail state without replaying mail entries.
-    /// `mail.computer_ack` is omitted so provider confirmations never wake
-    /// `entorhinal.changes` readers; Desktop tracks confirmation status on
-    /// `mail.assignments_watch` instead.
     pub fn mail_change_generation(&self) -> Result<i64, RegistryError> {
-        self.read(|conn| {
-            conn.query_row(
-                "SELECT CASE WHEN EXISTS (SELECT 1 FROM mail_restriction) THEN
-                     COALESCE((SELECT MAX(seq) FROM registry_journal
-                      WHERE op IN ('mail.assign', 'mail.move', 'mail.edit', 'mail.unassign',
-                                   'mail.activate', 'agent.dispose', 'agent.merge',
-                                   'shared.snapshot', 'hub.snapshot')), 0)
-                 ELSE 0 END",
-                [],
-                |row| row.get(0),
-            )
-        })
+        self.read(current_mail_change_generation)
     }
 
     pub fn live_mail_agent_name(&self, agent_id: &str) -> Result<String, RegistryError> {
-        let row = self.read(|conn| crate::agent::load_row(conn, agent_id))?;
-        let row = row.ok_or_else(|| refusal("unknown_agent", "Unknown Fonso", None))?;
-        if row.status != "live" {
-            return Err(refusal("gone", "Fonso is gone", row.gone()));
-        }
-        Ok(row.name)
+        self.read(|conn| Ok(live_mail_agent_name(conn, agent_id)))?
     }
 
     pub fn mail_address_assignment(
@@ -354,7 +363,11 @@ impl RegistryStore {
         module_id: &str,
     ) -> Result<MailProviderAccess, RegistryError> {
         self.read(|conn| {
-            let revision = restriction_revision(conn, agent_id)?;
+            let (revision, restricted): (i64, bool) = conn.query_row(
+                "SELECT restriction_revision,broad_access_restricted FROM mail_restriction WHERE agent_id=?1",
+                [agent_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?.unwrap_or((0, false));
             let mut rows = assignments(
                 conn,
                 "WHERE agent_id=?1 AND computer_id=?2 AND module_id=?3 ORDER BY assignment_id",
@@ -363,7 +376,7 @@ impl RegistryStore {
             load_history(conn, &mut rows)?;
             Ok(MailProviderAccess {
                 restriction_revision: revision.to_string(),
-                broad_access_restricted: revision != 0,
+                broad_access_restricted: restricted,
                 assignments: rows,
             })
         })

@@ -1,4 +1,6 @@
 use super::*;
+
+mod lift_limit;
 use crate::mutations::tests::{result, Fixture};
 use crate::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
 use crate::shared_entry::{canonical_bytes, ProjectEntry, SharedState};

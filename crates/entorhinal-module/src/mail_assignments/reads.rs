@@ -401,7 +401,8 @@ impl ProjectsHandler {
                     value
                 }).collect::<Vec<_>>();
                 Ok(json!({"agent_id":agent,"assignments":assignments,"limit":{
-                    "restricted":rows.restriction.is_some(),"restriction_revision":rev,"active":active,"waiting":waiting
+                    "restricted":rows.restriction.as_ref().is_some_and(|r| r.broad_access_restricted),
+                    "restriction_revision":rev,"active":active,"waiting":waiting
                 }}))
             })
         }).await

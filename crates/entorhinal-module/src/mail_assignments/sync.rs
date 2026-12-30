@@ -222,6 +222,7 @@ impl ProjectsHandler {
                     self.mail_providers(Instant::now() + BOUND).await.ok(),
                 ));
             }
+            // Providers confirm restored access at the lifted revision too.
             for restriction in page.restrictions {
                 self.sync_mail_agent(
                     &local,
@@ -287,6 +288,7 @@ impl ProjectsHandler {
                 },
                 reply: json!({"restriction_revision":rev}),
                 receipt: None,
+                expected_mail_generation: None,
             })
         });
         self.sync_mail_write(confirm).await?;
@@ -335,6 +337,7 @@ impl ProjectsHandler {
                     },
                     reply: json!({"assignment_id":assignment.assignment_id,"revision":assignment.revision}),
                     receipt: None,
+                    expected_mail_generation: None,
                 })
             });
             self.sync_mail_write(activate).await?;

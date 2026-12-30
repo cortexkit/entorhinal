@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 
 use super::rules::{canonical_rule, wire_enum};
 use super::{
-    deserialize_revision, invalid, parse_address, parse_rule, refusal, serialize_revision,
-    MAX_ASSIGNMENTS,
+    deserialize_revision, deserialize_unsigned_revision, invalid, parse_address, parse_rule,
+    refusal, serialize_revision, MAX_ASSIGNMENTS,
 };
 use crate::mutations::{append, Action};
 use crate::{JournalWriter, RegistryError, RegistryStore};
@@ -15,6 +15,7 @@ pub(crate) const OPS: &[&str] = &[
     "mail.move",
     "mail.edit",
     "mail.unassign",
+    "mail.lift_limit",
     "mail.activate",
     "mail.computer_ack",
 ];
@@ -81,6 +82,16 @@ pub enum MailMutation {
         expected_revision: i64,
         now_ms: i64,
     },
+    #[serde(rename = "mail.lift_limit")]
+    LiftLimit {
+        agent_id: String,
+        #[serde(
+            serialize_with = "serialize_revision",
+            deserialize_with = "deserialize_unsigned_revision"
+        )]
+        expected_restriction_revision: i64,
+        now_ms: i64,
+    },
     #[serde(rename = "mail.activate")]
     Activate {
         assignment_id: String,
@@ -134,25 +145,33 @@ impl JournalWriter<'_> {
         change: MailMutation,
         actor: &str,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.apply_reviewed_mail_mutation(change, actor, None)
+        self.apply_reviewed_mail_mutation(change, actor, None, None)
     }
 
     /// Commits the local reply and consumes the review in the same transaction
-    /// as the assignment, so a lost response cannot repeat the change.
+    /// as the mail change, so a lost response cannot repeat it. The optional
+    /// generation is local to the review and is not included in the shared entry.
     pub fn apply_reviewed_mail_mutation(
         &self,
         mut change: MailMutation,
         actor: &str,
         receipt: Option<&super::MailCommitReceipt>,
+        expected_mail_generation: Option<i64>,
     ) -> Result<Vec<u8>, RegistryError> {
         change.normalize()?;
         let op = change.op();
         self.mutation(op, None, |tx| {
             if let Some(receipt) = receipt {
-                super::local::consume_review(tx, receipt)?;
-                super::local::insert_receipt(tx, receipt)?;
+                super::complete_review(tx, receipt)?;
             }
+            // Report assignments that still block a lift before testing for
+            // assignments that came and went. A mismatch rolls back both writes.
             let value = change.apply(tx)?;
+            if let Some(expected) = expected_mail_generation {
+                if super::snapshot::current_mail_change_generation(tx)? != expected {
+                    return Err(changed_since_review());
+                }
+            }
             let payload = json!({"entry":change});
             let seq = append(tx, op, &payload, actor, None, change.time(), self.principal)?;
             Ok(Action {
@@ -172,6 +191,7 @@ impl MailMutation {
             Self::Move { .. } => "mail.move",
             Self::Edit { .. } => "mail.edit",
             Self::Unassign { .. } => "mail.unassign",
+            Self::LiftLimit { .. } => "mail.lift_limit",
             Self::Activate { .. } => "mail.activate",
             Self::ComputerAck { .. } => "mail.computer_ack",
         }
@@ -180,7 +200,9 @@ impl MailMutation {
     pub(crate) fn time(&self) -> i64 {
         match self {
             Self::Assign(a) | Self::Move { assignment: a, .. } => a.updated_at_ms,
-            Self::Edit { now_ms, .. } | Self::Unassign { now_ms, .. } => *now_ms,
+            Self::Edit { now_ms, .. }
+            | Self::Unassign { now_ms, .. }
+            | Self::LiftLimit { now_ms, .. } => *now_ms,
             Self::Activate { effective_ms, .. } => *effective_ms,
             Self::ComputerAck { updated_at_ms, .. } => *updated_at_ms,
         }
@@ -260,6 +282,11 @@ impl MailMutation {
                 remove(tx, assignment_id, *now_ms)?;
                 Ok(json!({"assignment_id":assignment_id}))
             }
+            Self::LiftLimit {
+                agent_id,
+                expected_restriction_revision,
+                now_ms,
+            } => lift_limit(tx, agent_id, *expected_restriction_revision, *now_ms),
             Self::Activate {
                 assignment_id,
                 expected_revision,
@@ -352,11 +379,7 @@ fn check_assignment(tx: &Transaction<'_>, a: &AssignmentInput) -> Result<(), Reg
     {
         return Err(invalid("Invalid mail assignment identity or state"));
     }
-    let agent = crate::agent::load_row(tx, &a.agent_id)?
-        .ok_or_else(|| refusal("unknown_agent", "Unknown Fonso", None))?;
-    if agent.status != "live" {
-        return Err(refusal("gone", "Fonso is gone", agent.gone()));
-    }
+    super::snapshot::live_mail_agent_name(tx, &a.agent_id)?;
     let used = tx
         .prepare(
             "SELECT 1 FROM mail_assignment WHERE assignment_id=?1
@@ -408,8 +431,21 @@ fn owner(tx: &Transaction<'_>, a: &AssignmentInput) -> rusqlite::Result<Option<O
 fn insert_assignment(tx: &Transaction<'_>, a: &AssignmentInput) -> Result<(), RegistryError> {
     parse_address(&a.address, "address")?;
     let rule = canonical_rule(&parse_rule(&a.rule_json)?);
+    let lifted_revision = tx.query_row(
+        "SELECT restriction_revision FROM mail_restriction WHERE agent_id=?1 AND broad_access_restricted=0",
+        [&a.agent_id],
+        |row| row.get::<_, i64>(0),
+    ).optional()?;
+    if lifted_revision.is_some_and(|rev| rev == i64::MAX || a.state != AssignmentState::Pending) {
+        return Err(changed_since_review());
+    }
     tx.execute(
-        "INSERT INTO mail_restriction VALUES(?1,1,1,?2) ON CONFLICT(agent_id) DO NOTHING",
+        "INSERT INTO mail_restriction VALUES(?1,1,1,?2)
+         ON CONFLICT(agent_id) DO UPDATE SET
+             restriction_revision=restriction_revision+1,
+             broad_access_restricted=1,
+             updated_at_ms=excluded.updated_at_ms
+         WHERE broad_access_restricted=0",
         params![a.agent_id, a.updated_at_ms],
     )?;
     tx.execute(
@@ -429,6 +465,38 @@ fn insert_assignment(tx: &Transaction<'_>, a: &AssignmentInput) -> Result<(), Re
         ],
     )?;
     Ok(())
+}
+
+fn lift_limit(
+    tx: &Transaction<'_>,
+    agent_id: &str,
+    expected: i64,
+    now: i64,
+) -> Result<Value, RegistryError> {
+    super::snapshot::live_mail_agent_name(tx, agent_id)?;
+    let revision: i64 = tx.query_row(
+        "SELECT restriction_revision FROM mail_restriction WHERE agent_id=?1 AND broad_access_restricted=1",
+        [agent_id],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(super::not_restricted)?;
+    let mut statement = tx.prepare(
+        "SELECT DISTINCT address FROM mail_assignment WHERE agent_id=?1 ORDER BY address",
+    )?;
+    let addresses = statement
+        .query_map([agent_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !addresses.is_empty() {
+        return Err(super::assignments_present(addresses));
+    }
+    if revision != expected {
+        return Err(changed_since_review());
+    }
+    let next = revision.checked_add(1).ok_or_else(changed_since_review)?;
+    tx.execute(
+        "UPDATE mail_restriction SET broad_access_restricted=0,restriction_revision=?2,updated_at_ms=?3 WHERE agent_id=?1",
+        params![agent_id, next, now],
+    )?;
+    Ok(json!({"agent_id":agent_id,"restriction_revision":next.to_string()}))
 }
 
 fn expected(

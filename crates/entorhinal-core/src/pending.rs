@@ -72,6 +72,8 @@ pub struct HubContinuation {
     pub install_replan: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_fence: Option<crate::catalog_review_v2::ReviewFence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_receipt: Option<crate::mail_assignments::MailCommitReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog_install_pins: Vec<crate::catalog_agent::CatalogPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -245,6 +247,7 @@ impl HubContinuation {
             install_approval: None,
             install_replan: None,
             review_fence: None,
+            mail_receipt: None,
             catalog_install_pins: Vec::new(),
             catalog_use_agents: Vec::new(),
             callosum_name: None,
@@ -459,6 +462,9 @@ pub(crate) fn apply_hub_local(
             // This continuation was authorized before the authoritative send.
             // Neither expiry nor a late acknowledgement revokes that decision.
             review.finish(tx, &reply["result"], crate::now_unix_millis())?;
+        }
+        if let Some(receipt) = &continuation.mail_receipt {
+            crate::mail_assignments::complete_landed_review(tx, receipt)?;
         }
         if let Some(name) = &continuation.callosum_name {
             crate::remote_apply::record_callosum_name(tx, name)?;

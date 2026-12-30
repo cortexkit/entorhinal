@@ -38,7 +38,7 @@ impl MailReceiptStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailCommitReceipt {
     pub request_id: String,
     pub caller_app: String,
@@ -142,6 +142,38 @@ pub(super) fn consume_review(
         return Err(review_ended());
     }
     Ok(())
+}
+
+pub(crate) fn complete_review(
+    conn: &Connection,
+    receipt: &MailCommitReceipt,
+) -> Result<(), RegistryError> {
+    consume_review(conn, receipt)?;
+    insert_receipt(conn, receipt)?;
+    Ok(())
+}
+
+fn mark_review_finished(conn: &Connection, receipt: &MailCommitReceipt) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE mail_review SET consumed_request_id=?4
+         WHERE review_id=?1 AND caller_app=?2 AND digest=?3 AND consumed_request_id IS NULL",
+        params![
+            receipt.review_id,
+            receipt.caller_app,
+            receipt.digest,
+            receipt.request_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// A fleet write authorized before send can land after the review was pruned.
+pub(crate) fn complete_landed_review(
+    conn: &Connection,
+    saved: &MailCommitReceipt,
+) -> rusqlite::Result<()> {
+    insert_receipt(conn, saved)?;
+    mark_review_finished(conn, saved)
 }
 
 impl RegistryStore {
@@ -282,11 +314,7 @@ impl RegistryStore {
                 }
                 insert_receipt(tx, saved)?;
                 if close_review {
-                    tx.execute(
-                        "UPDATE mail_review SET consumed_request_id=?4
-                         WHERE review_id=?1 AND caller_app=?2 AND digest=?3 AND consumed_request_id IS NULL",
-                        params![saved.review_id, saved.caller_app, saved.digest, saved.request_id],
-                    )?;
+                    mark_review_finished(tx, saved)?;
                 }
                 Ok(Ok(saved.clone()))
             })

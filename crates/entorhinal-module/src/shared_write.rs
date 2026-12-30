@@ -5121,6 +5121,7 @@ pub(super) struct MailWrite {
     pub mutation: entorhinal_core::mail_assignments::MailMutation,
     pub reply: Value,
     pub receipt: Option<entorhinal_core::mail_assignments::MailCommitReceipt>,
+    pub expected_mail_generation: Option<i64>,
 }
 
 pub(super) type MailPlan =
@@ -5162,6 +5163,7 @@ impl ProjectsHandler {
                         write.mutation,
                         "entorhinal",
                         write.receipt.as_ref(),
+                        write.expected_mail_generation,
                     )?;
                 commits.notify_waiters();
                 Ok(body)
@@ -5178,10 +5180,18 @@ impl ProjectsHandler {
                 let mut preview = preview_local(store, entry_id, None, None, now, || {
                     Ok(store
                         .with_principal(&principal)
-                        .apply_mail_mutation(write.mutation, "entorhinal")?)
+                        .apply_reviewed_mail_mutation(
+                            write.mutation,
+                            "entorhinal",
+                            None,
+                            write.expected_mail_generation,
+                        )?)
                 })?;
                 if let HubPreview::Shared(_, local) = &mut preview {
                     local.reply = json!({"result":write.reply});
+                    if write.expected_mail_generation.is_some() {
+                        local.mail_receipt = write.receipt;
+                    }
                 }
                 Ok::<_, HandlerError>(preview)
             });

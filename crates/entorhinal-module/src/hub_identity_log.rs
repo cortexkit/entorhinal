@@ -1014,7 +1014,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             entorhinal_core::UNPLACE_PROJECT_OP => Some(entorhinal_core::UNPLACE_PROJECT_OP),
             entorhinal_core::folder_presence::OP => Some(entorhinal_core::folder_presence::OP),
             "mail.assign" | "mail.move" | "mail.edit" | "mail.unassign" | "mail.activate"
-            | "mail.computer_ack" => Some(entorhinal_core::mail_assignments::SHARED_OP),
+            | "mail.computer_ack" | "mail.lift_limit" => {
+                Some(entorhinal_core::mail_assignments::SHARED_OP)
+            }
             entorhinal_core::catalog_remove::OP
             | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP

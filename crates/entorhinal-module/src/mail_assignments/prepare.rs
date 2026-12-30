@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use entorhinal_core::{
     mail_assignments::{
@@ -49,6 +49,8 @@ pub(super) enum Change {
         assignment_id: String,
         expected_revision: String,
     },
+    #[serde(rename = "lift_limit")]
+    LiftLimit,
 }
 
 impl Change {
@@ -58,6 +60,7 @@ impl Change {
             Self::Move { .. } => ChangeKind::Move,
             Self::Edit { .. } => ChangeKind::Edit,
             Self::Unassign { .. } => ChangeKind::Unassign,
+            Self::LiftLimit => ChangeKind::LiftLimit,
         }
     }
 
@@ -107,6 +110,7 @@ impl Change {
                 revision(expected_revision)?;
                 return Ok(());
             }
+            Self::LiftLimit => return Ok(()),
         };
         *rule = json!(core::parse_rule(&rule.to_string())?);
         Ok(())
@@ -126,6 +130,7 @@ pub(super) struct StoreReview {
     pub rows: MailAssignmentsForAgent,
     pub previous: Option<MailAssignment>,
     pub local_acks: Vec<MailLocalProviderAck>,
+    pub mail_generation: Option<i64>,
 }
 
 impl StoreReview {
@@ -137,7 +142,11 @@ impl StoreReview {
             .iter()
             .map(|ack| json!([ack.module_id, ack.restriction_revision]))
             .collect::<Vec<_>>();
-        json!({"agent":self.rows,"agent_name":self.agent_name,"previous":self.previous,"local_acks":local})
+        let mut value = json!({"agent":self.rows,"agent_name":self.agent_name,"previous":self.previous,"local_acks":local});
+        if let Some(generation) = self.mail_generation {
+            value["mail_generation"] = json!(generation);
+        }
+        value
     }
 
     pub(super) fn restriction(&self) -> &str {
@@ -145,6 +154,22 @@ impl StoreReview {
             .restriction
             .as_ref()
             .map_or("0", |row| row.restriction_revision.as_str())
+    }
+
+    pub(super) fn restricted(&self) -> bool {
+        self.rows
+            .restriction
+            .as_ref()
+            .is_some_and(|row| row.broad_access_restricted)
+    }
+
+    pub(super) fn next_restriction_revision(&self) -> Result<i64, HandlerError> {
+        if self.rows.restriction.is_none() {
+            return Ok(1);
+        }
+        revision(self.restriction())?
+            .checked_add(1)
+            .ok_or_else(changed)
     }
 }
 
@@ -224,6 +249,24 @@ fn read_store(
                 .cloned()
                 .ok_or_else(changed)?,
         ),
+        Change::LiftLimit => {
+            if !rows
+                .restriction
+                .as_ref()
+                .is_some_and(|row| row.broad_access_restricted)
+            {
+                return Err(core::not_restricted().into());
+            }
+            if !rows.assignments.is_empty() {
+                let addresses = rows
+                    .assignments
+                    .iter()
+                    .map(|row| row.address.clone())
+                    .collect::<BTreeSet<_>>();
+                return Err(core::assignments_present(addresses.into_iter().collect()).into());
+            }
+            None
+        }
     };
     if change.target().is_some() && rows.assignments.len() >= core::MAX_ASSIGNMENTS as usize {
         return Err(HandlerError::new(
@@ -232,11 +275,17 @@ fn read_store(
         ));
     }
     let local_acks = store.list_mail_local_provider_acks(agent)?;
+    let mail_generation = if matches!(change, Change::LiftLimit) {
+        Some(store.mail_change_generation()?)
+    } else {
+        None
+    };
     Ok(StoreReview {
         agent_name,
         rows,
         previous: old,
         local_acks,
+        mail_generation,
     })
 }
 
@@ -321,6 +370,14 @@ impl ProjectsHandler {
             return Ok(LiveReview {
                 members,
                 providers: Providers::new(),
+                limits: BTreeMap::new(),
+                address: None,
+            });
+        }
+        if matches!(change, Change::LiftLimit) {
+            return Ok(LiveReview {
+                members,
+                providers,
                 limits: BTreeMap::new(),
                 address: None,
             });
@@ -454,11 +511,8 @@ impl ProjectsHandler {
             ) => core::compare_rules(&old.rule, &core::parse_rule(&rule.to_string())?),
             _ => RuleChange::None,
         };
-        let needs_presence = core::needs_presence(
-            change_kind,
-            rule_change,
-            inspected.rows.restriction.is_none(),
-        );
+        let needs_presence =
+            core::needs_presence(change_kind, rule_change, !inspected.restricted());
         let now = (self.clock)();
         let review_id = self.mail_id()?;
         let expires_at_ms = now + core::MAIL_REVIEW_TTL_MS;
@@ -487,10 +541,18 @@ impl ProjectsHandler {
         let limits_now = live
             .limits
             .iter()
-            .filter(|_| inspected.rows.restriction.is_none())
+            .filter(|_| !inspected.restricted())
             .map(|(module, source)| json!({"source":source,"module_id":module,"computer_id":local}))
             .collect::<Vec<_>>();
-        let rev = inspected.restriction();
+        let next;
+        let rev = if matches!(request.change, Change::LiftLimit)
+            || (request.change.target().is_some() && !inspected.restricted())
+        {
+            next = inspected.next_restriction_revision()?.to_string();
+            &next
+        } else {
+            inspected.restriction()
+        };
         let waiting = live
             .members
             .iter()
