@@ -258,4 +258,34 @@ mod tests {
             "; on ‹MacBook Pro · a1b2c3d4e›, asked from ‹Asking desktop›"
         );
     }
+
+    #[test]
+    fn paired_prompt_suffix_disambiguates_native_hub_namesakes_without_member_box() {
+        let this = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let other = "a1b2c3d4f5f60718293a4b5c6d7e8f91";
+        let (_dir, descriptor) = crate::tests::scratch_descriptor("paired-suffix-native-hub");
+        let handler = crate::ProjectsHandler::with_runtime(this.into(), || 700);
+        let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
+        store.learn_verified_self_author(this, 700).unwrap();
+        store
+            .apply_entry("fixture.seed_names", "{}", "fixture", None, |tx| {
+                tx.execute(
+                    "INSERT INTO member_name VALUES(?1,'MacBook Pro'),(?2,'MacBook Pro')",
+                    [this, other],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        handler.health.origin.set_daemon(Some(this.into()));
+        handler.health.origin.check(&store).unwrap();
+        *handler.store.lock().unwrap() = Some(store);
+        handler
+            .health
+            .store_ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            handler.paired_prompt_suffix(Some("Asking desktop")),
+            "; on ‹MacBook Pro · a1b2c3d4e›, asked from ‹Asking desktop›"
+        );
+    }
 }

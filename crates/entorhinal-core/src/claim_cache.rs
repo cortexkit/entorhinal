@@ -172,8 +172,10 @@ impl RegistryStore {
     }
 
     /// Every known fleet computer as `(box_id, display_name)`, from the same
-    /// `member_box`/`member_name` tables that supply `agent.where` holder names.
-    /// `display_name` is `None` when no name is recorded for that box.
+    /// `member_name`/`member_box` tables that supply `agent.where` holder names.
+    /// Native hub fleets key `member_name` directly by the 32-hex box id and
+    /// leave `member_box` empty; legacy migrated fleets map `author -> box_id`
+    /// through `member_box`, including boxes without a display name yet.
     pub fn fleet_computer_labels(
         &self,
     ) -> Result<Vec<(String, Option<String>)>, crate::RegistryError> {
@@ -183,9 +185,24 @@ impl RegistryStore {
     pub fn fleet_computer_labels_on(
         conn: &Connection,
     ) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        // Match `holder_name` precedence: prefer direct `member_name(author = box_id)`
+        // rows written by native hub fleets, and fall back to legacy `member_box`
+        // mappings only when no direct row exists for that box id.
         let mut stmt = conn.prepare(
-                "SELECT b.box_id, n.display_name FROM member_box b LEFT JOIN member_name n ON n.author=b.author",
-            )?;
+            "SELECT n.author AS box_id, n.display_name
+               FROM member_name n
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM member_box b WHERE b.author = n.author AND b.box_id <> n.author
+              )
+             UNION ALL
+             SELECT b.box_id, n.display_name
+               FROM member_box b
+               LEFT JOIN member_name n ON n.author = b.author
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM member_name direct WHERE direct.author = b.box_id
+              )
+             ORDER BY 1",
+        )?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -676,6 +693,59 @@ mod tests {
         let row = f.store.hub_agent_where(ID, &context).unwrap();
         assert_eq!(row.status, "held_elsewhere");
         assert_eq!(row.holder_name.as_deref(), Some("Studio"));
+    }
+
+    #[test]
+    fn fleet_computer_labels_reads_native_hub_names_and_legacy_member_box() {
+        let f = Fixture::new();
+        let legacy_author = "c".repeat(32);
+        let legacy_box = "d".repeat(32);
+        let unnamed_author = "e".repeat(32);
+        let unnamed_box = "f".repeat(32);
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                // Native hub fleets write member_name keyed directly by the
+                // 32-hex box id and leave member_box empty.
+                tx.execute(
+                    "INSERT INTO member_name VALUES(?1,'Kitchen table'),(?2,'Garden shed')",
+                    [SELF, OTHER],
+                )?;
+                // Legacy migrated fleets map an author to a separate box id;
+                // the label must appear once under the box id, not duplicated.
+                // When a migrated box later publishes a direct native-hub name,
+                // the direct row wins (matching `holder_name`).
+                let upgraded_author = "9".repeat(32);
+                let upgraded_box = "8".repeat(32);
+                tx.execute(
+                    "INSERT INTO member_box VALUES(?1,?2),(?3,?4),(?5,?6)",
+                    [
+                        &legacy_author,
+                        &legacy_box,
+                        &unnamed_author,
+                        &unnamed_box,
+                        &upgraded_author,
+                        &upgraded_box,
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO member_name VALUES(?1,'Legacy Studio'),(?2,'Old Name'),(?3,'New Name')",
+                    [&legacy_author, &upgraded_author, &upgraded_box],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut labels = f.store.fleet_computer_labels().unwrap();
+        labels.sort();
+        let mut expected = vec![
+            (SELF.to_owned(), Some("Kitchen table".to_owned())),
+            (OTHER.to_owned(), Some("Garden shed".to_owned())),
+            (legacy_box, Some("Legacy Studio".to_owned())),
+            (unnamed_box, None),
+            ("8".repeat(32), Some("New Name".to_owned())),
+        ];
+        expected.sort();
+        assert_eq!(labels, expected);
     }
 
     #[test]

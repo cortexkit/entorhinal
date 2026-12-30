@@ -434,6 +434,65 @@ async fn project_removal_owners_hub_receipt_vectors() {
     published_file("project-removal-v1", "combined-owners.json", combined);
 }
 
+#[tokio::test]
+async fn project_removal_preview_names_native_hub_peers_without_member_box() {
+    let world = World::new().await;
+    world
+        .peers
+        .0
+        .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+    let [a, b] = [A, B].map(|id| world.machine(id, &[]));
+    for machine in [&a, &b] {
+        let store = machine.machine.store();
+        let handler = &machine.machine.handler;
+        handler
+            .health
+            .origin
+            .set_daemon(Some(machine.box_id.into()));
+        handler.health.origin.check(&store).unwrap();
+        store.record_first_hub_id("native-hub-remove").unwrap();
+        store
+            .apply_entry("fixture.clear_archive_seed", "{}", "fixture", None, |tx| {
+                tx.execute_batch(
+                    "DELETE FROM member_name; DELETE FROM member_box; DELETE FROM agent;",
+                )
+            })
+            .unwrap();
+        store
+            .learn_verified_self_author(machine.box_id, 700)
+            .unwrap();
+        machine.enable_catalog_log();
+        machine.publish_node().await;
+    }
+
+    // Native hub fleets publish member.set_name under their 32-hex box id and
+    // never write member.set_box.
+    name(&a, "kitchen-name", "Kitchen table").await;
+    name(&b, "shed-name", "Garden shed").await;
+    a.catch_up_catalog_log().await;
+    register_on_peer(&a, &b, "pj-native-hub-remove").await;
+
+    let owners = json!([
+        {"computer":A,"scope":"this_computer","module":"occipital","review_digest":"a".repeat(64),"selected":[]},
+        {"computer":B,"scope":"this_computer","module":"occipital","review_digest":"b".repeat(64),"selected":[]},
+    ]);
+    let reply: Value = serde_json::from_slice(&response_body(
+        a.call(
+            DIRECT,
+            PROJECT_PREVIEW,
+            json!({"project_id":"pj-native-hub-remove","owners":owners}),
+        )
+        .await,
+    ))
+    .unwrap();
+    let summary = reply["result"]["operator_summary"]
+        .as_str()
+        .expect("preview must name both native-hub computers without member_box");
+    assert!(summary.contains("‹Kitchen table›"), "{summary}");
+    assert!(summary.contains("‹Garden shed›"), "{summary}");
+    ArchiveMachine::close_all([a, b]).await;
+}
+
 async fn combined_owners_records(a: &ArchiveMachine, b: &ArchiveMachine) -> Vec<String> {
     let project_id = "pj-combined-owners";
     register_on_peer(a, b, project_id).await;
