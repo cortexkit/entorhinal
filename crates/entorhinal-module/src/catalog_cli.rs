@@ -6,8 +6,12 @@ use crate::catalog_consumer::review_v2::unchanged_plugin_sign_in;
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
 use crate::catalog_install_target::review_v2::{APPLY, PACKAGE_CHANGELOG, PREPARE, SOURCE};
 use crate::catalog_install_target::SET;
-use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW};
+use crate::catalog_network::{Limits, DEFAULT_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS};
+use crate::catalog_publish::{
+    APPROVAL_BUDGET, PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE, UNWITHDRAW, WITHDRAW,
+};
 use serde_json::json;
+use std::{future::Future, time::Duration};
 
 pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Value), String> {
     let (method, directory, field) = if command.verb == "publish-release" {
@@ -118,14 +122,24 @@ pub(super) fn format_status_change(value: &Value) -> String {
 
 pub(super) async fn execute_release(
     caller: &impl CliCaller,
-    mut params: Value,
+    params: Value,
     output: &mut impl std::io::Write,
 ) -> Result<Value, (u8, String)> {
-    use crate::{
-        catalog_network::Limits,
-        catalog_publish::{APPROVAL_BUDGET, MAX_PACKAGES},
-    };
-    use std::time::Duration;
+    execute_release_with(caller, params, output, tokio::time::sleep, |seconds| {
+        (chrono::Local::now() + chrono::Duration::seconds(seconds as i64))
+            .format("%H:%M")
+            .to_string()
+    })
+    .await
+}
+
+async fn execute_release_with<F: Future<Output = ()>>(
+    caller: &impl CliCaller,
+    mut params: Value,
+    output: &mut impl std::io::Write,
+    mut sleep: impl FnMut(Duration) -> F,
+    mut wake_time: impl FnMut(u64) -> String,
+) -> Result<Value, (u8, String)> {
     let preview = caller
         .call(
             PREVIEW_RELEASE,
@@ -164,19 +178,66 @@ pub(super) async fn execute_release(
     // preview can resume a partial release when the operator reruns the command.
     let bytes = serde_json::to_vec(&params).expect("CLI publish parameters serialize");
     params["request_key"] = json!(entorhinal_catalog::sha256_hex(&bytes));
-    caller
-        .call(
-            PUBLISH_RELEASE,
-            params,
-            subc_client_rs::CallOptions {
-                timeout: APPROVAL_BUDGET
-                    + Limits::MODULE.archive_timeout * MAX_PACKAGES as u32
-                    + Duration::from_secs(30),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(CallFailure::display)
+    let total = packages.len();
+    let timeout = APPROVAL_BUDGET
+        + Duration::from_secs(total as u64)
+        + Limits::MODULE.archive_timeout * total.max(1) as u32
+        + Duration::from_secs(30);
+    let mut previous_done = 0;
+    let mut consecutive_stalls = 0;
+    loop {
+        let reply = caller
+            .call(
+                PUBLISH_RELEASE,
+                params.clone(),
+                subc_client_rs::CallOptions {
+                    timeout,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(CallFailure::display)?;
+        let entries = reply["packages"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(refusal) = entries
+            .iter()
+            .find(|entry| entry["status"] == "refused" && entry["code"] == "rate_limited")
+        else {
+            return Ok(reply);
+        };
+        let done = entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry["status"].as_str(),
+                    Some("published" | "already_published")
+                )
+            })
+            .count();
+        consecutive_stalls = if done > previous_done {
+            0
+        } else {
+            consecutive_stalls + 1
+        };
+        if consecutive_stalls >= 120 {
+            return Ok(reply);
+        }
+        previous_done = done;
+
+        let wait_secs = refusal["detail"]["retry_after_seconds"]
+            .as_u64()
+            .unwrap_or(DEFAULT_RETRY_AFTER_SECONDS)
+            .clamp(1, MAX_RETRY_AFTER_SECONDS);
+        let next = wake_time(wait_secs);
+        let print_error = |e| {
+            (
+                EXIT_TRANSPORT,
+                format!("print catalog release progress: {e}"),
+            )
+        };
+        writeln!(output, "{done} of {total} published, next at {next}").map_err(print_error)?;
+        output.flush().map_err(print_error)?;
+        sleep(Duration::from_secs(wait_secs)).await;
+    }
 }
 
 pub(super) fn is_remove(method: &str) -> bool {
@@ -1654,8 +1715,22 @@ mod tests {
 
     struct ReleaseCaller {
         output: Mutex<Vec<u8>>,
-        calls: Mutex<Vec<(String, Value)>>,
+        calls: Mutex<Vec<(String, Value, Duration)>>,
         digest: String,
+        total: usize,
+        replies: Mutex<std::collections::VecDeque<Value>>,
+    }
+
+    impl ReleaseCaller {
+        fn new(total: usize, replies: impl IntoIterator<Item = Value>) -> Self {
+            Self {
+                output: Mutex::default(),
+                calls: Mutex::default(),
+                digest: "ab".repeat(32),
+                total,
+                replies: Mutex::new(replies.into_iter().collect()),
+            }
+        }
     }
 
     struct CapturedOutput<'a>(&'a ReleaseCaller);
@@ -1676,20 +1751,33 @@ mod tests {
             &self,
             method: &str,
             params: Value,
-            _: subc_client_rs::CallOptions,
+            options: subc_client_rs::CallOptions,
         ) -> Result<Value, CallFailure> {
-            self.calls.lock().unwrap().push((method.into(), params));
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.into(), params, options.timeout));
             match method {
-                PREVIEW_RELEASE => Ok(json!({"release_digest": self.digest, "packages": [
-                    {"name":"@example/skill-tool", "version":"1.0.0", "kind":"skill",
-                     "archive_sha256":"01".repeat(32)}
-                ]})),
+                PREVIEW_RELEASE => {
+                    let packages: Vec<_> = (0..self.total)
+                        .map(|index| json!({
+                            "name": format!("@example/skill-tool-{index}"),
+                            "version": "1.0.0", "kind": "skill", "archive_sha256": "01".repeat(32),
+                        }))
+                        .collect();
+                    Ok(json!({"release_digest": self.digest, "packages": packages}))
+                }
                 PUBLISH_RELEASE => {
                     let output = self.output.lock().unwrap();
                     let output = std::str::from_utf8(&output).unwrap();
-                    assert!(output.contains("@example/skill-tool 1.0.0 (skill)"));
+                    assert!(output.contains("@example/skill-tool-0 1.0.0 (skill)"));
                     assert!(output.contains(&format!("Release digest: {}", self.digest)));
-                    Ok(json!({"packages":[{"status":"published"}]}))
+                    Ok(self
+                        .replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected retry"))
                 }
                 _ => panic!("unexpected method {method}"),
             }
@@ -1718,11 +1806,8 @@ mod tests {
             entorhinal_core::RegistryStore::canonical_mutation_root(root.to_str().unwrap())
                 .unwrap()
         );
-        let caller = ReleaseCaller {
-            output: Mutex::default(),
-            calls: Mutex::default(),
-            digest: "ab".repeat(32),
-        };
+        let published = json!({"packages":[{"status":"published"}]});
+        let caller = ReleaseCaller::new(1, [published.clone(), published]);
         for _ in 0..2 {
             let reply = execute_release(&caller, params.clone(), &mut CapturedOutput(&caller))
                 .await
@@ -1736,7 +1821,8 @@ mod tests {
             calls[0],
             (
                 PREVIEW_RELEASE.into(),
-                json!({"release_dir": params["release_dir"], "scope": "@example"})
+                json!({"release_dir": params["release_dir"], "scope": "@example"}),
+                APPROVAL_BUDGET + Duration::from_secs(5),
             )
         );
         assert_eq!(calls[1].0, PUBLISH_RELEASE);
@@ -1748,6 +1834,125 @@ mod tests {
         assert_eq!(calls[0], calls[2]);
         assert_eq!(calls[1], calls[3]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn publish_release_cli_retries(replies: Vec<Value>, expected_waits: &[u64]) -> String {
+        let expected = replies.last().unwrap().clone();
+        let caller = ReleaseCaller::new(3, replies);
+        let mut waits = Vec::new();
+        let mut clock_waits = Vec::new();
+        let reply = execute_release_with(
+            &caller,
+            json!({"release_dir":"/release", "registry":"https://registry.example", "scope":"@example"}),
+            &mut CapturedOutput(&caller),
+            |duration| {
+                waits.push(duration);
+                std::future::ready(())
+            },
+            |seconds| {
+                clock_waits.push(seconds);
+                "09:17".into()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, expected);
+        assert_eq!(clock_waits, expected_waits);
+        assert_eq!(
+            waits,
+            expected_waits
+                .iter()
+                .copied()
+                .map(Duration::from_secs)
+                .collect::<Vec<_>>(),
+        );
+
+        let calls = caller.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2 + expected_waits.len());
+        assert_eq!(calls[0].0, PREVIEW_RELEASE);
+        assert_eq!(calls[1].0, PUBLISH_RELEASE);
+        assert_eq!(
+            calls[1].2,
+            Duration::from_secs(93) + Limits::MODULE.archive_timeout * 3
+        );
+        assert!(calls[1].1["request_key"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        for retry in &calls[2..] {
+            assert_eq!(retry, &calls[1]);
+        }
+        String::from_utf8(caller.output.into_inner().unwrap()).unwrap()
+    }
+
+    fn rate_limited_release_reply(wait: Option<u64>) -> Value {
+        let mut refusal = json!({"status":"refused", "code":"rate_limited"});
+        if let Some(wait) = wait {
+            refusal["detail"] = json!({"retry_after_seconds": wait});
+        }
+        json!({"packages":[{"status":"already_published"}, refusal]})
+    }
+
+    fn completed_release_reply() -> Value {
+        json!({"packages":[{"status":"already_published"}, {"status":"published"}, {"status":"published"}]})
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_waits_for_retry_after_and_reuses_params() {
+        let output = publish_release_cli_retries(
+            vec![
+                rate_limited_release_reply(Some(120)),
+                completed_release_reply(),
+            ],
+            &[120],
+        )
+        .await;
+        assert_eq!(
+            output.lines().last(),
+            Some("1 of 3 published, next at 09:17")
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_waits_a_minute_without_retry_after() {
+        publish_release_cli_retries(
+            vec![rate_limited_release_reply(None), completed_release_reply()],
+            &[60],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_waits_again_after_a_second_rate_limit() {
+        let output = publish_release_cli_retries(
+            vec![
+                rate_limited_release_reply(Some(17)),
+                rate_limited_release_reply(Some(34)),
+                completed_release_reply(),
+            ],
+            &[17, 34],
+        )
+        .await;
+        assert!(
+            output.ends_with("1 of 3 published, next at 09:17\n1 of 3 published, next at 09:17\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_does_not_retry_other_refusals() {
+        let output = publish_release_cli_retries(
+            vec![json!({"packages":[{"status":"refused", "code":"version_exists"}]})],
+            &[],
+        )
+        .await;
+        assert!(!output.contains("next at"));
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_stops_after_consecutive_stalls() {
+        let output =
+            publish_release_cli_retries(vec![rate_limited_release_reply(Some(1)); 121], &[1; 120])
+                .await;
+        assert_eq!(output.matches("next at").count(), 120);
     }
 
     #[test]

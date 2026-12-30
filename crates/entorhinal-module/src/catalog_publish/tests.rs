@@ -387,6 +387,10 @@ enum Response {
     Redirect(String),
     Refused(String),
     Conflict(String),
+    RateLimited {
+        retry_after: Option<&'static str>,
+        body: &'static str,
+    },
 }
 enum Lookup {
     Existing,
@@ -475,6 +479,11 @@ impl Registry {
                         body,
                     ),
                     Response::Conflict(body) => (409, "Content-Type: application/json\r\n".into(), body),
+                    Response::RateLimited { retry_after, body } => (
+                        429,
+                        retry_after.map_or_else(String::new, |value| format!("Retry-After: {value}\r\n")),
+                        body.into(),
+                    ),
                     Response::Success => (201, "".into(), success(&upload).to_string()),
                     Response::AlreadyPublished => (200, "".into(), success(&upload).to_string()),
                 };

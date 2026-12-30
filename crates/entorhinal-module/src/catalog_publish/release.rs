@@ -1,10 +1,13 @@
 use super::*;
 use crate::RouteAdmission;
 use entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use subc_protocol::{scope::FederatedPeerClass, Principal};
 
-pub(crate) const MAX_PACKAGES: usize = 32;
+const MAX_PACKAGES: usize = 512;
 const EXPECT_SINGLE_PACKAGE: &str = "expect needs a release with exactly one package";
 
 pub(crate) fn admit_release(method: &str, admission: &RouteAdmission) -> Result<(), HandlerError> {
@@ -245,7 +248,7 @@ fn scan_release<T>(
         if dirs.len() == MAX_PACKAGES {
             return Err(error(
                 "invalid_params",
-                "a release may contain at most 32 packages",
+                "a release may contain at most 512 packages",
             ));
         }
         dirs.push(entry);
@@ -392,6 +395,34 @@ fn prompt_text_catalog_release_escapes_scope_and_preview_package() {
             )
             .unwrap()
         },
+    );
+}
+
+#[test]
+fn catalog_release_summary_lists_first_packages_of_large_release() {
+    let preview = Preview {
+        packages: (0..268)
+            .map(|index| Package {
+                name: format!("@cortexkit/skill-{index:03}"),
+                version: "1.0.0".into(),
+                kind: catalog::Kind::Skill,
+                archive_sha256: String::new(),
+                ability: None,
+            })
+            .collect(),
+        release_digest: "a".repeat(64),
+        expect_matched: None,
+    };
+
+    let summary = release_summary("@cortexkit", &preview, "").unwrap();
+    assert!(summary.chars().count() <= OPERATOR_SUMMARY_LIMIT);
+    assert_eq!(
+        summary,
+        format!(
+            "Publish 268 packages to @cortexkit: skill-000 1.0.0, skill-001 1.0.0, \
+             skill-002 1.0.0, skill-003 1.0.0 … and 264 more; release SHA256 {}",
+            preview.release_digest,
+        ),
     );
 }
 
@@ -714,6 +745,9 @@ impl ProjectsHandler {
             .await??;
         }
 
+        // Give the vault its own budget so confirmation time does not cut into signing.
+        let signing_deadline =
+            Instant::now() + APPROVAL_BUDGET + Duration::from_secs(staged.len() as u64);
         let signing = async {
             let mut work = Vec::with_capacity(staged.len());
             for (package, input) in staged.iter().zip(signing_inputs) {
@@ -747,12 +781,13 @@ impl ProjectsHandler {
             }
             Ok(work)
         };
-        let work = authorization_step(&mut guard, deadline, signing).await??;
+        let work = authorization_step(&mut guard, signing_deadline, signing).await??;
 
         // The confirmation slot stays occupied like single publish, but each upload
         // uses its own network deadline, not the now-completed approval budget.
         let mut outcomes = Vec::with_capacity(staged.len());
         for ((package, staged), work) in preview.packages.iter().zip(staged).zip(work) {
+            let mut rate_limited = false;
             let result = match work {
                 None => Ok(checkpoint.completed[&package.archive_sha256]),
                 Some(Err(e)) => Err(e),
@@ -770,7 +805,10 @@ impl ProjectsHandler {
                         .await
                         .map(|()| publication)
                     }
-                    Err(e) => Err(e),
+                    Err(e) => {
+                        rate_limited = e.code == "rate_limited";
+                        Err(e)
+                    }
                 },
             };
             outcomes.push(Outcome {
@@ -778,6 +816,9 @@ impl ProjectsHandler {
                 version: &package.version,
                 result: result.into(),
             });
+            if rate_limited {
+                break;
+            }
         }
         crate::encode_result(json!({"packages": outcomes}))
     }

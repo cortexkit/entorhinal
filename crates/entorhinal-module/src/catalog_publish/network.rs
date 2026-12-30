@@ -328,9 +328,9 @@ fn write_refusal(
             retry_after,
         };
     }
-    let code: Cow<'static, str> = match code {
-        Some(code) => match known.iter().find(|known| **known == code) {
-            Some(known) => Cow::Borrowed(*known),
+    let code = code.and_then(|code| {
+        match known.iter().find(|known| **known == code) {
+            Some(known) => Some(Cow::Borrowed(*known)),
             // New refusal codes arrive with amendments. Pass through a
             // bounded snake_case token with a plain message; a present
             // detail must be a small plain-text object.
@@ -338,12 +338,16 @@ fn write_refusal(
                 && is_passthrough_message(error.and_then(|e| e.get("message")))
                 && is_passthrough_detail(error.and_then(|e| e.get("detail"))) =>
             {
-                Cow::Owned(code.to_owned())
+                Some(Cow::Owned(code.to_owned()))
             }
-            None => {
-                return NetworkError::new("registry_http_error", format!("HTTP {status}"));
-            }
-        },
+            None => None,
+        }
+    });
+    let too_many_requests = status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+    let (code, error) = match code {
+        Some(code) => (code, error),
+        // A proxy can rate-limit a write without sending a registry error body.
+        None if too_many_requests => (Cow::Borrowed("rate_limited"), None),
         None => return NetworkError::new("registry_http_error", format!("HTTP {status}")),
     };
     // Keep the registry's message and detail so the operator sees
@@ -353,10 +357,22 @@ fn write_refusal(
         .and_then(|m| m.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| format!("HTTP {status}"));
-    let detail = error
+    let mut detail = error
         .and_then(|e| e.get("detail"))
         .cloned()
         .filter(|d| !d.is_null());
+    if (too_many_requests || code == "rate_limited")
+        && matches!(
+            retry_after.source,
+            RetryAfterSource::DeltaSeconds | RetryAfterSource::HttpDate
+        )
+    {
+        let detail = detail.get_or_insert_with(|| serde_json::json!({}));
+        if let serde_json::Value::Object(map) = detail {
+            map.entry("retry_after_seconds")
+                .or_insert_with(|| retry_after.delay.as_secs().into());
+        }
+    }
     NetworkError::Failed(crate::catalog_blob::CatalogError {
         code,
         message,
@@ -420,4 +436,47 @@ fn is_passthrough_detail(value: Option<&serde_json::Value>) -> bool {
         }
     }
     serde_json::to_vec(detail).is_ok_and(|bytes| bytes.len() < 4096)
+}
+
+#[test]
+fn write_refusal_merges_retry_after_into_rate_limit_detail() {
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    let decode = |status, body: &serde_json::Value, source| {
+        write_refusal(
+            status,
+            &serde_json::to_vec(body).unwrap(),
+            RetryAfter {
+                delay: Duration::from_secs(45),
+                source,
+            },
+            Unavailable::Publish,
+            PUBLISH_REFUSALS,
+        )
+    };
+    let body = json!({"error":{"code":"rate_limited", "detail":{"field":"archive"}}});
+    let error = decode(StatusCode::FORBIDDEN, &body, RetryAfterSource::HttpDate);
+    assert_eq!(error.code(), "rate_limited");
+    assert_eq!(
+        error.detail(),
+        Some(&json!({"field":"archive", "retry_after_seconds":45}))
+    );
+
+    let mut body = body;
+    body["error"]["detail"]["retry_after_seconds"] = json!(12);
+    let error = decode(
+        StatusCode::TOO_MANY_REQUESTS,
+        &body,
+        RetryAfterSource::DeltaSeconds,
+    );
+    assert_eq!(error.detail(), Some(&body["error"]["detail"]));
+
+    body["error"]["detail"] = json!({"field":"archive"});
+    let error = decode(
+        StatusCode::TOO_MANY_REQUESTS,
+        &body,
+        RetryAfterSource::DefaultInvalid,
+    );
+    assert_eq!(error.detail(), Some(&body["error"]["detail"]));
 }

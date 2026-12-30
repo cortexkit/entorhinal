@@ -1486,6 +1486,87 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
 }
 
 #[tokio::test]
+async fn publish_release_stops_at_rate_limit_and_resumes_without_prompt() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f
+        .registry(vec![
+            Response::Success,
+            Response::RateLimited {
+                retry_after: Some("45"),
+                body: "too many requests",
+            },
+            Response::Success,
+            Response::Success,
+        ])
+        .await;
+    let path = release(&f);
+    for name in ["skill-alpha", "skill-bravo", "skill-charlie"] {
+        add_package(&path, name, &format!("@example/{name}"));
+    }
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+
+    let first = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(statuses(&first), ["published", "refused"]);
+    assert_eq!(
+        first["result"]["packages"][0]["name"],
+        "@example/skill-alpha"
+    );
+    let refused = &first["result"]["packages"][1];
+    assert_eq!(refused["name"], "@example/skill-bravo");
+    assert_eq!(refused["code"], "rate_limited");
+    assert_eq!(refused["detail"], json!({"retry_after_seconds": 45}));
+    assert_eq!(registry.uploads.lock().unwrap().len(), 2);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
+    assert!(f.handler.confirmation_slot.lock().unwrap().is_none());
+    assert!(f.handler.catalog_publish.serial.try_lock().is_ok());
+
+    let second = served(&f, PUBLISH_RELEASE, params).await.unwrap();
+    assert_eq!(statuses(&second), ["published"; 3]);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 4);
+    for (upload, name) in
+        uploads
+            .iter()
+            .zip(["skill-alpha", "skill-bravo", "skill-bravo", "skill-charlie"])
+    {
+        assert_eq!(
+            upload.path,
+            format!("PUT /v1/packages/example/{name}/1.0.0 HTTP/1.1")
+        );
+    }
+    assert_eq!(uploads[1], uploads[2]);
+}
+
+#[tokio::test]
+async fn publish_release_rate_limit_without_retry_after_omits_detail() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let _registry = f
+        .registry(vec![Response::RateLimited {
+            retry_after: None,
+            body: r#"{"error":{"code":"rate_limited","message":"slow down"}}"#,
+        }])
+        .await;
+    let path = release(&f);
+    add_package(&path, "only", "@example/skill-only");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let reply = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap();
+    let refused = &reply["result"]["packages"][0];
+    assert_eq!(refused["status"], "refused");
+    assert_eq!(refused["code"], "rate_limited");
+    assert!(refused.get("detail").is_none());
+}
+
+#[tokio::test]
 async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     f.handler.health.origin.set_daemon(Some(MACHINE.into()));
@@ -1704,17 +1785,23 @@ async fn publish_release_rejects_stray_and_duplicate_entries_and_names_invalid_s
 }
 
 #[tokio::test]
-async fn publish_release_rejects_more_than_32_subfolders() {
+async fn publish_release_rejects_more_than_512_subfolders() {
     let f = Fixture::new(FakeVault::new(), Ok(()));
     let path = release(&f);
-    for i in 0..33 {
-        std::fs::create_dir(path.join(i.to_string())).unwrap();
+    for i in 0..512 {
+        let name = format!("skill-{i:03}");
+        add_package(&path, &name, &format!("@example/{name}"));
     }
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    assert_eq!(preview["result"]["packages"].as_array().unwrap().len(), 512);
+    std::fs::create_dir(path.join("one-too-many")).unwrap();
     let e = served(&f, PREVIEW_RELEASE, preview_params(&path))
         .await
         .unwrap_err();
     assert_eq!(e.code, "invalid_params");
-    assert!(e.message.contains("at most 32 packages"));
+    assert_eq!(e.message, "a release may contain at most 512 packages");
 }
 
 #[tokio::test]

@@ -32,7 +32,7 @@ pub(crate) const UNWITHDRAW: &str = "catalog.unwithdraw";
 pub(crate) const STATUS_WRITES: &[&str] = &[WITHDRAW, UNWITHDRAW];
 pub(crate) use scopes::PUBLISHABLE_SCOPES;
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
-pub(crate) use release::{admit_release, MAX_PACKAGES};
+pub(crate) use release::admit_release;
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";
 const SCOPE_CREDENTIAL_PREFIX: &str = "signing:catalog-publisher:";
 const PUBLISHER_KEY_MISSING: &str = "publisher_key_missing";
