@@ -167,7 +167,7 @@ fn mark_review_finished(conn: &Connection, receipt: &MailCommitReceipt) -> rusql
     Ok(())
 }
 
-/// A fleet write authorized before send can land after the review was pruned.
+/// A shared write authorized before it was sent can arrive after its review was pruned.
 pub(crate) fn complete_landed_review(
     conn: &Connection,
     saved: &MailCommitReceipt,

@@ -417,7 +417,7 @@ fn plan_mutation(
                 expected_restriction_revision: revision(current_restriction)?,
                 now_ms: now,
             },
-            json!({"agent_id":agent,"change_kind":kind,"limit":{
+            json!({"status":"done","agent_id":agent,"change_kind":kind,"limit":{
                 "restricted":false,"restriction_revision":next,"active":[],"waiting":waiting
             }}),
         ));

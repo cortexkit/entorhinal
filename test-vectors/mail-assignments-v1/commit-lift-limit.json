@@ -15,7 +15,8 @@
             "reason": "not_confirmed"
           }
         ]
-      }
+      },
+      "status": "done"
     }
   },
   "request": {

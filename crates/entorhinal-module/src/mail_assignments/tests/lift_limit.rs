@@ -215,7 +215,7 @@ pub(super) async fn record_lift_limit(records: &mut BTreeMap<&'static str, Value
     assert!(f.store().mail_change_generation().unwrap() > generation);
     assert_eq!(
         lifted,
-        json!({"agent_id":AGENT,"change_kind":"lift_limit","limit":{
+        json!({"status":"done","agent_id":AGENT,"change_kind":"lift_limit","limit":{
             "restricted":false,"restriction_revision":"2","active":[],
             "waiting":[{"computer_id":BOX,"reason":"not_confirmed"}]
         }})
@@ -231,9 +231,7 @@ pub(super) async fn record_lift_limit(records: &mut BTreeMap<&'static str, Value
         json!({"request_id":"verified-lift"}),
     )
     .await;
-    let mut expected = lifted.clone();
-    expected["status"] = json!("done");
-    assert_eq!(result, expected);
+    assert_eq!(result, lifted);
 
     let refused = record(
         &f,

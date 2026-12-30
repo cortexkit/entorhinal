@@ -5189,9 +5189,7 @@ impl ProjectsHandler {
                 })?;
                 if let HubPreview::Shared(_, local) = &mut preview {
                     local.reply = json!({"result":write.reply});
-                    if write.expected_mail_generation.is_some() {
-                        local.mail_receipt = write.receipt;
-                    }
+                    local.mail_receipt = write.receipt;
                 }
                 Ok::<_, HandlerError>(preview)
             });
