@@ -1,0 +1,17 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "74046aba98bb4c60294747162697f2946aab4650c814fd4f0e0108d74d1faffd",
+      "request_id": "direct-commit",
+      "review_id": "00000000000000000000000000000001"
+    }
+  }
+}

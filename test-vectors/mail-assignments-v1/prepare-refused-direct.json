@@ -1,0 +1,25 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "address_id": "adr-1",
+        "computer_id": "01010101010101010101010101010101",
+        "kind": "assign",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      }
+    }
+  }
+}

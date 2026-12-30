@@ -33,6 +33,8 @@
       ],
       "broad_access_restricted": true,
       "log_position": "11",
+      "residence": "here",
+      "residence_revision": "0",
       "restriction_revision": "1",
       "sync_state": "current"
     }

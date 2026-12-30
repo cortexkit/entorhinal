@@ -1,5 +1,6 @@
 {
   "caller": "direct",
+  "operator_app": "alfonso-desktop",
   "reply": {
     "result": {
       "assignment_id": "00000000000000000000000000000004",

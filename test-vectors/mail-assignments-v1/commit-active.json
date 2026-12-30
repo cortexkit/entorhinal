@@ -1,5 +1,6 @@
 {
   "caller": "direct",
+  "operator_app": "alfonso-desktop",
   "reply": {
     "result": {
       "assignment_id": "00000000000000000000000000000004",
@@ -14,7 +15,7 @@
   "request": {
     "method": "mail.commit",
     "params": {
-      "digest": "8eb296dc8fb1fadc1d4c5c29bf4c8c42816b0fa7129f884214d86019cce37dab",
+      "digest": "a6f485461b3b0beb80ad41c7df4ab629f2c04d1d5799ff1ffbf50248bd00041a",
       "request_id": "active",
       "review_id": "00000000000000000000000000000003"
     }

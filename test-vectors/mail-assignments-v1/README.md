@@ -1,23 +1,59 @@
-# Mail assignments management recordings
+# `mail-assignments-v1` Served Recordings
 
-Each JSON file records the request, reply, and daemon-assigned caller
-identity (a direct local client, a named reserved module, and any route
-scope) for one `mail-assignments/v1` management operation from the
-Entorhinal module. The fixture uses a deterministic clock (starting at
-700 ms and advancing to 1700 ms before the narrow edit so `access.json`
-carries a non-empty prior interval in `history`), deterministic IDs, and
-simulated Gmail and Apple Mail `mail.source_addresses` replies. Because
-the fixture runs in local-only mode with no remote hub, `sync_state` is
-`current`, `mail.active` admits only unscoped `reserved:prefrontal` and
-`reserved:basal`, and both `mail.active` and `mail.restrictions` include
-two-page `next_cursor` sequences.
+Byte-exact served request and reply recordings from `ProjectsHandler::handle_served_request` for `mail-assignments/v1`.
 
-Regenerate the samples and their checksums with:
+Caller admission rules reflected by these recordings:
+
+- Operator routes (`mail.prepare`, `mail.commit`, `mail.result`, `mail.assignments_read`, `mail.assignments_watch`): require unscoped local `Principal::Direct` with the daemon-verified `operator_app` stamp `alfonso-desktop`. Plain `Direct`, other apps, paired routes, scoped routes, and modules are refused with `caller_forbidden`.
+- Provider routes (`mail.restrictions`, `mail.access`, `mail.restriction_ack`): require unscoped local `reserved:<module_id>` declaring `mail-source/v1`.
+- Active-owner feed (`mail.active`): requires unscoped local `reserved:basal` or `reserved:prefrontal`.
+
+## Recordings (32 files)
+
+### Operator (`direct` + `operator_app: "alfonso-desktop"`)
+- `prepare-assign.json`: first mailbox assignment (`needs_presence: true`, `rule_change: "none"`).
+- `prepare-move.json`: move a mailbox between Fonsos (`previous` populated, `needs_presence: true`).
+- `prepare-narrow-edit.json`: narrow an active rule (`rule_change: "narrower"`, `needs_presence: false`).
+- `prepare-wide-edit.json`: widen a rule (`rule_change: "wider"`, `needs_presence: true`).
+- `prepare-unassign.json`: remove an assignment (`needs_presence: false`).
+- `prepare-address-taken.json`: `address_taken` refusal with `detail.owner_agent_id` and `detail.assignment_id`.
+- `prepare-too-old.json`: `too_old` refusal with `detail.modules` when a provider lacks `mail-source/v1`.
+- `commit-pending.json`: first commit recorded as `pending` until every live provider acknowledges the restriction.
+- `commit-active.json`: commit immediately `active` (`effective_ms` set) once the Fonso's restriction is already confirmed.
+- `result-done.json`: `mail.result` returning `{status: "done", ...}` for an applied request.
+- `result-not-done.json`: `mail.result` returning `{status: "not_done", code: "changed_since_review"}` after a mid-commit mismatch.
+- `result-unknown.json`: `mail.result` returning `{status: "unknown"}` for an unseen `request_id`.
+- `assignments-read.json`: `mail.assignments_read` returning current assignments and restriction progress.
+
+### Providers (`reserved:plexus`, `reserved:cerebellum`)
+- `restriction-ack.json`: `mail.restriction_ack` from `reserved:plexus`.
+- `restriction-ack-cerebellum.json`: `mail.restriction_ack` from `reserved:cerebellum`.
+- `restrictions.json`: full `mail.restrictions` snapshot (`log_position`, `sync_state`).
+- `restrictions-page-1.json`: paginated `mail.restrictions` page 1 (`limit: 1`, `next_cursor`).
+- `restrictions-page-2.json`: paginated `mail.restrictions` page 2 (final page, `next_cursor` omitted).
+- `access.json`: `mail.access {fresh: true}` with `residence: "here"`, `residence_revision`, `effective_ms: 1700`, and non-empty prior `history` interval `[700, 1700)`.
+- `access-elsewhere.json`: `mail.access {fresh: true}` after the Fonso is no longer held here (`residence: "elsewhere"`, `residence_revision: "1"`), preserving `broad_access_restricted: true` and `assignments` unchanged.
+
+### Active-owner feed (`reserved:basal`)
+- `active.json`: full `mail.active` snapshot (`log_position`, `residence_revision`, `sync_state`, 2 active assignments).
+- `active-page-1.json`: paginated `mail.active` page 1 (`limit: 1`, `residence_revision`, structured `next_cursor`).
+- `active-page-2.json`: paginated `mail.active` page 2 (final page, `residence_revision`, `next_cursor` omitted).
+
+### Refused callers (`caller_forbidden`)
+- `prepare-refused-direct.json`: `mail.prepare` refused for plain `Direct` without `operator_app`.
+- `commit-refused-direct.json`: `mail.commit` refused for plain `Direct` without `operator_app`.
+- `result-refused-direct.json`: `mail.result` refused for plain `Direct` without `operator_app`.
+- `assignments-read-refused-direct.json`: `mail.assignments_read` refused for plain `Direct` without `operator_app`.
+- `restrictions-refused-direct.json`: `mail.restrictions` refused for plain `Direct`.
+- `access-refused-direct.json`: `mail.access` refused for plain `Direct`.
+- `restriction-ack-refused-direct.json`: `mail.restriction_ack` refused for plain `Direct`.
+- `active-refused-direct.json`: `mail.active` refused for plain `Direct`.
+- `active-refused-scoped.json`: `mail.active` refused for flow-scoped `reserved:basal`.
+
+## Regenerating
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo nextest run --workspace --locked --bin ck-entorhinal -E 'test(=mail_assignments::tests::served_vectors)'
 ```
 
-Run the same test without `ENTO_WRITE_SERVED_VECTORS` to compare the served
-replies byte for byte. From this directory, `shasum -a 256 -c SHA256SUMS`
-checks the checked-in recordings.
+Check `SHA256SUMS` from this directory with `sha256sum -c SHA256SUMS`.

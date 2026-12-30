@@ -16,10 +16,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
-use subc_protocol::{
-    scope::{FederatedPeerClass, ScopeKind},
-    Principal,
-};
+use subc_protocol::Principal;
 use tokio::{
     sync::{watch, Notify},
     task::JoinHandle,
@@ -180,33 +177,20 @@ fn forbidden() -> HandlerError {
     )
 }
 
+pub(super) const OPERATOR_APP_ID: &str = "alfonso-desktop";
+
 fn operator(admission: &RouteAdmission) -> Result<String, HandlerError> {
-    if admission.is_unscoped_local() && matches!(admission.principal, Some(Principal::Direct)) {
-        return Ok("direct".into());
-    }
-    if admission.flow_id.is_none()
-        && admission.scope.as_ref().is_some_and(|scope| {
-            scope.kind == ScopeKind::Federated && scope.attributes.agent_id.is_none()
-        })
+    if let Some(app) = admission
+        .operator_app()
+        .filter(|app| app.app == OPERATOR_APP_ID)
     {
-        if let Some(peer) = admission.paired_peer().filter(|peer| {
-            matches!(
-                peer.peer_class,
-                FederatedPeerClass::App | FederatedPeerClass::Phone
-            ) && peer.remote_claim.is_none()
-        }) {
-            return Ok(format!("callosum:{}", peer.pairing_id));
-        }
+        return Ok(format!("operator_app:{}", app.app));
     }
     Err(forbidden())
 }
 
-pub(super) fn admit_read(admission: &RouteAdmission) -> Result<(), HandlerError> {
-    admission
-        .principal
-        .as_ref()
-        .map(|_| ())
-        .ok_or_else(forbidden)
+pub(super) fn admit_operator(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    operator(admission).map(|_| ())
 }
 
 fn admit_active(admission: &RouteAdmission) -> Result<(), HandlerError> {
@@ -260,34 +244,23 @@ impl ProjectsHandler {
     async fn mail_provider(
         &self,
         admission: &RouteAdmission,
-        requested: Option<String>,
-        allow_direct: bool,
         deadline: Instant,
     ) -> Result<String, HandlerError> {
         if !admission.is_unscoped_local() {
             return Err(forbidden());
         }
-        match admission.principal.as_ref() {
-            Some(Principal::Direct) if allow_direct => {
-                let module = requested.ok_or_else(|| {
-                    HandlerError::new("invalid_params", "Direct mail access requires module_id")
-                })?;
-                validate_id(&module)?;
-                Ok(module)
-            }
-            Some(Principal::Reserved { module_id }) if requested.is_none() => {
-                if self
-                    .mail_providers(deadline)
-                    .await?
-                    .get(module_id)
-                    .is_some_and(|state| state.ready())
-                {
-                    Ok(module_id.clone())
-                } else {
-                    Err(forbidden())
-                }
-            }
-            _ => Err(forbidden()),
+        let Some(Principal::Reserved { module_id }) = admission.principal.as_ref() else {
+            return Err(forbidden());
+        };
+        if self
+            .mail_providers(deadline)
+            .await?
+            .get(module_id)
+            .is_some_and(|state| state.ready())
+        {
+            Ok(module_id.clone())
+        } else {
+            Err(forbidden())
         }
     }
 
@@ -322,7 +295,7 @@ impl ProjectsHandler {
                     .await
             }
             READ => {
-                admit_read(&admission)?;
+                admit_operator(&admission)?;
                 self.mail_assignments_read(params, deadline).await
             }
             ACTIVE => {
@@ -330,7 +303,7 @@ impl ProjectsHandler {
                 self.mail_active(params, deadline).await
             }
             RESTRICTIONS => {
-                admit_read(&admission)?;
+                self.mail_provider(&admission, deadline).await?;
                 self.mail_restrictions(params, deadline).await
             }
             ACCESS => self.mail_access(params, &admission, deadline).await,

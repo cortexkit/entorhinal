@@ -1026,6 +1026,8 @@ struct RouteAdmission {
     disconnected: tokio_util::sync::CancellationToken,
     /// The daemon's authority stamp, never a caller-supplied tool argument.
     scope: Option<ScopeStamp>,
+    /// The daemon's verified operator-app stamp from `route.bind`, never caller input.
+    operator_app: Option<subc_protocol::peer::OperatorApp>,
     call_mode: Option<subc_protocol::call_mode::CallMode>,
     /// The flow whose scope the route was opened under, if any.
     flow_id: Option<String>,
@@ -1042,6 +1044,7 @@ impl RouteAdmission {
             providers: Arc::default(),
             disconnected: tokio_util::sync::CancellationToken::new(),
             scope: scope.cloned(),
+            operator_app: None,
             call_mode: None,
             flow_id: scope.and_then(|stamp| stamp.attributes.flow_id.clone()),
             handle: None,
@@ -1065,6 +1068,15 @@ impl RouteAdmission {
     /// Local-only operations require no scope, not merely an absent claim.
     fn is_unscoped_local(&self) -> bool {
         self.scope.is_none() && self.flow_id.is_none()
+    }
+
+    /// The daemon's verified local operator-app stamp on an unscoped direct route.
+    fn operator_app(&self) -> Option<&subc_protocol::peer::OperatorApp> {
+        if self.is_unscoped_local() && matches!(self.principal, Some(Principal::Direct)) {
+            self.operator_app.as_ref()
+        } else {
+            None
+        }
     }
 
     /// An ordinary scope remains scoped. A federated device stamp alone gives
@@ -1658,7 +1670,7 @@ impl ProjectsHandler {
         admission.admit_peer_hub_move(Some(method))?;
         if method == mail_assignments::WATCH {
             self.admit_store_write()?;
-            mail_assignments::admit_read(&admission)?;
+            mail_assignments::admit_operator(&admission)?;
             return Ok((admission, None));
         }
         if matches!(method, hub_reconcile::REPORT | hub_reconcile::APPLY) {
@@ -1982,6 +1994,7 @@ impl ModuleHandler for ProjectsHandler {
                 handle: Some(request.handle),
                 #[cfg(test)]
                 bind_harness: Some(request.identity.harness.clone()),
+                operator_app: request.peer.operator_app.clone(),
                 call_mode: Some(request.call_mode.clone()),
                 ..RouteAdmission::from_bind(request.principal.clone(), request.scope.as_ref())
             },
@@ -3751,11 +3764,6 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List registered projects, their workspaces and tags." }),
     (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See where project and workspace folders are held." }),
     (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Follow changes to project and workspace computers live." }),
-    (mail_assignments::PREPARE, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview a mail assignment", description: "Review a Fonso's proposed mail access and limits." }),
-    (mail_assignments::COMMIT, PhoneOperationDetails { audience: &["app", "phone"], title: "Change a Fonso mail assignment", description: "Apply a reviewed change after any required verification." }),
-    (mail_assignments::RESULT, PhoneOperationDetails { audience: &["app", "phone"], title: "Check a mail assignment result", description: "Check the recorded result of a mail assignment change." }),
-    (mail_assignments::READ, PhoneOperationDetails { audience: &["app", "phone"], title: "Read a Fonso's mail assignments", description: "Read mail assignments and restriction progress." }),
-    (mail_assignments::WATCH, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow Fonso mail assignment changes", description: "Follow mail assignment and restriction changes live." }),
     (project_folder::ADD, PhoneOperationDetails { audience: &["app"], title: "Create or clone a project folder", description: "Create or clone a project folder under an approved workspace folder after Verify it's you." }),
     (project_folder::JOB, PhoneOperationDetails { audience: &["app"], title: "Check a project folder task", description: "Read folder creation or cloning progress and results." }),
     (project_folder::WATCH, PhoneOperationDetails { audience: &["app"], title: "Follow project folder tasks", description: "Follow local project folder tasks live." }),
@@ -7440,11 +7448,6 @@ mod tests {
                 "catalog.review_source",
                 "catalog.review_status",
                 "enumerate",
-                mail_assignments::PREPARE,
-                mail_assignments::COMMIT,
-                mail_assignments::RESULT,
-                mail_assignments::READ,
-                mail_assignments::WATCH,
                 "project.computers",
                 "project.computers_watch",
                 project_folder::ADD,
@@ -7521,11 +7524,6 @@ mod tests {
                 "catalog.review_status",
                 "catalog.update_preview",
                 "enumerate",
-                mail_assignments::PREPARE,
-                mail_assignments::COMMIT,
-                mail_assignments::RESULT,
-                mail_assignments::READ,
-                mail_assignments::WATCH,
                 "project.clear_pack",
                 "project.computers",
                 "project.computers_watch",

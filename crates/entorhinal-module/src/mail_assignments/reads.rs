@@ -41,7 +41,6 @@ impl<C> Page<C> {
 #[serde(deny_unknown_fields)]
 struct Access {
     agent_id: String,
-    module_id: Option<String>,
     #[serde(default)]
     fresh: bool,
 }
@@ -85,19 +84,54 @@ fn sync_state(log: &IdentityLogStatus, connected: bool, checked: bool) -> &'stat
     }
 }
 
+fn residence_state(
+    store: &RegistryStore,
+    residence: Option<&crate::hub_residence::Residence>,
+    shared: bool,
+    log: &IdentityLogStatus,
+    agent_id: &str,
+) -> Result<&'static str, HandlerError> {
+    let local_only = residence.is_none() && !shared && log.state == "disabled";
+    let location = match residence {
+        Some(residence) => residence
+            .with_context(|ctx| store.agent_where_from(agent_id, AgentWhereSource::Hub(ctx))),
+        None if shared || log.state != "disabled" => {
+            store.agent_where_from(agent_id, AgentWhereSource::HubStarting)
+        }
+        None => store.agent_where_from(agent_id, AgentWhereSource::Local),
+    };
+    let location = match location {
+        Ok(location) => location,
+        Err(error) if error.code == "unknown_agent" => return Ok("unknown"),
+        Err(error) => return Err(error.into()),
+    };
+    if location.stale {
+        Ok("unknown")
+    } else if location.moving.is_some() {
+        Ok("moving")
+    } else if location.status == "held_here" || (local_only && location.status == "unclaimed") {
+        Ok("here")
+    } else {
+        Ok("elsewhere")
+    }
+}
+
 fn snapshot(
     store: &RegistryStore,
     connected: bool,
     checked: bool,
+    watches: Option<&crate::watches::Watches>,
     mut query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
 ) -> Result<Vec<u8>, HandlerError> {
-    // The core projection and log cursor have separate short read transactions.
-    // Never return a page with metadata from a different projection.
+    // The core projection, log cursor, and local residence cache have separate
+    // reads. Never return a page with metadata from a different snapshot.
     for _ in 0..3 {
         let cursor = store.generation()?;
         let log = store.identity_log_status()?;
+        let residence_before = watches.map(|watches| watches.where_seq());
         let mut value = query(&log)?;
-        if cursor == store.generation()? && log == store.identity_log_status()? {
+        let residence_same = watches.map(|watches| watches.where_seq()) == residence_before;
+        if cursor == store.generation()? && log == store.identity_log_status()? && residence_same {
             let state = sync_state(&log, connected, checked);
             if checked && state != "current" {
                 return Err(hub_not_ready());
@@ -109,6 +143,9 @@ fn snapshot(
                 log.last_applied_position
             };
             value["log_position"] = json!(position.to_string());
+            if let Some(rev) = residence_before {
+                value["residence_revision"] = json!(rev.to_string());
+            }
             return encode_result(value);
         }
     }
@@ -183,10 +220,11 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         let request: Access = decode(params)?;
         validate_id(&request.agent_id)?;
-        let module = self
-            .mail_provider(admission, request.module_id, true, deadline)
-            .await?;
+        let module = self.mail_provider(admission, deadline).await?;
         let local = self.mail_box()?;
+        let residence = self.residence();
+        let watches = self.watches.clone();
+        let shared = self.hub_backend_selected();
         let sql = self.mail_sql();
         let checked = request.fresh
             && (self.hub_backend_selected()
@@ -210,13 +248,21 @@ impl ProjectsHandler {
         let connected = self.mail_connected();
         let reply = sql
             .run(deadline, super::ACCESS, move |store| {
-                snapshot(store, connected, checked, |log| {
+                snapshot(store, connected, checked, Some(&watches), |log| {
                     if request.fresh && !checked && log.state != "disabled" {
                         return Err(hub_not_ready());
                     }
                     let result =
                         store.mail_access_for_provider(&request.agent_id, &local, &module)?;
+                    let residence = residence_state(
+                        store,
+                        residence.as_deref(),
+                        shared,
+                        log,
+                        &request.agent_id,
+                    )?;
                     Ok(json!({
+                        "residence":residence,
                         "restriction_revision":result.restriction_revision,
                         "broad_access_restricted":result.broad_access_restricted,
                         "assignments":result.assignments.iter().map(access_row).collect::<Vec<_>>(),
@@ -246,7 +292,7 @@ impl ProjectsHandler {
         let request: Ack = decode(params)?;
         validate_id(&request.agent_id)?;
         let rev = revision(&request.restriction_revision)?;
-        let module_id = self.mail_provider(admission, None, false, deadline).await?;
+        let module_id = self.mail_provider(admission, deadline).await?;
         let local = self.mail_box()?;
         let ack = MailLocalProviderAck {
             agent_id: request.agent_id,
@@ -285,7 +331,7 @@ impl ProjectsHandler {
         let log = self.hub_shared_log.lock().unwrap().clone();
         let connected = self.mail_connected();
         self.mail_sql().run(deadline, super::READ, move |store| {
-            snapshot(store, connected, false, |_| {
+            snapshot(store, connected, false, None, |_| {
                 let rows = store.mail_assignments_for_agent(&agent)?;
                 let members = super::sync::members_at(store, log.as_deref(), &local).ok();
                 let rev = rows.restriction.as_ref().map_or("0", |r| r.restriction_revision.as_str());
@@ -329,7 +375,7 @@ impl ProjectsHandler {
         let limit = page.limit()?;
         let connected = self.mail_connected();
         self.mail_sql().run(deadline, super::RESTRICTIONS, move |store| {
-            snapshot(store, connected, false, |_| {
+            snapshot(store, connected, false, None, |_| {
                 let rows = store.mail_restrictions_page(page.cursor.as_deref(), limit)?;
                 let mut value = json!({"restrictions":rows.restrictions.iter().map(|row| json!({
                     "agent_id":row.agent_id,"restriction_revision":row.restriction_revision,"broad_access_restricted":row.broad_access_restricted
@@ -351,21 +397,14 @@ impl ProjectsHandler {
         let limit = page.limit()?;
         let local = self.mail_box()?;
         let residence = self.residence();
+        let watches = self.watches.clone();
         let connected = self.mail_connected();
         let shared = self.hub_backend_selected();
         self.mail_sql().run(deadline, super::ACTIVE, move |store| {
-            snapshot(store, connected, false, |log| {
-                let local_only = residence.is_none() && !shared && log.state == "disabled";
+            snapshot(store, connected, false, Some(&watches), |log| {
                 let mut held = Vec::new();
                 for id in store.mail_active_agents(&local)? {
-                    let location = match &residence {
-                        Some(residence) => residence.with_context(|ctx| store.agent_where_from(&id, AgentWhereSource::Hub(ctx))),
-                        None if shared || log.state != "disabled" => store.agent_where_from(&id, AgentWhereSource::HubStarting),
-                        None => store.agent_where_from(&id, AgentWhereSource::Local),
-                    }?;
-                    let here = location.status == "held_here"
-                        || (local_only && location.status == "unclaimed");
-                    if here && !location.stale && location.moving.is_none() {
+                    if residence_state(store, residence.as_deref(), shared, log, &id)? == "here" {
                         held.push(id);
                     }
                 }

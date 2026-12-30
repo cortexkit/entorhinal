@@ -1,0 +1,15 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_read",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  }
+}

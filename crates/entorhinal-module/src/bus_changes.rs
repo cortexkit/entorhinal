@@ -383,6 +383,7 @@ impl Worker {
         let incarnation = self.incarnation.clone();
         let commits = self.commits.clone();
         let mail_ack = self.mail_ack_revision.clone();
+        let watches = self.watches.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
                 return Ok(None);
@@ -415,7 +416,8 @@ impl Worker {
                     generation: store
                         .mail_change_generation()
                         .map_err(|e| e.to_string())?
-                        .saturating_add(mail_ack.load(std::sync::atomic::Ordering::Acquire)),
+                        .saturating_add(mail_ack.load(std::sync::atomic::Ordering::Acquire))
+                        .saturating_add(i64::try_from(watches.where_seq()).unwrap_or(i64::MAX)),
                     incarnation: &incarnation,
                 })?,
             );
@@ -499,10 +501,12 @@ impl Worker {
             // observed on the next pass, including notify_waiters broadcasts.
             let commits = self.commits.notified();
             let catalog = self.watches.catalog_changed().notified();
+            let residence = self.watches.where_changed().notified();
             let epoch = self.health.fleet_epoch.changed.notified();
-            tokio::pin!(commits, catalog, epoch);
+            tokio::pin!(commits, catalog, residence, epoch);
             commits.as_mut().enable();
             catalog.as_mut().enable();
+            residence.as_mut().enable();
             epoch.as_mut().enable();
             if self.store.strong_count() == 0 {
                 return;
@@ -596,6 +600,7 @@ impl Worker {
             tokio::select! {
                 _ = &mut commits => {},
                 _ = &mut catalog => {},
+                _ = &mut residence => {},
                 _ = &mut epoch => {},
                 // A new connection may face a bucket ck-bus re-provisioned empty,
                 // so every key is written again rather than trusting what this

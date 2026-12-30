@@ -1,0 +1,16 @@
+{
+  "caller": "direct",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.access",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "fresh": true
+    }
+  }
+}

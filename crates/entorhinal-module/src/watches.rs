@@ -154,6 +154,14 @@ impl Watches {
         self.changed.notify_waiters();
     }
 
+    pub(crate) fn where_seq(&self) -> u64 {
+        self.where_seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn where_changed(&self) -> &Notify {
+        &self.changed
+    }
+
     #[cfg(test)]
     pub(crate) fn where_resync_event(&self) -> &Notify {
         &self.changed

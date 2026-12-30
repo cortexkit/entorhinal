@@ -15,7 +15,7 @@ use entorhinal_core::{
 };
 use serde_json::{json, Value};
 use subc_client_rs::HandlerOutcome;
-use subc_protocol::{scope::ScopeStamp, Principal};
+use subc_protocol::{peer::OperatorApp, scope::ScopeStamp, Principal};
 use tokio::{
     sync::{Notify, Semaphore},
     time::{timeout, Instant},
@@ -43,6 +43,8 @@ const PHONE: RouteKey = (5, 1);
 const BASAL: RouteKey = (6, 1);
 const PREFRONTAL: RouteKey = (7, 1);
 const BASAL_SCOPED: RouteKey = (8, 1);
+const OPERATOR_APP: RouteKey = (9, 1);
+const OTHER_APP: RouteKey = (10, 1);
 const AGENT: &str = "agent_0123456789abcdef";
 const OTHER: &str = "agent_1123456789abcdef";
 const GMAIL: &str = r#"{"source":"gmail","addresses":[{"address_id":"adr-1","address":"billing@example.com","account_name":"billing@example.com","can_assign":true},{"address_id":"adr-2","address":"ada@example.org","account_name":"ada@example.org","can_assign":false,"reason":"not_readable"}]}"#;
@@ -138,6 +140,8 @@ impl Fixture {
             source,
         };
         fixture.bind(DIRECT, Principal::Direct, None);
+        fixture.bind_operator_app(OPERATOR_APP, super::OPERATOR_APP_ID);
+        fixture.bind_operator_app(OTHER_APP, "other-app");
         fixture.bind(PLEXUS, reserved("plexus"), None);
         fixture.bind(CEREB, reserved("cerebellum"), None);
         fixture.bind(APP, reserved("callosum"), Some(&app_stamp()));
@@ -156,6 +160,12 @@ impl Fixture {
         self.handler
             .route_admissions()
             .insert(route, RouteAdmission::from_bind(Some(principal), scope));
+    }
+
+    fn bind_operator_app(&self, route: RouteKey, app: &str) {
+        let mut admission = RouteAdmission::from_bind(Some(Principal::Direct), None);
+        admission.operator_app = Some(OperatorApp::new(app, 42));
+        self.handler.route_admissions().insert(route, admission);
     }
 
     fn store(&self) -> RegistryStore {
@@ -219,55 +229,103 @@ fn commit(review: &Value, request_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn served_admission_uses_route_principal_and_device_scope_only() {
+async fn served_admission_uses_route_principal_and_operator_app_stamp_only() {
     let f = Fixture::new("mail-admission");
     let fonso = (20, 1);
     let flow = (21, 1);
     let non_provider = (22, 1);
     let paired_fonso = (23, 1);
+    let scoped_operator = (24, 1);
     let mut stamp = app_stamp();
     stamp.attributes.agent_id = Some(AGENT.into());
     f.bind(paired_fonso, reserved("callosum"), Some(&stamp));
     f.bind(fonso, Principal::Direct, Some(&flow_stamp(None)));
     f.bind(flow, reserved("plexus"), Some(&flow_stamp(Some("flow-x"))));
     f.bind(non_provider, reserved("basal"), None);
-    for route in [fonso, flow, paired_fonso] {
-        for method in [PREPARE, COMMIT, RESULT, ACTIVE] {
+    let mut scoped_app =
+        RouteAdmission::from_bind(Some(Principal::Direct), Some(&flow_stamp(None)));
+    scoped_app.operator_app = Some(OperatorApp::new(super::OPERATOR_APP_ID, 42));
+    f.handler
+        .route_admissions()
+        .insert(scoped_operator, scoped_app);
+
+    for route in [
+        DIRECT,
+        OTHER_APP,
+        APP,
+        PHONE,
+        fonso,
+        flow,
+        paired_fonso,
+        scoped_operator,
+        PLEXUS,
+        CEREB,
+        BASAL,
+        PREFRONTAL,
+    ] {
+        for method in [PREPARE, COMMIT, RESULT, READ] {
             let reply = f.request(route, method, json!({})).await;
             assert_eq!(
                 reply["error"]["code"], "caller_forbidden",
-                "{method}: {reply}"
+                "{method} on {route:?}: {reply}"
             );
         }
-        let access = f.request(route, ACCESS, json!({"agent_id":AGENT})).await;
-        assert_eq!(access["error"]["code"], "caller_forbidden");
+        assert_eq!(
+            f.handler.admit(WATCH, route).unwrap_err().code,
+            "caller_forbidden",
+            "watch on {route:?}"
+        );
     }
-    for route in [DIRECT, flow, non_provider] {
-        let reply = f
-            .request(
-                route,
-                ACK,
-                json!({"agent_id":AGENT,"restriction_revision":"1"}),
-            )
-            .await;
-        assert_eq!(reply["error"]["code"], "caller_forbidden", "ack: {reply}");
+    for route in [
+        DIRECT,
+        OPERATOR_APP,
+        OTHER_APP,
+        APP,
+        PHONE,
+        fonso,
+        flow,
+        paired_fonso,
+        non_provider,
+        BASAL,
+        PREFRONTAL,
+    ] {
+        for (method, params) in [
+            (RESTRICTIONS, json!({})),
+            (ACCESS, json!({"agent_id":AGENT})),
+            (ACK, json!({"agent_id":AGENT,"restriction_revision":"1"})),
+        ] {
+            let reply = f.request(route, method, params).await;
+            assert_eq!(
+                reply["error"]["code"], "caller_forbidden",
+                "{method} on {route:?}: {reply}"
+            );
+        }
     }
-    for route in [DIRECT, APP, PHONE, PLEXUS, CEREB, BASAL_SCOPED] {
+    for route in [
+        DIRECT,
+        OPERATOR_APP,
+        OTHER_APP,
+        APP,
+        PHONE,
+        fonso,
+        flow,
+        paired_fonso,
+        PLEXUS,
+        CEREB,
+        BASAL_SCOPED,
+    ] {
         let reply = f.request(route, ACTIVE, json!({})).await;
         assert_eq!(
             reply["error"]["code"], "caller_forbidden",
-            "active: {reply}"
+            "active on {route:?}: {reply}"
         );
     }
     for route in [BASAL, PREFRONTAL] {
         f.ok(route, ACTIVE, json!({})).await;
     }
     for route in [PLEXUS, CEREB] {
-        let res = f
-            .request(route, RESULT, json!({"request_id":"missing"}))
-            .await;
-        assert_eq!(res["error"]["code"], "caller_forbidden");
         f.ok(route, RESTRICTIONS, json!({})).await;
+        f.ok(route, ACCESS, json!({"agent_id":AGENT})).await;
     }
     let spoof = f
         .request(
@@ -276,25 +334,23 @@ async fn served_admission_uses_route_principal_and_device_scope_only() {
             json!({"agent_id":AGENT,"module_id":"cerebellum"}),
         )
         .await;
-    assert_eq!(spoof["error"]["code"], "caller_forbidden");
-    for route in [DIRECT, APP, PHONE] {
-        f.ok(route, READ, json!({"agent_id":AGENT})).await;
-        assert!(f.handler.admit(WATCH, route).is_ok());
-        assert_eq!(
-            f.prepare(route, AGENT, assign()).await["needs_presence"],
-            true
-        );
-    }
+    assert_eq!(spoof["error"]["code"], "invalid_params");
+    f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert!(f.handler.admit(WATCH, OPERATOR_APP).is_ok());
+    assert_eq!(
+        f.prepare(OPERATOR_APP, AGENT, assign()).await["needs_presence"],
+        true
+    );
 }
 
 #[tokio::test]
 async fn commit_presence_cannot_be_bypassed_but_narrowing_and_unassign_do_not_prompt() {
     let f = Fixture::new("mail-presence");
-    let review = f.prepare(APP, AGENT, assign()).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
     let request = commit(&review, "assign");
     f.prompt.decline.store(true, Ordering::Release);
     assert_eq!(
-        f.request(APP, COMMIT, request.clone()).await["error"]["code"],
+        f.request(OPERATOR_APP, COMMIT, request.clone()).await["error"]["code"],
         "not_verified"
     );
     assert!(f
@@ -304,46 +360,47 @@ async fn commit_presence_cannot_be_bypassed_but_narrowing_and_unassign_do_not_pr
         .assignments
         .is_empty());
     f.prompt.decline.store(false, Ordering::Release);
-    let first = f.ok(APP, COMMIT, request.clone()).await;
+    let first = f.ok(OPERATOR_APP, COMMIT, request.clone()).await;
     assert_eq!(first["state"], "pending");
     assert!(first.get("effective_ms").is_none());
-    assert_eq!(f.ok(APP, COMMIT, request.clone()).await, first);
+    assert_eq!(f.ok(OPERATOR_APP, COMMIT, request.clone()).await, first);
     let mut wrong = request.clone();
     wrong["digest"] = json!("0".repeat(64));
     assert_eq!(
-        f.request(APP, COMMIT, wrong).await["error"]["code"],
+        f.request(OPERATOR_APP, COMMIT, wrong).await["error"]["code"],
         "request_key_reused"
     );
     let id = first["assignment_id"].clone();
-    let narrow = f.prepare(APP, AGENT, json!({"kind":"edit","assignment_id":id,"expected_revision":"1","rule":{"from":["partner@example.org"]}})).await;
+    let narrow = f.prepare(OPERATOR_APP, AGENT, json!({"kind":"edit","assignment_id":id,"expected_revision":"1","rule":{"from":["partner@example.org"]}})).await;
     assert_eq!(narrow["rule_change"], "narrower");
     assert_eq!(narrow["needs_presence"], false);
     assert_eq!(
-        f.ok(APP, COMMIT, commit(&narrow, "narrow")).await["revision"],
+        f.ok(OPERATOR_APP, COMMIT, commit(&narrow, "narrow")).await["revision"],
         "2"
     );
-    let wider = f.prepare(APP, AGENT, json!({"kind":"edit","assignment_id":id,"expected_revision":"2","rule":{"all_new":true}})).await;
+    let wider = f.prepare(OPERATOR_APP, AGENT, json!({"kind":"edit","assignment_id":id,"expected_revision":"2","rule":{"all_new":true}})).await;
     assert_eq!(wider["rule_change"], "wider");
     assert_eq!(wider["needs_presence"], true);
     assert_eq!(
-        f.ok(APP, COMMIT, commit(&wider, "wide")).await["revision"],
+        f.ok(OPERATOR_APP, COMMIT, commit(&wider, "wide")).await["revision"],
         "3"
     );
     let unassign = f
         .prepare(
-            APP,
+            OPERATOR_APP,
             AGENT,
             json!({"kind":"unassign","assignment_id":id,"expected_revision":"3"}),
         )
         .await;
     assert_eq!(unassign["needs_presence"], false);
     assert_eq!(
-        f.ok(APP, COMMIT, commit(&unassign, "unassign")).await["removed"],
+        f.ok(OPERATOR_APP, COMMIT, commit(&unassign, "unassign"))
+            .await["removed"],
         true
     );
     let prompts = f.prompt.calls.lock().unwrap();
     assert_eq!(prompts.len(), 3);
-    assert!(prompts.iter().all(|(route, _)| *route == APP));
+    assert!(prompts.iter().all(|(route, _)| *route == OPERATOR_APP));
     assert!(prompts[0].1.contains("billing@example.com"));
     assert!(prompts[0].1.contains("Wider access"));
     assert!(f
@@ -357,7 +414,7 @@ async fn commit_presence_cannot_be_bypassed_but_narrowing_and_unassign_do_not_pr
 #[tokio::test]
 async fn commit_rechecks_source_and_replays_changed_since_review_without_prompting_again() {
     let f = Fixture::new("mail-changed-after-prompt");
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
     let source = f.source.clone();
     *f.prompt.on_confirm.lock().unwrap() = Some(Box::new(move || {
         *source.gmail.lock().unwrap() = GMAIL
@@ -365,17 +422,24 @@ async fn commit_rechecks_source_and_replays_changed_since_review_without_prompti
             .into_bytes();
     }));
     let request = commit(&review, "changed");
-    let failure = f.request(DIRECT, COMMIT, request.clone()).await;
+    let failure = f.request(OPERATOR_APP, COMMIT, request.clone()).await;
     assert_eq!(failure["error"]["code"], "changed_since_review");
     *f.source.gmail.lock().unwrap() = GMAIL.as_bytes().to_vec();
-    assert_eq!(f.request(DIRECT, COMMIT, request).await, failure);
+    assert_eq!(f.request(OPERATOR_APP, COMMIT, request).await, failure);
     assert_eq!(
-        f.ok(DIRECT, RESULT, json!({"request_id":"changed"})).await,
+        f.ok(OPERATOR_APP, RESULT, json!({"request_id":"changed"}))
+            .await,
         json!({"status":"not_done","code":"changed_since_review"})
     );
     assert_eq!(
-        f.ok(APP, RESULT, json!({"request_id":"changed"})).await,
-        json!({"status":"unknown"})
+        f.request(DIRECT, RESULT, json!({"request_id":"changed"}))
+            .await["error"]["code"],
+        "caller_forbidden"
+    );
+    assert_eq!(
+        f.request(APP, RESULT, json!({"request_id":"changed"}))
+            .await["error"]["code"],
+        "caller_forbidden"
     );
     assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
     assert!(f
@@ -479,8 +543,8 @@ async fn fresh_access_coalesces_one_live_head_and_fails_closed_after_hub_loss() 
 #[tokio::test]
 async fn mail_sync_waits_for_each_live_provider_then_activates_and_keeps_scope() {
     let f = Fixture::new("mail-sync");
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
-    let applied = f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    let applied = f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     assert_eq!(applied["state"], "pending");
     f.handler.mail_sync_pass().await.unwrap();
     let rows = f.store().mail_assignments_for_agent(AGENT).unwrap();
@@ -503,7 +567,7 @@ async fn mail_sync_waits_for_each_live_provider_then_activates_and_keeps_scope()
             let changed = f.handler.commits.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let read = f.ok(DIRECT, READ, json!({"agent_id":AGENT})).await;
+            let read = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
             if read["assignments"][0]["state"] == "active" {
                 break;
             }
@@ -555,8 +619,8 @@ fn activation_confirmation_requires_every_current_membership_episode() {
 #[tokio::test]
 async fn reconciler_does_not_activate_after_only_local_computer_confirms() {
     let f = Fixture::new("mail-remote-not-confirmed");
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
-    f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     f.ack(PLEXUS).await;
     f.ack(CEREB).await;
     let store = f.store();
@@ -602,8 +666,8 @@ async fn reconciler_does_not_activate_after_only_local_computer_confirms() {
 #[tokio::test]
 async fn discovery_failure_is_waiting_not_an_empty_confirmed_provider_set() {
     let f = Fixture::new("mail-unknown-inventory");
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
-    f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     *f.source.discovery.lock().unwrap() = Err(super::hub_not_ready());
     f.handler.mail_sync_pass().await.unwrap();
     let rows = f.store().mail_assignments_for_agent(AGENT).unwrap();
@@ -645,15 +709,15 @@ impl crate::watches::WatchTransport for MailWatchSink {
 #[tokio::test]
 async fn assignments_watch_wakes_on_provider_ack_and_releases_route() {
     let f = Fixture::new("mail-ack-watch");
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
-    f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     let (notices, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     let sink = MailWatchSink {
         notices,
         closed: Notify::new(),
     };
     let request = serde_json::to_vec(&json!({"method":WATCH,"params":{"agent_id":AGENT}})).unwrap();
-    let watch = f.handler.serve_watch(&sink, &request, PHONE);
+    let watch = f.handler.serve_watch(&sink, &request, OPERATOR_APP);
     let drive = async {
         let initial: Value = serde_json::from_slice(&incoming.recv().await.unwrap()).unwrap();
         assert_eq!(initial["kind"], "resync");
@@ -671,15 +735,15 @@ async fn assignments_watch_wakes_on_provider_ack_and_releases_route() {
 }
 
 #[tokio::test]
-async fn mail_bus_marker_changes_on_mutation_and_local_ack() {
+async fn mail_bus_marker_changes_on_mutation_local_ack_and_residence_change() {
     use crate::served_vectors::bus_changes_tests::{Published, KEYS};
     let f = Fixture::new("mail-bus-marker");
     let mut publisher = Published::start(&f.handler, Arc::default());
     let initial = publisher.take(KEYS).await["mail"]["generation"]
         .as_i64()
         .unwrap();
-    let review = f.prepare(DIRECT, AGENT, assign()).await;
-    f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     let assigned = publisher.take(&["mail", "registry"]).await["mail"]["generation"]
         .as_i64()
         .unwrap();
@@ -689,7 +753,86 @@ async fn mail_bus_marker_changes_on_mutation_and_local_ack() {
         .as_i64()
         .unwrap();
     assert!(acked > assigned);
+    f.handler.watches.resync_all();
+    let moved = publisher.take(&["mail"]).await["mail"]["generation"]
+        .as_i64()
+        .unwrap();
+    assert!(moved > acked);
     crate::tests::stop_store_tasks(&f.handler).await;
+}
+
+#[tokio::test]
+async fn mail_access_and_active_report_residence_without_weakening_restrictions() {
+    let f = Fixture::new("mail-residence-access");
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
+    f.ack(PLEXUS).await;
+    f.ack(CEREB).await;
+    f.handler.mail_sync_pass().await.unwrap();
+
+    let here = f
+        .ok(PLEXUS, ACCESS, json!({"agent_id":AGENT,"fresh":true}))
+        .await;
+    assert_eq!(here["residence"], "here");
+    assert_eq!(here["residence_revision"], "0");
+    assert_eq!(here["broad_access_restricted"], true);
+    assert_eq!(here["assignments"].as_array().unwrap().len(), 1);
+    let active_here = f.ok(BASAL, ACTIVE, json!({})).await;
+    assert_eq!(active_here["residence_revision"], "0");
+    assert_eq!(active_here["assignments"].as_array().unwrap().len(), 1);
+
+    // When the Fonso moves off this computer, residence turns elsewhere and
+    // mail.active drops it, while mail.access keeps restrictions in force.
+    f.store()
+        .record_replacement_notice(Some(
+            entorhinal_core::computer_replacement::IncomingReplacement {
+                id: "replace-1".into(),
+                by: Some("Other Mac".into()),
+                at_ms: 800,
+                state: entorhinal_core::computer_replacement::ReplacementState::Replaced,
+                same_key: false,
+            },
+        ))
+        .unwrap();
+    f.handler.watches.resync_all();
+
+    let elsewhere = f
+        .ok(PLEXUS, ACCESS, json!({"agent_id":AGENT,"fresh":true}))
+        .await;
+    assert_eq!(elsewhere["residence"], "elsewhere");
+    assert_eq!(elsewhere["residence_revision"], "1");
+    assert_eq!(elsewhere["broad_access_restricted"], true);
+    assert_eq!(elsewhere["assignments"].as_array().unwrap().len(), 1);
+    let active_elsewhere = f.ok(BASAL, ACTIVE, json!({})).await;
+    assert_eq!(active_elsewhere["residence_revision"], "1");
+    assert!(active_elsewhere["assignments"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Starting hub residence reports unknown rather than elsewhere, still keeping restrictions.
+    let starting = Fixture::new("mail-residence-unknown");
+    let review = starting.prepare(OPERATOR_APP, AGENT, assign()).await;
+    starting
+        .ok(OPERATOR_APP, COMMIT, commit(&review, "pending"))
+        .await;
+    starting.ack(PLEXUS).await;
+    starting.ack(CEREB).await;
+    starting.handler.mail_sync_pass().await.unwrap();
+    starting
+        .store()
+        .apply_entry("fixture", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled',last_applied_position=7,last_seen_head=7",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let unknown = starting.ok(PLEXUS, ACCESS, json!({"agent_id":AGENT})).await;
+    assert_eq!(unknown["residence"], "unknown");
+    assert_eq!(unknown["broad_access_restricted"], true);
+    assert_eq!(unknown["assignments"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -706,7 +849,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-assign.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         assign_request,
     )
@@ -715,7 +858,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "commit-pending.json",
-        DIRECT,
+        OPERATOR_APP,
         COMMIT,
         commit(&review, "pending"),
     )
@@ -748,12 +891,12 @@ async fn served_vectors() {
     );
     f.handler.mail_sync_pass().await.unwrap();
     let apple = json!({"kind":"assign","source":"apple_mail","module_id":"cerebellum","computer_id":BOX,"address_id":"address-1","rule":{"all_new":true}});
-    let apple_review = f.prepare(DIRECT, AGENT, apple).await;
+    let apple_review = f.prepare(OPERATOR_APP, AGENT, apple).await;
     let active = record(
         &f,
         &mut records,
         "commit-active.json",
-        DIRECT,
+        OPERATOR_APP,
         COMMIT,
         commit(&apple_review, "active"),
     )
@@ -770,14 +913,14 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-move.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":OTHER,"change":take}),
     )
     .await;
     assert_eq!(mov["previous"]["assignment_id"], id);
     assert_eq!(mov["needs_presence"], true);
-    f.ok(DIRECT, COMMIT, commit(&mov, "move")).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&mov, "move")).await;
     for route in [PLEXUS, CEREB] {
         f.ok(
             route,
@@ -792,7 +935,7 @@ async fn served_vectors() {
             &f,
             &mut records,
             "result-done.json",
-            DIRECT,
+            OPERATOR_APP,
             RESULT,
             json!({"request_id":"active"})
         )
@@ -804,7 +947,7 @@ async fn served_vectors() {
             &f,
             &mut records,
             "result-unknown.json",
-            DIRECT,
+            OPERATOR_APP,
             RESULT,
             json!({"request_id":"never-sent"})
         )
@@ -818,7 +961,7 @@ async fn served_vectors() {
     wrong_move["expected_owner"] = json!(OTHER);
     assert_eq!(
         f.request(
-            DIRECT,
+            OPERATOR_APP,
             PREPARE,
             json!({"agent_id":AGENT,"change":wrong_move})
         )
@@ -829,7 +972,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-address-taken.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":AGENT,"change":assign()}),
     )
@@ -845,19 +988,19 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-narrow-edit.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":AGENT,"change":edit}),
     )
     .await;
     assert_eq!(narrow["needs_presence"], false);
-    f.ok(DIRECT, COMMIT, commit(&narrow, "narrow")).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&narrow, "narrow")).await;
     let edit = json!({"kind":"edit","assignment_id":assigned,"expected_revision":"2","rule":{"all_new":true}});
     let wide = record(
         &f,
         &mut records,
         "prepare-wide-edit.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":AGENT,"change":edit}),
     )
@@ -868,7 +1011,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-unassign.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":AGENT,"change":unassign}),
     )
@@ -887,7 +1030,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "prepare-too-old.json",
-        DIRECT,
+        OPERATOR_APP,
         PREPARE,
         json!({"agent_id":OTHER,"change":unowned}),
     )
@@ -902,7 +1045,7 @@ async fn served_vectors() {
         &f,
         &mut records,
         "assignments-read.json",
-        DIRECT,
+        OPERATOR_APP,
         READ,
         json!({"agent_id":AGENT}),
     )
@@ -910,6 +1053,7 @@ async fn served_vectors() {
     let active_list = record(&f, &mut records, "active.json", BASAL, ACTIVE, json!({})).await;
     assert_eq!(active_list["assignments"].as_array().unwrap().len(), 2);
     assert_eq!(active_list["sync_state"], "current");
+    assert_eq!(active_list["residence_revision"], "0");
     let active_p1 = record(
         &f,
         &mut records,
@@ -920,6 +1064,7 @@ async fn served_vectors() {
     )
     .await;
     assert!(active_p1["next_cursor"].is_object());
+    assert_eq!(active_p1["residence_revision"], "0");
     let active_p2 = record(
         &f,
         &mut records,
@@ -930,16 +1075,44 @@ async fn served_vectors() {
     )
     .await;
     assert!(active_p2.get("next_cursor").is_none());
-    let active_direct = record(
-        &f,
-        &mut records,
-        "active-refused-direct.json",
-        DIRECT,
-        ACTIVE,
-        json!({}),
-    )
-    .await;
-    assert_eq!(active_direct["error"]["code"], "caller_forbidden");
+    assert_eq!(active_p2["residence_revision"], "0");
+    for (file, method, params) in [
+        (
+            "prepare-refused-direct.json",
+            PREPARE,
+            json!({"agent_id":AGENT,"change":assign()}),
+        ),
+        (
+            "commit-refused-direct.json",
+            COMMIT,
+            commit(&review, "direct-commit"),
+        ),
+        (
+            "result-refused-direct.json",
+            RESULT,
+            json!({"request_id":"active"}),
+        ),
+        (
+            "assignments-read-refused-direct.json",
+            READ,
+            json!({"agent_id":AGENT}),
+        ),
+        ("active-refused-direct.json", ACTIVE, json!({})),
+        ("restrictions-refused-direct.json", RESTRICTIONS, json!({})),
+        (
+            "access-refused-direct.json",
+            ACCESS,
+            json!({"agent_id":AGENT,"fresh":true}),
+        ),
+        (
+            "restriction-ack-refused-direct.json",
+            ACK,
+            json!({"agent_id":AGENT,"restriction_revision":"1"}),
+        ),
+    ] {
+        let refused = record(&f, &mut records, file, DIRECT, method, params).await;
+        assert_eq!(refused["error"]["code"], "caller_forbidden", "{file}");
+    }
     let active_scoped = record(
         &f,
         &mut records,
@@ -988,6 +1161,8 @@ async fn served_vectors() {
         json!({"agent_id":AGENT,"fresh":true}),
     )
     .await;
+    assert_eq!(access["residence"], "here");
+    assert_eq!(access["residence_revision"], "0");
     assert_eq!(access["assignments"][0]["effective_ms"], 1700);
     assert_eq!(
         access["assignments"][0]["history"]
@@ -999,7 +1174,7 @@ async fn served_vectors() {
     // Record a deterministic not_done receipt via mail.result after a mid-commit mismatch.
     let mismatch_review = f
         .prepare(
-            DIRECT,
+            OPERATOR_APP,
             AGENT,
             json!({"kind":"edit","assignment_id":assigned,"expected_revision":"2","rule":{"from":["narrow@example.org"]}}),
         )
@@ -1015,7 +1190,7 @@ async fn served_vectors() {
         .unwrap()
         .insert("cerebellum".into(), Availability::TooOld);
     let _ = f
-        .request(DIRECT, COMMIT, commit(&mismatch_review, "not-done"))
+        .request(OPERATOR_APP, COMMIT, commit(&mismatch_review, "not-done"))
         .await;
     *source.discovery.lock().unwrap() = Ok(prev);
     assert_eq!(
@@ -1023,13 +1198,41 @@ async fn served_vectors() {
             &f,
             &mut records,
             "result-not-done.json",
-            DIRECT,
+            OPERATOR_APP,
             RESULT,
             json!({"request_id":"not-done"})
         )
         .await,
         json!({"status":"not_done","code":"changed_since_review"})
     );
+
+    // Record an elsewhere access reply proving restrictions stay intact when
+    // the Fonso no longer lives on this computer.
+    f.store()
+        .record_replacement_notice(Some(
+            entorhinal_core::computer_replacement::IncomingReplacement {
+                id: "replace-1".into(),
+                by: Some("Other Mac".into()),
+                at_ms: 1800,
+                state: entorhinal_core::computer_replacement::ReplacementState::Replaced,
+                same_key: false,
+            },
+        ))
+        .unwrap();
+    f.handler.watches.resync_all();
+    let elsewhere = record(
+        &f,
+        &mut records,
+        "access-elsewhere.json",
+        CEREB,
+        ACCESS,
+        json!({"agent_id":AGENT,"fresh":true}),
+    )
+    .await;
+    assert_eq!(elsewhere["residence"], "elsewhere");
+    assert_eq!(elsewhere["residence_revision"], "1");
+    assert_eq!(elsewhere["broad_access_restricted"], true);
+    assert_eq!(elsewhere["assignments"].as_array().unwrap().len(), 1);
     publish_vectors(records);
 }
 
@@ -1055,6 +1258,9 @@ async fn record(
     };
     let mut entry =
         json!({"caller":caller,"request":{"method":method,"params":params},"reply":reply});
+    if route == OPERATOR_APP {
+        entry["operator_app"] = json!(super::OPERATOR_APP_ID);
+    }
     if route == BASAL_SCOPED {
         entry["scope"] = json!({"flow_id":"flow-x"});
     }

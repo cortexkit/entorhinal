@@ -18,6 +18,7 @@
         "agent_id": "agent_0123456789abcdef",
         "assignment_id": "00000000000000000000000000000004"
       },
+      "residence_revision": "0",
       "sync_state": "current"
     }
   },

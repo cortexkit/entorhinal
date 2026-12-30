@@ -1,5 +1,6 @@
 {
   "caller": "direct",
+  "operator_app": "alfonso-desktop",
   "reply": {
     "result": {
       "agent_id": "agent_0123456789abcdef",
@@ -9,7 +10,7 @@
         "kind": "unassign"
       },
       "change_kind": "unassign",
-      "digest": "d7798379aa68ab4b9e94d97c682d24f2819304e457927dd9cc1679b88c9f8395",
+      "digest": "7ede2c560d1f46d7e0cd49648b4189ae375a4b4fab81ae8bc7acca137c5f8e35",
       "expires_at_ms": 301700,
       "limits_now": [],
       "needs_presence": false,

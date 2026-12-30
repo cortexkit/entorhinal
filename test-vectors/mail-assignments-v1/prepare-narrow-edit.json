@@ -1,5 +1,6 @@
 {
   "caller": "direct",
+  "operator_app": "alfonso-desktop",
   "reply": {
     "result": {
       "address": "billing+uk@example.com",
@@ -15,7 +16,7 @@
         }
       },
       "change_kind": "edit",
-      "digest": "c3bfc286fe8ab42470541d81fe45d1baac297928127d12d8e95f8be2d14c8851",
+      "digest": "001db0e7a5d7a1ac2ae89f17078a1d6d0f96cdbbff73d9113b043e8d6c7a752d",
       "expires_at_ms": 301700,
       "limits_now": [],
       "needs_presence": false,
