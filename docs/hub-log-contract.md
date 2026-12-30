@@ -18,22 +18,36 @@ local application, snapshot install and durable attempts.
 
 ## Reconciling split history
 
-The `ck hub reconcile` command calls Entorhinal to review the surviving log against the history on this
-computer. The report lists the divergent changes, any blockers and computers
-whose permission history Callosum needs. Offline witnesses may still hold
-permission changes. `--json` returns the full report.
+`ck hub join` uses `hub.reconcile_report {}` when the surviving log diverges
+from this computer's history. Each local `items` entry describes the affected
+`subject` (`kind`, `id`, and nullable `name`), its `action`, and the writer's
+nullable `writer_name`. For a Fonso name collision, `renamed_to` shows the name
+the carry will use against the reviewed branch. `hub_added` shows the first 50
+entries on the surviving branch after the common prefix, with `total` and
+`more` counts. The digest covers both previews along with the blockers and
+permission witnesses. Offline witnesses may still hold permission changes.
 
-Use `ck hub reconcile --apply <report_digest>` with `--choice <entry_id>=<action>`
-for reviewed choices. For destructive changes, choose `apply_again` or
-`leave_untouched` explicitly. For other local changes, use `carry` or `drop`.
+`hub.reconcile_apply` takes the reviewed `report_digest` and choices by entry
+ID. For destructive changes, choose `apply_again` or `leave_untouched`
+explicitly. For other local changes, use `carry` or `drop`.
 Apply refuses before prompting unless Callosum advertises `permission-recovery/v1`
 and confirms that permission consumers are durably paused for this incident.
 After confirmation and revalidation, apply saves the recovery ID and witness
 list, gets Callosum's acknowledgment that recovery has started, and keeps a
-`store.db.pre-reconcile-*` backup before rebuilding the local store. If
-interrupted after reset, startup resumes the saved plan. The
-backup survives completion, and registry recovery does not imply that all
-permission witnesses have reconnected.
+`store.db.pre-reconcile-*` backup before resetting the local store. The RPC
+returns `running` as soon as the backup and replay checkpoint are durable.
+Catch-up replays the hub branch (`replay_hub`), carries confirmed local changes
+(`replay_local`) and restores local roots before finalizing (`finishing`). It
+resumes the saved checkpoint on restart and keeps the backup on completion.
+
+Poll `hub.reconcile_status {}` for `none`, `pending_review`, `running`,
+`failed`, `waiting_permissions`, or `done`. Running and failed replies
+include the phase, `done` and `total` progress counts, and the backup path.
+A retryable outage leaves the state `running` and adds an `error` until
+replay advances. Completed registry replay also reports the Fonso renames.
+It remains `waiting_permissions` unless Callosum reports `complete` or
+`overridden` for the incident's started recovery. Callosum being unreachable
+or not advertising permission recovery does not count as completion.
 
 ## What is shared
 

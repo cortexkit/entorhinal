@@ -110,7 +110,7 @@ impl ProjectsHandler {
         self.schedule_catch_up();
     }
 
-    /// Retry after an apply failure. The running process already holds the
+    /// Start or resume a confirmed apply. The running process already holds the
     /// reconciliation fence, so this path need not read it synchronously.
     pub(super) fn schedule_catch_up(&self) {
         let Some(switch) = &self.hub_switch else {
@@ -226,12 +226,13 @@ impl Worker {
                             Ok((
                                 store.hub_startup_checkpoint()?,
                                 store.pending_hub_reconcile()?,
+                                store.hub_reconcile_status()?,
                             ))
                         })
                         .await;
-                    let (incident, base, pending) = match checkpoint {
-                        Ok((HubStartup::Reconcile(incident, base), pending)) => {
-                            (incident, base, pending)
+                    let (incident, base, pending, status) = match checkpoint {
+                        Ok((HubStartup::Reconcile(incident, base), pending, status)) => {
+                            (incident, base, pending, status)
                         }
                         Ok(_) => {
                             hub_retry = Some(Instant::now());
@@ -245,6 +246,12 @@ impl Worker {
                     };
                     crate::hub_move::restore_reconcile_fence(&self.health, &incident);
                     if let Some(pending) = pending {
+                        if status.is_some_and(|status| {
+                            status.incident_id == pending.incident_id && status.state == "failed"
+                        }) {
+                            break;
+                        }
+                        let incident_id = pending.incident_id.clone();
                         let result = async {
                             let existing = self.hub_runtime.shared.lock().unwrap().clone();
                             let log = if let Some(log) = existing {
@@ -256,7 +263,7 @@ impl Worker {
                             };
                             Box::pin(continue_reconcile(
                                 &self.hub_runtime,
-                                Some(&self.hub_switch),
+                                &self.hub_switch,
                                 log,
                                 pending,
                                 deadline,
@@ -267,6 +274,48 @@ impl Worker {
                         log_switch_result(&mut switch_error, &result);
                         if result.is_ok() {
                             break;
+                        }
+                        if let Err(error) = result {
+                            let terminal = matches!(
+                                error.code.as_str(),
+                                "reconcile_report_stale"
+                                    | "hub_migration_mismatch"
+                                    | "hub_log_history_incomplete"
+                                    | "hub_log_position_conflict"
+                                    | "hub_log_gap"
+                                    | "epoch_rollback"
+                                    | "invalid_params"
+                                    | "permission_recovery_unavailable"
+                            );
+                            let mut failure =
+                                serde_json::json!({"code":error.code,"message":error.message});
+                            if let Some(causes) = error
+                                .detail
+                                .and_then(|detail| detail.get("causes").cloned())
+                            {
+                                failure["causes"] = causes;
+                            }
+                            // The replay deadline may already have expired when an outage is recorded.
+                            match sql
+                                .apply(
+                                    Instant::now() + READ_DEADLINE,
+                                    "record_reconcile_error",
+                                    move |store| {
+                                        Ok(store.record_hub_reconcile_error(
+                                            &incident_id,
+                                            terminal,
+                                            &failure,
+                                        )?)
+                                    },
+                                )
+                                .await
+                            {
+                                Ok(true) if terminal => break,
+                                Ok(_) => (),
+                                Err(error) => {
+                                    log_switch_result(&mut switch_error, &Err::<(), _>(error))
+                                }
+                            }
                         }
                         back_off(&mut hub_retry, &mut backoff);
                         continue;
@@ -511,9 +560,9 @@ impl Worker {
     }
 }
 
-pub(super) async fn continue_reconcile(
+async fn continue_reconcile(
     runtime: &crate::hub_switch::Runtime,
-    switch: Option<&crate::hub_switch::Switch>,
+    switch: &crate::hub_switch::Switch,
     log: Arc<dyn crate::hub_identity_log::SharedLog>,
     pending: entorhinal_core::hub_reconcile::PendingReconcile,
     deadline: Instant,
@@ -521,20 +570,15 @@ pub(super) async fn continue_reconcile(
     runtime.stop_for_join().await;
     let result = log.resume_reconcile(pending, deadline).await?;
     runtime.commits.notify_waiters();
-    if let Some(switch) = switch {
-        runtime.shared.lock().unwrap().take();
-        let base = runtime
-            .sql
-            .run(deadline, "reconciled_hub_base", |s| {
-                s.hub_log_base()?
-                    .ok_or_else(crate::hub_reconcile::not_needed)
-            })
-            .await?;
-        switch.start_installed(runtime, base, deadline).await?;
-    } else {
-        let tail = log.start_installed_tail(deadline).await?;
-        *runtime.tail.lock().unwrap() = Some(tail);
-    }
+    runtime.shared.lock().unwrap().take();
+    let base = runtime
+        .sql
+        .run(deadline, "reconciled_hub_base", |s| {
+            s.hub_log_base()?
+                .ok_or_else(crate::hub_reconcile::not_needed)
+        })
+        .await?;
+    switch.start_installed(runtime, base, deadline).await?;
     Ok(result)
 }
 

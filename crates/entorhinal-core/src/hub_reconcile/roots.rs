@@ -80,6 +80,7 @@ impl RegistryStore {
             {
                 return Err(stale());
             }
+            super::status::progress(tx, incident_id, "finishing", 1 + super::status::entry_count(&plan))?;
             // A confirmed carry can still be skipped if its dependencies no
             // longer exist on the hub. Protect the binding until that decision.
             tx.execute("DELETE FROM session_binding WHERE NOT EXISTS (

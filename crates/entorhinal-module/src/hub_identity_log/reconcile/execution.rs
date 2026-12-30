@@ -50,6 +50,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     .await?
                     .ok_or_else(stale)?,
                 signer: None,
+                body: None,
             });
         }
         let first = &bytes.first().ok_or_else(stale)?.bytes;

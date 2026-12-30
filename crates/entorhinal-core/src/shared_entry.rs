@@ -1226,6 +1226,7 @@ mod tests {
                     "hub_leave_receipt",
                     "hub_reconcile_incident",
                     "pending_reconcile",
+                    "hub_reconcile_status",
                     "pending_join",
                     "hub_join_result",
                     "hub_committed_epoch",

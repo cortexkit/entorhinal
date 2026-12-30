@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod describe;
 mod execution;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ pub(crate) struct Review {
     pub(crate) surviving_fonsos: Vec<String>,
     pub(crate) local_session_agents: Vec<String>,
     pub(crate) entries: Vec<(String, Value)>,
+    pub(crate) machine_name: String,
 }
 
 pub(super) fn require_no_incident(
@@ -229,7 +231,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             Box::pin(tail.apply(LogDelivery { sequence, bytes })).await?;
         }
         let session_agents = local.session_agents.clone();
-        let (target, names, anchors, surviving_fonsos) = sql
+        let (target, names, anchors, surviving_fonsos, target_names) = sql
             .run(deadline, "reconcile_preview_verify", move |store| {
                 if !store.verify()?.ok || !store.hub_log_wire_complete()? {
                     return Err(mismatch());
@@ -239,6 +241,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     store.reconcile_name_claims()?,
                     store.hub_anchors()?,
                     store.reconcile_surviving_fonsos(&session_agents)?,
+                    store.reconcile_member_names()?,
                 ))
             })
             .await?;
@@ -310,13 +313,23 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .iter()
             .map(|entry| entry.bytes.as_slice())
             .collect();
-        let mut classified = Classified::default();
+        let local_names = describe::combined_names(&target_names, &local.member_names);
+        let hub_names = describe::combined_names(&local.member_names, &target_names);
+        let machine_name = local_names.get(&id.origin).unwrap_or(&id.origin).clone();
+        let (mut local_state, hub_added) = describe::hub_added(&target, prefix, &hub_names)?;
+        let mut classified = Classified {
+            hub_added,
+            ..Default::default()
+        };
         for (i, entry) in local.entries[prefix..].iter().enumerate() {
             let parsed = UnverifiedRecord::parse(LOG_KEY, &entry.bytes)?;
             let verified = parsed.verify(entry.signer.as_deref().ok_or_else(incomplete)?)?;
             let body: Value = serde_json::from_slice(&verified.open(vault.as_ref()).await?)
                 .map_err(crate::invalid_params)?;
             let header = verified.header();
+            let mut description =
+                local_state.observe(&header.kind, &header.writer, &body, &local_names);
+            description["writer_name"] = json!(local_names.get(&header.writer));
             let already_landed = hub_branch.contains(entry.bytes.as_slice());
             let removal_reopened = header.kind == "member.removed"
                 && body["box_id"].as_str().is_some_and(|removed| {
@@ -325,12 +338,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             classified.push(
                 &local,
                 &names,
+                &machine_name,
                 LostEntry {
                     position: (prefix + i + 1) as u64,
                     header,
                     body,
                     already_landed,
                     removal_reopened,
+                    description,
                 },
             )?;
         }
@@ -355,6 +370,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             surviving_fonsos,
             local_session_agents,
             entries,
+            machine_name,
         })
     }
 }
@@ -406,7 +422,7 @@ fn report(
         "hub_branch_sha256": branch_sha256(&target[prefix..]),
         "target_tip_sha256": target.last().map(|entry| entorhinal_catalog::sha256_hex(&entry.bytes)),
         "target_membership": members, "committed_epoch": epoch, "witnesses": classified.witnesses,
-        "blockers": classified.blockers, "items": classified.items,
+        "blockers": classified.blockers, "items": classified.items, "hub_added": classified.hub_added,
         "permission_witnesses_note": "Computers that are offline may still hold permission changes from the lost history. Those changes cannot be checked until the computers reconnect.",
     });
     let mut bound = result.clone();
@@ -421,6 +437,7 @@ struct Classified {
     items: Vec<Value>,
     witnesses: Vec<String>,
     replay: Vec<(String, Value)>,
+    hub_added: Value,
 }
 
 struct LostEntry<'a> {
@@ -429,6 +446,7 @@ struct LostEntry<'a> {
     body: Value,
     already_landed: bool,
     removal_reopened: bool,
+    description: Value,
 }
 
 impl Classified {
@@ -453,6 +471,7 @@ impl Classified {
         &mut self,
         local: &LocalHistory,
         names: &[Value],
+        machine_name: &str,
         lost: LostEntry<'_>,
     ) -> Result<(), HandlerError> {
         let LostEntry {
@@ -461,6 +480,7 @@ impl Classified {
             body,
             already_landed,
             removal_reopened,
+            description,
         } = lost;
         let kind = header.kind.as_str();
         let own = header.writer == local.incident.identity.origin;
@@ -507,7 +527,7 @@ impl Classified {
             item["category"] = json!("own_change");
             item["default_action"] = json!("carry");
             item["choices"] = json!(["carry", "drop"]);
-            preview_fonso(local, names, &body, &mut item)?;
+            preview_fonso(local, names, machine_name, &body, &mut item)?;
         } else {
             item["category"] = json!("other_computer_change");
             item["default_action"] = json!("drop");
@@ -520,6 +540,9 @@ impl Classified {
             )
         {
             self.replay.push((header.entry_id.clone(), body));
+        }
+        for field in ["subject", "action", "writer_name"] {
+            item[field] = description[field].clone();
         }
         self.items.push(item);
         Ok(())
@@ -558,6 +581,7 @@ fn embedded_ops(body: &Value) -> impl Iterator<Item = &str> {
 fn preview_fonso(
     local: &LocalHistory,
     names: &[Value],
+    machine_name: &str,
     body: &Value,
     item: &mut Value,
 ) -> Result<(), HandlerError> {
@@ -575,26 +599,23 @@ fn preview_fonso(
         if !local.session_agents.iter().any(|agent| agent == id) {
             preview["no_local_sessions"] = json!(true);
         }
-        if let Some(claim) = agent["claims"].as_array().and_then(|claims| {
-            claims
-                .iter()
-                .find(|claim| claim["released_at_ms"].is_null())
-        }) {
+        if let Some(claim) = agent["claims"]
+            .get(0)
+            .filter(|claim| agent["op"] == "agent.create" && claim["released_at_ms"].is_null())
+        {
             let taken = |name: &str| {
                 names.iter().any(|row| {
                     row["agent_id"] != id
                         && row["namespace_kind"] == claim["namespace_kind"]
                         && row["namespace_key"] == claim["namespace_key"]
+                        && row["name_normalization_version"] == claim["name_normalization_version"]
                         && row["normalized_name"] == name
                 })
             };
             if claim["normalized_name"].as_str().is_some_and(taken) {
                 let name = agent["row"]["name"].as_str().ok_or_else(mismatch)?;
-                preview["renamed_to"] = json!(RegistryStore::reconcile_rename(
-                    name,
-                    &local.incident.identity.origin,
-                    taken
-                )?);
+                preview["renamed_to"] =
+                    json!(RegistryStore::reconcile_rename(name, machine_name, taken)?);
             }
         }
         fonsos.push(preview);

@@ -49,7 +49,7 @@ mod github_identity_vault;
 
 #[path = "served_vectors/hub_join_history.rs"]
 mod hub_join_history;
-mod hub_reconcile;
+pub(crate) mod hub_reconcile;
 mod hub_switch_protection;
 
 #[path = "served_vectors/agent_retired_chats.rs"]

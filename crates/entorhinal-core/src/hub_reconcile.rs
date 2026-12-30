@@ -14,6 +14,9 @@ use crate::{
 };
 
 mod roots;
+mod status;
+pub(crate) use status::V82_HUB_RECONCILE_STATUS;
+pub use status::{ReconcileStatus, ReconcileStatusSnapshot};
 #[cfg(test)]
 mod tests;
 
@@ -204,7 +207,7 @@ pub(crate) fn incident(conn: &Connection) -> rusqlite::Result<Option<Incident>> 
 }
 
 pub(crate) fn clear_local_reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tx.execute_batch("DELETE FROM pending_reconcile; DELETE FROM hub_reconcile_incident;")
+    tx.execute_batch("DELETE FROM pending_reconcile; DELETE FROM hub_reconcile_incident; DELETE FROM hub_reconcile_status;")
 }
 
 pub(crate) fn require_no_pending_reconcile(conn: &Connection) -> rusqlite::Result<()> {
@@ -359,6 +362,7 @@ impl RegistryStore {
                 {
                     return Err(permission_unavailable());
                 }
+                status::complete(tx, incident_id)?;
                 tx.execute(
                     "DELETE FROM pending_reconcile WHERE incident_id=?1",
                     [incident_id],
@@ -441,6 +445,7 @@ impl RegistryStore {
                 {
                     return Err(stale());
                 }
+                status::progress(tx, incident_id, "replay_local", 1)?;
                 Ok(())
             })
             .map_err(RegistryError::Store)
@@ -460,6 +465,12 @@ impl RegistryStore {
                 {
                     return Err(stale());
                 }
+                status::progress(
+                    tx,
+                    incident_id,
+                    "replay_local",
+                    1 + status::applied_count(plan),
+                )?;
                 Ok(())
             })
             .map_err(RegistryError::Store)
@@ -486,7 +497,7 @@ impl RegistryStore {
         &self,
         checkpoint: &PendingReconcile,
         surviving_fonsos: &[String],
-    ) -> Result<(), RegistryError> {
+    ) -> Result<ReconcileStatus, RegistryError> {
         let path = unicode_path(&checkpoint.backup_path)?;
         if !is_reconcile_backup(
             self.store_folder(),
@@ -519,6 +530,7 @@ impl RegistryStore {
                 checkpoint.report_digest,to_i64(checkpoint.common_prefix)?,to_i64(checkpoint.target_hub_head)?,
                 checkpoint.target_tip_sha256,path,checkpoint.plan.to_string()],
             )?;
+            status::start(tx, checkpoint, &open, path)?;
             // Session network history cascades only when its binding is deleted.
             tx.execute("DELETE FROM session_binding WHERE NOT EXISTS
                 (SELECT 1 FROM json_each(?1) WHERE value=session_binding.agent_id)",
@@ -536,7 +548,8 @@ impl RegistryStore {
                  UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,
                       hub_log_base=NULL,hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL
                  WHERE id=1;",
-            )
+             )?;
+             status::read(tx)?.ok_or_else(stale)
         }).map_err(RegistryError::Store)
     }
 }
@@ -568,6 +581,7 @@ fn backup_io(error: std::io::Error) -> RegistryError {
 pub struct RetainedEntry {
     pub bytes: Vec<u8>,
     pub signer: Option<String>,
+    pub body: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -579,6 +593,7 @@ pub struct LocalHistory {
     pub session_agents: Vec<String>,
     pub roots: Vec<Value>,
     pub workspace_roots: Vec<Value>,
+    pub member_names: BTreeMap<String, String>,
 }
 
 impl RegistryStore {
@@ -610,7 +625,8 @@ impl RegistryStore {
             if u64::try_from(entries.len()).ok() != Some(applied) {
                 return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer is missing applied hub log entries"))));
             }
-            Ok(Some(Ok(LocalHistory { incident, entries, anchors, pending, session_agents, roots, workspace_roots })))
+            let member_names = member_names(conn)?;
+            Ok(Some(Ok(LocalHistory { incident, entries, anchors, pending, session_agents, roots, workspace_roots, member_names })))
         })?.transpose()
     }
 
@@ -618,11 +634,15 @@ impl RegistryStore {
         self.read(retained_entries)
     }
 
+    pub fn reconcile_member_names(&self) -> Result<BTreeMap<String, String>, RegistryError> {
+        self.read(member_names)
+    }
+
     pub fn reconcile_name_claims(&self) -> Result<Vec<Value>, RegistryError> {
         self.read(|conn| {
             rows(
                 conn,
-                "SELECT agent_id,namespace_kind,namespace_key,normalized_name
+                "SELECT agent_id,namespace_kind,namespace_key,name_normalization_version,normalized_name
             FROM agent_name_claim WHERE released_at_ms IS NULL ORDER BY agent_id",
             )
         })
@@ -651,9 +671,18 @@ impl RegistryStore {
     }
 }
 
+fn member_names(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut statement = conn.prepare(
+        "SELECT COALESCE(b.box_id,n.author),n.display_name FROM member_name n
+         LEFT JOIN member_box b USING(author) ORDER BY n.author",
+    )?;
+    let names = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    names.collect()
+}
+
 fn retained_entries(conn: &Connection) -> rusqlite::Result<Vec<RetainedEntry>> {
     let mut statement = conn.prepare(
-        "SELECT e.bytes, json_extract(j.payload_json,'$.signer') FROM identity_log_state s
+        "SELECT e.bytes, json_extract(j.payload_json,'$.signer'), j.entry FROM identity_log_state s
          JOIN hub_log_entry e ON e.position>s.hub_log_base AND e.position<=s.last_applied_position
          LEFT JOIN hub_log_writer w ON w.position=e.position
          LEFT JOIN registry_journal j ON j.log_position=e.position AND j.entry_id=w.entry_id AND j.origin='log'
@@ -663,6 +692,7 @@ fn retained_entries(conn: &Connection) -> rusqlite::Result<Vec<RetainedEntry>> {
         Ok(RetainedEntry {
             bytes: r.get(0)?,
             signer: r.get(1)?,
+            body: r.get(2)?,
         })
     })?;
     entries.collect()

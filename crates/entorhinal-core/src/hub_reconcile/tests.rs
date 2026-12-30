@@ -38,6 +38,38 @@ fn checkpoint(store: &RegistryStore, open: &Incident) -> PendingReconcile {
 }
 
 #[test]
+fn hub_reconcile_migration_backfills_a_v81_checkpoint() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(V81_HUB_RECONCILE).unwrap();
+    conn.execute_batch(
+        "INSERT INTO hub_reconcile_incident VALUES
+           (1,'incident','fleet','hub','computer','hub_log_gap',1,5,4,1,'recovery','[]',1);
+         INSERT INTO pending_reconcile VALUES
+           (1,'incident','fleet','hub','report',2,4,'tip','backup',
+            '{\"entries\":[[\"a\",{}],[\"b\",{}]],\"outcomes\":{\"a\":{}}}',1);",
+    )
+    .unwrap();
+    conn.execute_batch(V82_HUB_RECONCILE_STATUS).unwrap();
+    let status: (String, String, String, i64, i64) = conn
+        .query_row(
+            "SELECT incident_id,recovery_id,phase,done,total FROM hub_reconcile_status",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status,
+        (
+            "incident".into(),
+            "recovery".into(),
+            "replay_local".into(),
+            2,
+            4
+        )
+    );
+}
+
+#[test]
 fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions() {
     let fixture = Fixture::new("hub-reconcile-reset");
     let store = &fixture.store;
@@ -71,6 +103,10 @@ fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions
         .reset_for_reconcile(&saved, &["survivor".into()])
         .unwrap();
     assert_eq!(store.pending_hub_reconcile().unwrap(), Some(saved.clone()));
+    let running = store.hub_reconcile_status().unwrap().unwrap();
+    assert_eq!(running.recovery_id.as_deref(), Some("recovery"));
+    assert_eq!(running.phase.as_deref(), Some("replay_hub"));
+    assert_eq!((running.done, running.total), (0, 2));
     store
         .advance_hub_reconcile(&saved.incident_id, 0, 1)
         .unwrap();
@@ -81,6 +117,9 @@ fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions
         .advance_hub_reconcile(&saved.incident_id, 1, 0)
         .is_err());
     assert_eq!(store.pending_hub_reconcile().unwrap().unwrap().step, 1);
+    let local = store.hub_reconcile_status().unwrap().unwrap();
+    assert_eq!(local.phase.as_deref(), Some("replay_local"));
+    assert_eq!(local.done, 1);
     assert_eq!(
         store.identity_log_status().unwrap().last_applied_position,
         0
@@ -126,6 +165,10 @@ fn hub_reconcile_keeps_backup_and_preserves_signed_floors_and_surviving_sessions
 
     store.clear_incident_if_started(&saved.incident_id).unwrap();
     assert!(store.pending_hub_reconcile().unwrap().is_none());
+    let completed = store.hub_reconcile_status().unwrap().unwrap();
+    assert_eq!(completed.state, "completed");
+    assert_eq!(completed.done, 2);
+    assert_eq!(completed.renamed, Some(json!([])));
     let backup = Connection::open_with_flags(
         &saved.backup_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

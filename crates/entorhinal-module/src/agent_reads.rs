@@ -2120,6 +2120,7 @@ mod tests {
             "hub.members",
             "hub.join_report",
             "hub.reconcile_report",
+            "hub.reconcile_status",
             "hub.join_status",
             "hub.join_history",
             "hub.leave_preview",

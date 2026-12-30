@@ -6,7 +6,7 @@ use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     hub_reconcile::{
         callosum::{HoldOutcome, PermissionRecoveryClient, PermissionRecoveryStatus},
-        APPLY, REPORT,
+        APPLY, REPORT, STATUS,
     },
     RouteAdmission, RouteKey,
 };
@@ -19,6 +19,7 @@ struct Recovery {
     start: Mutex<Option<Result<HoldOutcome, HandlerError>>>,
     after_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     slot: Arc<Mutex<Option<RegistryStore>>>,
+    phase: Mutex<Option<&'static str>>,
 }
 
 #[async_trait]
@@ -63,16 +64,26 @@ impl PermissionRecoveryClient for Recovery {
 
     async fn status(
         &self,
-        _: &str,
+        incident_id: &str,
         _: Instant,
     ) -> Result<Option<PermissionRecoveryStatus>, HandlerError> {
         self.events.lock().unwrap().push("status");
-        Ok(Some(
-            serde_json::from_value(
-                json!({"phase":"holding","done":"none","blockers":[],"more_blockers":false}),
-            )
-            .unwrap(),
-        ))
+        assert_eq!(incident_id, "fa".repeat(16));
+        let phase = self
+            .phase
+            .lock()
+            .unwrap()
+            .ok_or_else(crate::hub_reconcile::callosum::unavailable)?;
+        let done = match phase {
+            "waiting" => "pending",
+            "complete" => "acknowledged",
+            _ => "none",
+        };
+        let mut reply = json!({"phase":phase,"done":done,"blockers":[],"more_blockers":false});
+        if phase == "waiting" {
+            reply["missing_witnesses"] = json!([B]);
+        }
+        Ok(Some(serde_json::from_value(reply).unwrap()))
     }
 }
 
@@ -98,6 +109,8 @@ impl OperatorConfirmer for Recovery {
 }
 
 const DIRECT: RouteKey = (910, 1);
+const HUB_HEAD: u64 = 6;
+const LOST_FONSO: &str = "agent_0123456789abcdef";
 
 async fn request(handler: &ProjectsHandler, method: &str, params: Value) -> crate::HandlerOutcome {
     handler
@@ -125,7 +138,7 @@ fn project(id: &str, delete: bool) -> Value {
     let upsert = if delete {
         json!([])
     } else {
-        json!([{"project_id":id,"name":id,"implicit":0,"seed_identity":null,"created_at":1,"updated_at":1}])
+        json!([{"project_id":id,"name":format!("Project {id}"),"implicit":0,"seed_identity":null,"created_at":1,"updated_at":1}])
     };
     let delete = if delete {
         json!([{ "project_id": id }])
@@ -133,6 +146,32 @@ fn project(id: &str, delete: bool) -> Value {
         json!([])
     };
     json!({"op":"project.shared","tables":{"project":{"upsert":upsert,"delete":delete}},"agents":[]})
+}
+
+fn fonso() -> Value {
+    let (_scratch, tail) = tail_with(0, A, vec![]);
+    let store = tail.sql.test_store();
+    let before = store.generation().unwrap();
+    let reply: Value = serde_json::from_slice(
+        &store
+            .agent_mutation(
+                "agent.create",
+                json!({
+                    "role":"assistant", "name":"Pera", "tag":"pera", "request_key":"create-pera",
+                }),
+                10,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let generated = reply["result"]["agent"]["agent_id"].as_str().unwrap();
+    let change = store.agent_changes(before, None).unwrap().entries.remove(0);
+    serde_json::from_str(
+        &serde_json::to_string(&change)
+            .unwrap()
+            .replace(generated, LOST_FONSO),
+    )
+    .unwrap()
 }
 
 async fn fixture() -> (
@@ -143,26 +182,50 @@ async fn fixture() -> (
 ) {
     let (scratch, mut tail) = tail(0).await;
     let store = tail.sql.test_store();
+    let local_fonso = fonso();
+    let hub_fonso = serde_json::from_str(
+        &local_fonso
+            .to_string()
+            .replace(LOST_FONSO, "agent_fedcba9876543210"),
+    )
+    .unwrap();
     for (position, writer, body) in [
         (1, A, part(1, 1)),
         (2, A, project("pj-shared", false)),
-        (3, A, project("pj-carry", false)),
-        (4, A, project("pj-shared", true)),
-        (5, B, project("pj-lost-foreign", false)),
+        (
+            3,
+            A,
+            json!({"op":"member.set_name","author":A,"display_name":"Orchard"}),
+        ),
+        (4, A, project("pj-carry", false)),
+        (5, A, project("pj-shared", true)),
+        (6, B, project("pj-lost-foreign", false)),
+        (7, A, local_fonso),
     ] {
         let record = signed(&tail, position, position, writer, body).await;
         put(&tail, &record);
         tail.apply(record).await.unwrap();
     }
     store.record_first_hub_id(&"ab".repeat(32)).unwrap();
-    let target = signed(&tail, 3, 10, A, project("pj-survivor", false)).await;
-    put(&tail, &target);
+    for (position, body) in [
+        (4, project("pj-survivor", false)),
+        (
+            5,
+            json!({"op":"member.set_name","author":B,"display_name":"Meadow"}),
+        ),
+        (6, hub_fonso),
+    ] {
+        put(
+            &tail,
+            &signed(&tail, position, position + 10, B, body).await,
+        );
+    }
     tail.link
         .transport
         .entries
         .lock()
         .unwrap()
-        .retain(|pos, _| *pos <= 3);
+        .retain(|pos, _| *pos <= HUB_HEAD);
     tail.link
         .transport
         .reconcile_writes
@@ -178,14 +241,14 @@ async fn fixture() -> (
             },
             entorhinal_core::hub_reconcile::Cause::HubLogGap,
             1,
-            Some(3),
+            Some(HUB_HEAD),
         )
         .unwrap()
         .unwrap();
     let refusal = tail.reconnect().await.unwrap_err();
-    tail.stop(4, refusal).await;
+    tail.stop(HUB_HEAD, refusal).await;
 
-    let mut handler = ProjectsHandler::with_runtime("reconcile-test".into(), crate::unix_millis);
+    let mut handler = ProjectsHandler::with_runtime("reconcile-test".into(), || 123_456);
     handler.store = scratch.1.clone();
     handler.health = tail.health.clone();
     let recovery = Arc::new(Recovery {
@@ -194,6 +257,7 @@ async fn fixture() -> (
         start: Mutex::default(),
         after_confirm: Mutex::default(),
         slot: handler.store.clone(),
+        phase: Mutex::new(Some("holding")),
     });
     handler.permission_recovery = recovery.clone();
     handler.operator_confirmer = recovery.clone();
@@ -203,10 +267,13 @@ async fn fixture() -> (
     );
     let log = reconcile_log(&tail, handler.health.clone());
     *handler.hub_shared_log.lock().unwrap() = Some(log.clone());
+    handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(
+        ResumeProbe(log.clone()),
+    )));
     let transport = Arc::downgrade(&tail.link.transport);
     *tail.link.transport.tail_feed.lock().unwrap() = Some(crate::hub_transport::test_tail_feed(
         handler.health.clone(),
-        4,
+        HUB_HEAD + 2,
         move |cursor| {
             futures_util::stream::unfold(
                 (transport.clone(), cursor + 1),
@@ -251,18 +318,168 @@ async fn review(handler: &ProjectsHandler) -> Value {
         report["permission_recovery"],
         json!({"phase":"holding","done":"none","blockers":[],"more_blockers":false})
     );
-    json!({"report_digest":report["report_digest"],"choices":{format!("{:032x}",4):"leave_untouched"}})
+    apply_params(&report)
+}
+
+fn apply_params(report: &Value) -> Value {
+    json!({"report_digest":report["report_digest"],"choices":{format!("{:032x}",5):"leave_untouched"}})
+}
+
+async fn status(handler: &ProjectsHandler) -> Value {
+    result(request(handler, STATUS, json!({})).await)
+}
+
+async fn poll_status(handler: &ProjectsHandler, ready: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reply = status(handler).await;
+            if ready(&reply) {
+                break reply;
+            }
+            assert_ne!(reply["state"], "failed", "{reply}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reconciliation status did not advance")
+}
+
+fn record(name: &str, method: &str, params: &Value, value: &Value) {
+    crate::served_vectors::hub_reconcile::record(name, method, params, json!({"result":value}));
 }
 
 #[tokio::test]
-async fn hub_reconcile_report_served_vector_binds_witnesses() {
-    let (_scratch, _log, handler, _) = fixture().await;
-    let value = result(request(&handler, REPORT, json!({})).await);
-    assert_eq!(value["witnesses"], json!([A, B]));
-    crate::served_vectors::published_file("hub-reconcile-v1", "report.json", vec![format!(
-        "  {{\"op\":\"hub.reconcile_report\",\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{}}}",
-        json!({"result":value}),
-    )]);
+async fn hub_reconcile_match_served_vectors() {
+    let (_scratch, log, handler, recovery) = fixture().await;
+    let preview = result(request(&handler, REPORT, json!({})).await);
+    assert_eq!(preview["witnesses"], json!([A, B]));
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(
+        items[0]["subject"],
+        json!({"kind":"project","id":"pj-carry","name":"Project pj-carry"})
+    );
+    assert_eq!(items[0]["action"], "added");
+    assert_eq!(items[0]["writer_name"], "Orchard");
+    assert_eq!(items[1]["action"], "removed");
+    assert_eq!(items[1]["subject"]["name"], "Project pj-shared");
+    assert_eq!(items[2]["writer_name"], "Meadow");
+    assert_eq!(
+        items[3]["subject"],
+        json!({"kind":"fonso","id":LOST_FONSO,"name":"Pera"})
+    );
+    assert_eq!(items[3]["renamed_to"], "Pera-Orchard");
+    assert_eq!(preview["hub_added"]["total"], 3);
+    assert_eq!(preview["hub_added"]["more"], 0);
+    assert_eq!(
+        preview["hub_added"]["items"][0],
+        json!({
+            "position":4,"entry_id":format!("{:032x}",14),"op":"project.shared","writer":B,"writer_name":"Meadow",
+            "subject":{"kind":"project","id":"pj-survivor","name":"Project pj-survivor"},"action":"added",
+        })
+    );
+    record("report.json", REPORT, &json!({}), &preview);
+
+    let params = apply_params(&preview);
+    let running = result(request(&handler, APPLY, params.clone()).await);
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["phase"], "replay_hub");
+    assert_eq!(running["done"], 0);
+    assert_eq!(running["total"], 4);
+    record("apply-running.json", APPLY, &params, &running);
+
+    let waiting = poll_status(&handler, |reply| reply["state"] == "waiting_permissions").await;
+    assert_eq!(waiting["permission_recovery"]["phase"], "holding");
+    assert_eq!(waiting["done"], waiting["total"]);
+    assert_eq!(
+        waiting["renamed"],
+        json!([{"agent_id":LOST_FONSO,"from":"Pera","to":items[3]["renamed_to"]}])
+    );
+    let store = handler.hub_sql().test_store();
+    let live = rusqlite::Connection::open_with_flags(
+        store.store_folder().join("store.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let name: String = live
+        .query_row(
+            "SELECT name FROM agent WHERE agent_id=?1",
+            [LOST_FONSO],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(items[3]["renamed_to"], name);
+    *recovery.phase.lock().unwrap() = Some("waiting");
+    let waiting = status(&handler).await;
+    assert_eq!(waiting["state"], "waiting_permissions");
+    record(
+        "status-waiting-permissions.json",
+        STATUS,
+        &json!({}),
+        &waiting,
+    );
+    *recovery.phase.lock().unwrap() = None;
+    let unknown = status(&handler).await;
+    assert_eq!(unknown["state"], "waiting_permissions");
+    assert!(unknown["permission_recovery"].is_null());
+    for phase in ["overridden", "complete"] {
+        *recovery.phase.lock().unwrap() = Some(phase);
+        assert_eq!(status(&handler).await["state"], "done");
+    }
+    record(
+        "status-done.json",
+        STATUS,
+        &json!({}),
+        &status(&handler).await,
+    );
+    wait_until(|| !log.link.transport.tail_starts.lock().unwrap().is_empty()).await;
+    handler.stop_hub_tasks().await;
+
+    let (_scratch, log, handler, _) = fixture().await;
+    let params = review(&handler).await;
+    assert_eq!(
+        result(request(&handler, APPLY, params).await)["state"],
+        "running"
+    );
+    log.link.transport.entries.lock().unwrap().remove(&HUB_HEAD);
+    let failed = poll_status(&handler, |reply| reply["state"] == "failed").await;
+    assert_eq!(failed["error"]["code"], "reconcile_report_stale");
+    assert_eq!(failed["phase"], "replay_hub");
+    record("status-failed.json", STATUS, &json!({}), &failed);
+    handler.stop_hub_tasks().await;
+}
+
+#[tokio::test]
+async fn hub_reconcile_caps_the_surviving_branch_preview() {
+    let (_scratch, log, handler, _) = fixture().await;
+    for position in HUB_HEAD + 1..=57 {
+        let mut body = project("pj-survivor", false);
+        body["tables"]["project"]["upsert"][0]["name"] = json!(format!("Renamed {position}"));
+        let entry = signed_with(
+            log.link.signer.as_ref(),
+            log.link.vault.as_ref(),
+            position,
+            (B, 0),
+            "project.shared",
+            body,
+            position + 100,
+        )
+        .await;
+        log.link
+            .transport
+            .entries
+            .lock()
+            .unwrap()
+            .insert(position, entry.bytes);
+    }
+    let preview = result(request(&handler, REPORT, json!({})).await);
+    let added = &preview["hub_added"];
+    assert_eq!(added["total"], 54);
+    assert_eq!(added["more"], 4);
+    let items = added["items"].as_array().unwrap();
+    assert_eq!(items.len(), 50);
+    assert_eq!(items[3]["action"], "renamed");
+    assert_eq!(items[3]["subject"]["name"], "Renamed 7");
+    assert_eq!(items[49]["position"], 53);
 }
 
 #[tokio::test]
@@ -316,7 +533,9 @@ async fn hub_reconcile_reuses_start_plan_after_retryable_start_refusal() {
         reply["recovery_id"].as_str(),
         planned.recovery_id.as_deref()
     );
-    handler.stop_hub_tail().await;
+    assert_eq!(reply["state"], "running");
+    poll_status(&handler, |reply| reply["state"] == "waiting_permissions").await;
+    handler.stop_hub_tasks().await;
 }
 
 #[tokio::test]
@@ -333,6 +552,7 @@ async fn hub_reconcile_split_detection_durably_acknowledges_only_a_held_reply() 
         start: Mutex::default(),
         after_confirm: Mutex::default(),
         slot: scratch.1.clone(),
+        phase: Mutex::new(Some("holding")),
     });
     tail.permission_recovery = recovery.clone();
     tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
@@ -356,7 +576,7 @@ async fn hub_reconcile_rechecks_the_live_digest_after_presence() {
     let entry = signed_with(
         log.link.signer.as_ref(),
         log.link.vault.as_ref(),
-        3,
+        4,
         (A, 0),
         "project.shared",
         project("pj-new-hub-branch", false),
@@ -453,20 +673,21 @@ async fn hub_reconcile_applies_confirmed_changes_and_preserves_backup_floors_and
         *recovery.events.lock().unwrap(),
         ["capability", "hold", "prompt", "capability", "start"]
     );
-    let carry = format!("{:032x}", 3);
-    assert_eq!(reply["applied_entries"].as_object().unwrap().len(), 1);
-    assert_eq!(reply["applied_entries"][carry]["outcome"], "applied");
-    assert_eq!(reply["target_hub_head"], 3);
-    assert_eq!(reply["restored_roots"], 1);
+    assert_eq!(reply["state"], "running");
     let expected_id = entorhinal_catalog::sha256_hex(format!(
         "ck-permission-recovery/v1\n{}\n{}",
         reply["incident_id"].as_str().unwrap(),
         params["report_digest"].as_str().unwrap()
     ));
     assert_eq!(reply["recovery_id"], expected_id);
+    poll_status(&handler, |reply| reply["state"] == "waiting_permissions").await;
     assert_completed(&handler.hub_sql().test_store(), &reply);
+    wait_until(|| !log.link.transport.tail_starts.lock().unwrap().is_empty()).await;
     assert_eq!(handler.health.hub.movement.fence_cause(), None);
-    assert_eq!(*log.link.transport.tail_starts.lock().unwrap(), [4]);
+    assert_eq!(
+        *log.link.transport.tail_starts.lock().unwrap(),
+        [HUB_HEAD + 2]
+    );
     wait_until(|| log.membership_ready()).await;
     let deadline = Instant::now() + READ_BUDGET;
     let expected = log.log_head(deadline).await.unwrap();
@@ -582,10 +803,15 @@ async fn hub_reconcile_startup_resumes_steps_zero_and_one_without_repeating_perm
                 .unwrap()
                 .is_some_and(|pending| pending.step == step)
         }));
-        assert!(matches!(
-            request(&handler, APPLY, params).await,
-            crate::HandlerOutcome::Error { .. }
-        ));
+        let running = result(request(&handler, APPLY, params).await);
+        assert_eq!(running["state"], "running");
+        assert_eq!(running["done"], 0);
+        let retrying = poll_status(&handler, |reply| {
+            reply["error"]["code"] == "hub_unavailable"
+        })
+        .await;
+        assert_eq!(retrying["state"], "running");
+        assert_eq!(retrying["done"], step);
         let pending = handler
             .hub_sql()
             .test_store()
@@ -611,6 +837,10 @@ async fn hub_reconcile_startup_resumes_steps_zero_and_one_without_repeating_perm
             ProjectsHandler::with_runtime("reconcile-restarted".into(), crate::unix_millis);
         restarted.store = recovery.slot.clone();
         restarted.permission_recovery = recovery.clone();
+        restarted.route_admissions().insert(
+            DIRECT,
+            RouteAdmission::from_bind(Some(Principal::Direct), None),
+        );
         observe_hub(&restarted.health, "ab");
         let log = Arc::new(IdentityLog::new(
             restarted.hub_sql(),
@@ -632,6 +862,11 @@ async fn hub_reconcile_startup_resumes_steps_zero_and_one_without_repeating_perm
             ResumeProbe(log.clone()),
         )));
         restarted.start_catch_up();
+        let waiting =
+            poll_status(&restarted, |reply| reply["state"] == "waiting_permissions").await;
+        assert_eq!(waiting["recovery_id"], running["recovery_id"]);
+        assert_eq!(waiting["backup_path"], running["backup_path"]);
+        assert_eq!(waiting["done"], running["total"]);
         wait_until(|| {
             restarted.health.hub.movement.fence_cause().is_none()
                 && !log.link.transport.tail_starts.lock().unwrap().is_empty()
@@ -683,6 +918,7 @@ async fn hub_reconcile_verified_history_keeps_unlisted_writers_and_readmitted_me
         entries.push(entorhinal_core::hub_reconcile::RetainedEntry {
             bytes: record.bytes,
             signer: Some(signer.public_hex()),
+            body: None,
         });
     }
     let reconcile_members = crate::hub_membership::reconcile_members;

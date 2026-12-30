@@ -102,6 +102,12 @@ pub(crate) struct PermissionRecoveryStatus {
     missing_witnesses: Option<Vec<String>>,
 }
 
+impl PermissionRecoveryStatus {
+    pub(super) fn is_finished(&self) -> bool {
+        matches!(self.phase, Phase::Complete | Phase::Overridden)
+    }
+}
+
 pub(crate) fn unavailable() -> HandlerError {
     HandlerError::new(
         "permission_recovery_unavailable",

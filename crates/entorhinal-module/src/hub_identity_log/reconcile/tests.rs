@@ -31,6 +31,7 @@ fn local() -> LocalHistory {
             json!({"project_id":"pj-other","canonical_root":"/local/project","registration_epoch":"binding-1","approved":1}),
         ],
         workspace_roots: vec![],
+        member_names: Default::default(),
     }
 }
 
@@ -47,12 +48,19 @@ fn classify(op: &str, writer: &str, body: Value, removal_reopened: bool) -> Clas
         .push(
             &local(),
             &[],
+            OWN,
             LostEntry {
                 position: 2,
                 header: &header,
                 body,
                 already_landed: false,
                 removal_reopened,
+                description: describe::States::default().observe(
+                    op,
+                    writer,
+                    &json!({}),
+                    &Default::default(),
+                ),
             },
         )
         .unwrap();
@@ -132,6 +140,7 @@ fn hub_reconcile_digest_binds_prefix_hub_branch_and_same_count_pending_changes()
         let entry = |bytes: &str| RetainedEntry {
             bytes: bytes.as_bytes().to_vec(),
             signer: None,
+            body: None,
         };
         let mut local = local();
         local.entries = vec![entry(prefix), entry("L")];

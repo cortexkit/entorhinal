@@ -10,6 +10,7 @@ use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 
 mod apply;
 pub(crate) mod callosum;
+mod status;
 
 use callosum::{HoldOutcome, PermissionRecoveryClient, CALL_BUDGET};
 
@@ -90,6 +91,7 @@ fn require_held(outcome: HoldOutcome) -> Result<(), HandlerError> {
 
 pub(super) const REPORT: &str = "hub.reconcile_report";
 pub(super) const APPLY: &str = "hub.reconcile_apply";
+pub(super) const STATUS: &str = "hub.reconcile_status";
 pub(super) const WRITES: &[&str] = &[APPLY];
 
 #[derive(Deserialize)]

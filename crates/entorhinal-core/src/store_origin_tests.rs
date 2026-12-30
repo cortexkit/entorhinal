@@ -384,6 +384,7 @@ fn seed_hub_tables(store: &RegistryStore) {
         INSERT INTO pending_entry VALUES('pending-hub-1',12);
          INSERT INTO pending_join(id,hub_id,fleet_id,old_fleet_id,plan,step) VALUES(1,'hub-new','fleet-new','fleet-old','{}',2);
         INSERT INTO pending_reconcile VALUES(1,'incident-1','fleet-old','hub-old','report',10,12,'tip','backup','{}',2);
+         INSERT INTO hub_reconcile_status(id,incident_id,state,updated_at_ms) VALUES(1,'incident-1','running',1);
         INSERT INTO role_gen_high_water VALUES('head',5);
         INSERT INTO agent_waiting_discard VALUES('agent-1','broca','session-1',100);
         INSERT INTO project_pack_resolution VALUES('pack-1','[]');
@@ -554,6 +555,7 @@ const SPECIAL_TABLES: &[&str] = &[
     // adoption, including when adoption retains other machine-local data.
     "hub_reconcile_incident",
     "pending_reconcile",
+    "hub_reconcile_status",
     "cortexkit_schema_version",
     "cortexkit_schema_needed",
     "cortexkit_owner",

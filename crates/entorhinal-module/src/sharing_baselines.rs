@@ -904,7 +904,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     }
     // Upgrading does not manufacture a split-history incident or apply checkpoint.
     let count = after_schema.len();
-    let reconcile = ["hub_reconcile_incident", "pending_reconcile"];
+    let reconcile = [
+        "hub_reconcile_incident",
+        "pending_reconcile",
+        "hub_reconcile_status",
+    ];
     after_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -912,7 +916,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     });
     assert_eq!(
         count - after_schema.len(),
-        2,
+        3,
         "{name}: hub reconciliation schema"
     );
     for table in reconcile {

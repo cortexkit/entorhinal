@@ -2432,6 +2432,15 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == hub_reconcile::STATUS {
+            return match self
+                .hub_reconcile_status(request.params, key, received)
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if hub_leave::METHODS.contains(&request.method.as_str())
             || request.method == hub_move::COMMITTED
         {
@@ -3045,7 +3054,7 @@ impl ProjectsHandler {
                 "hub_unavailable",
                 "hub join needs the asynchronous serving path",
             )),
-            hub_reconcile::REPORT | hub_reconcile::APPLY => Err(HandlerError::new(
+            hub_reconcile::REPORT | hub_reconcile::APPLY | hub_reconcile::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "split-history reconciliation requires the asynchronous serving path",
             )),
@@ -4101,6 +4110,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's Fonsos and projects to the selected fleet; Direct only."),
                 management_operation(hub_reconcile::REPORT, ManagementOperationKind::Query, "Review the split in this computer's installed hub history; Direct only."),
                 management_operation(hub_reconcile::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed split-history reconciliation; Direct only, with operator presence and Connected Devices permission recovery."),
+                management_operation(hub_reconcile::STATUS, ManagementOperationKind::Query, "Read durable split-history reconciliation progress and Connected Devices permission recovery status."),
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, after Verify it's you."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and Fonso identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and Fonso identifier changes in join order."),
@@ -7785,6 +7795,7 @@ mod tests {
             (hub_join::APPLY, "mutate"),
             (hub_reconcile::REPORT, "query"),
             (hub_reconcile::APPLY, "mutate"),
+            (hub_reconcile::STATUS, "query"),
             (hub_join::CANCEL, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),

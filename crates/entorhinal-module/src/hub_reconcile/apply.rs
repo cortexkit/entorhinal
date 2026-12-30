@@ -157,36 +157,22 @@ impl ProjectsHandler {
 
         runtime.stop_for_join().await;
         let now = (self.clock)();
-        let result = async {
-            let pending = sql
-                .apply(
-                    deadline,
-                    "save_reconcile_backup_and_checkpoint",
-                    move |store| {
-                        let (mut checkpoint, fonsos) = checkpoint(reviewed, request, &current)?;
-                        checkpoint.plan["roots"] = store.capture_reconcile_roots()?;
-                        checkpoint.backup_path =
-                            store.preserve_pre_reconcile_backup(now, &checkpoint.report_digest)?;
-                        store.reset_for_reconcile(&checkpoint, &fonsos)?;
-                        Ok(checkpoint)
-                    },
-                )
-                .await?;
-            Box::pin(crate::catch_up::continue_reconcile(
-                &runtime,
-                self.hub_switch.as_ref(),
-                log,
-                pending,
+        let running = sql
+            .apply(
                 deadline,
-            ))
-            .await
-        }
-        .await;
-        if result.is_err() {
-            self.schedule_catch_up();
-            self.catch_up_wake.notify_one();
-        }
-        crate::encode_result(result?)
+                "save_reconcile_backup_and_checkpoint",
+                move |store| {
+                    let (mut checkpoint, fonsos) = checkpoint(reviewed, request, &current)?;
+                    checkpoint.plan["roots"] = store.capture_reconcile_roots()?;
+                    checkpoint.backup_path =
+                        store.preserve_pre_reconcile_backup(now, &checkpoint.report_digest)?;
+                    Ok(store.reset_for_reconcile(&checkpoint, &fonsos)?)
+                },
+            )
+            .await;
+        self.schedule_catch_up();
+        self.catch_up_wake.notify_one();
+        crate::encode_result(super::status::progress_reply(&running?))
     }
 }
 
@@ -278,7 +264,7 @@ fn checkpoint(
             backup_path: Default::default(),
             step: 0,
             plan: json!({"choices":request.choices,"entries":entries,"prefix_sha256":report["prefix_sha256"],"hub_branch_sha256":report["hub_branch_sha256"],
-            "target_membership":report["target_membership"],"committed_epoch":report["committed_epoch"],"outcomes":{},"machine_name":incident.identity.origin}),
+            "target_membership":report["target_membership"],"committed_epoch":report["committed_epoch"],"outcomes":{},"machine_name":reviewed.machine_name}),
         },
         surviving_fonsos.into_iter().collect(),
     ))
