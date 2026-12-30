@@ -100,6 +100,15 @@ impl Published {
             .unwrap()
     }
 
+    pub(crate) async fn next_put(&mut self) -> (String, Value) {
+        let (key, bytes) = timeout(Duration::from_secs(5), self.puts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(bytes.len() < 512, "{key}: {} bytes", bytes.len());
+        (key, serde_json::from_slice(&bytes).unwrap())
+    }
+
     pub(crate) async fn take(&mut self, expected: &[&str]) -> BTreeMap<String, Value> {
         let mut values = BTreeMap::new();
         for _ in expected {

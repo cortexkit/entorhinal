@@ -8,7 +8,7 @@ Caller admission rules reflected by these recordings:
 - Provider routes (`mail.restrictions`, `mail.access`, `mail.restriction_ack`): require unscoped local `reserved:<module_id>` declaring `mail-source/v1`.
 - Active-owner feed (`mail.active`): requires unscoped local `reserved:basal` or `reserved:prefrontal`.
 
-## Recordings (32 files)
+## Recordings (36 files)
 
 ### Operator (`direct` + `operator_app: "alfonso-desktop"`)
 - `prepare-assign.json`: first mailbox assignment (`needs_presence: true`, `rule_change: "none"`).
@@ -17,13 +17,15 @@ Caller admission rules reflected by these recordings:
 - `prepare-wide-edit.json`: widen a rule (`rule_change: "wider"`, `needs_presence: true`).
 - `prepare-unassign.json`: remove an assignment (`needs_presence: false`).
 - `prepare-address-taken.json`: `address_taken` refusal with `detail.owner_agent_id` and `detail.assignment_id`.
-- `prepare-too-old.json`: `too_old` refusal with `detail.modules` when a provider lacks `mail-source/v1`.
+- `prepare-too-old.json`: `too_old` refusal with `detail.module_id: "cerebellum"` when `cerebellum` lacks `mail-source/v1`.
+- `prepare-apple-mail-plexus-too-old.json`: `too_old` refusal with `detail.module_id: "plexus"` when assigning an Apple Mail address while installed `plexus` does not declare `mail-source/v1`.
 - `commit-pending.json`: first commit recorded as `pending` until every live provider acknowledges the restriction.
 - `commit-active.json`: commit immediately `active` (`effective_ms` set) once the Fonso's restriction is already confirmed.
 - `result-done.json`: `mail.result` returning `{status: "done", ...}` for an applied request.
 - `result-not-done.json`: `mail.result` returning `{status: "not_done", code: "changed_since_review"}` after a mid-commit mismatch.
 - `result-unknown.json`: `mail.result` returning `{status: "unknown"}` for an unseen `request_id`.
 - `assignments-read.json`: `mail.assignments_read` returning current assignments and restriction progress.
+- `assignments-read-plexus-too-old.json`: `mail.assignments_read` showing an Apple Mail assignment held `pending` while installed `plexus` lacks `mail-source/v1` (`limit.waiting: [{reason: "too_old", module_id: "plexus"}]`).
 
 ### Providers (`reserved:plexus`, `reserved:cerebellum`)
 - `restriction-ack.json`: `mail.restriction_ack` from `reserved:plexus`.
@@ -33,6 +35,7 @@ Caller admission rules reflected by these recordings:
 - `restrictions-page-2.json`: paginated `mail.restrictions` page 2 (final page, `next_cursor` omitted).
 - `access.json`: `mail.access {fresh: true}` with `residence: "here"`, `residence_revision`, `effective_ms: 1700`, and non-empty prior `history` interval `[700, 1700)`.
 - `access-elsewhere.json`: `mail.access {fresh: true}` after the Fonso is no longer held here (`residence: "elsewhere"`, `residence_revision: "1"`), preserving `broad_access_restricted: true` and `assignments` unchanged.
+- `access-unrestricted.json`: `mail.access {fresh: true}` for a live local Fonso never listed in `mail.restrictions` (`broad_access_restricted: false`, `restriction_revision: "0"`, `residence: "here"`, `assignments: []`).
 
 ### Active-owner feed (`reserved:basal`)
 - `active.json`: full `mail.active` snapshot (`log_position`, `residence_revision`, `sync_state`, 2 active assignments).
@@ -44,6 +47,7 @@ Caller admission rules reflected by these recordings:
 - `commit-refused-direct.json`: `mail.commit` refused for plain `Direct` without `operator_app`.
 - `result-refused-direct.json`: `mail.result` refused for plain `Direct` without `operator_app`.
 - `assignments-read-refused-direct.json`: `mail.assignments_read` refused for plain `Direct` without `operator_app`.
+- `assignments-watch-refused-direct.json`: `mail.assignments_watch` refused over `serve_watch` for plain `Direct` without `operator_app`.
 - `restrictions-refused-direct.json`: `mail.restrictions` refused for plain `Direct`.
 - `access-refused-direct.json`: `mail.access` refused for plain `Direct`.
 - `restriction-ack-refused-direct.json`: `mail.restriction_ack` refused for plain `Direct`.

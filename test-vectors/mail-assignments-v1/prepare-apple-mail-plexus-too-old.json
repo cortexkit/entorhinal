@@ -1,0 +1,30 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "error": {
+      "code": "too_old",
+      "detail": {
+        "computer_id": "01010101010101010101010101010101",
+        "module_id": "plexus"
+      },
+      "message": "Update the mail provider before changing assignments"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_2123456789abcdef",
+      "change": {
+        "address_id": "apple-1",
+        "computer_id": "01010101010101010101010101010101",
+        "kind": "assign",
+        "module_id": "cerebellum",
+        "rule": {
+          "all_new": true
+        },
+        "source": "apple_mail"
+      }
+    }
+  }
+}

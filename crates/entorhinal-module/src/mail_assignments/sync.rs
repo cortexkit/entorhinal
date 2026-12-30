@@ -64,18 +64,28 @@ pub(super) fn confirmation(
     let rev = restriction.parse::<i64>().unwrap_or(i64::MAX);
     for (module, state) in providers {
         let enforced = match state {
-            Availability::Ready { last_exit_ms } => acks.iter().any(|ack| {
-                &ack.module_id == module
-                    && ack.restriction_revision >= rev
-                    && last_exit_ms.is_none_or(|exited| {
+            Availability::Ready {
+                incarnation,
+                spawn,
+                last_exit_ms,
+            } => acks.iter().any(|ack| {
+                if &ack.module_id != module || ack.restriction_revision < rev {
+                    return false;
+                }
+                if let (Some(live_inc), Some(live_spawn)) = (incarnation.as_deref(), *spawn) {
+                    ack.daemon_incarnation.as_deref() == Some(live_inc)
+                        && ack.spawn_generation == Some(live_spawn)
+                } else {
+                    last_exit_ms.is_none_or(|exited| {
                         u64::try_from(ack.acked_at_ms).is_ok_and(|at| at > exited)
                     })
+                }
             }),
             _ => false,
         };
         if !enforced {
             report.status = MailAckStatus::Waiting;
-            report.reason = Some(waiting_reason(*state));
+            report.reason = Some(waiting_reason(state));
             report.module = Some(module.clone());
             break;
         }

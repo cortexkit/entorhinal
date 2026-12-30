@@ -55,6 +55,10 @@ pub struct MailLocalProviderAck {
     pub module_id: String,
     #[serde(serialize_with = "super::serialize_revision")]
     pub restriction_revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_incarnation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawn_generation: Option<u64>,
     pub acked_at_ms: i64,
 }
 
@@ -306,25 +310,79 @@ impl RegistryStore {
         Ok(existing)
     }
 
+    /// Record one local provider confirmation. Returns `Ok(false)` without
+    /// writing when the current provider process already holds a confirmation at
+    /// or above this revision, or when an older spawn arrives after a newer one.
     pub fn record_mail_local_provider_ack(
         &self,
         ack: &MailLocalProviderAck,
-    ) -> Result<(), RegistryError> {
+        min_acked_after_ms: Option<u64>,
+    ) -> Result<bool, RegistryError> {
         if ack.restriction_revision < 1 {
             return Err(invalid("Invalid restriction revision"));
         }
-        self.db.with_conn_fenced(|tx| {
-            tx.execute(
-                "INSERT INTO mail_local_provider_ack VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(agent_id,module_id) DO UPDATE SET
-                    restriction_revision=excluded.restriction_revision, acked_at_ms=excluded.acked_at_ms
-                 WHERE excluded.restriction_revision>restriction_revision OR
-                    (excluded.restriction_revision=restriction_revision AND excluded.acked_at_ms>acked_at_ms)",
-                params![ack.agent_id,ack.module_id,ack.restriction_revision,ack.acked_at_ms],
-            )?;
-            Ok(())
-        }).map_err(RegistryError::Store)?;
-        Ok(())
+        let spawn = ack
+            .spawn_generation
+            .map(|value| i64::try_from(value).map_err(|_| invalid("Invalid spawn generation")))
+            .transpose()?;
+        self.db
+            .with_conn_fenced(|tx| {
+                let existing = tx
+                    .query_row(
+                        "SELECT restriction_revision,daemon_incarnation,spawn_generation,acked_at_ms
+                         FROM mail_local_provider_ack WHERE agent_id=?1 AND module_id=?2",
+                        params![ack.agent_id, ack.module_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, Option<i64>>(2)?,
+                                r.get::<_, i64>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if let Some((old_rev, old_inc, old_spawn, old_acked_at)) = existing {
+                    let same_incarnation = old_inc == ack.daemon_incarnation;
+                    if same_incarnation
+                        && spawn.is_some()
+                        && old_spawn.is_some_and(|live| live > spawn.unwrap())
+                    {
+                        return Ok(false);
+                    }
+                    if same_incarnation && old_spawn == spawn && old_rev >= ack.restriction_revision
+                    {
+                        if spawn.is_some() {
+                            return Ok(false);
+                        }
+                        if min_acked_after_ms.is_none_or(|exited| {
+                            u64::try_from(old_acked_at).is_ok_and(|at| at > exited)
+                        }) {
+                            return Ok(false);
+                        }
+                    }
+                }
+                tx.execute(
+                    "INSERT INTO mail_local_provider_ack(
+                        agent_id,module_id,restriction_revision,daemon_incarnation,spawn_generation,acked_at_ms
+                     ) VALUES(?1,?2,?3,?4,?5,?6)
+                     ON CONFLICT(agent_id,module_id) DO UPDATE SET
+                        restriction_revision=excluded.restriction_revision,
+                        daemon_incarnation=excluded.daemon_incarnation,
+                        spawn_generation=excluded.spawn_generation,
+                        acked_at_ms=excluded.acked_at_ms",
+                    params![
+                        ack.agent_id,
+                        ack.module_id,
+                        ack.restriction_revision,
+                        ack.daemon_incarnation,
+                        spawn,
+                        ack.acked_at_ms
+                    ],
+                )?;
+                Ok(true)
+            })
+            .map_err(RegistryError::Store)
     }
 
     pub fn list_mail_local_provider_acks(
@@ -333,15 +391,24 @@ impl RegistryStore {
     ) -> Result<Vec<MailLocalProviderAck>, RegistryError> {
         self.read(|conn| {
             conn.prepare(
-                "SELECT module_id,restriction_revision,acked_at_ms FROM mail_local_provider_ack
-                 WHERE agent_id=?1 ORDER BY module_id",
+                "SELECT module_id,restriction_revision,daemon_incarnation,spawn_generation,acked_at_ms
+                 FROM mail_local_provider_ack WHERE agent_id=?1 ORDER BY module_id",
             )?
             .query_map([agent_id], |r| {
+                let spawn = r
+                    .get::<_, Option<i64>>(3)?
+                    .map(|value| {
+                        u64::try_from(value)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, value))
+                    })
+                    .transpose()?;
                 Ok(MailLocalProviderAck {
                     agent_id: agent_id.into(),
                     module_id: r.get(0)?,
                     restriction_revision: r.get(1)?,
-                    acked_at_ms: r.get(2)?,
+                    daemon_incarnation: r.get(2)?,
+                    spawn_generation: spawn,
+                    acked_at_ms: r.get(4)?,
                 })
             })?
             .collect()

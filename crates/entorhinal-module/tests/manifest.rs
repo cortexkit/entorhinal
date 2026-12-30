@@ -94,7 +94,8 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "hub-admit-target/v1",
             "hub-leave/v1",
             "mail-assignments/v1",
-            "operator-app/v1"
+            "operator-app/v1",
+            "caller-attestation/v1"
         ])
     );
     assert!(subc_protocol::manifest::is_valid_capability_identifier(

@@ -509,7 +509,7 @@ impl ProjectsHandler {
                     if let Some((module, availability)) =
                         live.providers.iter().find(|(_, state)| !state.ready())
                     {
-                        item["reason"] = json!(provider_client::waiting_reason(*availability));
+                        item["reason"] = json!(provider_client::waiting_reason(availability));
                         item["module_id"] = json!(module);
                     }
                 }

@@ -10,12 +10,18 @@ use std::{
 
 use async_trait::async_trait;
 use entorhinal_core::{
-    mail_assignments::{AssignmentState, MailAckStatus, MailComputerAck, MailMutation},
+    mail_assignments::{
+        AssignmentInput, AssignmentState, MailAckStatus, MailComputerAck, MailMutation, MailSource,
+    },
     HubContinuation, RegistryStore,
 };
 use serde_json::{json, Value};
 use subc_client_rs::HandlerOutcome;
-use subc_protocol::{peer::OperatorApp, scope::ScopeStamp, Principal};
+use subc_protocol::{
+    peer::{CallerAttestation, CallerClaim, CallerOrigin, OperatorApp},
+    scope::ScopeStamp,
+    Principal,
+};
 use tokio::{
     sync::{Notify, Semaphore},
     time::{timeout, Instant},
@@ -47,7 +53,30 @@ const OPERATOR_APP: RouteKey = (9, 1);
 const OTHER_APP: RouteKey = (10, 1);
 const AGENT: &str = "agent_0123456789abcdef";
 const OTHER: &str = "agent_1123456789abcdef";
+const UNRESTRICTED: &str = "agent_2123456789abcdef";
+const INCARNATION: &str = "daemon-mail-1";
 const GMAIL: &str = r#"{"source":"gmail","addresses":[{"address_id":"adr-1","address":"billing@example.com","account_name":"billing@example.com","can_assign":true},{"address_id":"adr-2","address":"ada@example.org","account_name":"ada@example.org","can_assign":false,"reason":"not_readable"}]}"#;
+
+fn ready(spawn: u64) -> Availability {
+    Availability::Ready {
+        incarnation: Some(INCARNATION.into()),
+        spawn: Some(spawn),
+        last_exit_ms: None,
+    }
+}
+
+struct NoopWatchTransport;
+
+#[async_trait]
+impl crate::watches::WatchTransport for NoopWatchTransport {
+    async fn emit(&self, _: Vec<u8>) -> Result<(), HandlerError> {
+        panic!("refused watch must never emit frames")
+    }
+
+    async fn ended(&self) {
+        std::future::pending::<()>().await
+    }
+}
 
 #[derive(Default)]
 struct Prompt {
@@ -105,11 +134,8 @@ impl Fixture {
         handler.mail.ids = Some(AtomicI64::new(1));
         let source = Arc::new(FakeMailSource {
             discovery: Mutex::new(Ok(BTreeMap::from([
-                ("plexus".into(), Availability::Ready { last_exit_ms: None }),
-                (
-                    "cerebellum".into(),
-                    Availability::Ready { last_exit_ms: None },
-                ),
+                ("plexus".into(), ready(1)),
+                ("cerebellum".into(), ready(1)),
             ]))),
             gmail: Mutex::new(GMAIL.as_bytes().to_vec()),
         });
@@ -142,8 +168,8 @@ impl Fixture {
         fixture.bind(DIRECT, Principal::Direct, None);
         fixture.bind_operator_app(OPERATOR_APP, super::OPERATOR_APP_ID);
         fixture.bind_operator_app(OTHER_APP, "other-app");
-        fixture.bind(PLEXUS, reserved("plexus"), None);
-        fixture.bind(CEREB, reserved("cerebellum"), None);
+        fixture.bind_provider(PLEXUS, "plexus", INCARNATION, 1);
+        fixture.bind_provider(CEREB, "cerebellum", INCARNATION, 1);
         fixture.bind(APP, reserved("callosum"), Some(&app_stamp()));
         fixture.bind(PHONE, reserved("callosum"), Some(&phone_stamp(None)));
         fixture.bind(BASAL, reserved("basal"), None);
@@ -166,6 +192,47 @@ impl Fixture {
         let mut admission = RouteAdmission::from_bind(Some(Principal::Direct), None);
         admission.operator_app = Some(OperatorApp::new(app, 42));
         self.handler.route_admissions().insert(route, admission);
+    }
+
+    fn bind_provider(&self, route: RouteKey, module: &str, incarnation: &str, spawn: u64) {
+        let mut admission = RouteAdmission::from_bind(Some(reserved(module)), None);
+        admission.caller_attestation = Some(
+            CallerAttestation::new(
+                incarnation,
+                spawn,
+                1,
+                CallerClaim::Own,
+                true,
+                CallerOrigin::Release,
+                "",
+            )
+            .unwrap(),
+        );
+        self.handler.route_admissions().insert(route, admission);
+    }
+
+    async fn watch_request(&self, route: RouteKey, params: Value) -> Value {
+        let body = json!({"method":WATCH,"params":params});
+        match self
+            .handler
+            .serve_watch(
+                &NoopWatchTransport,
+                &serde_json::to_vec(&body).unwrap(),
+                route,
+            )
+            .await
+        {
+            HandlerOutcome::Response(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            HandlerOutcome::Error { code, message } => {
+                json!({"error":{"code":code,"message":message}})
+            }
+            HandlerOutcome::ErrorWithDetail {
+                code,
+                message,
+                detail,
+            } => json!({"error":{"code":code,"message":message,"detail":detail}}),
+            _ => panic!("unexpected watch outcome on {route:?}"),
+        }
     }
 
     fn store(&self) -> RegistryStore {
@@ -273,7 +340,12 @@ async fn served_admission_uses_route_principal_and_operator_app_stamp_only() {
         assert_eq!(
             f.handler.admit(WATCH, route).unwrap_err().code,
             "caller_forbidden",
-            "watch on {route:?}"
+            "watch admit on {route:?}"
+        );
+        let watch_reply = f.watch_request(route, json!({})).await;
+        assert_eq!(
+            watch_reply["error"]["code"], "caller_forbidden",
+            "serve_watch on {route:?}: {watch_reply}"
         );
     }
     for route in [
@@ -735,7 +807,7 @@ async fn assignments_watch_wakes_on_provider_ack_and_releases_route() {
 }
 
 #[tokio::test]
-async fn mail_bus_marker_changes_on_mutation_local_ack_and_residence_change() {
+async fn mail_bus_marker_changes_on_mutation_and_residence_without_ack_loop() {
     use crate::served_vectors::bus_changes_tests::{Published, KEYS};
     let f = Fixture::new("mail-bus-marker");
     let mut publisher = Published::start(&f.handler, Arc::default());
@@ -748,17 +820,131 @@ async fn mail_bus_marker_changes_on_mutation_local_ack_and_residence_change() {
         .as_i64()
         .unwrap();
     assert!(assigned > initial);
+    // Provider confirmations must not bump `entorhinal.changes` key `mail`
+    // (otherwise providers watching that key would loop on their own acks).
+    let ack_rev_before = f.handler.mail.ack_revision.load(Ordering::Acquire);
     f.ack(PLEXUS).await;
-    let acked = publisher.take(&["mail"]).await["mail"]["generation"]
-        .as_i64()
-        .unwrap();
-    assert!(acked > assigned);
+    assert_eq!(
+        f.handler.mail.ack_revision.load(Ordering::Acquire),
+        ack_rev_before + 1
+    );
+    // A duplicate ack from the same provider process is a pure no-op.
+    f.ack(PLEXUS).await;
+    assert_eq!(
+        f.handler.mail.ack_revision.load(Ordering::Acquire),
+        ack_rev_before + 1
+    );
+    // A partial computer ack (plexus confirmed, cerebellum still unconfirmed)
+    // writes `mail.computer_ack` to the journal without bumping `mail`.
+    f.handler.mail_sync_pass().await.unwrap();
+    let _ = publisher.take(&["registry"]).await;
+    f.ack(CEREB).await;
+    // Activating the pending assignment advances `mail` once.
+    f.handler.mail_sync_pass().await.unwrap();
+    let mut activated = None;
+    for _ in 0..4 {
+        let (key, value) = publisher.next_put().await;
+        if key == "mail" {
+            activated = value["generation"].as_i64();
+            break;
+        }
+    }
+    let activated = activated.expect("mail.activate must publish mail marker");
+    assert!(activated > assigned);
     f.handler.watches.resync_all();
-    let moved = publisher.take(&["mail"]).await["mail"]["generation"]
-        .as_i64()
-        .unwrap();
-    assert!(moved > acked);
+    let mut moved = None;
+    for _ in 0..4 {
+        let (key, value) = publisher.next_put().await;
+        if key == "mail" {
+            let generation = value["generation"].as_i64().unwrap();
+            if generation > activated {
+                moved = Some(generation);
+                break;
+            }
+        }
+    }
+    assert!(moved.expect("residence change must advance mail marker") > activated);
     crate::tests::stop_store_tasks(&f.handler).await;
+}
+
+#[tokio::test]
+async fn provider_ack_is_bound_to_live_process_and_isolated_across_provider_set_changes() {
+    let f = Fixture::new("mail-provider-spawn");
+    // Start with only plexus installed so plexus settles on its own first.
+    f.source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .remove("cerebellum");
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
+    f.ack(PLEXUS).await;
+    f.handler.mail_sync_pass().await.unwrap();
+    let settled = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(settled["assignments"][0]["state"], "active");
+    assert_eq!(settled["limit"]["waiting"], json!([]));
+
+    // Adding a second provider keeps plexus's settled ack valid and waits only
+    // for the new cerebellum process to read mail.restrictions and confirm.
+    f.source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert("cerebellum".into(), ready(1));
+    f.handler.mail_sync_pass().await.unwrap();
+    let waiting_cereb = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(
+        waiting_cereb["limit"]["waiting"][0]["module_id"],
+        "cerebellum"
+    );
+    assert_eq!(
+        waiting_cereb["limit"]["waiting"][0]["reason"],
+        "not_confirmed"
+    );
+    f.ack(CEREB).await;
+    f.handler.mail_sync_pass().await.unwrap();
+    let both_settled = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(both_settled["limit"]["waiting"], json!([]));
+
+    // Restarting cerebellum to spawn 2 invalidates only cerebellum's ack.
+    f.source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert("cerebellum".into(), ready(2));
+    // A late in-flight ack from spawn 1 is refused and cannot settle spawn 2.
+    let stale = f
+        .request(
+            CEREB,
+            ACK,
+            json!({"agent_id":AGENT,"restriction_revision":"1"}),
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "stale_caller");
+    f.handler.mail_sync_pass().await.unwrap();
+    let waiting_restart = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(
+        waiting_restart["limit"]["waiting"][0]["module_id"],
+        "cerebellum"
+    );
+    assert_eq!(
+        waiting_restart["limit"]["waiting"][0]["reason"],
+        "not_confirmed"
+    );
+
+    // Once spawn 2 confirms, both providers are settled without re-acking plexus.
+    let cereb_v2 = (30, 1);
+    f.bind_provider(cereb_v2, "cerebellum", INCARNATION, 2);
+    f.ack(cereb_v2).await;
+    f.handler.mail_sync_pass().await.unwrap();
+    let recovered = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(recovered["limit"]["waiting"], json!([]));
 }
 
 #[tokio::test]
@@ -1036,10 +1222,13 @@ async fn served_vectors() {
     )
     .await;
     assert_eq!(too_old["error"]["code"], "too_old");
-    f.source.discovery.lock().unwrap().as_mut().unwrap().insert(
-        "cerebellum".into(),
-        Availability::Ready { last_exit_ms: None },
-    );
+    f.source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert("cerebellum".into(), ready(1));
 
     record(
         &f,
@@ -1233,6 +1422,118 @@ async fn served_vectors() {
     assert_eq!(elsewhere["residence_revision"], "1");
     assert_eq!(elsewhere["broad_access_restricted"], true);
     assert_eq!(elsewhere["assignments"].as_array().unwrap().len(), 1);
+
+    // Record watch refusal over serve_watch for plain local Direct without operator_app.
+    let watch_refused = f.watch_request(DIRECT, json!({})).await;
+    assert_eq!(watch_refused["error"]["code"], "caller_forbidden");
+    records.insert(
+        "assignments-watch-refused-direct.json",
+        json!({
+            "caller": "direct",
+            "request": {"method": WATCH, "params": {}},
+            "reply": watch_refused,
+        }),
+    );
+
+    // Record mail.access for a live local Fonso that was never restricted,
+    // plus the mixed-version case where Service Connections lacks mail-source/v1
+    // while assigning an Apple Mail address, on a fresh un-fenced store.
+    let f2 = Fixture::new("mail-vectors-mixed");
+    f2.store()
+        .with_principal("reserved:prefrontal")
+        .agent_mutation_with_id(
+            "agent.create",
+            json!({"role":"assistant","name":"Unrestricted Fonso","tag":"plain","request_key":UNRESTRICTED}),
+            10,
+            Some(UNRESTRICTED),
+        )
+        .unwrap();
+    let unrestricted = record(
+        &f2,
+        &mut records,
+        "access-unrestricted.json",
+        CEREB,
+        ACCESS,
+        json!({"agent_id":UNRESTRICTED,"fresh":true}),
+    )
+    .await;
+    assert_eq!(unrestricted["broad_access_restricted"], false);
+    assert_eq!(unrestricted["restriction_revision"], "0");
+    assert_eq!(unrestricted["residence"], "here");
+    assert_eq!(unrestricted["assignments"], json!([]));
+
+    f2.source
+        .discovery
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert("plexus".into(), Availability::TooOld);
+    let apple_change = json!({
+        "kind": "assign",
+        "source": "apple_mail",
+        "module_id": "cerebellum",
+        "computer_id": BOX,
+        "address_id": "apple-1",
+        "rule": {"all_new": true}
+    });
+    let apple_blocked = record(
+        &f2,
+        &mut records,
+        "prepare-apple-mail-plexus-too-old.json",
+        OPERATOR_APP,
+        PREPARE,
+        json!({"agent_id":UNRESTRICTED,"change":apple_change}),
+    )
+    .await;
+    assert_eq!(apple_blocked["error"]["code"], "too_old");
+    assert_eq!(apple_blocked["error"]["detail"]["module_id"], "plexus");
+
+    // An Apple Mail assignment already committed on another computer stays
+    // pending while Service Connections on this computer lacks mail-source/v1.
+    f2.store()
+        .apply_mail_mutation(
+            MailMutation::Assign(AssignmentInput {
+                assignment_id: "00000000000000000000000000000099".into(),
+                agent_id: UNRESTRICTED.into(),
+                computer_id: BOX.into(),
+                source: MailSource::AppleMail,
+                module_id: "cerebellum".into(),
+                address_id: "apple-1".into(),
+                address: "desk@example.com".into(),
+                rule_json: r#"{"all_new":true}"#.into(),
+                state: AssignmentState::Pending,
+                effective_ms: None,
+                updated_at_ms: 1900,
+            }),
+            "fixture",
+        )
+        .unwrap();
+    f2.ok(
+        CEREB,
+        ACK,
+        json!({"agent_id":UNRESTRICTED,"restriction_revision":"1"}),
+    )
+    .await;
+    f2.handler.mail_sync_pass().await.unwrap();
+    let pending_old_plexus = record(
+        &f2,
+        &mut records,
+        "assignments-read-plexus-too-old.json",
+        OPERATOR_APP,
+        READ,
+        json!({"agent_id":UNRESTRICTED}),
+    )
+    .await;
+    assert_eq!(pending_old_plexus["assignments"][0]["state"], "pending");
+    assert_eq!(
+        pending_old_plexus["limit"]["waiting"][0]["module_id"],
+        "plexus"
+    );
+    assert_eq!(
+        pending_old_plexus["limit"]["waiting"][0]["reason"],
+        "too_old"
+    );
     publish_vectors(records);
 }
 
@@ -1279,7 +1580,7 @@ fn publish_vectors(records: BTreeMap<&str, Value>) {
         let bytes = format!("{}\n", serde_json::to_string_pretty(&record).unwrap());
         writeln!(sums, "{:x}  {name}", Sha256::digest(bytes.as_bytes())).unwrap();
         let path = dir.join(name);
-        if write {
+        if write && std::fs::read(&path).ok().as_deref() != Some(bytes.as_bytes()) {
             std::fs::write(&path, bytes.as_bytes()).unwrap();
         }
         assert_eq!(
@@ -1289,7 +1590,7 @@ fn publish_vectors(records: BTreeMap<&str, Value>) {
         );
     }
     let path = dir.join("SHA256SUMS");
-    if write {
+    if write && std::fs::read_to_string(&path).ok().as_deref() != Some(sums.as_str()) {
         std::fs::write(&path, &sums).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), sums);
@@ -1298,7 +1599,7 @@ fn publish_vectors(records: BTreeMap<&str, Value>) {
 #[tokio::test]
 async fn provider_draft_shapes_decode_bare_and_enveloped_addresses() {
     let fake = FakeMailSource {
-        discovery: Mutex::new(Ok(BTreeMap::from([("plexus".into(), Availability::Ready { last_exit_ms:None })]))),
+        discovery: Mutex::new(Ok(BTreeMap::from([("plexus".into(), ready(1))]))),
         gmail: Mutex::new(br#"{"source":"gmail","addresses":[{"address_id":"adr-1","address":"billing@example.com","account_name":"billing@example.com","can_assign":true}]}"#.to_vec()),
     };
     let gmail = fake.source_addresses("plexus").await.unwrap();

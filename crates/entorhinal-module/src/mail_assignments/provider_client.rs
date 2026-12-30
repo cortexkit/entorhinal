@@ -11,16 +11,22 @@ use crate::{log_client::SubcConnector, HandlerError};
 
 pub(super) const CAPABILITY: &str = "mail-source/v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Availability {
-    Ready { last_exit_ms: Option<u64> },
+    Ready {
+        #[serde(skip_serializing)]
+        incarnation: Option<String>,
+        #[serde(skip_serializing)]
+        spawn: Option<u64>,
+        last_exit_ms: Option<u64>,
+    },
     Restarting,
     TooOld,
 }
 
 impl Availability {
-    pub(super) fn ready(self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         matches!(self, Self::Ready { .. })
     }
 }
@@ -72,15 +78,21 @@ impl MailSourceClient for SubcConnector {
             return Err(discovery_unavailable());
         }
         let consumer = self.consumer().await.map_err(|_| discovery_unavailable())?;
-        let (running, supervisor) = tokio::try_join!(
+        let (running, supervisor, live_catalog) = tokio::try_join!(
             consumer.resolve_providers(CAPABILITY),
             consumer.supervisor_list(),
+            consumer.catalog_list(),
         )
         .map_err(|_| discovery_unavailable())?;
         let installed = self
             .installed_catalog()
             .await
             .map_err(|_| discovery_unavailable())?;
+        let live_spawns: BTreeMap<String, (Option<String>, Option<u64>)> = live_catalog
+            .modules
+            .into_iter()
+            .map(|entry| (entry.module_id, (entry.incarnation, entry.spawn)))
+            .collect();
         let mut providers: Providers = installed
             .modules
             .into_iter()
@@ -92,18 +104,30 @@ impl MailSourceClient for SubcConnector {
             })
             .map(|entry| (entry.module_id, Availability::Restarting))
             .collect();
-        providers.extend(
-            running
-                .iter()
-                .map(|module| (module.clone(), Availability::Ready { last_exit_ms: None })),
-        );
+        providers.extend(running.iter().map(|module| {
+            let (incarnation, spawn) = live_spawns.get(module).cloned().unwrap_or((None, None));
+            (
+                module.clone(),
+                Availability::Ready {
+                    incarnation,
+                    spawn,
+                    last_exit_ms: None,
+                },
+            )
+        }));
         for entry in supervisor.modules {
             if known_source(&entry.module_id).is_none() && !providers.contains_key(&entry.module_id)
             {
                 continue;
             }
             let availability = if entry.live && running.contains(&entry.module_id) {
+                let (incarnation, catalog_spawn) = live_spawns
+                    .get(&entry.module_id)
+                    .cloned()
+                    .unwrap_or((None, None));
                 Availability::Ready {
+                    incarnation,
+                    spawn: catalog_spawn.or(entry.spawn_generation),
                     last_exit_ms: entry.last_exit_ms,
                 }
             } else if entry.live {
@@ -158,7 +182,7 @@ pub(super) fn too_old(computer: &str, module: &str) -> HandlerError {
     }
 }
 
-pub(super) fn waiting_reason(availability: Availability) -> MailAckReason {
+pub(super) fn waiting_reason(availability: &Availability) -> MailAckReason {
     match availability {
         Availability::Ready { .. } => MailAckReason::NotConfirmed,
         Availability::Restarting => MailAckReason::Restarting,

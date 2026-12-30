@@ -193,13 +193,16 @@ fn page_size(limit: usize) -> i64 {
 impl RegistryStore {
     /// Retiring or merging an agent can remove assignments through a trigger.
     /// A snapshot can change served mail state without replaying mail entries.
+    /// `mail.computer_ack` is omitted so provider confirmations never wake
+    /// `entorhinal.changes` readers; Desktop tracks confirmation status on
+    /// `mail.assignments_watch` instead.
     pub fn mail_change_generation(&self) -> Result<i64, RegistryError> {
         self.read(|conn| {
             conn.query_row(
                 "SELECT CASE WHEN EXISTS (SELECT 1 FROM mail_restriction) THEN
                      COALESCE((SELECT MAX(seq) FROM registry_journal
                       WHERE op IN ('mail.assign', 'mail.move', 'mail.edit', 'mail.unassign',
-                                   'mail.activate', 'mail.computer_ack', 'agent.dispose', 'agent.merge',
+                                   'mail.activate', 'agent.dispose', 'agent.merge',
                                    'shared.snapshot', 'hub.snapshot')), 0)
                  ELSE 0 END",
                 [],

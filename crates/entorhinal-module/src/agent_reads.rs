@@ -2350,7 +2350,8 @@ mod tests {
                 "hub-admit-target/v1",
                 "hub-leave/v1",
                 "mail-assignments/v1",
-                "operator-app/v1"
+                "operator-app/v1",
+                "caller-attestation/v1"
             ])
         );
         assert_eq!(manifest["capabilities"]["requires"], json!([]));

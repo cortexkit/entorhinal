@@ -1,0 +1,52 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "agent_id": "agent_2123456789abcdef",
+      "assignments": [
+        {
+          "address": "desk@example.com",
+          "address_id": "apple-1",
+          "agent_id": "agent_2123456789abcdef",
+          "assignment_id": "00000000000000000000000000000099",
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "cerebellum",
+          "revision": "1",
+          "rule": {
+            "all_new": true
+          },
+          "source": "apple_mail",
+          "state": "pending",
+          "waiting": [
+            {
+              "computer_id": "01010101010101010101010101010101",
+              "module_id": "plexus",
+              "reason": "too_old"
+            }
+          ]
+        }
+      ],
+      "limit": {
+        "active": [],
+        "restricted": true,
+        "restriction_revision": "1",
+        "waiting": [
+          {
+            "computer_id": "01010101010101010101010101010101",
+            "module_id": "plexus",
+            "reason": "too_old"
+          }
+        ]
+      },
+      "log_position": "6",
+      "sync_state": "current"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_read",
+    "params": {
+      "agent_id": "agent_2123456789abcdef"
+    }
+  }
+}

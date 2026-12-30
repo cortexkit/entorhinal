@@ -292,12 +292,52 @@ impl ProjectsHandler {
         let request: Ack = decode(params)?;
         validate_id(&request.agent_id)?;
         let rev = revision(&request.restriction_revision)?;
+        if admission.disconnected.is_cancelled() {
+            return Err(HandlerError::new(
+                "stale_caller",
+                "The mail provider route closed before confirmation was recorded",
+            ));
+        }
         let module_id = self.mail_provider(admission, deadline).await?;
+        let caller_process = admission
+            .caller_process()
+            .map(|(inc, spawn)| (inc.to_owned(), spawn));
+        let (live_incarnation, live_spawn, live_exit_ms) = match self
+            .mail_providers(deadline)
+            .await
+            .ok()
+            .and_then(|set| set.get(&module_id).cloned())
+        {
+            Some(super::provider_client::Availability::Ready {
+                incarnation,
+                spawn,
+                last_exit_ms,
+            }) => (incarnation, spawn, last_exit_ms),
+            _ => (None, None, None),
+        };
+        if let (Some((c_inc, c_spawn)), Some(live_inc), Some(live_sp)) = (
+            caller_process.as_ref(),
+            live_incarnation.as_deref(),
+            live_spawn,
+        ) {
+            if c_inc != live_inc || *c_spawn != live_sp {
+                return Err(HandlerError::new(
+                    "stale_caller",
+                    "A newer instance of this mail provider is running",
+                ));
+            }
+        }
         let local = self.mail_box()?;
+        let (daemon_incarnation, spawn_generation) = match caller_process {
+            Some((inc, spawn)) => (Some(inc), Some(spawn)),
+            None => (None, None),
+        };
         let ack = MailLocalProviderAck {
             agent_id: request.agent_id,
             module_id,
             restriction_revision: rev,
+            daemon_incarnation,
+            spawn_generation,
             acked_at_ms: (self.clock)(),
         };
         let marker = self.mail.ack_revision.clone();
@@ -310,10 +350,11 @@ impl ProjectsHandler {
                 if request.restriction_revision != access.restriction_revision {
                     return Err(super::changed());
                 }
-                store.record_mail_local_provider_ack(&ack)?;
-                marker.fetch_add(1, Ordering::Release);
-                commits.notify_waiters();
-                wake.notify_one();
+                if store.record_mail_local_provider_ack(&ack, live_exit_ms)? {
+                    marker.fetch_add(1, Ordering::Release);
+                    commits.notify_waiters();
+                    wake.notify_one();
+                }
                 encode_result(
                     json!({"acked":true,"restriction_revision":request.restriction_revision}),
                 )

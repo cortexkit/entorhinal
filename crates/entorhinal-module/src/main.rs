@@ -1028,6 +1028,8 @@ struct RouteAdmission {
     scope: Option<ScopeStamp>,
     /// The daemon's verified operator-app stamp from `route.bind`, never caller input.
     operator_app: Option<subc_protocol::peer::OperatorApp>,
+    /// The daemon's verified caller process attestation from `route.bind`.
+    caller_attestation: Option<subc_protocol::peer::CallerAttestation>,
     call_mode: Option<subc_protocol::call_mode::CallMode>,
     /// The flow whose scope the route was opened under, if any.
     flow_id: Option<String>,
@@ -1045,6 +1047,7 @@ impl RouteAdmission {
             disconnected: tokio_util::sync::CancellationToken::new(),
             scope: scope.cloned(),
             operator_app: None,
+            caller_attestation: None,
             call_mode: None,
             flow_id: scope.and_then(|stamp| stamp.attributes.flow_id.clone()),
             handle: None,
@@ -1077,6 +1080,13 @@ impl RouteAdmission {
         } else {
             None
         }
+    }
+
+    /// The daemon's verified `(incarnation, spawn)` for this bound module route.
+    fn caller_process(&self) -> Option<(&str, u64)> {
+        self.caller_attestation
+            .as_ref()
+            .map(|caller| (caller.incarnation.as_str(), caller.spawn))
     }
 
     /// An ordinary scope remains scoped. A federated device stamp alone gives
@@ -1995,6 +2005,7 @@ impl ModuleHandler for ProjectsHandler {
                 #[cfg(test)]
                 bind_harness: Some(request.identity.harness.clone()),
                 operator_app: request.peer.operator_app.clone(),
+                caller_attestation: request.peer.caller.clone(),
                 call_mode: Some(request.call_mode.clone()),
                 ..RouteAdmission::from_bind(request.principal.clone(), request.scope.as_ref())
             },
@@ -4266,6 +4277,7 @@ fn manifest() -> ModuleManifest {
             "hub-leave/v1".to_owned(),
             mail_assignments::CAPABILITY.to_owned(),
             subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
+            subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
         ],
         // A `requires` entry would refuse every route to entorhinal while engram
         // is down. Queries still work without it, including archive targets
@@ -7820,7 +7832,8 @@ mod tests {
                 "hub-admit-target/v1",
                 "hub-leave/v1",
                 "mail-assignments/v1",
-                "operator-app/v1"
+                "operator-app/v1",
+                "caller-attestation/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));

@@ -141,6 +141,8 @@ CREATE TABLE mail_local_provider_ack (
     agent_id TEXT NOT NULL,
     module_id TEXT NOT NULL,
     restriction_revision INTEGER NOT NULL CHECK(restriction_revision >= 1),
+    daemon_incarnation TEXT,
+    spawn_generation INTEGER CHECK(spawn_generation IS NULL OR spawn_generation >= 0),
     acked_at_ms INTEGER NOT NULL,
     PRIMARY KEY (agent_id, module_id)
 );

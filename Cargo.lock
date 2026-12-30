@@ -680,7 +680,8 @@ dependencies = [
 [[package]]
 name = "cortexkit-mail-source"
 version = "0.1.0"
-source = "git+https://github.com/cortexkit/commons?rev=c1291488d1de345917da6f1c1342c883c9d805a6#c1291488d1de345917da6f1c1342c883c9d805a6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaee3f55acac0dc2cee829892507a85ae75de09c695f5e55d8e4983778545fa1"
 dependencies = [
  "serde",
  "serde_json",

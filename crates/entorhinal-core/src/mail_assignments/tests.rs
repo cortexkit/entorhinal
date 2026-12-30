@@ -880,15 +880,24 @@ fn mail_local_review_receipts_and_provider_ack_are_not_journaled() {
         agent_id: a.clone(),
         module_id: "plexus".into(),
         restriction_revision: 1,
+        daemon_incarnation: Some("daemon-1".into()),
+        spawn_generation: Some(2),
         acked_at_ms: 108,
     };
-    f.store.record_mail_local_provider_ack(&ack).unwrap();
-    f.store
-        .record_mail_local_provider_ack(&MailLocalProviderAck {
-            acked_at_ms: 107,
-            ..ack.clone()
-        })
-        .unwrap();
+    assert!(f.store.record_mail_local_provider_ack(&ack, None).unwrap());
+    // Duplicate ack for the same spawn and late ack from an older spawn are no-ops.
+    assert!(!f.store.record_mail_local_provider_ack(&ack, None).unwrap());
+    assert!(!f
+        .store
+        .record_mail_local_provider_ack(
+            &MailLocalProviderAck {
+                spawn_generation: Some(1),
+                acked_at_ms: 109,
+                ..ack.clone()
+            },
+            None,
+        )
+        .unwrap());
     assert_eq!(f.store.list_mail_local_provider_acks(&a).unwrap(), [ack]);
     assert_eq!(f.store.journal_tail(0, 100).unwrap().generation, head);
     assert!(f.store.rebuild().unwrap().replay.ok);
