@@ -1,0 +1,30 @@
+{
+  "caller": "reserved:basal",
+  "reply": {
+    "result": {
+      "assignments": [
+        {
+          "address": "billing+uk@example.com",
+          "agent_id": "agent_0123456789abcdef",
+          "assignment_id": "00000000000000000000000000000004",
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "cerebellum",
+          "revision": "2",
+          "source": "apple_mail"
+        }
+      ],
+      "log_position": "11",
+      "next_cursor": {
+        "agent_id": "agent_0123456789abcdef",
+        "assignment_id": "00000000000000000000000000000004"
+      },
+      "sync_state": "current"
+    }
+  },
+  "request": {
+    "method": "mail.active",
+    "params": {
+      "limit": 1
+    }
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "caller": "direct",
+  "caller": "reserved:basal",
   "reply": {
     "result": {
       "assignments": [
@@ -11,9 +11,18 @@
           "module_id": "cerebellum",
           "revision": "2",
           "source": "apple_mail"
+        },
+        {
+          "address": "billing@example.com",
+          "agent_id": "agent_1123456789abcdef",
+          "assignment_id": "00000000000000000000000000000006",
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "plexus",
+          "revision": "1",
+          "source": "gmail"
         }
       ],
-      "log_position": "9",
+      "log_position": "11",
       "sync_state": "current"
     }
   },

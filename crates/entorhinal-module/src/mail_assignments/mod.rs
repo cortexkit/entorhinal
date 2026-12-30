@@ -210,13 +210,11 @@ pub(super) fn admit_read(admission: &RouteAdmission) -> Result<(), HandlerError>
 }
 
 fn admit_active(admission: &RouteAdmission) -> Result<(), HandlerError> {
-    let allowed = match admission.principal.as_ref() {
-        Some(Principal::Direct) => true,
-        Some(Principal::Reserved { module_id }) => {
-            matches!(module_id.as_str(), "prefrontal" | "basal")
-        }
-        _ => false,
-    };
+    let allowed = matches!(
+        admission.principal.as_ref(),
+        Some(Principal::Reserved { module_id })
+            if matches!(module_id.as_str(), "prefrontal" | "basal")
+    );
     if allowed && admission.is_unscoped_local() {
         Ok(())
     } else {

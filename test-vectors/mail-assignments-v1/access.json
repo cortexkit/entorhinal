@@ -9,8 +9,17 @@
           "agent_id": "agent_0123456789abcdef",
           "assignment_id": "00000000000000000000000000000004",
           "computer_id": "01010101010101010101010101010101",
-          "effective_ms": 700,
-          "history": [],
+          "effective_ms": 1700,
+          "history": [
+            {
+              "effective_ms": 700,
+              "revision": "1",
+              "rule": {
+                "all_new": true
+              },
+              "until_ms": 1700
+            }
+          ],
           "module_id": "cerebellum",
           "revision": "2",
           "rule": {
@@ -23,7 +32,7 @@
         }
       ],
       "broad_access_restricted": true,
-      "log_position": "9",
+      "log_position": "11",
       "restriction_revision": "1",
       "sync_state": "current"
     }

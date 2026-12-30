@@ -10,7 +10,7 @@
           "agent_id": "agent_0123456789abcdef",
           "assignment_id": "00000000000000000000000000000004",
           "computer_id": "01010101010101010101010101010101",
-          "effective_ms": 700,
+          "effective_ms": 1700,
           "module_id": "cerebellum",
           "revision": "2",
           "rule": {
@@ -32,7 +32,7 @@
         "restriction_revision": "1",
         "waiting": []
       },
-      "log_position": "9",
+      "log_position": "11",
       "sync_state": "current"
     }
   },

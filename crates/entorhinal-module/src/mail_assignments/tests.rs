@@ -40,6 +40,9 @@ const PLEXUS: RouteKey = (2, 1);
 const CEREB: RouteKey = (3, 1);
 const APP: RouteKey = (4, 1);
 const PHONE: RouteKey = (5, 1);
+const BASAL: RouteKey = (6, 1);
+const PREFRONTAL: RouteKey = (7, 1);
+const BASAL_SCOPED: RouteKey = (8, 1);
 const AGENT: &str = "agent_0123456789abcdef";
 const OTHER: &str = "agent_1123456789abcdef";
 const GMAIL: &str = r#"{"source":"gmail","addresses":[{"address_id":"adr-1","address":"billing@example.com","account_name":"billing@example.com","can_assign":true},{"address_id":"adr-2","address":"ada@example.org","account_name":"ada@example.org","can_assign":false,"reason":"not_readable"}]}"#;
@@ -88,9 +91,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Self {
+        Self::with_clock(label, || 700)
+    }
+
+    fn with_clock(label: &str, clock: fn() -> i64) -> Self {
         let (dir, descriptor) = scratch_descriptor(label);
         let prompt = Arc::new(Prompt::default());
-        let mut handler = ProjectsHandler::with_runtime("mail-fixture".into(), || 700)
+        let mut handler = ProjectsHandler::with_runtime("mail-fixture".into(), clock)
             .with_operator_confirmer(prompt.clone());
         handler.health.origin.set_daemon(Some(BOX.into()));
         handler.mail.ids = Some(AtomicI64::new(1));
@@ -135,6 +142,13 @@ impl Fixture {
         fixture.bind(CEREB, reserved("cerebellum"), None);
         fixture.bind(APP, reserved("callosum"), Some(&app_stamp()));
         fixture.bind(PHONE, reserved("callosum"), Some(&phone_stamp(None)));
+        fixture.bind(BASAL, reserved("basal"), None);
+        fixture.bind(PREFRONTAL, reserved("prefrontal"), None);
+        fixture.bind(
+            BASAL_SCOPED,
+            reserved("basal"),
+            Some(&flow_stamp(Some("flow-x"))),
+        );
         fixture
     }
 
@@ -238,9 +252,17 @@ async fn served_admission_uses_route_principal_and_device_scope_only() {
             .await;
         assert_eq!(reply["error"]["code"], "caller_forbidden", "ack: {reply}");
     }
-    for route in [PLEXUS, CEREB] {
+    for route in [DIRECT, APP, PHONE, PLEXUS, CEREB, BASAL_SCOPED] {
         let reply = f.request(route, ACTIVE, json!({})).await;
-        assert_eq!(reply["error"]["code"], "caller_forbidden");
+        assert_eq!(
+            reply["error"]["code"], "caller_forbidden",
+            "active: {reply}"
+        );
+    }
+    for route in [BASAL, PREFRONTAL] {
+        f.ok(route, ACTIVE, json!({})).await;
+    }
+    for route in [PLEXUS, CEREB] {
         let res = f
             .request(route, RESULT, json!({"request_id":"missing"}))
             .await;
@@ -672,7 +694,12 @@ async fn mail_bus_marker_changes_on_mutation_and_local_ack() {
 
 #[tokio::test]
 async fn served_vectors() {
-    let f = Fixture::new("mail-served-vectors");
+    static VECTOR_CLOCK: AtomicI64 = AtomicI64::new(700);
+    fn vector_clock() -> i64 {
+        VECTOR_CLOCK.load(Ordering::Acquire)
+    }
+    VECTOR_CLOCK.store(700, Ordering::Release);
+    let f = Fixture::with_clock("mail-served-vectors", vector_clock);
     let mut records = BTreeMap::new();
     let assign_request = json!({"agent_id":AGENT,"change":assign()});
     let review = record(
@@ -707,7 +734,18 @@ async fn served_vectors() {
         .await["acked"],
         true
     );
-    f.ack(CEREB).await;
+    assert_eq!(
+        record(
+            &f,
+            &mut records,
+            "restriction-ack-cerebellum.json",
+            CEREB,
+            ACK,
+            json!({"agent_id":AGENT,"restriction_revision":"1"})
+        )
+        .await["acked"],
+        true
+    );
     f.handler.mail_sync_pass().await.unwrap();
     let apple = json!({"kind":"assign","source":"apple_mail","module_id":"cerebellum","computer_id":BOX,"address_id":"address-1","rule":{"all_new":true}});
     let apple_review = f.prepare(DIRECT, AGENT, apple).await;
@@ -740,6 +778,15 @@ async fn served_vectors() {
     assert_eq!(mov["previous"]["assignment_id"], id);
     assert_eq!(mov["needs_presence"], true);
     f.ok(DIRECT, COMMIT, commit(&mov, "move")).await;
+    for route in [PLEXUS, CEREB] {
+        f.ok(
+            route,
+            ACK,
+            json!({"agent_id":OTHER,"restriction_revision":"1"}),
+        )
+        .await;
+    }
+    f.handler.mail_sync_pass().await.unwrap();
     assert_eq!(
         record(
             &f,
@@ -789,6 +836,9 @@ async fn served_vectors() {
     .await;
     assert_eq!(taken["error"]["code"], "address_taken");
 
+    // Advance the clock before revision 2 so revision 1 stays in history as a
+    // non-empty prior interval [700, 1700) for RuleHistory verification.
+    VECTOR_CLOCK.store(1700, Ordering::Release);
     let assigned = active["assignment_id"].clone();
     let edit = json!({"kind":"edit","assignment_id":assigned,"expected_revision":"1","rule":{"from":["partner@example.org"]}});
     let narrow = record(
@@ -857,11 +907,69 @@ async fn served_vectors() {
         json!({"agent_id":AGENT}),
     )
     .await;
-    let active_list = record(&f, &mut records, "active.json", DIRECT, ACTIVE, json!({})).await;
-    assert_eq!(active_list["assignments"].as_array().unwrap().len(), 1);
+    let active_list = record(&f, &mut records, "active.json", BASAL, ACTIVE, json!({})).await;
+    assert_eq!(active_list["assignments"].as_array().unwrap().len(), 2);
     assert_eq!(active_list["sync_state"], "current");
-    let paged = f.ok(CEREB, RESTRICTIONS, json!({"limit":1})).await;
-    assert!(paged["next_cursor"].is_string());
+    let active_p1 = record(
+        &f,
+        &mut records,
+        "active-page-1.json",
+        BASAL,
+        ACTIVE,
+        json!({"limit":1}),
+    )
+    .await;
+    assert!(active_p1["next_cursor"].is_object());
+    let active_p2 = record(
+        &f,
+        &mut records,
+        "active-page-2.json",
+        BASAL,
+        ACTIVE,
+        json!({"cursor":active_p1["next_cursor"],"limit":1}),
+    )
+    .await;
+    assert!(active_p2.get("next_cursor").is_none());
+    let active_direct = record(
+        &f,
+        &mut records,
+        "active-refused-direct.json",
+        DIRECT,
+        ACTIVE,
+        json!({}),
+    )
+    .await;
+    assert_eq!(active_direct["error"]["code"], "caller_forbidden");
+    let active_scoped = record(
+        &f,
+        &mut records,
+        "active-refused-scoped.json",
+        BASAL_SCOPED,
+        ACTIVE,
+        json!({}),
+    )
+    .await;
+    assert_eq!(active_scoped["error"]["code"], "caller_forbidden");
+    let r_p1 = record(
+        &f,
+        &mut records,
+        "restrictions-page-1.json",
+        CEREB,
+        RESTRICTIONS,
+        json!({"limit":1}),
+    )
+    .await;
+    assert!(r_p1["next_cursor"].is_string());
+    let r_p2 = record(
+        &f,
+        &mut records,
+        "restrictions-page-2.json",
+        CEREB,
+        RESTRICTIONS,
+        json!({"cursor":r_p1["next_cursor"],"limit":1}),
+    )
+    .await;
+    assert!(r_p2.get("next_cursor").is_none());
     record(
         &f,
         &mut records,
@@ -871,7 +979,7 @@ async fn served_vectors() {
         json!({}),
     )
     .await;
-    record(
+    let access = record(
         &f,
         &mut records,
         "access.json",
@@ -880,6 +988,14 @@ async fn served_vectors() {
         json!({"agent_id":AGENT,"fresh":true}),
     )
     .await;
+    assert_eq!(access["assignments"][0]["effective_ms"], 1700);
+    assert_eq!(
+        access["assignments"][0]["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     // Record a deterministic not_done receipt via mail.result after a mid-commit mismatch.
     let mismatch_review = f
         .prepare(
@@ -930,13 +1046,19 @@ async fn record(
         "reserved:plexus"
     } else if route == CEREB {
         "reserved:cerebellum"
+    } else if route == BASAL || route == BASAL_SCOPED {
+        "reserved:basal"
+    } else if route == PREFRONTAL {
+        "reserved:prefrontal"
     } else {
         "direct"
     };
-    records.insert(
-        name,
-        json!({"caller":caller,"request":{"method":method,"params":params},"reply":reply}),
-    );
+    let mut entry =
+        json!({"caller":caller,"request":{"method":method,"params":params},"reply":reply});
+    if route == BASAL_SCOPED {
+        entry["scope"] = json!({"flow_id":"flow-x"});
+    }
+    records.insert(name, entry);
     reply.get("result").cloned().unwrap_or(reply)
 }
 

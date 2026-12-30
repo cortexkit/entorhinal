@@ -2,7 +2,7 @@
   "caller": "reserved:cerebellum",
   "reply": {
     "result": {
-      "log_position": "9",
+      "log_position": "11",
       "restrictions": [
         {
           "agent_id": "agent_0123456789abcdef",
