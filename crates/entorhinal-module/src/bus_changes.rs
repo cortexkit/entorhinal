@@ -409,13 +409,11 @@ impl Worker {
                     incarnation: &incarnation,
                 })?,
             );
-            // The journal generation also covers retirement and replacement
-            // snapshots, which can change mail without a "mail.*" entry.
             values.insert(
                 "mail",
                 encode(&Generation {
                     generation: store
-                        .generation()
+                        .mail_change_generation()
                         .map_err(|e| e.to_string())?
                         .saturating_add(mail_ack.load(std::sync::atomic::Ordering::Acquire)),
                     incarnation: &incarnation,

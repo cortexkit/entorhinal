@@ -436,6 +436,7 @@ pub(crate) const KEYS: &[&str] = &[
     "catalog.install",
     "catalog.status",
     "fleet_epoch",
+    "mail",
     "profile",
     "project.removal",
     "project.removals",

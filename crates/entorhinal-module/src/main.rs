@@ -7436,6 +7436,10 @@ mod tests {
                 "catalog.review_source",
                 "catalog.review_status",
                 "enumerate",
+                mail_assignments::PREPARE,
+                mail_assignments::COMMIT,
+                mail_assignments::READ,
+                mail_assignments::WATCH,
                 "project.computers",
                 "project.computers_watch",
                 project_folder::ADD,
@@ -7810,7 +7814,9 @@ mod tests {
                 "agent-data-refs/v1",
                 "hub-move-callosum/v1",
                 "hub-admit-target/v1",
-                "hub-leave/v1"
+                "hub-leave/v1",
+                "mail-assignments/v1",
+                "operator-app/v1"
             ])
         );
         assert_eq!(value["capabilities"]["requires"], json!([]));

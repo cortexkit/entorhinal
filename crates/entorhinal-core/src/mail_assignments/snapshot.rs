@@ -191,6 +191,23 @@ fn page_size(limit: usize) -> i64 {
 }
 
 impl RegistryStore {
+    /// Retiring or merging an agent can remove assignments through a trigger.
+    /// A snapshot can change served mail state without replaying mail entries.
+    pub fn mail_change_generation(&self) -> Result<i64, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM mail_restriction) THEN
+                     COALESCE((SELECT MAX(seq) FROM registry_journal
+                      WHERE op IN ('mail.assign', 'mail.move', 'mail.edit', 'mail.unassign',
+                                   'mail.activate', 'mail.computer_ack', 'agent.dispose', 'agent.merge',
+                                   'shared.snapshot', 'hub.snapshot')), 0)
+                 ELSE 0 END",
+                [],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn live_mail_agent_name(&self, agent_id: &str) -> Result<String, RegistryError> {
         let row = self.read(|conn| crate::agent::load_row(conn, agent_id))?;
         let row = row.ok_or_else(|| refusal("unknown_agent", "Unknown Fonso", None))?;

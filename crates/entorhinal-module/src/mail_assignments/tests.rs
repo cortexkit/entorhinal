@@ -637,6 +637,28 @@ async fn assignments_watch_wakes_on_provider_ack_and_releases_route() {
 }
 
 #[tokio::test]
+async fn mail_bus_marker_changes_on_mutation_and_local_ack() {
+    use crate::served_vectors::bus_changes_tests::{Published, KEYS};
+    let f = Fixture::new("mail-bus-marker");
+    let mut publisher = Published::start(&f.handler, Arc::default());
+    let initial = publisher.take(KEYS).await["mail"]["generation"]
+        .as_i64()
+        .unwrap();
+    let review = f.prepare(DIRECT, AGENT, assign()).await;
+    f.ok(DIRECT, COMMIT, commit(&review, "pending")).await;
+    let assigned = publisher.take(&["mail", "registry"]).await["mail"]["generation"]
+        .as_i64()
+        .unwrap();
+    assert!(assigned > initial);
+    f.ack(PLEXUS).await;
+    let acked = publisher.take(&["mail"]).await["mail"]["generation"]
+        .as_i64()
+        .unwrap();
+    assert!(acked > assigned);
+    crate::tests::stop_store_tasks(&f.handler).await;
+}
+
+#[tokio::test]
 async fn served_vectors() {
     let f = Fixture::new("mail-served-vectors");
     let mut records = BTreeMap::new();
