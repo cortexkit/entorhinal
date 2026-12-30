@@ -1,0 +1,18 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "error": {
+      "code": "changed_since_review",
+      "message": "The mail assignment or restriction changed. Review it again."
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "b69f5f893c755b3619a91ccccde82f6a8565b504e9e8d0b33fba69f706565745",
+      "request_id": "stale-lift",
+      "review_id": "00000000000000000000000000000005"
+    }
+  }
+}

@@ -54,6 +54,20 @@ Caller admission rules reflected by these recordings:
 - `active-refused-direct.json`: `mail.active` refused for plain `Direct`.
 - `active-refused-scoped.json`: `mail.active` refused for flow-scoped `reserved:basal`.
 
+### Restoring wider access (11 additional recordings)
+
+- `prepare-lift-limit.json`: the restricted Fonso has no assignments and confirmation requires presence.
+- `prepare-lift-limit-assignments-present.json`: a pending assignment blocks the lift and its address appears in `detail.addresses`.
+- `prepare-lift-limit-not-restricted.json`: a Fonso whose limit was already lifted cannot lift it again.
+- `commit-lift-limit.json`: a verified commit sets `limit.restricted: false` at revision `"2"` while confirmation is outstanding.
+- `result-lift-limit-done.json`: `mail.result` recovers the exact committed outcome with `status: "done"`.
+- `commit-lift-limit-stale-after-assign-unassign.json`: an assignment made and removed after review still invalidates the lift.
+- `restrictions-after-lift.json`: the restriction snapshot retains the explicit false row at revision `"2"`.
+- `access-after-lift.json`: fresh provider access agrees with the snapshot and returns no assignments.
+- `assignments-read-after-lift-waiting.json`: the operator read shows the lift at revision `"2"` and reports which computers are still waiting.
+- `commit-assign-after-lift.json`: a new assignment is pending while providers confirm the new restriction at revision `"3"`.
+- `restrictions-re-restricted.json`: the restriction snapshot reports explicit true at revision `"3"`.
+
 ## Regenerating
 
 ```sh

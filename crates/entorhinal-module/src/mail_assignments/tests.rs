@@ -9,6 +9,8 @@ use std::{
 };
 
 use async_trait::async_trait;
+
+mod lift_limit;
 use entorhinal_core::{
     mail_assignments::{
         AssignmentInput, AssignmentState, MailAckStatus, MailComputerAck, MailMutation, MailSource,
@@ -1534,6 +1536,7 @@ async fn served_vectors() {
         pending_old_plexus["limit"]["waiting"][0]["reason"],
         "too_old"
     );
+    lift_limit::record_lift_limit(&mut records).await;
     publish_vectors(records);
 }
 

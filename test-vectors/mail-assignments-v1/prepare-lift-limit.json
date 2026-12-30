@@ -1,0 +1,34 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "lift_limit"
+      },
+      "change_kind": "lift_limit",
+      "digest": "5ef68743e712f63713f617655e5e67e28ae1cbb56e6eb47fdf414fab9e7054ef",
+      "expires_at_ms": 300700,
+      "limits_now": [],
+      "needs_presence": true,
+      "review_id": "0000000000000000000000000000000a",
+      "rule_change": "none",
+      "waiting": [
+        {
+          "computer_id": "01010101010101010101010101010101",
+          "reason": "not_confirmed"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "lift_limit"
+      }
+    }
+  }
+}

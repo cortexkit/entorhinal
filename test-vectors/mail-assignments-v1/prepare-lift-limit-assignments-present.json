@@ -1,0 +1,24 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "error": {
+      "code": "assignments_present",
+      "detail": {
+        "addresses": [
+          "billing@example.com"
+        ]
+      },
+      "message": "Unassign every mail address before allowing all mail again"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "lift_limit"
+      }
+    }
+  }
+}

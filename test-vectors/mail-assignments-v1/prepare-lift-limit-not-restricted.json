@@ -1,0 +1,19 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "error": {
+      "code": "not_restricted",
+      "message": "This Fonso is not restricted to assigned mail"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "lift_limit"
+      }
+    }
+  }
+}
