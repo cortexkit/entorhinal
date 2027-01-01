@@ -441,9 +441,6 @@ fn doctor_full_reports_old_root_key_independently_of_replay() {
             ..Default::default()
         })
         .unwrap();
-    store
-        .approve_root(canonical.to_str().unwrap(), "test")
-        .unwrap();
     assert!(store.verify().unwrap().ok);
     drop(store);
     offline(&f.store);
