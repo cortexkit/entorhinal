@@ -4,6 +4,105 @@ const DIRECT: RouteKey = (51, 1);
 const OTHER: RouteKey = (52, 1);
 const CODE: &str = "legacy_sharing_unsupported";
 
+async fn damaged_request(handler: &ProjectsHandler, method: &str, params: Value) -> HandlerOutcome {
+    let body = serde_json::to_vec(&json!({"method": method, "params": params})).unwrap();
+    handler.handle_served_request(&body, DIRECT).await
+}
+
+fn assert_damaged(outcome: HandlerOutcome) {
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        message,
+        detail,
+    } = outcome
+    else {
+        panic!("expected a permanent damaged-store refusal: {outcome:?}");
+    };
+    assert_eq!(code, "store_damaged");
+    assert_eq!(message, "Fonsos and Projects' store failed its integrity check. Leave the folder as it is and send a report with `ck doctor --issue`.");
+    assert_eq!(detail["retryable"], false);
+    assert_eq!(detail["causes"][0]["code"], "database_damaged");
+}
+
+async fn check_damaged_state(handler: &ProjectsHandler) {
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Failing);
+    assert_eq!(report.detail.as_deref(), Some("store_damaged"));
+    assert_eq!(report.summary.as_deref(), Some("Fonsos and Projects' store failed its integrity check. Leave the folder as it is and send a report with `ck doctor --issue`."));
+    let metrics = report.metrics.unwrap();
+    assert_eq!(metrics["storeReady"], true);
+    assert_eq!(metrics["causes"][0]["code"], "database_damaged");
+    assert!(handler.startup_refusal().is_none());
+
+    assert_damaged(damaged_request(handler, "enumerate", json!({})).await);
+    assert_damaged(damaged_request(handler, "register", json!({})).await);
+    assert!(matches!(
+        damaged_request(handler, "fleet.epoch_current", json!({})).await,
+        HandlerOutcome::Response(_)
+    ));
+    let HandlerOutcome::Response(body) = damaged_request(handler, "restore.here", json!({})).await
+    else {
+        panic!("restore inventory must still answer");
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"result":{"here_now":[{"what":"unreadable"}]}})
+    );
+}
+
+#[tokio::test]
+async fn damaged_store_still_serves_after_hello_and_keeps_the_file() {
+    let (dir, descriptor) = tests::scratch_descriptor("damaged-store-on-open");
+    let path = dir.join("store.db");
+    let bytes = b"This is not a SQLite database.";
+    std::fs::write(&path, bytes).unwrap();
+    let handler = ProjectsHandler::with_runtime("damaged-store-on-open".into(), || 7);
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    handler.on_hello_ack(&tests::hello_ack(&descriptor)).await;
+
+    check_damaged_state(&handler).await;
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    drop(handler);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn damaged_store_detected_during_a_live_query_stops_store_requests() {
+    let (dir, descriptor) = tests::scratch_descriptor("damaged-store-during-query");
+    let handler = ProjectsHandler::with_runtime("damaged-store-during-query".into(), || 7);
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    install_store(
+        &handler.store,
+        &handler.health,
+        &handler.catalog_sql,
+        Ok(RegistryStore::open(&descriptor).unwrap()),
+    );
+    assert!(matches!(
+        damaged_request(&handler, "enumerate", json!({})).await,
+        HandlerOutcome::Response(_)
+    ));
+    let corrupt = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    corrupt
+        .execute_batch(
+            "PRAGMA writable_schema=ON;
+        UPDATE sqlite_schema SET rootpage=2147483647 WHERE name='project';
+        PRAGMA schema_version=1000000;",
+        )
+        .unwrap();
+    drop(corrupt);
+
+    assert_damaged(damaged_request(&handler, "enumerate", json!({})).await);
+    check_damaged_state(&handler).await;
+    drop(handler);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn assert_message(text: &str) {
     for point in [
         "shares through engram",

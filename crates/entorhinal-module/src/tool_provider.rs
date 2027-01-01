@@ -418,6 +418,9 @@ impl ProjectsHandler {
             };
         let tool = TOOLS.iter().find(|tool| tool.name == name).copied();
         let admission = if let Some(tool) = tool {
+            if self.health.store_refusal.damaged() {
+                return Err(crate::store_damage::refusal());
+            }
             let (admission, _caller) = self.admit_agent_tool(tool, key).await?;
             if tool.writes && tool.name != "catalog_install" {
                 validate_request_key(&value["arguments"])?;

@@ -148,6 +148,18 @@ chosen hub that cannot be reached is not reported as unchosen; the existing
 catch-up warning uses `hub_not_ready`.
 Pending joins and hub moves keep their own health summaries. The offline doctor
 checks do not query the bus; use `ck health entorhinal` for live hub state.
+
+When SQLite reports that `store.db` is corrupt or is not a database, the module
+continues to serve requests and health is `Failing` with detail `store_damaged`
+and cause `database_damaged`. Health and the full doctor check say “Fonsos and
+Projects' store failed its integrity check. Leave the folder as it is and send a
+report with `ck doctor --issue`.” Store-dependent requests refuse immediately
+with the same message and a non-retryable `store_damaged` error, except
+`restore.here`, which returns `{"here_now":[{"what":"unreadable"}]}` inside the
+normal result wrapper. This applies both at startup and when SQLite detects
+damage while serving. The module does not repair or move the file. A held lease,
+busy or full disk, permission problems, and a newer schema are not damage.
+
 While the hub log waits at an entry it can't verify yet, `hubLogHold` is
 `{code, writer}`: `writer_unknown` when this computer has no key for the writer,
 or `vouch_conflict` when the computers vouching for it disagree, with their ids
@@ -1663,6 +1675,7 @@ A refusal is an error envelope with a `code`, a `message` and sometimes a
 | `unknown_method` | No such operation. |
 | `storage_unavailable` | The store is not open yet. |
 | `store_unavailable` | The store could not be opened at startup, or `catalog.install_generation` refused because the install set is incomplete while joining or catching up to a hub. |
+| `store_damaged` | SQLite reported damage or a file that is not a database. This refusal is not retryable and carries the `database_damaged` cause. |
 | `legacy_sharing_unsupported` | The store still shares the old way and cannot open. See [the recovery instructions](sharing.md#when-something-is-wrong). |
 | `storage_error` | A database error. |
 
