@@ -114,6 +114,7 @@ fn targeted<'a>(key: &'a str, target: Option<&'a str>) -> MoveRequest<'a> {
         key,
         target: Some(target),
         own: Some(OWN),
+        target_must_be_member: false,
     }
 }
 

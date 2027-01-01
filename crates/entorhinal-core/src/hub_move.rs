@@ -2,10 +2,12 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use crate::sql_integer::to_i64;
 use crate::{RegistryError, RegistryStore};
+
+mod target_member;
 
 const HOLD_MS: i64 = 30 * 60 * 1_000;
 
@@ -24,12 +26,18 @@ pub enum HubMoveAdmission {
     RequestKeyReused,
     AgentMoveOpen(Vec<String>),
     BackfillIncomplete,
+    TargetNotJoined {
+        machine_id: Option<String>,
+        name: Option<String>,
+        local: bool,
+    },
 }
 
 pub struct MoveRequest<'a> {
     pub key: &'a str,
     pub target: Option<Option<&'a str>>,
     pub own: Option<&'a str>,
+    pub target_must_be_member: bool,
 }
 
 impl<'a> From<&'a str> for MoveRequest<'a> {
@@ -38,16 +46,20 @@ impl<'a> From<&'a str> for MoveRequest<'a> {
             key,
             target: None,
             own: None,
+            target_must_be_member: false,
         }
     }
 }
 
 impl MoveRequest<'_> {
-    fn target_key(&self) -> &str {
+    fn target_key(&self) -> Cow<'_, str> {
         match self.target {
-            None => "",
-            Some(None) => "null",
-            Some(Some(target)) => target,
+            None => "".into(),
+            Some(None) if self.target_must_be_member => "member:null".into(),
+            Some(None) => "null".into(),
+            // Legacy stored targets are empty, "null", or a bare machine ID.
+            Some(Some(target)) if self.target_must_be_member => format!("member:{target}").into(),
+            Some(Some(target)) => target.into(),
         }
     }
 }
@@ -165,7 +177,8 @@ impl RegistryStore {
         request: impl Into<MoveRequest<'a>>,
         now_ms: i64,
     ) -> Result<Option<HubMoveAdmission>, RegistryError> {
-        self.read(|conn| existing_admission(conn, &request.into(), now_ms))?
+        let request = request.into();
+        self.read(|conn| target_member::precheck(conn, &request, now_ms))?
     }
 
     pub fn admit_hub_move<'a>(
@@ -176,7 +189,7 @@ impl RegistryStore {
     ) -> Result<HubMoveAdmission, RegistryError> {
         let request = request.into();
         self.db.with_conn_fenced(|tx| {
-            match existing_admission(tx, &request, now_ms)? {
+            match target_member::precheck(tx, &request, now_ms)? {
                 Ok(None) => (),
                 Ok(Some(result)) => return Ok(Ok(result)),
                 Err(e) => return Ok(Err(e)),
@@ -200,7 +213,7 @@ impl RegistryStore {
             let cross_fleet = match request.target {
                 None => false,
                 Some(None) => true,
-                Some(Some(target)) => own != Some(target)
+                Some(Some(target)) => !request.target_must_be_member && own != Some(target)
                     && !crate::hub_store::active_hub_members(tx)?.contains(target),
             };
             if cross_fleet {
@@ -219,7 +232,7 @@ impl RegistryStore {
                      hub_move_persistent=?3 WHERE id=1",
                 params![(!persistent).then_some(until), request.key, persistent],
             )?;
-            tx.execute("INSERT INTO hub_move_admission(request_key,hold_until_ms,target,persistent) VALUES(?1,?2,?3,?4)", params![request.key, until, request.target_key(), persistent])?;
+            tx.execute("INSERT INTO hub_move_admission(request_key,hold_until_ms,target,persistent) VALUES(?1,?2,?3,?4)", params![request.key, until, request.target_key().as_ref(), persistent])?;
             Ok(Ok(if persistent { HubMoveAdmission::Persistent } else { HubMoveAdmission::Admitted(until) }))
         }).map_err(RegistryError::Store)?
     }
@@ -489,7 +502,7 @@ fn existing_admission(
                 |r| r.get::<_, bool>(0),
             )?;
         return Ok(Ok(Some(
-            if still_held && saved_target == request.target_key() {
+            if still_held && saved_target == request.target_key().as_ref() {
                 if was_persistent {
                     HubMoveAdmission::Persistent
                 } else {

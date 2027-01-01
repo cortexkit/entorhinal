@@ -184,6 +184,179 @@ fn configure_hub(movement: &hub_move::MoveState, hub: &HubRef) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hub_move_member_admission_served_vectors() {
+    use hub_move::{ADMIT, CANCEL, STATUS};
+
+    struct PairedLabels;
+
+    #[async_trait::async_trait]
+    impl hub_move::ComputerLabels for PairedLabels {
+        async fn computer_name(&self, machine_id: &str) -> Option<String> {
+            (machine_id == SELECTED_FLEET).then(|| "Paired only".into())
+        }
+    }
+
+    let mut hub = HubFixture::new("hub-move-member-vectors").await;
+    hub.fixture.handler.hub_move_peer_labels = std::sync::Arc::new(PairedLabels);
+    hub.fixture
+        .handler
+        .with_store(|store| {
+            store.apply_entry("fixture", "{}", "test", None, |tx| {
+                tx.execute(
+                    "INSERT INTO member_name(author, display_name) VALUES(?1, 'Sandbank')",
+                    [PEER],
+                )?;
+                Ok(())
+            })
+        })
+        .unwrap();
+    let key = "b1".repeat(16);
+    let request = json!({"request_key":key,"target_machine_id":PEER,"target_must_be_member":true});
+    let refused = hub
+        .call(CALLOSUM, ADMIT, request.clone(), Some("target_not_joined"))
+        .await;
+    assert_eq!(
+        refused["detail"],
+        json!({"machine_id":PEER,"name":"Sandbank"})
+    );
+    assert_eq!(
+        refused["message"],
+        "‹Sandbank› hasn't joined your shared list yet. Join it from that computer first."
+    );
+    let unknown = "ff".repeat(16);
+    let refused = hub
+        .call(
+            CALLOSUM,
+            ADMIT,
+            json!({"request_key":key,"target_machine_id":unknown,"target_must_be_member":true}),
+            Some("target_not_joined"),
+        )
+        .await;
+    assert_eq!(refused["detail"], json!({"machine_id":unknown,"name":null}));
+    assert_eq!(
+        refused["message"],
+        "That computer hasn't joined your shared list yet. Join it from that computer first."
+    );
+    let refused = hub
+        .call(
+            CALLOSUM,
+            ADMIT,
+            json!({"request_key":key,"target_machine_id":null,"target_must_be_member":true}),
+            Some("target_not_joined"),
+        )
+        .await;
+    assert_eq!(refused["detail"], Value::Null);
+    assert_eq!(
+        refused["message"],
+        "That computer hasn't joined your shared list yet. Join it from that computer first."
+    );
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":key,"target_must_be_member":true}),
+        Some("invalid_params"),
+    )
+    .await;
+    hub.fixture
+        .handler
+        .with_store(|store| {
+            store.apply_entry("fixture", "{}", "test", None, |tx| {
+                tx.execute("DELETE FROM hub_membership WHERE position=1", [])?;
+                Ok(())
+            })
+        })
+        .unwrap();
+    let refused = hub
+        .call(
+            CALLOSUM,
+            ADMIT,
+            json!({"request_key":key,"target_machine_id":OWN,"target_must_be_member":true}),
+            Some("target_not_joined"),
+        )
+        .await;
+    assert_eq!(refused["detail"], json!({"machine_id":OWN,"name":null}));
+    assert_eq!(
+        refused["message"],
+        "This computer hasn't joined your shared list yet. Join it first."
+    );
+    assert_eq!(
+        hub.call(CALLOSUM, STATUS, json!({}), None).await["moves_held"],
+        false
+    );
+    hub.peer("member.key", 2);
+    assert_eq!(
+        hub.call(CALLOSUM, ADMIT, request.clone(), None).await,
+        json!({"admitted":true,"hold_until_ms":1800700})
+    );
+    hub.call(CALLOSUM, CANCEL, json!({"request_key":key}), None)
+        .await;
+    let other_key = "b2".repeat(16);
+    assert_eq!(hub.call(CALLOSUM, ADMIT, json!({"request_key":other_key,"target_machine_id":unknown,"target_must_be_member":false}), None).await, json!({"admitted":true,"persistent":true}));
+    hub.publish("hub-move-v1", "member-admission.json");
+
+    let mut hub = HubFixture::new("hub-move-member-keys").await;
+    hub.fixture.handler.hub_move_peer_labels = std::sync::Arc::new(PairedLabels);
+    let refused = hub.call(CALLOSUM, ADMIT, json!({"request_key":key,"target_machine_id":SELECTED_FLEET,"target_must_be_member":true}), Some("target_not_joined")).await;
+    assert_eq!(refused["detail"]["name"], "Paired only");
+    hub.peer("member.key", 2);
+    hub.call(CALLOSUM, ADMIT, request, None).await;
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":key,"target_machine_id":PEER}),
+        Some("request_key_reused"),
+    )
+    .await;
+    hub.call(CALLOSUM, CANCEL, json!({"request_key":key}), None)
+        .await;
+
+    let key = "b2".repeat(16);
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":key,"target_machine_id":PEER}),
+        None,
+    )
+    .await;
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":key,"target_machine_id":PEER,"target_must_be_member":false}),
+        None,
+    )
+    .await;
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":key,"target_machine_id":PEER,"target_must_be_member":true}),
+        Some("request_key_reused"),
+    )
+    .await;
+    hub.call(CALLOSUM, CANCEL, json!({"request_key":key}), None)
+        .await;
+    hub.fixture
+        .handler
+        .with_store(|store| {
+            store.apply_entry("fixture", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='disabled' WHERE id=1",
+                    [],
+                )?;
+                Ok(())
+            })
+        })
+        .unwrap();
+    let disabled_key = "b3".repeat(16);
+    hub.call(
+        CALLOSUM,
+        ADMIT,
+        json!({"request_key":disabled_key,"target_machine_id":OWN,"target_must_be_member":true}),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn hub_move_target_and_commit_served_vectors() {
     use hub_move::{ADMIT, CANCEL, COMMITTED, STATUS};
 

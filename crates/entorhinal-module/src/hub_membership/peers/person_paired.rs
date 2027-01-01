@@ -110,14 +110,6 @@ fn roster(peers: &[PeerAnchor]) -> Vec<(String, String)> {
 }
 
 impl PersonPaired {
-    pub(super) async fn computer_display_name(
-        connector: &SubcConnector,
-        id: &str,
-    ) -> Option<String> {
-        let reply = read(connector).await.ok()?;
-        display_name(&reply, id).map(str::to_owned)
-    }
-
     /// Mark a polled roster, reading again only if the roster changed, the last
     /// read failed, or its answer is old.
     pub(super) async fn mark(
@@ -130,7 +122,7 @@ impl PersonPaired {
             at.elapsed() < PERSON_PAIRED_MAX_AGE && *computers == roster(&peers)
         });
         if !current && !peers.is_empty() {
-            let reply = read(connector).await;
+            let reply = read(connector, None).await;
             state.accept(reply, &peers);
         }
         state.apply(peers)
@@ -147,7 +139,7 @@ impl PersonPaired {
             return (peers, true);
         }
         let mut state = self.0.lock().await;
-        let reply = read(connector).await;
+        let reply = read(connector, None).await;
         let read = state.accept(reply, &peers);
         (state.apply(peers), read)
     }
@@ -165,14 +157,24 @@ fn display_name<'a>(reply: &'a Value, id: &str) -> Option<&'a str> {
     first["name"].as_str()
 }
 
-async fn read(connector: &SubcConnector) -> Result<Value, HandlerError> {
+pub(super) async fn computer_name(connector: &SubcConnector, id: &str) -> Option<String> {
+    let reply = read(connector, Some(id)).await.ok()?;
+    crate::member::valid_name(display_name(&reply, id)?)
+}
+
+async fn read(connector: &SubcConnector, machine_id: Option<&str>) -> Result<Value, HandlerError> {
     time::timeout(PEER_POLL_PERIOD, async {
         let consumer = connector.consumer().await.map_err(|_| unavailable())?;
         let bytes = consumer
             .call(
                 target(),
                 bind_identity(),
-                request(COMPUTERS),
+                match machine_id {
+                    Some(id) => json!({"method": COMPUTERS, "params": {"machine_ids": [id]}})
+                        .to_string()
+                        .into_bytes(),
+                    None => request(COMPUTERS),
+                },
                 CallOptions::default(),
             )
             .await

@@ -15,6 +15,11 @@ is cross-fleet. A cross-fleet refusal names each locally archived Fonso in
 returns `persistent: true` instead of a deadline. An active hold fences archive
 admission as well as moves.
 
+`member-admission.json` covers opt-in `hub-admit-member/v1`: moving to a specific
+computer with `target_must_be_member: true` refuses a paired but unjoined target,
+then admits it once its membership has been applied. This option is not for
+cross-fleet joins. `target-admission.json` keeps its legacy bytes.
+
 Callosum can abort an uncommitted hold by key, including before admission
 arrives. Only Callosum can commit persistent holds. A committed switch with an
 unknown target remains held until Callosum refines the same key to the target
@@ -60,5 +65,7 @@ Regenerate `admit-move.json` and `cancel-move.json` with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_served_vectors_and_monotonic_hold`.
 Regenerate `target-admission.json` with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_target_and_commit_served_vectors`.
+Regenerate `member-admission.json` with
+`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_member_admission_served_vectors`.
 `move-status.json` retains its published bytes. Verify all recordings with
 `sha256sum -c SHA256SUMS` from this directory.
