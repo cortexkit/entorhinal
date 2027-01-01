@@ -1,0 +1,719 @@
+{
+  "cases": [
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "absent",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "absent",
+          "recovery_revision": 17,
+          "removal_entry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "removal_log_position": 9,
+          "state": "verified_removed"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "removal_entry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "removal_log_position": 9,
+          "state": "verified_removed"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 2,
+            "pages_sha256": "125ef950085781c768c907c4e0363a4989c589590dfc18906b9a1aeb21af5d35",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "total_pairs": 2,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 0,
+            "pairs": [
+              [
+                "grant.33333333333333333333333333333333",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 0,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "code": "not_ready",
+        "message": "not_ready"
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 1,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "removal_entry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "removal_log_position": 9,
+          "state": "verified_removed"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 2,
+            "pages_sha256": "125ef950085781c768c907c4e0363a4989c589590dfc18906b9a1aeb21af5d35",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "total_pairs": 2,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 0,
+            "pairs": [
+              [
+                "grant.33333333333333333333333333333333",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 0,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 1,
+            "pairs": [
+              [
+                "revoke.22222222222222222222222222222222",
+                "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 1,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "removal_entry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "removal_log_position": 9,
+          "state": "verified_removed"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 2,
+            "pages_sha256": "125ef950085781c768c907c4e0363a4989c589590dfc18906b9a1aeb21af5d35",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "total_pairs": 2,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 0,
+            "pairs": [
+              [
+                "grant.33333333333333333333333333333333",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 0,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "code": "recovery_conflict",
+        "message": "recovery_conflict"
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 1,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "state": "active_member"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 0,
+            "pages_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000a",
+            "total_pairs": 0,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000a"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "applied_log_position": 12,
+          "done": false,
+          "receipt_state": "verified",
+          "recovery_revision": 17,
+          "removal_entry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "removal_log_position": 9,
+          "state": "verified_removed"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_witness",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "page_count": 2,
+            "pages_sha256": "125ef950085781c768c907c4e0363a4989c589590dfc18906b9a1aeb21af5d35",
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "total_pairs": 2,
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 0,
+            "pairs": [
+              [
+                "grant.33333333333333333333333333333333",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 0,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    },
+    {
+      "reply": {
+        "result": {
+          "body": {
+            "fleet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hub_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "index": 1,
+            "pairs": [
+              [
+                "revoke.22222222222222222222222222222222",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ]
+            ],
+            "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "signer": "0000000000000000000000000000000b",
+            "v": 1,
+            "witnesses_sha256": "85c2976ca2f494ca488b0bc7a93623ccfdaf836f9acad527f934087a6a9eafb1"
+          }
+        }
+      },
+      "request": {
+        "method": "hub.recovery_read",
+        "params": {
+          "incident_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "index": 1,
+          "recovery_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "signer": "0000000000000000000000000000000b"
+        }
+      }
+    }
+  ],
+  "version": "permission-recovery-receipts-v1"
+}

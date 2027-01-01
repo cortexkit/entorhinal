@@ -73,6 +73,7 @@ pub mod hub_join;
 pub mod hub_leave;
 pub mod hub_move;
 pub mod hub_reconcile;
+pub mod hub_recovery;
 pub mod hub_store;
 mod legacy_sharing;
 pub use legacy_sharing::{open_immutable_store, recorded_schema_version};

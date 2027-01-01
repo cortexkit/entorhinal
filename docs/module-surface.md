@@ -1054,6 +1054,9 @@ of a newer restriction revision before it can activate.
 | `hub.reconcile_report {}` | query | unscoped Direct | Review a `lists_parted` or `hub_log_gap` fence on the installed hub. The reply includes the common prefix, branch hashes, named subjects and writers, actions, Fonso collision renames, surviving-branch `hub_added`, blockers, witnesses and the `report_digest`. It includes `permission_recovery` when Callosum can report its status. Preview does not prompt or change the live registry. |
 | `hub.reconcile_apply {report_digest, choices?}` | mutate | unscoped Direct, Verify it's you | Before prompting, requires that Callosum advertise `permission-recovery/v1` and that permission consumers are durably paused for the incident. After confirmation, revalidates the report and sends Callosum the recovery ID and witness list. Once Callosum acknowledges the start, keeps a durable backup and returns `running`; catch-up handles registry replay. |
 | `hub.reconcile_status {}` | query | Direct and paired apps | Read the local incident, replay progress, backup path, errors and completed Fonso renames. Poll until `done` or `failed`. When the registry is recovered but Callosum has not confirmed that permission recovery finished, reports `waiting_permissions`. |
+| `hub.recovery_publish {incident_id, recovery_id, kind, body, check_only?, total_bytes_needed?}` | mutate | unscoped local `reserved:callosum` | Create this witness's signed `page`, `receipt` or `done`. Replies exactly `{}` after confirmation that the record is in the bucket. `check_only: true` replies `{signed_bytes, remaining_kv_bytes}` without saving the submitted body. |
+| `hub.recovery_read {incident_id, recovery_id, signer, index?}` | query | unscoped local `reserved:callosum` | Replies exactly `{"body":…}` for a verified page at `index`, or the verified receipt when `index` is omitted. Otherwise refuses `not_ready`. |
+| `hub.recovery_witness {incident_id, recovery_id, signer}` | query | unscoped local `reserved:callosum` | Replies `{state, receipt_state, done, applied_log_position, recovery_revision}`. State is `active_member`, `verified_removed` (also includes `removal_log_position` and `removal_entry_id`), `not_admitted`, or `unknown`. Receipt state is `absent`, `partial`, `verified`, or `unknown`; `done` is a boolean and the positions and revision are JSON numbers. |
 | `hub.join_cancel {}` | mutate | Direct, Verify it's you | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
@@ -1065,6 +1068,16 @@ of a newer restriction revision before it can activate.
 The `hub-move-callosum/v1` capability advertises local Callosum writes and
 request-key cancellation. The `entorhinal/hub-move` share still exposes only
 `hub.move_status` to paired computers; federated routes cannot admit or cancel holds.
+
+The recovery routes are internal to the live local Connected Devices
+registration. They are not shared with paired devices and do not advertise
+`permission-recovery/v1`. Publication checks request shape (`invalid_params`),
+the recorded hold and start (`recovery_unknown`), witness and record scope
+(`recovery_scope_mismatch`), the create-only key (`recovery_conflict`), the
+signed-envelope limit (`recovery_envelope_too_large`), and the reserved bucket
+space (`recovery_capacity`), in that order. A lost hub connection returns
+`hub_not_ready`; repeating the same request reuses the saved envelope. See
+[permission recovery evidence](hub-log-contract.md#permission-recovery-evidence).
 
 With `hub-admit-target/v1`, omitting `target_machine_id` keeps legacy admission;
 explicit `null` means a cross-fleet join. A supplied machine ID must be 32
