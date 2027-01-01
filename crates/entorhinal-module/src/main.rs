@@ -4660,9 +4660,12 @@ fn engram_catalog() -> EngramCatalog {
         entries: vec![EngramCatalogEntry {
             entry_id: "entorhinal/store",
             class: "portable",
-            mechanism: "whole-db",
+            // Only a few percent of the pages change in a day, so a page copy
+            // uploads far less than the whole file. It needs WAL, which
+            // opening the store already requires.
+            mechanism: "page-db",
             path: "store.db",
-            writer_interaction: "backup-api-live",
+            writer_interaction: "read-transaction-live",
         }],
     }
 }
@@ -7983,9 +7986,9 @@ mod startup_tests {
         "      \"class\": \"",
         "portable",
         "\",\n",
-        "      \"mechanism\": \"whole-db\",\n",
+        "      \"mechanism\": \"page-db\",\n",
         "      \"path\": \"store.db\",\n",
-        "      \"writer_interaction\": \"backup-api-live\"\n",
+        "      \"writer_interaction\": \"read-transaction-live\"\n",
         "    }\n",
         "  ]\n",
         "}\n",
