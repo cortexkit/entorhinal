@@ -173,6 +173,14 @@ pub(super) struct Runtime {
 
 #[async_trait]
 trait Backend: Send + Sync {
+    async fn observe_recovery(
+        &self,
+        _key: &str,
+        _bytes: Vec<u8>,
+        _deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        Ok(())
+    }
     fn membership_ready(&self) -> bool;
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64>;
     /// Every current member with its open episode; `None` until the roster loads.
@@ -237,6 +245,15 @@ trait Backend: Send + Sync {
 
 #[async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> Backend for IdentityLog<T, U> {
+    async fn observe_recovery(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        Box::pin(self.observe_recovery(key, bytes, deadline)).await
+    }
+
     async fn check_head_handover(&self, deadline: Instant) -> Result<(), HandlerError> {
         self.require_head_handover(deadline).await
     }
@@ -378,7 +395,8 @@ pub(super) struct Residence {
 pub(super) struct Running {
     pub service: Arc<Residence>,
     watch: tokio::task::JoinHandle<()>,
-    recovery: tokio::task::JoinHandle<()>,
+    recovery: Option<tokio::task::JoinHandle<()>>,
+    permissions: tokio::task::JoinHandle<()>,
     seed: Option<tokio::task::JoinHandle<()>>,
     epochs: Option<(
         Arc<dyn crate::hub_epoch::RemovalIntake>,
@@ -389,7 +407,10 @@ pub(super) struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.watch.abort();
-        self.recovery.abort();
+        if let Some(task) = &self.recovery {
+            task.abort();
+        }
+        self.permissions.abort();
         if let Some(task) = &self.seed {
             task.abort();
         }
@@ -442,6 +463,25 @@ impl Runtime {
         feed: Feed<KvDelivery>,
         snapshot: Arc<dyn SnapshotClaims>,
     ) -> Result<Arc<Residence>, HandlerError> {
+        self.activate_with(log, feed, snapshot, false)
+    }
+
+    pub(super) fn activate_fenced<T: LogTransport, U: Trust + Send + Sync + 'static>(
+        &self,
+        log: Arc<IdentityLog<T, U>>,
+        feed: Feed<KvDelivery>,
+        snapshot: Arc<dyn SnapshotClaims>,
+    ) -> Result<Arc<Residence>, HandlerError> {
+        self.activate_with(log, feed, snapshot, true)
+    }
+
+    fn activate_with<T: LogTransport, U: Trust + Send + Sync + 'static>(
+        &self,
+        log: Arc<IdentityLog<T, U>>,
+        feed: Feed<KvDelivery>,
+        snapshot: Arc<dyn SnapshotClaims>,
+        fenced: bool,
+    ) -> Result<Arc<Residence>, HandlerError> {
         let mut running = self.slot.lock().unwrap();
         if running.is_some() {
             return Err(HandlerError::new(
@@ -449,7 +489,9 @@ impl Runtime {
                 "hub residence watch already installed",
             ));
         }
-        let epochs = crate::hub_epoch::Controller::new(log.clone())
+        let epochs = (!fenced)
+            .then(|| crate::hub_epoch::Controller::new(log.clone()))
+            .flatten()
             .zip(log.epoch_watch())
             .map(|(controller, feed)| {
                 let watcher = controller.clone();
@@ -457,6 +499,7 @@ impl Runtime {
                 let task = tokio::spawn(async move { watcher.watch(feed, removal_wake).await });
                 (controller as Arc<dyn crate::hub_epoch::RemovalIntake>, task)
             });
+        let permissions = tokio::spawn(Box::pin(log.clone().drive_recovery()));
         let service = Arc::new(Residence {
             sql: log.sql.clone(),
             box_id: log.box_id.to_string(),
@@ -475,8 +518,9 @@ impl Runtime {
             watches: self.watches.clone(),
         });
         *running = Some(Running {
-            watch: tokio::spawn(service.clone().watch(feed)),
-            recovery: tokio::spawn(service.clone().recover()),
+            watch: tokio::spawn(service.clone().watch(feed, fenced)),
+            recovery: (!fenced).then(|| tokio::spawn(service.clone().recover())),
+            permissions,
             seed: None,
             epochs,
             service: service.clone(),
@@ -484,8 +528,10 @@ impl Runtime {
         if running.as_ref().is_some_and(|hub| hub.epochs.is_some()) {
             self.removal_wake.notify_one();
         }
-        self.role_leases.attach(Some(service.clone()));
-        self.move_wake.attach_hub(Some(&service));
+        if !fenced {
+            self.role_leases.attach(Some(service.clone()));
+            self.move_wake.attach_hub(Some(&service));
+        }
         if let Some(watches) = self.watches.upgrade() {
             watches.current_sessions.invalidate();
         }
@@ -584,7 +630,10 @@ impl Runtime {
                 watches.current_sessions.invalidate();
             }
             running.watch.abort();
-            running.recovery.abort();
+            if let Some(recovery) = &running.recovery {
+                recovery.abort();
+            }
+            running.permissions.abort();
             if let Some(seed) = &running.seed {
                 seed.abort();
             }
@@ -592,7 +641,10 @@ impl Runtime {
                 epoch.abort();
             }
             let _ = (&mut running.watch).await;
-            let _ = (&mut running.recovery).await;
+            if let Some(recovery) = &mut running.recovery {
+                let _ = recovery.await;
+            }
+            let _ = (&mut running.permissions).await;
             if let Some(seed) = &mut running.seed {
                 let _ = seed.await;
             }
@@ -891,7 +943,7 @@ impl Residence {
         }
     }
 
-    async fn watch(self: Arc<Self>, mut feed: Feed<KvDelivery>) {
+    async fn watch(self: Arc<Self>, mut feed: Feed<KvDelivery>, fenced: bool) {
         let mut pending: HashMap<String, HeldDelivery> = HashMap::new();
         let mut anchors = self.backend.anchor_changes();
         let mut retry = tokio::time::interval(Duration::from_secs(1));
@@ -944,6 +996,9 @@ impl Residence {
                     }
                     FeedEvent::Item(KvDelivery::CaughtUp) => self.finish_initial_watch(),
                     FeedEvent::Item(KvDelivery::Entry(entry)) => {
+                        if fenced && !entry.key.starts_with("recovery.") {
+                            continue;
+                        }
                         if pending.get(&entry.key).is_none_or(|old| old.entry.revision <= entry.revision) {
                             let arrival_head = pending.remove(&entry.key)
                                 .filter(|old| old.entry.revision == entry.revision)
@@ -1022,6 +1077,26 @@ impl Residence {
         pending: &mut HashMap<String, HeldDelivery>,
     ) -> bool {
         let key = delivery.entry.key.clone();
+        if key.starts_with("recovery.") {
+            if delivery.entry.operation == Operation::Put {
+                let result = self
+                    .backend
+                    .observe_recovery(&key, delivery.entry.value.to_vec(), Instant::now() + BUDGET)
+                    .await;
+                if let Err(error) = result {
+                    if !matches!(
+                        error.code.as_str(),
+                        "invalid_params"
+                            | "signature_invalid"
+                            | "recovery_scope_mismatch"
+                            | "recovery_envelope_too_large"
+                    ) {
+                        pending.insert(key, delivery);
+                    }
+                }
+            }
+            return false;
+        }
         let revision = delivery.entry.revision;
         let residence = key
             .strip_prefix("residence.")
@@ -2992,7 +3067,7 @@ pub(crate) mod move_wake_tests {
             };
             stream::iter([delivery]).chain(stream::pending())
         });
-        let watch = tokio::spawn(residence.clone().watch(feed));
+        let watch = tokio::spawn(residence.clone().watch(feed, false));
         until("the entry is held", || {
             residence.kv_delivery_held(&key(AGENT))
         })
@@ -3051,7 +3126,7 @@ pub(crate) mod move_wake_tests {
         let feed = test_kv_feed(handler.health.clone(), || {
             stream::iter([(1, KvDelivery::CaughtUp)]).chain(stream::pending())
         });
-        let watch = tokio::spawn(residence.clone().watch(feed));
+        let watch = tokio::spawn(residence.clone().watch(feed, false));
         assert!(hub_changed(&mut signals).await, "caught up");
         assert!(!residence.ready());
 

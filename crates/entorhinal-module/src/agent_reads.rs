@@ -2127,6 +2127,8 @@ mod tests {
             "hub.leave_preview",
             "hub.recovery_read",
             "hub.recovery_witness",
+            "hub.recovery_outgoing",
+            "hub.recovery_watch",
             "fleet.epoch_current",
             "enumerate",
             "restore.here",

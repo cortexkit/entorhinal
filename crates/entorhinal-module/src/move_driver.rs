@@ -333,6 +333,7 @@ impl HoldLog {
 pub(crate) struct SqlOperations {
     count: AtomicUsize,
     idle: tokio::sync::Notify,
+    pub(crate) recovery_changed: tokio::sync::Notify,
     #[cfg(test)]
     waiting: tokio::sync::Notify,
 }

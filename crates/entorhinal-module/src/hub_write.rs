@@ -45,6 +45,10 @@ pub(super) struct HubSql {
 }
 
 impl HubSql {
+    pub(crate) fn recovery_changed(&self) -> &tokio::sync::Notify {
+        &self.operations.recovery_changed
+    }
+
     pub(super) fn new(
         slot: &Arc<Mutex<Option<RegistryStore>>>,
         operations: Arc<SqlOperations>,

@@ -333,6 +333,18 @@ impl Switch {
             let needs_log = runtime.shared.lock().unwrap().is_none();
             if needs_log {
                 let log = self.identity_log(runtime, base, deadline).await?;
+                let snapshot = runtime
+                    .sql
+                    .run(deadline, "installed_hub_snapshot", |store| {
+                        Ok(store.installed_hub_snapshot()?)
+                    })
+                    .await?;
+                let (hub, _) = self.probe.transport().expect("daemon transport");
+                runtime.residence.activate_fenced(
+                    log.clone(),
+                    hub.residence_watch(),
+                    Arc::new(snapshot::Seeds::new(snapshot.image)),
+                )?;
                 *runtime.shared.lock().unwrap() = Some(log);
             }
             return Ok(());

@@ -37,6 +37,7 @@ pub(super) const SELF_ADMITTED_METHODS: &[&str] = &[
     hub_leave::FINALIZE,
     hub_leave::ABORT,
     hub_recovery::PUBLISH,
+    hub_recovery::INGEST,
     mail_assignments::PREPARE,
     mail_assignments::COMMIT,
     mail_assignments::ACK,

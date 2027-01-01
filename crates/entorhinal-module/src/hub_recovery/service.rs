@@ -26,7 +26,7 @@ pub(crate) trait Proof: Send + Sync {
     fn episode_at(&self, box_id: &str, position: u64) -> Option<u64>;
     fn first_admitted(&self, box_id: &str, start: u64, applied: u64) -> Option<u64>;
     fn closed_at(&self, box_id: &str, episode: u64, applied: u64) -> Option<u64>;
-    fn signed(&self, envelope: &UnverifiedRecord, applied: u64) -> bool;
+    fn signed(&self, envelope: &UnverifiedRecord, applied: u64) -> Result<(), HandlerError>;
 }
 
 pub(crate) struct Service<'a> {
@@ -47,21 +47,21 @@ pub(super) fn unknown_start() -> HandlerError {
     )
 }
 
-fn scope_mismatch() -> HandlerError {
+pub(super) fn scope_mismatch() -> HandlerError {
     HandlerError::new(
         "recovery_scope_mismatch",
         "The record is outside the confirmed permission recovery scope",
     )
 }
 
-fn conflict() -> HandlerError {
+pub(super) fn conflict() -> HandlerError {
     HandlerError::new(
         "recovery_conflict",
         "A different permission recovery body already occupies this key",
     )
 }
 
-fn capacity() -> HandlerError {
+pub(super) fn capacity() -> HandlerError {
     HandlerError::new(
         "recovery_capacity",
         "The hub bucket has no room for this permission recovery write",
@@ -137,6 +137,8 @@ impl Service<'_> {
                 Ok(json!({"body":body.value}))
             }
             Request::Witness(p) => self.witness(p).await,
+            Request::Outgoing(p) => self.outgoing(p).await,
+            Request::Ingest(p) => self.ingest(p).await,
         }
     }
 
@@ -144,7 +146,7 @@ impl Service<'_> {
         self.snapshot.applied_log_position
     }
 
-    pub(super) fn scope(&self, body: &Body) -> bool {
+    pub(crate) fn scope(&self, body: &Body) -> bool {
         self.snapshot.fleet_id.as_deref() == Some(body.str("fleet_id"))
             && self.snapshot.hub_id.as_deref() == Some(body.str("hub_id"))
     }
@@ -155,7 +157,10 @@ impl Service<'_> {
             && latest.applied_log_position >= self.applied()
     }
 
-    async fn stored(&self, key: &str) -> Result<Option<StoredRecoveryRecord>, HandlerError> {
+    pub(super) async fn stored(
+        &self,
+        key: &str,
+    ) -> Result<Option<StoredRecoveryRecord>, HandlerError> {
         let key = key.to_owned();
         self.sql
             .run(self.deadline, "hub_recovery_record", move |store| {
@@ -173,9 +178,15 @@ impl Service<'_> {
         let row = body.row(bytes);
         let hub = body.str("hub_id").to_owned();
         let fleet = body.str("fleet_id").to_owned();
+        let sql = self.sql.clone();
         self.sql
             .apply(self.deadline, "save_hub_recovery_record", move |store| {
-                Ok(store.save_hub_recovery_record(&hub, &fleet, &row, received)?)
+                let (outcome, new_fact) =
+                    store.save_hub_recovery_record_with_change(&hub, &fleet, &row, received)?;
+                if new_fact {
+                    sql.recovery_changed().notify_waiters();
+                }
+                Ok(outcome)
             })
             .await
     }
@@ -210,38 +221,53 @@ impl Service<'_> {
         }
     }
 
-    fn verify(&self, context: &Body, key: &str, bytes: &[u8]) -> Option<Body> {
-        let (envelope, body) = record::parse(key, bytes)?;
-        if !self.scope(&body) || !self.membership.ready(self.applied()) {
-            return None;
+    pub(super) fn verify(
+        &self,
+        context: Option<&Body>,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<Body, HandlerError> {
+        let (envelope, body) = record::decode(key, bytes)?;
+        if !self.scope(&body) {
+            return Err(scope_mismatch());
         }
-        let fits = match body.kind {
-            Kind::Hold => context.same_incident(&body) && context.signer() == body.signer(),
+        if !self.membership.ready(self.applied()) {
+            return Err(not_ready());
+        }
+        let author = body.signer();
+        let episode = match body.kind {
+            Kind::Hold => match context {
+                Some(start) if start.same_incident(&body) && start.signer() == author => {
+                    self.episode(start, author)
+                }
+                Some(_) => return Err(scope_mismatch()),
+                None => self.membership.episode_at(author, self.applied()),
+            },
             Kind::Start => {
-                body.start_position() <= self.applied()
-                    && body.witnesses().all(|(id, ep)| {
-                        ep.is_none_or(|ep| {
-                            self.membership.episode_at(id, body.start_position()) == Some(ep)
-                        })
-                    })
+                let position = body.start_position();
+                if position > self.applied() {
+                    return Err(not_ready());
+                }
+                if body.witnesses().any(|(id, ep)| {
+                    ep.is_some_and(|ep| self.membership.episode_at(id, position) != Some(ep))
+                }) {
+                    return Err(super::relay::writer_unknown());
+                }
+                self.episode(&body, author)
             }
-            _ => context.covers(&body),
+            _ => {
+                let start = context.ok_or_else(not_ready)?;
+                if !start.covers(&body) {
+                    return Err(scope_mismatch());
+                }
+                self.episode(start, author)
+            }
         };
-        if !fits {
-            return None;
+        if episode != Some(envelope.header().writer_ep) {
+            return Err(super::relay::writer_unknown());
         }
-        let start = if body.kind == Kind::Start {
-            &body
-        } else {
-            context
-        };
-        let episode = self.episode(start, body.signer())?;
-        if episode != envelope.header().writer_ep
-            || !self.membership.signed(&envelope, self.applied())
-        {
-            return None;
-        }
-        Some(body)
+        self.membership.signed(&envelope, self.applied())?;
+        Ok(body)
     }
 
     async fn load(&self, start: &Body, key: &str) -> Result<Option<Body>, HandlerError> {
@@ -253,9 +279,11 @@ impl Service<'_> {
             Some(bucket) => bucket.get(key, self.deadline).await.ok().flatten(),
             None => None,
         };
-        if let Some((bytes, body)) =
-            remote.and_then(|bytes| self.verify(start, key, &bytes).map(|body| (bytes, body)))
-        {
+        if let Some((bytes, body)) = remote.and_then(|bytes| {
+            self.verify(Some(start), key, &bytes)
+                .ok()
+                .map(|body| (bytes, body))
+        }) {
             return Ok(match self.save(&body, bytes, true).await? {
                 RecordOutcome::Stored(_) => Some(body),
                 _ => None,
@@ -263,7 +291,7 @@ impl Service<'_> {
         }
         Ok(match stored {
             Some(StoredRecoveryRecord::Verified { envelope, .. }) => {
-                self.verify(start, key, &envelope)
+                self.verify(Some(start), key, &envelope).ok()
             }
             _ => None,
         })
@@ -293,10 +321,7 @@ impl Service<'_> {
             }) else {
                 continue;
             };
-            let Some((_, body)) = record::parse(&key, &bytes) else {
-                continue;
-            };
-            let Some(start) = self.verify(&body, &key, &bytes) else {
+            let Ok(start) = self.verify(None, &key, &bytes) else {
                 continue;
             };
             let hold_key = record::key(Kind::Hold, incident, start.signer(), None);
@@ -351,8 +376,8 @@ impl Service<'_> {
                 envelope,
                 body_sha256,
             }) if digest == body_sha256 => {
-                self.verify(&start, &key, &envelope)
-                    .ok_or_else(hub_not_ready)?;
+                self.verify(Some(&start), &key, &envelope)
+                    .map_err(|_| hub_not_ready())?;
                 Some(envelope)
             }
             Some(_) => return Err(conflict()),
@@ -364,7 +389,9 @@ impl Service<'_> {
                 self.settle(&start, &key, &digest, remote).await?;
                 return Ok(json!({}));
             }
-            let existing = self.verify(&start, &key, &remote).ok_or_else(conflict)?;
+            let existing = self
+                .verify(Some(&start), &key, &remote)
+                .map_err(|_| conflict())?;
             if existing.digest() != digest {
                 return Err(conflict());
             }
@@ -417,8 +444,8 @@ impl Service<'_> {
                 .map_err(|_| vault_unavailable())?
                 .map_err(|_| vault_unavailable())?
                 .into_bytes();
-                self.verify(&start, &key, &bytes)
-                    .ok_or_else(hub_not_ready)?;
+                self.verify(Some(&start), &key, &bytes)
+                    .map_err(|_| hub_not_ready())?;
                 bytes
             }
         };
@@ -439,6 +466,13 @@ impl Service<'_> {
                 .create(&key, bytes.clone(), quota, self.deadline)
                 .await?
             {
+                let _ = self
+                    .settle_work(
+                        &key,
+                        bytes,
+                        entorhinal_core::hub_recovery::RecoverySettlement::Published,
+                    )
+                    .await;
                 return Ok(json!({}));
             }
             if let Some(remote) = bucket.get(&key, self.deadline).await? {
@@ -460,7 +494,9 @@ impl Service<'_> {
         digest: &str,
         remote: Vec<u8>,
     ) -> Result<(), HandlerError> {
-        let body = self.verify(start, key, &remote).ok_or_else(conflict)?;
+        let body = self
+            .verify(Some(start), key, &remote)
+            .map_err(|_| conflict())?;
         match self.save(&body, remote, true).await? {
             RecordOutcome::Stored(_) if body.digest() == digest => Ok(()),
             RecordOutcome::Capacity => Err(capacity()),

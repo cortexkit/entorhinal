@@ -20,14 +20,21 @@ pub(crate) fn origin_intents(
     witnesses: &[String],
     episodes: &[Option<u64>],
 ) -> Result<[RecoveryIntent; 2], HandlerError> {
-    let hold = json!({"v":1,"incident_id":incident.incident_id,"fleet_id":incident.fleet_id,
-        "hub_id":incident.hub_id,"origin":incident.origin});
-    let mut start = hold.clone();
+    let mut start = hold_body(incident);
     start["recovery_id"] = recovery.into();
     start["start_log_position"] = position.into();
     start["witnesses"] = json!(witnesses);
     start["episodes"] = json!(episodes);
-    Ok([intent(Kind::Hold, hold)?, intent(Kind::Start, start)?])
+    Ok([hold_intent(incident)?, intent(Kind::Start, start)?])
+}
+
+fn hold_body(incident: &IncidentIdentity) -> Value {
+    json!({"v":1,"incident_id":incident.incident_id,"fleet_id":incident.fleet_id,
+        "hub_id":incident.hub_id,"origin":incident.origin})
+}
+
+pub(crate) fn hold_intent(incident: &IncidentIdentity) -> Result<RecoveryIntent, HandlerError> {
+    intent(Kind::Hold, hold_body(incident))
 }
 
 fn intent(kind: Kind, body: Value) -> Result<RecoveryIntent, HandlerError> {
@@ -56,6 +63,12 @@ impl OriginIntents {
         })
     }
 
+    pub(crate) fn holds(&self) -> impl Iterator<Item = Body> + '_ {
+        self.0
+            .iter()
+            .filter_map(|(key, bytes)| decode(key, bytes, Kind::Hold))
+    }
+
     pub(crate) fn hold(&self, start: &Body) -> Option<Body> {
         let key = super::record::key(Kind::Hold, start.str("incident_id"), start.signer(), None);
         let (_, bytes) = self.0.iter().find(|(k, _)| k == &key)?;
@@ -69,11 +82,7 @@ fn decode(key: &str, bytes: &[u8], kind: Kind) -> Option<Body> {
 }
 
 impl Service<'_> {
-    pub(crate) async fn sign_intents(
-        &self,
-        intents: OriginIntents,
-        confirmed: Option<&str>,
-    ) -> Result<(), HandlerError> {
+    pub(crate) async fn sign_intents(&self, intents: &OriginIntents) -> Result<(), HandlerError> {
         for start in intents.starts() {
             if !self.scope(&start) {
                 continue;
@@ -81,27 +90,22 @@ impl Service<'_> {
             let Some(expected) = start.witness(self.machine) else {
                 continue;
             };
-            let episode = if let Some(confirmed) = confirmed {
-                if start.str("recovery_id") != confirmed {
-                    continue;
+            let applied = self.applied();
+            let position = start.start_position();
+            if position > applied || !self.membership.ready(applied) {
+                continue;
+            }
+            let episode = match expected {
+                Some(ep) => {
+                    (self.membership.episode_at(start.signer(), position) == Some(ep)).then_some(ep)
                 }
-                expected
-            } else {
-                let applied = self.applied();
-                let position = start.start_position();
-                if position > applied || !self.membership.ready(applied) {
-                    continue;
-                }
-                let episode = match expected {
-                    Some(ep) => (self.membership.episode_at(start.signer(), position) == Some(ep))
-                        .then_some(ep),
-                    None => self
-                        .membership
-                        .first_admitted(start.signer(), position, applied),
-                };
-                episode.filter(|ep| self.membership.own_signing_ep(applied) == Some(*ep))
+                None => self
+                    .membership
+                    .first_admitted(start.signer(), position, applied),
             };
-            let Some(episode) = episode else {
+            let Some(episode) =
+                episode.filter(|ep| self.membership.own_signing_ep(applied) == Some(*ep))
+            else {
                 continue;
             };
             if let Some(hold) = intents.hold(&start) {
@@ -112,7 +116,7 @@ impl Service<'_> {
         Ok(())
     }
 
-    async fn sign_origin(&self, body: Body, episode: u64) -> Result<(), HandlerError> {
+    pub(crate) async fn sign_origin(&self, body: Body, episode: u64) -> Result<(), HandlerError> {
         let header = body.header(episode)?;
         if fleet_record::unsealed_size(&header, &body.value)? > ENVELOPE_LIMIT {
             return Err(too_large());
@@ -126,6 +130,9 @@ impl Service<'_> {
             HandlerError::new("vault_unavailable", "Permission recovery signing timed out")
         })??
         .into_bytes();
+        if body.kind == Kind::Start {
+            self.verify(None, &body.key(), &bytes)?;
+        }
         match self.save(&body, bytes, false).await? {
             RecordOutcome::Stored(_) => Ok(()),
             _ => Err(hub_not_ready()),

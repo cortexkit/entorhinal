@@ -275,6 +275,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | crate::current_sessions::WATCH
             | crate::role_leases::WATCH
             | crate::mail_assignments::WATCH
+            | crate::hub_recovery::WATCH
     )
 }
 
@@ -295,7 +296,7 @@ impl ProjectsHandler {
         let result = async {
             let request: WireRequest =
                 decode(serde_json::from_slice(body).map_err(crate::invalid_params)?)?;
-            self.admit(&request.method, key)?;
+            let admission = self.admit(&request.method, key)?;
             if *self.draining.borrow() {
                 return Err(HandlerError::new(
                     "module_draining",
@@ -329,6 +330,15 @@ impl ProjectsHandler {
             let computers = request.method == PROJECT_COMPUTERS;
             let folders = request.method == crate::project_folder::WATCH;
             let current_sessions = request.method == crate::current_sessions::WATCH;
+            let recovery = request.method == crate::hub_recovery::WATCH;
+            if recovery
+                && !request
+                    .params
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty)
+            {
+                return Err(crate::hub_recovery::invalid_params());
+            }
             let mail = (request.method == crate::mail_assignments::WATCH)
                 .then(|| crate::mail_assignments::watch_agent(request.params.clone()))
                 .transpose()?;
@@ -417,6 +427,7 @@ impl ProjectsHandler {
                 biased;
                 _ = transport.ended() => Ok(()),
                 _ = draining.wait_for(|stopping| *stopping) => Ok(()),
+                _ = admission.disconnected.cancelled(), if recovery => Ok(()),
                 result = async {
                     if let Some(request) = identity {
                         if catalog { self.catalog_status_watch(transport,request).await }
@@ -437,6 +448,8 @@ impl ProjectsHandler {
                         self.sessions_watch(transport, request, receiver, initial).await
                     } else if let Some((request, kind)) = cut {
                         self.archive_watch(transport, request, kind).await
+                    } else if recovery {
+                        self.permission_recovery_watch(transport).await
                     } else {
                         Err(HandlerError::new("unknown_method", "not a watch operation"))
                     }
@@ -447,6 +460,33 @@ impl ProjectsHandler {
         match result {
             Ok(()) => HandlerOutcome::Streamed,
             Err(error) => error.into_outcome(),
+        }
+    }
+
+    async fn permission_recovery_watch(
+        &self,
+        transport: &impl WatchTransport,
+    ) -> Result<(), HandlerError> {
+        let sql = self.served_hub_sql();
+        let wake = sql.recovery_changed();
+        let mut last = None;
+        loop {
+            let changed = wake.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let snapshot = crate::hub_recovery::snapshot(
+                &sql,
+                Instant::now() + crate::catch_up::READ_DEADLINE,
+            )
+            .await
+            .map_err(|_| crate::hub_recovery::not_ready())?;
+            if last != Some(snapshot.revision) {
+                let notice = json!({"revision":snapshot.revision.to_string()});
+                self.notice(transport, notice.clone(), notice).await?;
+                last = Some(snapshot.revision);
+            }
+            changed.await;
+            debounce(wake).await;
         }
     }
 
