@@ -104,31 +104,14 @@ fn joined_refusal(code: &str, values: Option<Value>) -> Box<Answer> {
 }
 
 fn parse_call(args: &[OsString]) -> Result<(Call, Option<RestoreFleet>), CallError> {
-    // The restore contract supplies --facts, but the shared parser only knows
-    // the base command. Let it continue to validate all other arguments.
-    let mut base = Vec::new();
-    let mut facts = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--facts" {
-            let value = args
-                .next()
-                .filter(|value| !value.to_string_lossy().starts_with("--"))
-                .ok_or_else(|| CallError::new("--facts needs a JSON object"))?;
-            if facts.replace(value).is_some() {
-                return Err(CallError::new("--facts given twice"));
-            }
-        } else {
-            base.push(arg);
-        }
+    let (call, extras) = Call::parse_with_extras(args)?;
+    if extras.since.is_some() {
+        // Only for modules that say what is newer here than a backup.
+        return Err(CallError::new("unknown argument: --since"));
     }
-    let call = Call::parse(base)?;
-    if facts.is_some() && !call.is_here() {
-        return Err(CallError::new("--facts can only be used with --here"));
-    }
-    let facts = facts
-        .and_then(|value| value.to_str())
-        .and_then(|text| crate::plan_facts::from_bytes(text.as_bytes()));
+    let facts = extras
+        .facts
+        .and_then(|facts| crate::plan_facts::from_value(&Value::Object(facts)));
     Ok((call, facts))
 }
 

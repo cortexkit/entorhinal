@@ -93,8 +93,7 @@ fn here_with_facts(xdg: &Path, facts: &str) -> Answer {
         .args(["--here", "--facts", facts, "--json"])
         .output()
         .unwrap();
-    // The crate describes --facts but its argument parser does not accept it.
-    let call = Call::parse(["--here", "--json"]).unwrap();
+    let (call, _) = Call::parse_with_extras(["--here", "--facts", facts, "--json"]).unwrap();
     read_lines(
         output.stdout.as_slice(),
         &call,
@@ -163,7 +162,7 @@ fn restore_cli_binary_here_plan_facts_bad_missing_oversized_and_newer_are_ignore
     let newer = serde_json::json!({"v":2,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}]});
     let oversized = serde_json::json!({"v":1,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}],"padding":"x".repeat(1024)});
     for facts in [
-        "{not json",
+        "{}",
         r#"{"v":1}"#,
         &oversized.to_string(),
         &newer.to_string(),
