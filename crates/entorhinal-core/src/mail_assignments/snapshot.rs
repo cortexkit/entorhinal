@@ -252,6 +252,15 @@ impl RegistryStore {
         })
     }
 
+    /// Every Fonso that has an address assigned, on any computer and in any state.
+    pub fn mail_assigned_agents(&self) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare("SELECT DISTINCT agent_id FROM mail_assignment ORDER BY agent_id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+    }
+
     pub fn mail_assignments_for_agent(
         &self,
         agent_id: &str,

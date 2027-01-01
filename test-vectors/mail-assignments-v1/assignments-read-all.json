@@ -1,0 +1,50 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "assignments": [
+        {
+          "address": "billing+uk@example.com",
+          "address_id": "address-1",
+          "agent_id": "agent_0123456789abcdef",
+          "assignment_id": "00000000000000000000000000000004",
+          "computer_id": "01010101010101010101010101010101",
+          "effective_ms": 1700,
+          "module_id": "cerebellum",
+          "normalized_address": "billing+uk@example.com",
+          "revision": "2",
+          "rule": {
+            "from": [
+              "partner@example.org"
+            ]
+          },
+          "source": "apple_mail",
+          "state": "active"
+        },
+        {
+          "address": "billing@example.com",
+          "address_id": "adr-1",
+          "agent_id": "agent_1123456789abcdef",
+          "assignment_id": "00000000000000000000000000000006",
+          "computer_id": "01010101010101010101010101010101",
+          "effective_ms": 700,
+          "module_id": "plexus",
+          "normalized_address": "billing@example.com",
+          "revision": "1",
+          "rule": {
+            "all_new": true
+          },
+          "source": "gmail",
+          "state": "active"
+        }
+      ],
+      "log_position": "11",
+      "sync_state": "current"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_read",
+    "params": {}
+  }
+}

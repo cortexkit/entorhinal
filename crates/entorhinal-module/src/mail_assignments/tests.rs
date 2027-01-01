@@ -1272,6 +1272,16 @@ async fn served_vectors() {
         json!({"agent_id":AGENT}),
     )
     .await;
+    let all = record(
+        &f,
+        &mut records,
+        "assignments-read-all.json",
+        OPERATOR_APP,
+        READ,
+        json!({}),
+    )
+    .await;
+    assert!(all.get("agent_id").is_none() && all.get("limit").is_none());
     let active_list = record(&f, &mut records, "active.json", BASAL, ACTIVE, json!({})).await;
     assert_eq!(active_list["assignments"].as_array().unwrap().len(), 2);
     assert_eq!(active_list["sync_state"], "current");
