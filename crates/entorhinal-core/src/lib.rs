@@ -24,6 +24,7 @@ use serde::Serialize;
 pub mod agent;
 pub mod agent_data_refs;
 pub mod agent_waiting;
+mod agents_ever_here;
 mod binding;
 pub mod catalog;
 pub mod catalog_agent;

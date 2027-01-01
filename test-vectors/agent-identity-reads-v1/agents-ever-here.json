@@ -1,0 +1,4 @@
+[
+  {"case":"empty","request":{"method":"agents.ever_here","params":{}},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"result":{"ever":false}}},
+  {"case":"local-fonso","request":{"method":"agents.ever_here","params":{}},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"result":{"ever":true}}}
+]

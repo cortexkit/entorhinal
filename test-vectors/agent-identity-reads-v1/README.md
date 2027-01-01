@@ -18,6 +18,9 @@ they are not parsed and re-serialized. Refusals are handler outcomes, not
 response bytes, and are recorded as `{code, message, detail}` (`null` when no
 detail was supplied).
 
+- **`agents-ever-here.json`**: unscoped local `reserved:callosum` reads. A new
+  store returns `ever: false`, and the same store returns `ever: true` once a
+  Fonso lives here, without an account or a ready hub.
 - **`agent-resolve.json`**: seven direct `agent.resolve` records, in order:
   - live head Mira (`agent_0000000000000001`);
   - live hiree Neri (`agent_0000000000000005`), supervised by Mira;
@@ -112,7 +115,7 @@ from pathlib import Path
 root = Path('test-vectors/agent-identity-reads-v1')
 names = ['agent-resolve.json', 'agent-resolve-merged.json', 'avatar-read.json',
          'fleet-identity.json', 'fleet-identity-hub.json',
-         'agent-list-include-gone.json']
+         'agent-list-include-gone.json', 'agents-ever-here.json']
 root.joinpath('SHA256SUMS').write_text(''.join(
     f'{hashlib.sha256(root.joinpath(name).read_bytes()).hexdigest()}  {name}\n'
     for name in names), encoding='utf-8')
@@ -122,8 +125,9 @@ PY
 Without the write environment variable, the non-ignored
 `served_vectors::served_records_match_published_files`,
 `served_vectors::agent_resolve_records_match_published_file`,
-`served_vectors::agent_resolve_merged_records_match_published_file`, and
-`served_vectors::agent_list::include_gone_records_match_published_file` tests
+`served_vectors::agent_resolve_merged_records_match_published_file`,
+`served_vectors::agent_list::include_gone_records_match_published_file`, and
+`served_vectors::agents_ever_here::agents_ever_here_served_local_inventory` tests
 byte-compare the captured records with these files on every CI run, including
 Linux, macOS, and Windows. The fixed clock is `700` and the process incarnation is
 `0123456789abcdef`. The project is
