@@ -60,6 +60,7 @@ const VOUCH_GATE_RETRY: Duration = Duration::from_secs(30);
 mod install_hub;
 mod join;
 pub(super) mod reconcile;
+mod writer_wait;
 pub(super) use self::{
     install_hub::fleet_id,
     join::{remove_leftover_scratch, Scratch},
@@ -2069,7 +2070,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                             }
                             Err(error) if matches!(error.code.as_str(), "writer_unknown" | "vouch_conflict") => {
                                 tail_retry.clear(&self.health);
-                                self.health.hub.set_log_hold(Some(&error));
+                                self.report_log_hold(&error).await;
                                 self.health.log_state.store(9, Ordering::Relaxed);
                                 tracing::debug!(target: "identity_log", sequence, message = error.message, "hub identity-log tail held");
                                 held = Some(sequence);

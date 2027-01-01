@@ -391,6 +391,9 @@ pub(super) struct PeerAnchor {
 pub(super) trait PeerKeysRead: Send + Sync {
     async fn peer_keys_read(&self) -> Result<Vec<PeerAnchor>, HandlerError>;
     async fn own_fingerprint(&self) -> Result<String, HandlerError>;
+    async fn computer_display_name(&self, _box_id: &str) -> Option<String> {
+        None
+    }
 
     fn peer_key_updates(
         self: Arc<Self>,

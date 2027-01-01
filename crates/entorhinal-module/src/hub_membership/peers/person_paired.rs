@@ -110,6 +110,14 @@ fn roster(peers: &[PeerAnchor]) -> Vec<(String, String)> {
 }
 
 impl PersonPaired {
+    pub(super) async fn computer_display_name(
+        connector: &SubcConnector,
+        id: &str,
+    ) -> Option<String> {
+        let reply = read(connector).await.ok()?;
+        display_name(&reply, id).map(str::to_owned)
+    }
+
     /// Mark a polled roster, reading again only if the roster changed, the last
     /// read failed, or its answer is old.
     pub(super) async fn mark(
@@ -143,6 +151,18 @@ impl PersonPaired {
         let read = state.accept(reply, &peers);
         (state.apply(peers), read)
     }
+}
+
+fn display_name<'a>(reply: &'a Value, id: &str) -> Option<&'a str> {
+    let rows = reply["computers"].as_array()?;
+    let mut matching = rows
+        .iter()
+        .filter(|row| row["machine_id"].as_str() == Some(id));
+    let first = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    first["name"].as_str()
 }
 
 async fn read(connector: &SubcConnector) -> Result<Value, HandlerError> {
@@ -225,7 +245,9 @@ mod tests {
             ..peer(id)
         });
         let mut state = State::default();
-        assert!(state.accept(decode_reply(wire), &peers));
+        let reply = decode_reply(wire).unwrap();
+        assert_eq!(display_name(&reply, &peers[0].box_id), Some("computer 02"));
+        assert!(state.accept(Ok(reply), &peers));
         assert_eq!(verified(&state, &peers), [true, false]);
     }
 

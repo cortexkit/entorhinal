@@ -67,6 +67,7 @@ impl LogTransport for Positions {
     }
 }
 
+mod hold_health;
 mod reconcile;
 mod replacement;
 mod vouch_wake;
