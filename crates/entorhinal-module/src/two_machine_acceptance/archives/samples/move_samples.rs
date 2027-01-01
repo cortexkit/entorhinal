@@ -14,6 +14,7 @@ mod broca_incompatible_version;
 mod data_refs;
 mod diverged;
 mod floor_unsupported;
+mod keep_copy;
 mod paired_phone;
 mod participant_refused;
 mod progress;
@@ -315,6 +316,7 @@ async fn served_agent_move_v1_records_match_published_files() {
         Box::pin(participant_refused::run_import_participant_failed_causes()).await;
     let import_participant_failed_truncated =
         Box::pin(participant_refused::run_import_participant_failed_truncated()).await;
+    let keep_copy = Box::pin(keep_copy::record()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = ["UPDATE_VECTORS", "ENTO_WRITE_SERVED_VECTORS"]
         .iter()
@@ -360,6 +362,7 @@ async fn served_agent_move_v1_records_match_published_files() {
             import_participant_failed_truncated,
         ),
         ("import-participant-failed.json", import_participant_failed),
+        ("kept-chat-copy.json", keep_copy),
         ("moves-list.json", moves_list),
         ("outcomes.json", outcomes),
         ("participant-refused.json", participant_refused),

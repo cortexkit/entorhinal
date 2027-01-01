@@ -299,6 +299,22 @@ Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
    `stopped` with `code`. Health reads atomic `cutReleasesPending`,
    `cutReleasesReleased` and `cutReleasesStopped`; the latter two count
    completions in the current process.
+8. **Changed source chats after activation.** A refusal from `cut.handoff`
+   with `cut_end_mismatch`, `cut_digest_mismatch`, or `cut_pending_handoff`
+   does not reverse residence or activation. The source records the decision
+   to keep its copy, aborts only the Engram cut, releases that cut, and
+   releases the non-skipped participants as usual before writing `released`.
+   The checkpoint records which door call comes next so retries never go
+   back to handoff. Other refusal codes still retry at `releasing`.
+
+   If `cut.release` refuses an already written archive with one of those same
+   codes, the source never aborts its cut: abort would delete the archive.
+   When Engram advertises `engram-cut-owner/v1` the source records the
+   decision, retries with `cut.release {cutId, keepCopy: true}`, and ends as
+   archived. Without the capability it keeps retrying the original release.
+   The terminal move or archive status carries `kept_chat_copy: {message}` on
+   the source computer only. The message names the Fonso and explains why its
+   chats were also kept here. Normal completions omit the field.
 
 Tests: `hub_move_restarts_through_the_full_handoff`,
 `hub_move_prepare_refusals_retry_or_abort`,

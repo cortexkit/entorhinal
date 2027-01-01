@@ -483,7 +483,13 @@ mod tests {
             .collect();
         assert_eq!(
             requests,
-            vec![DoorRequest::Release(CutRequest { cut_id: CUT.into() }); 2]
+            vec![
+                DoorRequest::Release(crate::door_client::ReleaseRequest {
+                    cut_id: CUT.into(),
+                    keep_copy: false
+                });
+                2
+            ]
         );
     }
 
