@@ -49,11 +49,20 @@ pub(crate) enum HoldOutcome {
     GroupNotReady,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TerminalPhase {
     Complete,
     Overridden,
+}
+
+impl TerminalPhase {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Overridden => "overridden",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -103,8 +112,16 @@ pub(crate) struct PermissionRecoveryStatus {
 }
 
 impl PermissionRecoveryStatus {
-    pub(super) fn is_finished(&self) -> bool {
-        matches!(self.phase, Phase::Complete | Phase::Overridden)
+    pub(crate) fn terminal_phase(&self) -> Option<TerminalPhase> {
+        match self.phase {
+            Phase::Complete => Some(TerminalPhase::Complete),
+            Phase::Overridden => Some(TerminalPhase::Overridden),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn missing_witnesses(&self) -> &[String] {
+        self.missing_witnesses.as_deref().unwrap_or_default()
     }
 }
 

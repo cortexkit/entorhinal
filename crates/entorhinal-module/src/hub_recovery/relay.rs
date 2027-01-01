@@ -189,6 +189,13 @@ impl Service<'_> {
         }
         let Address { key } = serde_json::from_slice(&bytes).map_err(|_| invalid_params())?;
         let (_, candidate) = record::decode(&key, &bytes)?;
+        if self
+            .ignores(&candidate, false)
+            .await
+            .map_err(|_| hub_not_ready())?
+        {
+            return Ok(json!({}));
+        }
         if !self.scope(&candidate) {
             return Err(scope_mismatch());
         }
@@ -207,6 +214,7 @@ impl Service<'_> {
             .map_err(|_| hub_not_ready())?
         {
             RecordOutcome::Stored(bytes) => bytes,
+            RecordOutcome::Ignored => return Ok(json!({})),
             RecordOutcome::Conflict => return Err(conflict()),
             RecordOutcome::Capacity => return Err(capacity()),
             RecordOutcome::ScopeChanged => return Err(hub_not_ready()),

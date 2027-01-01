@@ -25,6 +25,8 @@ fn hub_recovery_migration_limits_incidents_and_keeps_first_verified_bytes() {
         &[RecoveryIntent {
             row: row(0, 7),
             body: vec![0],
+            hub_id: "hub".into(),
+            fleet_id: "fleet".into(),
         }],
     )
     .unwrap();

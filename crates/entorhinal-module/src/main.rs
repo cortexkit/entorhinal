@@ -769,6 +769,7 @@ impl RequestLatency {
 
 #[derive(Default)]
 struct HealthGauges {
+    recovery: hub_recovery::Health,
     replacement: replacement_watch::Gauge,
     hub: hub_transport::Gauges,
     local_bus: Arc<bus_health::Tracker>,
@@ -925,7 +926,6 @@ impl SessionKey {
 
 struct ProjectsHandler {
     permission_recovery: Arc<dyn hub_reconcile::callosum::PermissionRecoveryClient>,
-    recovery_writer: Arc<tokio::sync::Mutex<()>>,
     store: Arc<Mutex<Option<RegistryStore>>>,
     hello_refusal: Arc<HelloRefusal>,
     health: Arc<HealthGauges>,
@@ -1558,7 +1558,6 @@ impl ProjectsHandler {
             permission_recovery: hub_reconcile::callosum::default_client(
                 permission_connector.clone(),
             ),
-            recovery_writer: Arc::default(),
             hello_refusal: Arc::new(HelloRefusal::default()),
             health,
             liveness: Arc::new(Mutex::new(LivenessState::default())),
@@ -2266,6 +2265,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded(hub_setup_health::NOT_CHOSEN_SUMMARY)
         } else if hub_barrier_degraded {
             degraded("Shared Fonso locations and role leases are waiting for the hub to catch up.")
+        } else if let Some(summary) = self.health.recovery.summary() {
+            (HealthStatus::Degraded, Some(summary))
         } else if registry_root_unavailable {
             degraded("The built-in package registry has no pinned operator root in this build.")
         } else if let Some(summary) =

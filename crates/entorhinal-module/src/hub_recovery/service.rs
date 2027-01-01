@@ -272,7 +272,7 @@ impl Service<'_> {
         Ok(body)
     }
 
-    async fn load(&self, start: &Body, key: &str) -> Result<Option<Body>, HandlerError> {
+    pub(super) async fn load(&self, start: &Body, key: &str) -> Result<Option<Body>, HandlerError> {
         let stored = self.stored(key).await?;
         if stored == Some(StoredRecoveryRecord::Conflict) {
             return Ok(None);
@@ -286,10 +286,13 @@ impl Service<'_> {
                 .ok()
                 .map(|body| (bytes, body))
         }) {
-            return Ok(match self.save(&body, bytes, true).await? {
-                RecordOutcome::Stored(_) => Some(body),
-                _ => None,
-            });
+            match self.save(&body, bytes, true).await? {
+                RecordOutcome::Stored(_) => return Ok(Some(body)),
+                // A page kept until this computer finishes may still be read
+                // locally, but a relayed copy must not restore one it dropped.
+                RecordOutcome::Ignored => (),
+                _ => return Ok(None),
+            }
         }
         Ok(match stored {
             Some(StoredRecoveryRecord::Verified { envelope, .. }) => {
@@ -372,6 +375,18 @@ impl Service<'_> {
             return Err(scope_mismatch());
         }
         let key = body.key();
+        if self.ignores(&body, true).await? && !check_only {
+            return Ok(json!({}));
+        }
+        let bucket = self.bucket.as_deref().ok_or_else(hub_not_ready)?;
+        let remote = bucket.entry(&key, self.deadline).await?;
+        if remote.as_ref().is_some_and(|entry| entry.value.is_none())
+            || self.ignores(&body, true).await?
+        {
+            return self
+                .skipped_publish(&body, episode, bucket, check_only)
+                .await;
+        }
         let digest = body.digest();
         let local = match self.stored(&key).await? {
             Some(StoredRecoveryRecord::Verified {
@@ -385,8 +400,7 @@ impl Service<'_> {
             Some(_) => return Err(conflict()),
             None => None,
         };
-        let bucket = self.bucket.as_deref().ok_or_else(hub_not_ready)?;
-        if let Some(remote) = bucket.get(&key, self.deadline).await? {
+        if let Some(remote) = remote.and_then(|entry| entry.value) {
             if !check_only {
                 self.settle(&start, &key, &digest, remote).await?;
                 return Ok(json!({}));
@@ -456,6 +470,7 @@ impl Service<'_> {
         }
         let bytes = match self.save(&body, bytes, false).await? {
             RecordOutcome::Stored(bytes) => bytes,
+            RecordOutcome::Ignored => return Ok(json!({})),
             RecordOutcome::Conflict => return Err(conflict()),
             RecordOutcome::Capacity => return Err(capacity()),
             RecordOutcome::ScopeChanged => return Err(hub_not_ready()),
@@ -477,8 +492,16 @@ impl Service<'_> {
                     .await;
                 return Ok(json!({}));
             }
-            if let Some(remote) = bucket.get(&key, self.deadline).await? {
-                self.settle(&start, &key, &digest, remote).await?;
+            if let Some(entry) = bucket.entry(&key, self.deadline).await? {
+                if let Some(remote) = entry.value {
+                    self.settle(&start, &key, &digest, remote).await?;
+                }
+                self.settle_work(
+                    &key,
+                    bytes,
+                    entorhinal_core::hub_recovery::RecoverySettlement::Published,
+                )
+                .await?;
                 return Ok(json!({}));
             }
             quota = bucket.quota(self.deadline).await?;
@@ -487,6 +510,23 @@ impl Service<'_> {
             }
         }
         Err(hub_not_ready())
+    }
+
+    async fn skipped_publish(
+        &self,
+        body: &Body,
+        episode: u64,
+        bucket: &dyn Bucket,
+        check_only: bool,
+    ) -> Result<Value, HandlerError> {
+        if !check_only {
+            return Ok(json!({}));
+        }
+        let header = body.header(episode)?;
+        Ok(
+            json!({"signed_bytes":fleet_record::unsealed_size(&header, &body.value)?,
+                  "remaining_kv_bytes":bucket.quota(self.deadline).await?.remaining}),
+        )
     }
 
     async fn settle(
@@ -501,13 +541,14 @@ impl Service<'_> {
             .map_err(|_| conflict())?;
         match self.save(&body, remote, true).await? {
             RecordOutcome::Stored(_) if body.digest() == digest => Ok(()),
+            RecordOutcome::Ignored => Ok(()),
             RecordOutcome::Capacity => Err(capacity()),
             RecordOutcome::ScopeChanged => Err(hub_not_ready()),
             _ => Err(conflict()),
         }
     }
 
-    async fn witness(&self, p: ReadParams) -> Result<Value, HandlerError> {
+    pub(super) async fn witness(&self, p: ReadParams) -> Result<Value, HandlerError> {
         let Some(start) = self.start(&p.incident_id, &p.recovery_id).await? else {
             return Ok(witness_reply(&self.snapshot, "unknown", "unknown", false));
         };
@@ -563,7 +604,7 @@ impl Service<'_> {
         Ok(reply)
     }
 
-    async fn receipt_state(
+    pub(super) async fn receipt_state(
         &self,
         p: &ReadParams,
         start: &Body,
@@ -588,6 +629,21 @@ impl Service<'_> {
                 },
             );
         };
+        let digest = receipt.digest();
+        if self.page_settled(&receipt).await? {
+            let (key, digest) = (receipt_key.clone(), digest.clone());
+            if self
+                .sql
+                .run(
+                    self.deadline,
+                    "hub_recovery_receipt_verified",
+                    move |store| Ok(store.hub_recovery_receipt_verified(&key, &digest)?),
+                )
+                .await?
+            {
+                return Ok("verified");
+            }
+        }
         let count = record::number(&receipt.value["page_count"]).expect("validated receipt count");
         let mut pages = Pages::default();
         let mut loaded = stream::iter(0..count)
@@ -617,6 +673,13 @@ impl Service<'_> {
                 return Ok("unknown");
             }
         }
+        self.sql
+            .apply(
+                self.deadline,
+                "mark_hub_recovery_receipt_verified",
+                move |store| Ok(store.mark_hub_recovery_receipt_verified(&receipt_key, &digest)?),
+            )
+            .await?;
         Ok("verified")
     }
 }

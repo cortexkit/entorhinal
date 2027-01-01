@@ -36,10 +36,37 @@ ALTER TABLE hub_recovery_record ADD COLUMN handed_off INTEGER NOT NULL DEFAULT 0
 ALTER TABLE hub_recovery_record ADD COLUMN waiting_candidate BLOB CHECK(length(waiting_candidate) BETWEEN 1 AND 15872);
 UPDATE hub_recovery_record SET needs_publish=1 WHERE state='verified' AND kind IN ('hold','start');
 CREATE INDEX hub_recovery_work ON hub_recovery_record(key)
-    WHERE state='waiting' OR waiting_candidate IS NOT NULL OR needs_publish=1 OR (kind IN ('hold','start') AND handed_off=0);";
+    WHERE state='waiting' OR waiting_candidate IS NOT NULL OR needs_publish=1 OR (kind IN ('hold','start') AND handed_off=0);
+DROP INDEX hub_recovery_incident;
+CREATE INDEX hub_recovery_record_incident ON hub_recovery_record(incident_id,kind);
+CREATE TABLE hub_recovery_incident (
+    incident_id TEXT PRIMARY KEY NOT NULL,
+    fleet_id TEXT NOT NULL,
+    hub_id TEXT NOT NULL,
+    finished_phase TEXT CHECK(finished_phase IN ('complete','overridden')),
+    finished_at INTEGER,
+    expired_at INTEGER,
+    settled_starts TEXT NOT NULL DEFAULT '[]',
+    cleaned_starts TEXT NOT NULL DEFAULT '[]',
+    fact_revision INTEGER NOT NULL DEFAULT 0,
+    CHECK((finished_phase IS NULL) = (finished_at IS NULL)),
+    CHECK(expired_at IS NULL OR finished_at IS NOT NULL)
+);
+ALTER TABLE hub_recovery_record ADD COLUMN receipt_verified INTEGER NOT NULL DEFAULT 0;
+INSERT OR IGNORE INTO hub_recovery_incident(incident_id,fleet_id,hub_id)
+SELECT incident_id, json_extract(CAST(COALESCE(intent,envelope) AS TEXT),'$.fleet_id'),
+       json_extract(CAST(COALESCE(intent,envelope) AS TEXT),'$.hub_id')
+ FROM hub_recovery_record WHERE intent IS NOT NULL;
+INSERT OR IGNORE INTO hub_recovery_incident(incident_id,fleet_id,hub_id)
+SELECT incident_id, json_extract(CAST(envelope AS TEXT),'$.body.fleet_id'),
+       json_extract(CAST(envelope AS TEXT),'$.body.hub_id')
+ FROM hub_recovery_record WHERE state='verified' AND kind IN ('hold','start');";
 
 mod delivery;
+mod lifecycle;
 pub use delivery::{OutgoingPage, RecoverySettlement, RecoveryWork};
+pub(crate) use lifecycle::open_on;
+pub use lifecycle::{RecoveryIncident, RECOVERY_RETENTION_MS};
 
 #[derive(Debug, Clone)]
 pub struct VerifiedRecoveryRecord {
@@ -65,6 +92,7 @@ pub enum StoredRecoveryRecord {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordOutcome {
     Stored(Vec<u8>),
+    Ignored,
     Conflict,
     Capacity,
     ScopeChanged,
@@ -81,17 +109,20 @@ pub struct RecoverySnapshot {
 pub struct RecoveryIntent {
     pub row: VerifiedRecoveryRecord,
     pub body: Vec<u8>,
+    pub hub_id: String,
+    pub fleet_id: String,
 }
 
 pub(crate) fn clear(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM hub_recovery_record", [])?;
+    tx.execute("DELETE FROM hub_recovery_incident", [])?;
     Ok(())
 }
 
 fn has_room(tx: &Transaction<'_>, incident: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE incident_id=?1 AND (state!='waiting' OR intent IS NOT NULL))
-             OR (SELECT COUNT(DISTINCT incident_id) FROM hub_recovery_record WHERE state!='waiting' OR intent IS NOT NULL) < 8",
+        "SELECT EXISTS(SELECT 1 FROM hub_recovery_incident WHERE incident_id=?1)
+             OR (SELECT COUNT(*) FROM hub_recovery_incident WHERE finished_at IS NULL) < 8",
         [incident],
         |r| r.get(0),
     )
@@ -101,7 +132,13 @@ pub(super) fn save_intents(
     tx: &Transaction<'_>,
     intents: &[RecoveryIntent],
 ) -> rusqlite::Result<()> {
-    for RecoveryIntent { row, body } in intents {
+    for RecoveryIntent {
+        row,
+        body,
+        hub_id,
+        fleet_id,
+    } in intents
+    {
         if !has_room(tx, &row.incident_id)? {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                 crate::mutations::domain(
@@ -109,6 +146,10 @@ pub(super) fn save_intents(
                     "Too many permission recovery incidents are retained",
                 ),
             )));
+        }
+        lifecycle::open(tx, &row.incident_id, hub_id, fleet_id)?;
+        if lifecycle::ignored(tx, &row.incident_id, hub_id, fleet_id, None)? {
+            continue;
         }
         tx.execute(
             "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,intent,body_sha256,state)
@@ -175,7 +216,7 @@ fn save(
     row: &VerifiedRecoveryRecord,
     observed_in_bucket: bool,
 ) -> rusqlite::Result<RecordOutcome> {
-    save_with_change(tx, row, observed_in_bucket).map(|(outcome, _)| outcome)
+    save_with_change(tx, "hub", "fleet", row, observed_in_bucket).map(|(outcome, _)| outcome)
 }
 
 fn advance_revision(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
@@ -188,9 +229,14 @@ fn advance_revision(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
 
 fn save_with_change(
     tx: &Transaction<'_>,
+    hub: &str,
+    fleet: &str,
     row: &VerifiedRecoveryRecord,
     observed_in_bucket: bool,
 ) -> rusqlite::Result<(RecordOutcome, bool)> {
+    if lifecycle::ignored(tx, &row.incident_id, hub, fleet, lifecycle::page_start(row))? {
+        return Ok((RecordOutcome::Ignored, false));
+    }
     match stored(tx, &row.key)? {
         Some(StoredRecoveryRecord::Verified {
             envelope,
@@ -218,6 +264,9 @@ fn save_with_change(
     if !has_room(tx, &row.incident_id)? {
         return Ok((RecordOutcome::Capacity, false));
     }
+    if matches!(row.kind, "hold" | "start") {
+        lifecycle::open(tx, &row.incident_id, hub, fleet)?;
+    }
     let updated = tx.execute(
         "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,page_index,envelope,body_sha256,state,needs_publish)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'verified',?9) ON CONFLICT(key) DO UPDATE
@@ -230,6 +279,11 @@ fn save_with_change(
         return Ok((RecordOutcome::Conflict, false));
     }
     let revision = advance_revision(tx)?;
+    tx.execute(
+        "UPDATE hub_recovery_incident SET fact_revision=?2
+                WHERE incident_id=?1 AND hub_id=?3 AND fleet_id=?4",
+        params![row.incident_id, revision, hub, fleet],
+    )?;
     tx.execute(
         "UPDATE hub_recovery_record SET changed_revision=?2 WHERE key=?1",
         params![row.key, revision],
@@ -313,7 +367,7 @@ impl RegistryStore {
                 if !scope_matches(tx, hub, fleet)? {
                     return Ok((RecordOutcome::ScopeChanged, false));
                 }
-                save_with_change(tx, row, observed_in_bucket)
+                save_with_change(tx, hub, fleet, row, observed_in_bucket)
             })
             .map_err(RegistryError::Store)
     }

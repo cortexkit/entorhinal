@@ -85,7 +85,7 @@ impl RecoveryBinding {
 
 #[async_trait::async_trait]
 impl Bucket for RecoveryBinding {
-    async fn get(&self, key: &str, deadline: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+    async fn entry(&self, key: &str, deadline: Instant) -> Result<Option<KvEntry>, HandlerError> {
         self.check()?;
         let result = self
             .0
@@ -94,7 +94,36 @@ impl Bucket for RecoveryBinding {
             .await
             .map_err(|_| hub_recovery::hub_not_ready())?;
         self.check()?;
-        Ok(result.and_then(|entry| entry.value))
+        Ok(result)
+    }
+
+    async fn delete(
+        &self,
+        key: &str,
+        expected: u64,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.check()?;
+        let subject = format!("$JS.{DOMAIN}.API.$KV.{BUCKET}.{key}");
+        let mut headers = HeaderMap::new();
+        headers.insert("KV-Operation", "DEL");
+        headers.insert(
+            NATS_EXPECTED_LAST_SUBJECT_SEQUENCE,
+            HeaderValue::from(expected),
+        );
+        self.0
+            .session
+            .publish(
+                subject,
+                headers,
+                Vec::new(),
+                key,
+                "revision_moved",
+                deadline,
+            )
+            .await
+            .map_err(|_| hub_recovery::hub_not_ready())?;
+        self.check()
     }
 
     async fn keys(

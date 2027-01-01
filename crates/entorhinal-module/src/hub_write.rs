@@ -45,12 +45,28 @@ pub(super) struct HubSql {
 }
 
 impl HubSql {
+    pub(crate) fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
     pub(crate) fn recovery_changed(&self) -> &tokio::sync::Notify {
         &self.operations.recovery_changed
     }
 
     pub(crate) fn recovery_pending(&self) -> &tokio::sync::Notify {
         &self.operations.recovery_pending
+    }
+
+    pub(crate) fn recovery_writer(&self) -> &Arc<tokio::sync::Mutex<()>> {
+        &self.operations.recovery_writer
+    }
+
+    pub(crate) fn recovery_maintenance(&self) -> &tokio::sync::Notify {
+        &self.operations.recovery_maintenance
+    }
+
+    pub(crate) fn recovery_status(&self) -> &tokio::sync::Mutex<()> {
+        &self.operations.recovery_status
     }
 
     pub(super) fn new(

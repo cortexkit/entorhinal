@@ -45,6 +45,8 @@ fn intent(kind: Kind, body: Value) -> Result<RecoveryIntent, HandlerError> {
     Ok(RecoveryIntent {
         row: body.row(Vec::new()),
         body: serialized,
+        hub_id: body.str("hub_id").into(),
+        fleet_id: body.str("fleet_id").into(),
     })
 }
 
@@ -134,7 +136,7 @@ impl Service<'_> {
         .into_bytes();
         self.verify(None, &body.key(), &bytes)?;
         match self.save(&body, bytes, false).await? {
-            RecordOutcome::Stored(_) => Ok(()),
+            RecordOutcome::Stored(_) | RecordOutcome::Ignored => Ok(()),
             _ => Err(hub_not_ready()),
         }
     }

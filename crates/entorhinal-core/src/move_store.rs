@@ -2618,6 +2618,7 @@ mod tests {
                     target: Some(None),
                     own: Some(HERE),
                     target_must_be_member: false,
+                    hub_offline: false,
                 },
                 0,
                 None,

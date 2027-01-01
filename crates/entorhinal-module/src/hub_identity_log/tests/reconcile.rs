@@ -421,18 +421,22 @@ async fn hub_reconcile_match_served_vectors() {
     let unknown = status(&handler).await;
     assert_eq!(unknown["state"], "waiting_permissions");
     assert!(unknown["permission_recovery"].is_null());
-    for phase in ["overridden", "complete"] {
-        *recovery.phase.lock().unwrap() = Some(phase);
-        assert_eq!(status(&handler).await["state"], "done");
-    }
-    record(
-        "status-done.json",
-        STATUS,
-        &json!({}),
-        &status(&handler).await,
-    );
+    *recovery.phase.lock().unwrap() = Some("complete");
+    let done = status(&handler).await;
+    assert_eq!(done["state"], "done");
+    record("status-done.json", STATUS, &json!({}), &done);
     wait_until(|| !log.link.transport.tail_starts.lock().unwrap().is_empty()).await;
     handler.stop_hub_tasks().await;
+    let mut restarted = ProjectsHandler::with_runtime("reconcile-restarted".into(), || 123_456);
+    restarted.store = handler.store.clone();
+    restarted.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    let done = status(&restarted).await;
+    assert_eq!(done["state"], "done");
+    assert!(done["permission_recovery"].is_null());
+    record("status-done-restarted.json", STATUS, &json!({}), &done);
 
     let (_scratch, log, handler, _) = fixture().await;
     let params = review(&handler).await;

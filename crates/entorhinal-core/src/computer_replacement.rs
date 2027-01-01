@@ -44,6 +44,7 @@ pub(crate) const KEPT_VOLATILE_CLEAR_TABLES: &[&str] = &[
     "hub_leave_receipt",
     // Signed evidence about the old list, by a key this computer no longer has.
     "hub_recovery_record",
+    "hub_recovery_incident",
     "hub_epoch_requeue",
     "hub_membership_scan",
     "pending_entry",

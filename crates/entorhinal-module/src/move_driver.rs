@@ -335,6 +335,9 @@ pub(crate) struct SqlOperations {
     idle: tokio::sync::Notify,
     pub(crate) recovery_changed: tokio::sync::Notify,
     pub(crate) recovery_pending: tokio::sync::Notify,
+    pub(crate) recovery_writer: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) recovery_status: tokio::sync::Mutex<()>,
+    pub(crate) recovery_maintenance: tokio::sync::Notify,
     #[cfg(test)]
     waiting: tokio::sync::Notify,
 }

@@ -164,6 +164,10 @@ pub(super) struct Gauges {
 }
 
 impl Gauges {
+    pub(super) fn explicitly_offline(&self) -> bool {
+        self.active.load(Ordering::Acquire) && !self.connected.load(Ordering::Acquire)
+    }
+
     pub(super) fn report(&self, metrics: &mut Value) {
         if !self.active.load(Ordering::Relaxed) {
             return;

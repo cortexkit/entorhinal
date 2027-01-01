@@ -128,8 +128,44 @@ fn hub_reconcile_replays_callosum_reader_pretag() {
 
 #[test]
 fn hub_reconcile_replays_callosum_status_pretag() {
+    status_cases(pretag!("status-v1"));
+}
+
+#[test]
+fn recovery_replays_callosum_status_v2_missing_computers_and_terminal_phases() {
+    let cases = pretag!("status-v2");
+    status_cases(cases.clone());
+    for case in cases.iter().filter(|case| case.get("reply").is_some()) {
+        let reply = &case["reply"];
+        let status = decode_status(Ok(serde_json::to_vec(reply).unwrap()))
+            .unwrap()
+            .unwrap();
+        let expected = match case["name"].as_str().unwrap() {
+            "completed_non_witness"
+            | "done_pending_after_restart"
+            | "done_pending_capacity"
+            | "done_acknowledged" => Some("complete"),
+            "overridden" => Some("overridden"),
+            _ => None,
+        };
+        assert_eq!(status.terminal_phase().map(TerminalPhase::as_str), expected);
+        if case["name"] == "started_unresolved_hub" || case["name"] == "non_witness_with_blockers" {
+            assert_eq!(
+                status.missing_witnesses(),
+                [
+                    "0000000000000000000000000000000b",
+                    "0000000000000000000000000000000c",
+                ]
+            );
+        } else {
+            assert!(status.missing_witnesses().is_empty());
+        }
+    }
+}
+
+fn status_cases(cases: Vec<Value>) {
     let mut replies = 0;
-    for case in pretag!("status-v1") {
+    for case in cases {
         assert_eq!(
             status_request(&text(&case["request"]["params"], "incident_id")),
             case["request"]

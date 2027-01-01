@@ -1,6 +1,6 @@
+use crate::hub_recovery::{self, StatusLookup};
 use entorhinal_core::hub_reconcile::{ReconcileStatus, ReconcileStatusSnapshot};
 use serde_json::json;
-use tokio::time::timeout_at;
 
 use super::*;
 
@@ -25,12 +25,12 @@ impl ProjectsHandler {
         self.admit(STATUS, key)?;
         let _: Report = serde_json::from_value(params).map_err(crate::invalid_params)?;
         let deadline = received + crate::catch_up::READ_DEADLINE;
+        let sql = self.served_hub_sql();
         let ReconcileStatusSnapshot {
             incident,
             pending_incident_id,
             status,
-        } = self
-            .served_hub_sql()
+        } = sql
             .run(deadline, "hub_reconcile_status", |store| {
                 Ok(store.hub_reconcile_status_snapshot()?)
             })
@@ -62,23 +62,20 @@ impl ProjectsHandler {
             .as_str()
             .filter(|_| reply["state"] == "pending_review" || !reply["recovery_id"].is_null());
         if let Some(id) = incident_id {
-            let client = self.permission_recovery.as_ref();
-            let deadline = deadline.min(Instant::now() + CALL_BUDGET);
-            let permission = timeout_at(deadline, async {
-                if client.advertises_permission_recovery(deadline).await.ok() == Some(true) {
-                    client.status(id, deadline).await.ok().flatten()
-                } else {
-                    None
-                }
-            })
-            .await
-            .ok()
-            .flatten();
-            if let Some(permission) = permission {
-                if reply["state"] == "waiting_permissions" && permission.is_finished() {
-                    reply["state"] = json!("done");
-                }
-                reply["permission_recovery"] = json!(permission);
+            let finished =
+                match hub_recovery::status(&sql, self.permission_recovery.as_ref(), id, deadline)
+                    .await?
+                {
+                    StatusLookup::Finished => true,
+                    StatusLookup::Current(Some(permission)) => {
+                        let finished = permission.terminal_phase().is_some();
+                        reply["permission_recovery"] = json!(permission);
+                        finished
+                    }
+                    StatusLookup::Current(None) => false,
+                };
+            if finished && reply["state"] == "waiting_permissions" {
+                reply["state"] = json!("done");
             }
         }
         crate::encode_result(reply)

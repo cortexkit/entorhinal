@@ -9,7 +9,10 @@ use crate::{
     hub_identity_log::SharedLog, hub_write::HubSql, HandlerError, ProjectsHandler, RouteKey,
 };
 
+mod cleaning;
 mod delivery;
+mod health;
+mod lifecycle;
 mod origin;
 mod record;
 mod relay;
@@ -17,6 +20,8 @@ mod service;
 #[cfg(test)]
 mod tests;
 
+pub(super) use health::Health;
+pub(super) use lifecycle::{finish, finished, status, RecoveryPoll, StatusLookup};
 pub(super) use origin::hold_intent;
 pub(super) use origin::{origin_intents, OriginIntents};
 pub(super) use record::Body;
@@ -44,7 +49,19 @@ pub(super) trait Bucket: Send + Sync {
     fn scripted_preflight_size(&self) -> Option<usize> {
         None
     }
-    async fn get(&self, key: &str, deadline: Instant) -> Result<Option<Vec<u8>>, HandlerError>;
+    async fn entry(
+        &self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<Option<crate::hub_transport::KvEntry>, HandlerError>;
+    async fn get(&self, key: &str, deadline: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+        Ok(self
+            .entry(key, deadline)
+            .await?
+            .and_then(|entry| entry.value))
+    }
+    async fn delete(&self, key: &str, expected: u64, deadline: Instant)
+        -> Result<(), HandlerError>;
     async fn keys(
         &self,
         prefix: &str,
@@ -189,7 +206,7 @@ impl ProjectsHandler {
         let sql = self.served_hub_sql();
         let run = async {
             if matches!(method, PUBLISH | INGEST) {
-                let writer = self.recovery_writer.clone();
+                let writer = sql.recovery_writer().clone();
                 let registration = admission.disconnected.clone();
                 // Once signing starts, keep the writer until the SQLite save
                 // settles, even if the caller loses its route before the reply.
