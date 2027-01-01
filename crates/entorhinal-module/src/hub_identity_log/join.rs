@@ -192,6 +192,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 observed_head: Some(head),
                 epoch: None,
                 highest_epoch: None,
+                linked: Arc::default(),
             };
             tail.backfill().await?;
             for sequence in tail.sequence() + 1..=head {
@@ -921,6 +922,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             base: tail.base,
             membership: isolated.membership.clone(),
             epoch: isolated.epoch.clone(),
+            linked: Arc::default(),
         })
     }
 
@@ -982,6 +984,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             observed_head: Some(head),
             epoch: None,
             highest_epoch: None,
+            linked: Arc::default(),
         };
         // Snapshot installation records the cursor before backfilling the log bytes.
         tail.backfill().await?;

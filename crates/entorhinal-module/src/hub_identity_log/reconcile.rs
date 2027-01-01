@@ -263,6 +263,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             base: tail.base,
             membership: isolated.membership.clone(),
             epoch: None,
+            linked: Arc::default(),
         };
         let mut open_moves = move_reader.live_open_moves(deadline).await?;
         open_moves.sort_unstable();

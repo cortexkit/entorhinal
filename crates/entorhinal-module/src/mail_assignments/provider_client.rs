@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use entorhinal_core::mail_assignments::{MailAckReason, MailSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use subc_client_rs::CallOptions;
+use subc_client_rs::{CallError, CallOptions};
 use subc_protocol::{BindIdentity, RouteTarget};
 
 use crate::{log_client::SubcConnector, HandlerError};
@@ -150,7 +150,7 @@ impl MailSourceClient for SubcConnector {
         let consumer = self
             .consumer()
             .await
-            .map_err(|error| failed(&error.to_string()))?;
+            .map_err(|_| failed("service_unreachable"))?;
         let reply = consumer
             .call(
                 RouteTarget::ManagementSurface {
@@ -161,7 +161,13 @@ impl MailSourceClient for SubcConnector {
                 CallOptions::default(),
             )
             .await
-            .map_err(|error| failed(&error.to_string()))?;
+            .map_err(|error| match error {
+                CallError::Module(body) => failed(&body.code),
+                error => match error.route_open_refusal() {
+                    Some(refusal) => failed(&refusal.code),
+                    None => failed(&error.to_string()),
+                },
+            })?;
         if let Ok(value) = serde_json::from_slice::<Value>(&reply) {
             if let Some(code) = value["error"]["code"].as_str() {
                 return Err(failed(code));

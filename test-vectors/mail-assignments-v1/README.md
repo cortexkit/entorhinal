@@ -68,6 +68,14 @@ Caller admission rules reflected by these recordings:
 - `commit-assign-after-lift.json`: a new assignment is pending while providers confirm the new restriction at revision `"3"`.
 - `restrictions-re-restricted.json`: the restriction snapshot reports explicit true at revision `"3"`.
 
+### Offline, pending and unverified (5 additional recordings)
+
+- `restrictions-shared.json`: a computer in a group names it in `fleet_id`. The member is absent while there is no group.
+- `restrictions-offline.json`: the same rows after the hub's subscription was lost, with `sync_state: "offline"`. It stays `offline` until everything the hub held at the new connection is applied.
+- `access-pending-apple-mail.json`: a pending assignment has no `effective_ms` and an empty `history`.
+- `commit-not-verified-declined.json`: the person declined; `detail.cause` is `operator_declined`.
+- `commit-not-verified-not-shown.json`: no answer came from the person; `detail.cause` is `operator_presence_unavailable`, with `reason` when one is known. A closed route answers `route_closed`.
+
 ## Regenerating
 
 ```sh

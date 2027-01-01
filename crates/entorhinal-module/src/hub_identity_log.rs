@@ -3,7 +3,10 @@
 #![allow(dead_code)]
 
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -3306,6 +3309,7 @@ mod hub_ready_tail_tests {
             observed_head: None,
             epoch: None,
             highest_epoch: None,
+            linked: Arc::default(),
         };
         (Cleanup(dir, slot), store, tail)
     }
