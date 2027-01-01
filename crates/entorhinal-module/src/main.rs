@@ -929,6 +929,7 @@ struct ProjectsHandler {
     mail: mail_assignments::Mail,
     folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     callosum_identity: Arc<dyn hub_membership::peers::IdentityRead>,
+    hub_move_peer_labels: Arc<dyn hub_move::ComputerLabels>,
     member_name_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     project_folders: Arc<project_folder::Folders>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1551,6 +1552,7 @@ impl ProjectsHandler {
             callosum_identity: Arc::new(hub_membership::peers::CallosumIdentity(
                 permission_connector.clone(),
             )),
+            hub_move_peer_labels: Arc::new(hub_move::CallosumLabels(permission_connector.clone())),
             member_name_sync_task: Mutex::new(None),
             fleet_keybook: Arc::new(hub_membership::peers::CallosumKeybook(
                 permission_connector.clone(),
@@ -4302,6 +4304,7 @@ fn manifest() -> ModuleManifest {
             sessions::DATA_REFS_CAPABILITY.to_owned(),
             "hub-move-callosum/v1".to_owned(),
             "hub-admit-target/v1".to_owned(),
+            "hub-admit-member/v1".to_owned(),
             "hub-leave/v1".to_owned(),
             mail_assignments::CAPABILITY.to_owned(),
             subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
@@ -7870,6 +7873,7 @@ mod tests {
                 "agent-data-refs/v1",
                 "hub-move-callosum/v1",
                 "hub-admit-target/v1",
+                "hub-admit-member/v1",
                 "hub-leave/v1",
                 "mail-assignments/v1",
                 "operator-app/v1",

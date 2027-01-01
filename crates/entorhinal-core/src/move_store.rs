@@ -2617,6 +2617,7 @@ mod tests {
                     key: "switch",
                     target: Some(None),
                     own: Some(HERE),
+                    target_must_be_member: false,
                 },
                 0,
                 None,
