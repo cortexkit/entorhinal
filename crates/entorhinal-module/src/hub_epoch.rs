@@ -1,7 +1,9 @@
 //! The signed epoch register, its writer fence, and removal-driven rotation.
 #![allow(dead_code)]
 
+mod join_retry;
 pub(super) mod joining;
+use join_retry::JoinQueue;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1265,14 +1267,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                                 joins.requests.remove(peer);
                                 joins.pending.remove(&Some(peer.to_owned()));
                             }
-                        } else if entry.key.strip_prefix("wrapjoin.").and_then(|key| key.split('.').next()) == Some(&self.reader.own_box) {
-                            joins.wake(None);
+                        } else if entry.key.strip_prefix("wrapjoin.").and_then(|key| key.split('.').next()) == Some(&self.reader.own_box)
+                            && entry.operation == async_nats::jetstream::kv::Operation::Put {
+                            joins.reset_own();
                         }
                         entry.key == KEY || entry.key.ends_with(&format!(".{}", self.reader.own_box)) && entry.key.starts_with("wrap.")
                     }
                 },
                 _ = self.reader.membership_changed.notified(), if live => {
                     removal_wake.notify_one();
+                    joins.reset_own();
                     joins.wake_all();
                     if retry_on_membership {
                         retry_on_membership = false;
@@ -1327,10 +1331,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     if let Err(error) = work.await {
                         tracing::warn!(code = error.code, message = error.message, box_id = peer.as_deref().unwrap_or(&self.reader.own_box), "fleet join reconciliation deferred");
                         if !matches!(error.code.as_str(), "record_invalid" | "signature_invalid" | "member_episode_invalid") {
-                            joins.pending.insert(peer, JoinJob {
-                                at: Instant::now() + job.backoff,
-                                backoff: (job.backoff * 2).min(Duration::from_secs(300)),
-                            });
+                            joins.retry(peer, job, &error.code);
                         }
                     }
                     false
@@ -1378,42 +1379,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     }
                 }
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct JoinJob {
-    at: Instant,
-    backoff: Duration,
-}
-
-#[derive(Default)]
-struct JoinQueue {
-    requests: BTreeMap<String, u64>,
-    // None is this computer's import/request job; each other box retries on its own schedule.
-    pending: BTreeMap<Option<String>, JoinJob>,
-}
-
-impl JoinQueue {
-    fn next(&self) -> Option<(Option<String>, JoinJob)> {
-        self.pending
-            .iter()
-            .min_by_key(|(_, job)| job.at)
-            .map(|(key, job)| (key.clone(), *job))
-    }
-
-    fn wake(&mut self, peer: Option<String>) {
-        self.pending.entry(peer).or_insert_with(|| JoinJob {
-            at: Instant::now(),
-            backoff: Duration::from_secs(1),
-        });
-    }
-
-    fn wake_all(&mut self) {
-        self.wake(None);
-        for peer in self.requests.keys().cloned().collect::<Vec<_>>() {
-            self.wake(Some(peer));
         }
     }
 }
