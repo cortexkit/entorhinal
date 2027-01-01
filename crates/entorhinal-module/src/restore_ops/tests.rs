@@ -93,7 +93,7 @@ async fn restore_take_fleet_refusals_precede_every_write() {
                         );
                         assert_eq!(
                             detail["causes"],
-                            json!([{"code":"connect_first", "group":"other"}])
+                            json!([{"code":"connect_first", "group":"other", "values":{"computer":"Kitchen table"}}])
                         );
                     }
                 }
