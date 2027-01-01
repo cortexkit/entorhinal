@@ -796,12 +796,14 @@ impl ProjectsHandler {
         let mut seq = 0u64;
         loop {
             let changed = self.commits.notified();
-            tokio::pin!(changed);
+            let reread = self.mail.reread.notified();
+            tokio::pin!(changed, reread);
             changed.as_mut().enable();
+            reread.as_mut().enable();
             let notice = json!({"kind":"resync","agent_id":agent,"cursor":{"incarnation":self.incarnation,"seq":seq}});
             self.notice(transport, notice.clone(), notice).await?;
             seq = seq.saturating_add(1);
-            changed.await;
+            tokio::select! { _ = changed => {}, _ = reread => {} }
             debounce(&self.commits).await;
         }
     }

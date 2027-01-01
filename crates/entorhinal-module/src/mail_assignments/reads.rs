@@ -131,8 +131,18 @@ fn snapshot(
     link: Link,
     checked: bool,
     watches: Option<&crate::watches::Watches>,
-    mut query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
+    query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
 ) -> Result<Vec<u8>, HandlerError> {
+    encode_result(snapshot_value(store, link, checked, watches, query)?)
+}
+
+fn snapshot_value(
+    store: &RegistryStore,
+    link: Link,
+    checked: bool,
+    watches: Option<&crate::watches::Watches>,
+    mut query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
+) -> Result<Value, HandlerError> {
     // The core projection, log cursor, and local residence cache have separate
     // reads. Never return a page with metadata from a different snapshot.
     for _ in 0..3 {
@@ -156,10 +166,24 @@ fn snapshot(
             if let Some(rev) = residence_before {
                 value["residence_revision"] = json!(rev.to_string());
             }
-            return encode_result(value);
+            return Ok(value);
         }
     }
     Err(hub_not_ready())
+}
+
+/// The person's page tells two states apart. While entries are still being applied
+/// it shows what it has, and the last of them wakes its watch for the next read.
+fn page(
+    store: &RegistryStore,
+    link: Link,
+    query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
+) -> Result<Vec<u8>, HandlerError> {
+    let mut value = snapshot_value(store, link, false, None, query)?;
+    if value["sync_state"] == "stale" {
+        value["sync_state"] = json!("current");
+    }
+    encode_result(value)
 }
 
 impl ProjectsHandler {
@@ -393,7 +417,7 @@ impl ProjectsHandler {
         let log = self.hub_shared_log.lock().unwrap().clone();
         let link = self.mail_link(false);
         self.mail_sql().run(deadline, super::READ, move |store| {
-            snapshot(store, link, false, None, |_| {
+            page(store, link, |_| {
                 let rows = store.mail_assignments_for_agent(&agent)?;
                 let members = super::sync::members_at(store, log.as_deref(), &local).ok();
                 let rev = rows.restriction.as_ref().map_or("0", |r| r.restriction_revision.as_str());

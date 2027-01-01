@@ -96,6 +96,8 @@ struct FreshFlight {
 pub(super) struct Mail {
     client: Arc<dyn MailSourceClient>,
     wake: Arc<Notify>,
+    /// Wakes the page's watches after a read of the page was refused.
+    pub(super) reread: Arc<Notify>,
     task: Mutex<Option<JoinHandle<()>>>,
     fresh: Arc<Mutex<Option<FreshFlight>>>,
     commit: tokio::sync::Mutex<()>,
@@ -111,6 +113,7 @@ impl Default for Mail {
         Self {
             client: provider_client::client(),
             wake: Arc::default(),
+            reread: Arc::default(),
             task: Mutex::default(),
             fresh: Arc::default(),
             commit: tokio::sync::Mutex::default(),
@@ -176,6 +179,8 @@ fn forbidden() -> HandlerError {
         "This route may not perform that mail operation",
     )
 }
+
+const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) const OPERATOR_APP_ID: &str = "alfonso-desktop";
 
@@ -264,6 +269,17 @@ impl ProjectsHandler {
         }
     }
 
+    /// An app reads the page again only when its watch tells it to. Nothing else
+    /// may happen after a refusal, so the watch says so a moment later.
+    fn mail_reread_later(&self, code: &str) {
+        tracing::info!(target: "mail", code, "the mail page's read was refused; asking for another");
+        let reread = self.mail.reread.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(REREAD_AFTER).await;
+            reread.notify_waiters();
+        });
+    }
+
     pub(super) async fn serve_mail(
         &self,
         method: &str,
@@ -296,7 +312,11 @@ impl ProjectsHandler {
             }
             READ => {
                 admit_operator(&admission)?;
-                self.mail_assignments_read(params, deadline).await
+                let reply = self.mail_assignments_read(params, deadline).await;
+                if let Err(error) = &reply {
+                    self.mail_reread_later(&error.code);
+                }
+                reply
             }
             ACTIVE => {
                 admit_active(&admission)?;
