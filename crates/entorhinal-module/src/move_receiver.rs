@@ -3033,6 +3033,8 @@ mod tests {
         source
             .client()
             .seal_hub(&SealRequest {
+                agent_id: None,
+                claim_epoch: None,
                 cut_id: plan.cut_id.clone(),
                 items: vec![item],
                 receiver: Some(HERE.into()),

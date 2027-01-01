@@ -907,6 +907,8 @@ mod tests {
         let sealed = door
             .client()
             .seal(&SealRequest {
+                agent_id: None,
+                claim_epoch: None,
                 cut_id: CUT.into(),
                 items: vec![CutItem {
                     session_ref: item["sessionRef"].as_str().unwrap().into(),

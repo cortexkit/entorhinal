@@ -20,6 +20,7 @@ mod participant_refused;
 mod progress;
 mod receiver_hold;
 mod rootless;
+mod seal_owner_tests;
 mod waiting;
 
 const MOVE: &str = "agent.move";

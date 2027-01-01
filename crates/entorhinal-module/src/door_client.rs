@@ -93,6 +93,10 @@ pub(crate) struct ReleaseRequest {
 pub(crate) struct SealRequest {
     #[serde(rename = "cutId")]
     pub(crate) cut_id: String,
+    #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_id: Option<String>,
+    #[serde(rename = "claimEpoch", skip_serializing_if = "Option::is_none")]
+    pub(crate) claim_epoch: Option<u64>,
     pub(crate) items: Vec<CutItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) receiver: Option<String>,
@@ -884,6 +888,8 @@ mod tests {
     }
     fn seal() -> SealRequest {
         SealRequest {
+            agent_id: None,
+            claim_epoch: None,
             receiver: None,
             archive: None,
             cut_id: ID.into(),

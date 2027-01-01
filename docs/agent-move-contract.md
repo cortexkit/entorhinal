@@ -132,6 +132,13 @@ at most four open moves in total.
 
 Test: `hub_move_restarts_through_the_full_handoff`.
 
+When Engram's manifest provides `engram-cut-owner/v1`, the source adds both
+`agentId` and `claimEpoch` to `cut.seal` for moves and archives. The epoch is
+the claim generation recorded in the source plan. The decision and owner are
+saved before sending the seal, so a replay sends the original fields even if
+the capability advertisement has changed. Without the capability, neither
+field is sent.
+
 ## 4. Starting a move
 
 `agent.move {agent_id, to, request_key}` is admitted as follows. A route opened

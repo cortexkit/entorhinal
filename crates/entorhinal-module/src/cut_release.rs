@@ -216,6 +216,8 @@ mod tests {
                 DoorEffect::Seal(crate::door_client::SealState::Published, None),
             );
             drive(handler.door_client.seal(&SealRequest {
+                agent_id: None,
+                claim_epoch: None,
                 cut_id: CUT.into(),
                 items: vec![item],
                 receiver: None,

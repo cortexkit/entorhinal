@@ -44,6 +44,7 @@ use std::{
 };
 
 pub(super) mod keep_copy;
+mod seal_owner;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Progress {
@@ -108,6 +109,8 @@ struct Progress {
     failed_step: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keep_copy: Option<keep_copy::Recovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seal_owner: Option<seal_owner::Owner>,
 }
 
 impl Progress {
@@ -1568,6 +1571,7 @@ impl Source {
                         failure.detail = json!({"modules":plan.carried.keys().collect::<Vec<_>>()});
                         return Err(failure);
                     }
+                    self.choose_seal_owner(plan).await?;
                     row.seal_sent = true;
                     self.save(row, plan, false).await?;
                     if row.abort_requested.is_some() {
@@ -1646,6 +1650,16 @@ impl Source {
             .door
             .seal(&SealRequest {
                 cut_id: self.cut.clone(),
+                agent_id: plan
+                    .source
+                    .seal_owner
+                    .as_ref()
+                    .map(|owner| owner.agent_id.clone()),
+                claim_epoch: plan
+                    .source
+                    .seal_owner
+                    .as_ref()
+                    .map(|owner| owner.claim_epoch),
                 items: plan.source.items.clone(),
                 receiver: None,
                 archive: Some(SealArchive {
@@ -1714,6 +1728,16 @@ impl Source {
     fn seal_request(&self, plan: &Plan) -> SealRequest {
         SealRequest {
             cut_id: self.cut.clone(),
+            agent_id: plan
+                .source
+                .seal_owner
+                .as_ref()
+                .map(|owner| owner.agent_id.clone()),
+            claim_epoch: plan
+                .source
+                .seal_owner
+                .as_ref()
+                .map(|owner| owner.claim_epoch),
             items: plan.source.items.clone(),
             receiver: Some(plan.to.clone()),
             archive: None,
@@ -1729,6 +1753,7 @@ impl Source {
             }
         } else {
             self.check_target(plan).await?;
+            self.choose_seal_owner(plan).await?;
             row.seal_sent = true;
             self.save(row, plan, false).await?;
             if row.abort_requested.is_some() {
@@ -2733,6 +2758,8 @@ mod tests {
             .client()
             .seal_hub(&SealRequest {
                 cut_id: row.cut_id.clone(),
+                agent_id: None,
+                claim_epoch: None,
                 items: vec![item],
                 receiver: Some("02".repeat(16)),
                 archive: None,
