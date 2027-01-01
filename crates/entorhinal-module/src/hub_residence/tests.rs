@@ -71,6 +71,10 @@ impl SnapshotClaims for Image {
 }
 
 type ArchiveWrite = (u64, String, u64, Value);
+type RecoveryInput = (
+    HubSql,
+    tokio::sync::mpsc::UnboundedSender<Result<(), String>>,
+);
 
 struct TestBackend {
     keys: Arc<TestKeys>,
@@ -87,6 +91,7 @@ struct TestBackend {
     /// A computer whose membership join entry this backend has not applied
     /// yet: it is neither a current nor a known member.
     joining: std::sync::Mutex<Option<&'static str>>,
+    recovery_input: Mutex<Option<RecoveryInput>>,
 }
 
 impl TestBackend {
@@ -97,6 +102,39 @@ impl TestBackend {
 
 #[async_trait]
 impl Backend for TestBackend {
+    async fn observe_recovery(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let Some((sql, saved)) = self.recovery_input.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        let scope = crate::hub_recovery::snapshot(&sql, deadline).await?;
+        let signer = ClaustrumCredentialResolver::with_target(self.keys.clone(), 0);
+        let result = crate::hub_recovery::Service {
+            sql,
+            snapshot: scope,
+            membership: self,
+            signer: &signer,
+            vault: self.keys.as_ref(),
+            machine: A,
+            bucket: None,
+            deadline,
+        }
+        .observe_bucket(key, bytes)
+        .await;
+        saved
+            .send(
+                result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|error| error.code.clone()),
+            )
+            .unwrap();
+        result
+    }
     fn membership_ready(&self) -> bool {
         true
     }
@@ -260,6 +298,34 @@ impl Backend for TestBackend {
     }
 }
 
+impl crate::hub_recovery::Proof for TestBackend {
+    fn ready(&self, _: u64) -> bool {
+        true
+    }
+    fn own_signing_ep(&self, _: u64) -> Option<u64> {
+        Some(0)
+    }
+    fn episode_at(&self, id: &str, _: u64) -> Option<u64> {
+        [A, B].contains(&id).then_some(0)
+    }
+    fn first_admitted(&self, _: &str, _: u64, _: u64) -> Option<u64> {
+        None
+    }
+    fn closed_at(&self, _: &str, _: u64, _: u64) -> Option<u64> {
+        None
+    }
+    fn signed(&self, envelope: &UnverifiedRecord, _: u64) -> Result<(), HandlerError> {
+        if envelope.signed_by(&self.keys.public_hex()) {
+            Ok(())
+        } else {
+            Err(HandlerError::new(
+                "signature_invalid",
+                "Test signature does not match",
+            ))
+        }
+    }
+}
+
 /// Install a ready read-side service over one claim already accepted by the watch.
 pub(crate) fn install_observed_claim(handler: &ProjectsHandler, agent: &str, holder: &str) {
     install_observed_body(handler, agent, json!(Record::new(holder, 0, 1, false)));
@@ -310,6 +376,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             restore_write: Default::default(),
             fenced_residence: Default::default(),
             joining: Default::default(),
+            recovery_input: Default::default(),
         }),
         snapshot: Arc::new(Image),
         box_id: A.into(),
@@ -337,8 +404,10 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
         .unwrap()
         .replace(Running {
             service,
+            fenced: false,
             watch: tokio::spawn(std::future::pending()),
-            recovery: tokio::spawn(std::future::pending()),
+            recovery: None,
+            permissions: tokio::spawn(std::future::pending()),
             seed: None,
             epochs: None,
         })
@@ -401,6 +470,101 @@ struct Fixture {
     path: PathBuf,
 }
 
+#[tokio::test]
+async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_hold() {
+    let f = Fixture::new("fenced-recovery-readiness", "unexpected_write");
+    let hub = "1".repeat(64);
+    let fleet = "2".repeat(32);
+    let incident_id = "3".repeat(32);
+    let store = f.residence.sql.test_store();
+    store.initialize_hub_join_replay(&hub).unwrap();
+    let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+    db.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=1,last_seen_head=1 WHERE id=1", []).unwrap();
+    db.execute("INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin,entry_id,log_position)
+                VALUES('hub.snapshot','{}','log',0,'entorhinal','local','log',?1,1)", [&fleet]).unwrap();
+    drop(db);
+    let handler = ProjectsHandler::with_runtime("fenced-recovery-readiness".into(), || 0);
+    *handler.store.lock().unwrap() = Some(store);
+    handler.health.origin.set_daemon(Some(A.into()));
+    install_observed_claim(&handler, AGENT, A);
+    handler.hub_residence.lock().unwrap().take();
+    let deadline = Instant::now() + BUDGET;
+    let reply = |value: Result<Vec<u8>, HandlerError>| {
+        value.map_err(|error| (error.code, error.message, error.detail))
+    };
+    let before_where = reply(handler.agent_where(json!({"agent_id":AGENT})));
+    let before_mail = reply(handler.mail_active(json!({}), deadline).await);
+
+    let key = format!("recovery.hold.{incident_id}.{B}");
+    let value = f
+        .sign(
+            &key,
+            "recovery",
+            B,
+            &"4".repeat(32),
+            json!({
+                "v":1,"incident_id":incident_id,"fleet_id":fleet,"hub_id":hub,"origin":B,
+            }),
+        )
+        .await;
+    let (saved, mut finished) = tokio::sync::mpsc::unbounded_channel();
+    *f.backend.recovery_input.lock().unwrap() = Some((f.residence.sql.clone(), saved));
+    let delivery = WatchedEntry {
+        key: key.clone(),
+        revision: 1,
+        value,
+        operation: Operation::Put,
+    };
+    let feed = crate::hub_transport::test_kv_feed(f.residence.health.clone(), move || {
+        futures_util::stream::iter([
+            (0, KvDelivery::CaughtUp),
+            (
+                1,
+                KvDelivery::Entry(WatchedEntry {
+                    key: delivery.key.clone(),
+                    revision: delivery.revision,
+                    value: delivery.value.clone(),
+                    operation: Operation::Put,
+                }),
+            ),
+        ])
+        .chain(futures_util::stream::pending())
+    });
+    *handler.hub_residence.lock().unwrap() = Some(Running {
+        service: f.residence.clone(),
+        fenced: true,
+        watch: tokio::spawn(f.residence.clone().watch(feed, true)),
+        recovery: None,
+        permissions: tokio::spawn(std::future::pending()),
+        seed: None,
+        epochs: None,
+    });
+    assert_eq!(finished.recv().await, Some(Ok(())));
+    assert!(matches!(
+        f.residence
+            .sql
+            .test_store()
+            .hub_recovery_record(&key)
+            .unwrap(),
+        Some(entorhinal_core::hub_recovery::StoredRecoveryRecord::Verified { .. })
+    ));
+    assert!(!f.residence.watched.read().unwrap().initial);
+    assert!(handler.residence().is_none());
+    assert_eq!(
+        reply(handler.agent_where(json!({"agent_id":AGENT}))),
+        before_where
+    );
+    assert_eq!(
+        reply(
+            handler
+                .mail_active(json!({}), Instant::now() + BUDGET)
+                .await
+        ),
+        before_mail
+    );
+    handler.stop_hub_residence().await;
+}
+
 impl Fixture {
     fn new(name: &str, reply_code: &'static str) -> Self {
         let (path, descriptor) = crate::tests::scratch_descriptor(name);
@@ -418,6 +582,7 @@ impl Fixture {
             restore_write: Default::default(),
             fenced_residence: Default::default(),
             joining: Default::default(),
+            recovery_input: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut leases = role_leases::Leases::default();
@@ -817,8 +982,10 @@ mod restore_driver {
             handler.health.hub_membership.store(1, Ordering::Relaxed);
             *handler.hub_residence.lock().unwrap() = Some(Running {
                 service: hub.residence.clone(),
+                fenced: false,
                 watch: tokio::spawn(std::future::pending()),
-                recovery: tokio::spawn(std::future::pending()),
+                recovery: None,
+                permissions: tokio::spawn(std::future::pending()),
                 seed: None,
                 epochs: None,
             });
@@ -2519,8 +2686,10 @@ async fn has_device_removal_intake_pauses_while_join_target_or_seeding_holds() {
     let handler = ProjectsHandler::new().unwrap();
     *handler.hub_residence.lock().unwrap() = Some(Running {
         service: f.residence.clone(),
+        fenced: false,
         watch: tokio::spawn(std::future::pending()),
-        recovery: tokio::spawn(std::future::pending()),
+        recovery: None,
+        permissions: tokio::spawn(std::future::pending()),
         seed: None,
         epochs: Some((Arc::new(StubIntake), tokio::spawn(std::future::pending()))),
     });

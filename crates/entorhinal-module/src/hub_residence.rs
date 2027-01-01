@@ -394,6 +394,7 @@ pub(super) struct Residence {
 
 pub(super) struct Running {
     pub service: Arc<Residence>,
+    fenced: bool,
     watch: tokio::task::JoinHandle<()>,
     recovery: Option<tokio::task::JoinHandle<()>>,
     permissions: tokio::task::JoinHandle<()>,
@@ -518,6 +519,7 @@ impl Runtime {
             watches: self.watches.clone(),
         });
         *running = Some(Running {
+            fenced,
             watch: tokio::spawn(service.clone().watch(feed, fenced)),
             recovery: (!fenced).then(|| tokio::spawn(service.clone().recover())),
             permissions,
@@ -531,9 +533,9 @@ impl Runtime {
         if !fenced {
             self.role_leases.attach(Some(service.clone()));
             self.move_wake.attach_hub(Some(&service));
-        }
-        if let Some(watches) = self.watches.upgrade() {
-            watches.current_sessions.invalidate();
+            if let Some(watches) = self.watches.upgrade() {
+                watches.current_sessions.invalidate();
+            }
         }
         Ok(service)
     }
@@ -571,6 +573,7 @@ pub(super) fn running_service(slot: &Mutex<Option<Running>>) -> Option<Arc<Resid
     slot.lock()
         .unwrap()
         .as_ref()
+        .filter(|running| !running.fenced)
         .map(|running| running.service.clone())
 }
 
@@ -626,8 +629,10 @@ impl Runtime {
         self.move_wake.attach_hub(None);
         let running = self.slot.lock().unwrap().take();
         if let Some(mut running) = running {
-            if let Some(watches) = self.watches.upgrade() {
-                watches.current_sessions.invalidate();
+            if !running.fenced {
+                if let Some(watches) = self.watches.upgrade() {
+                    watches.current_sessions.invalidate();
+                }
             }
             running.watch.abort();
             if let Some(recovery) = &running.recovery {
@@ -994,7 +999,11 @@ impl Residence {
                         self.reset_role_watch();
                         self.forget_dropped(&pending);
                     }
-                    FeedEvent::Item(KvDelivery::CaughtUp) => self.finish_initial_watch(),
+                    FeedEvent::Item(KvDelivery::CaughtUp) => {
+                        if !fenced {
+                            self.finish_initial_watch();
+                        }
+                    }
                     FeedEvent::Item(KvDelivery::Entry(entry)) => {
                         if fenced && !entry.key.starts_with("recovery.") {
                             continue;
