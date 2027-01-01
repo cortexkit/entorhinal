@@ -90,7 +90,7 @@ const BUCKET: &str = "residence";
 pub(super) const BUCKET_RESET: &str = "hub_bucket_reset";
 const HUB_UNAVAILABLE: &str = "hub_unavailable";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const BARRIER_DEGRADE_AFTER: Duration = Duration::from_secs(60);
+pub(super) const BARRIER_DEGRADE_AFTER: Duration = Duration::from_secs(60);
 const MAX_KV_VALUE: i32 = 16 * 1024;
 const MAX_KV_BYTES: i64 = 64 * 1024 * 1024;
 
@@ -458,20 +458,14 @@ impl Hub {
     fn observe_hub_error(health: &HealthGauges, error: &BusError) {
         match error {
             BusError::HubUnavailable(HubUnavailableReason::NotSetUp) => {
-                health
-                    .hub_setup_state
-                    .store(HealthGauges::HUB_SETUP_NOT_SET_UP, Ordering::Relaxed);
+                health.observe_hub_setup(HealthGauges::HUB_SETUP_NOT_SET_UP);
             }
             BusError::HubUnavailable(HubUnavailableReason::Unreachable) => {
-                health
-                    .hub_setup_state
-                    .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+                health.observe_hub_setup(HealthGauges::HUB_SETUP_CONFIGURED);
             }
             BusError::HubUnavailable(HubUnavailableReason::Moving) => {
                 health.hub.movement.observe_moving();
-                health
-                    .hub_setup_state
-                    .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+                health.observe_hub_setup(HealthGauges::HUB_SETUP_CONFIGURED);
             }
             _ => {}
         }
@@ -488,9 +482,7 @@ impl Hub {
         if let Err(error) = client.client() {
             Self::observe_hub_error(health, &error);
         } else if *client.connection_state().borrow() == BusState::Connected {
-            health
-                .hub_setup_state
-                .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+            health.observe_hub_setup(HealthGauges::HUB_SETUP_CONFIGURED);
             health.hub.movement.observe(ConnectionState {
                 hub: client.hub().map(|hub| HubRef {
                     id: hub.id().to_owned(),

@@ -119,8 +119,7 @@ impl ProjectsHandler {
         let mut task = self.catch_up_task.lock().unwrap();
         if task.as_ref().is_none_or(|task| task.is_finished()) {
             self.health
-                .hub_setup_state
-                .store(HealthGauges::HUB_SETUP_PROBING, Ordering::Relaxed);
+                .observe_hub_setup(HealthGauges::HUB_SETUP_PROBING);
             let worker = Worker {
                 health: self.health.clone(),
                 hub_switch: switch.clone(),
@@ -454,8 +453,7 @@ impl Worker {
             let head = match head {
                 Ok(head) => {
                     self.health
-                        .hub_setup_state
-                        .store(HealthGauges::HUB_SETUP_CONFIGURED, Ordering::Relaxed);
+                        .observe_hub_setup(HealthGauges::HUB_SETUP_CONFIGURED);
                     probes.succeeded();
                     head
                 }

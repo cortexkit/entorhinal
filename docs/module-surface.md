@@ -141,6 +141,13 @@ start a streak, and failures inside the bus SDK's automatic reconnect loop
 are not visible to the module. The federated hub is still reported separately,
 including `hubConnected` and `hubResetBucket`.
 
+When sharing is enabled and the bus reports that no hub is chosen for at least
+60 seconds, live health reports `Degraded` with detail `hub_not_chosen`: “No main
+computer is chosen for your shared list. Run `ck callosum hub set self` here, or
+connect this computer with the others.” A chosen hub that cannot be reached is
+not reported as unchosen; the existing catch-up warning uses `hub_not_ready`.
+Pending joins and hub moves keep their own health summaries. The offline doctor
+checks do not query the bus; use `ck health entorhinal` for live hub state.
 While the hub log waits at an entry it can't verify yet, `hubLogHold` is
 `{code, writer}`: `writer_unknown` when this computer has no key for the writer,
 or `vouch_conflict` when the computers vouching for it disagree, with their ids

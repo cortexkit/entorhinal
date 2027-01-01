@@ -226,6 +226,68 @@ async fn hub_health_is_absent_for_unswitched_store_and_reads_stay_local() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hub_health_distinguishes_no_hub_chosen_from_unreachable() {
+    use subc_client_rs::HealthStatus;
+
+    let handler = crate::ProjectsHandler::with_runtime("no-hub-chosen".into(), || 7);
+    let health = &handler.health;
+    health.store_ready.store(true, Ordering::Relaxed);
+    health.log_mode.store(3, Ordering::Relaxed);
+    Hub::observe_hub_error(
+        health,
+        &BusError::HubUnavailable(HubUnavailableReason::NotSetUp),
+    );
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert_eq!(handler.health().await.status, HealthStatus::Ok);
+    Hub::observe_hub_error(
+        health,
+        &BusError::HubUnavailable(HubUnavailableReason::NotSetUp),
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert_eq!(report.detail.as_deref(), Some("hub_not_chosen"));
+    assert_eq!(report.summary.as_deref(), Some("No main computer is chosen for your shared list. Run `ck callosum hub set self` here, or connect this computer with the others."));
+
+    health
+        .hub
+        .movement
+        .set_join_target(Some(crate::hub_join::Target {
+            hub: crate::hub_move::HubRef {
+                id: "ab".repeat(32),
+                generation: 1,
+            },
+            fleet: "ab".repeat(16),
+            old_fleet: "ef".repeat(16),
+        }))
+        .unwrap();
+    let joining = handler.health().await;
+    assert_eq!(joining.detail.as_deref(), Some("hub_join_pending"));
+    assert_eq!(
+        joining.summary.as_deref(),
+        Some("Joining another hub waits for your confirmation on this computer.")
+    );
+    health.hub.movement.set_join_target(None).unwrap();
+
+    health.log_mode.store(0, Ordering::Relaxed);
+    assert_eq!(handler.health().await.status, HealthStatus::Ok);
+    health.log_mode.store(3, Ordering::Relaxed);
+    health.hub_membership.store(1, Ordering::Release);
+    health.hub.record_barrier_state(false);
+    Hub::observe_hub_error(
+        health,
+        &BusError::HubUnavailable(HubUnavailableReason::Unreachable),
+    );
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let report = handler.health().await;
+    assert_eq!(report.detail.as_deref(), Some("hub_not_ready"));
+    assert_eq!(
+        report.summary.as_deref(),
+        Some("Shared Fonso locations and role leases are waiting for the hub to catch up.")
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn hub_health_degrades_after_sixty_seconds_at_unready_barrier_and_clears_on_ready() {
     let handler = crate::ProjectsHandler::with_runtime("hub-barrier-health".into(), || 7);
     handler.health.store_ready.store(true, Ordering::Relaxed);
