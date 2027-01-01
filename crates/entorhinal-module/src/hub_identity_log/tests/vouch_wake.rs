@@ -43,6 +43,7 @@ async fn hub_vouch_idle_publisher_wakes_for_person_verified_roster_change() {
         box_id: A.parse().unwrap(),
         base: tail.base,
         membership: tail.membership.clone(),
+        linked: tail.linked.clone(),
         epoch: None,
     };
     assert!(log.membership.publication(1).is_none());
