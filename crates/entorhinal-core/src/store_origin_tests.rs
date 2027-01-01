@@ -382,6 +382,10 @@ fn seed_hub_tables(store: &RegistryStore) {
             VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_recovery_record(key,kind,incident_id,signer,envelope,body_sha256,state)
             VALUES('recovery.hold.i.s','hold','i','s',X'01','0000000000000000000000000000000000000000000000000000000000000000','verified');
+        INSERT INTO hub_recovery_incident(incident_id,fleet_id,hub_id,finished_phase,finished_at)
+            VALUES('i','fleet-old','hub-old','complete',100);
+        INSERT INTO hub_recovery_incident(incident_id,fleet_id,hub_id,finished_phase,finished_at,expired_at)
+            VALUES('expired','fleet-old','hub-old','overridden',1,34560000001);
         INSERT INTO hub_leave_receipt(request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id)
             VALUES('leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_reconcile_incident(id,incident_id,fleet_id,hub_id,origin,cause,detected_at_ms,local_applied_position)
