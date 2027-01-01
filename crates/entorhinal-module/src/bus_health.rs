@@ -32,13 +32,19 @@ pub(super) struct Outage {
 }
 
 impl Tracker {
-    pub(super) async fn connect_bus<E>(
-        &self,
-        attempt: impl Future<Output = Result<BusClient, E>>,
-    ) -> Result<BusClient, E> {
-        let client = self.connect(attempt).await?;
-        self.watch(client.connection_state(), client.connection_changes());
-        Ok(client)
+    /// Boxes the attempt: a bus connection's state takes about 39 KB, and every
+    /// caller up to the request handler would otherwise carry it inline. In
+    /// debug builds those copies overflow a 2 MiB thread stack.
+    pub(super) fn connect_bus<'a, E: Send + 'a>(
+        &'a self,
+        attempt: impl Future<Output = Result<BusClient, E>> + Send + 'a,
+    ) -> impl Future<Output = Result<BusClient, E>> + Send + 'a {
+        let attempt = Box::pin(attempt);
+        async move {
+            let client = self.connect(attempt).await?;
+            self.watch(client.connection_state(), client.connection_changes());
+            Ok(client)
+        }
     }
 
     fn watch(&self, state: watch::Receiver<ConnectionState>, maintenance: watch::Receiver<u64>) {

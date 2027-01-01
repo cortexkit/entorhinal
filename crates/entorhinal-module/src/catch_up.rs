@@ -350,10 +350,13 @@ impl Worker {
                     self.health.hub_membership.store(1, Ordering::Release);
                     let started = Instant::now();
                     let mut timings = crate::hub_join::timing::Steps::default();
-                    let result = self
-                        .hub_switch
-                        .resume_join(&self.hub_runtime, pending, deadline, &mut timings)
-                        .await;
+                    let result = Box::pin(self.hub_switch.resume_join(
+                        &self.hub_runtime,
+                        pending,
+                        deadline,
+                        &mut timings,
+                    ))
+                    .await;
                     timings.log("startup", started, &result);
                     log_switch_result(&mut switch_error, &result);
                     if result.is_ok() {
