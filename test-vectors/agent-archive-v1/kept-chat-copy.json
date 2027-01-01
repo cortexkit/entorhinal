@@ -1,0 +1,88 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "11111111111111111111111111111111"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive-kept-copy"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "kept_chat_copy": {
+          "message": "Archive me is archived. Computer A kept its own copy of the chats, because it had changed."
+        },
+        "state": {
+          "kind": "done"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "frames": [
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "state": {
+            "kind": "releasing",
+            "waiting_on": [
+              "entorhinal",
+              "optional",
+              "runner",
+              "engram"
+            ]
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "kept_chat_copy": {
+            "message": "Archive me is archived. Computer A kept its own copy of the chats, because it had changed."
+          },
+          "state": {
+            "kind": "done"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "type": "StreamEnd"
+      }
+    ],
+    "op": "agent.archive_watch",
+    "principal": {
+      "kind": "direct"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  }
+]

@@ -146,6 +146,7 @@ impl ProjectsHandler {
         })?;
         let mut view = view.ok_or_else(unknown_move)?;
         if let Some(row) = &row {
+            crate::move_source::keep_copy::show_fact(&mut view, row);
             show_skipped(&mut view, row);
             show_losses(&mut view, row);
         }
@@ -165,6 +166,7 @@ impl ProjectsHandler {
         })?;
         for view in &mut views {
             if let Some(row) = rows.iter().find(|r| view["cut_id"] == r.cut_id.as_str()) {
+                crate::move_source::keep_copy::show_fact(view, row);
                 show_skipped(view, row);
                 show_losses(view, row);
             }

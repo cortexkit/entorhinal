@@ -1528,6 +1528,13 @@ Rules are in [agent-move-contract.md](agent-move-contract.md#12-archive-and-rest
 | `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |
 | `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow, without confirmation; paired desktop for archive cancel only, with confirmation | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |
 
+Source `agent.move_status` and `agent.moves` entries, and the terminal
+`agent.archive_status` and `agent.archive_watch` replies, include
+`kept_chat_copy: {message}` when changed chats forced the source computer to
+keep its own copy. The move is still `released` (or the archive `done`); the
+message explains where the Fonso is and why the chats were kept. The field is
+omitted otherwise. See [the move contract](agent-move-contract.md).
+
 `agent.archive_targets` includes `open_archive` or `open_restore` when this
 computer has an open cut of that kind for the Fonso. The object contains
 `cut_id`, `state`, `created_at_ms`, and `updated_at_ms`. Neither key is present

@@ -129,6 +129,10 @@ becomes busy during the confirmation prompt, and the reply is `agent_busy`.
 
 ## Re-record and check
 
+`kept-chat-copy.json` records a move whose activated destination stays in
+place after `cut.handoff` refuses. The source resumes after aborting the cut
+and reports `kept_chat_copy` in its released status and list entry.
+
 From the repository root:
 
 ```sh

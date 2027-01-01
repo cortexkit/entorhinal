@@ -22,6 +22,7 @@ mod catalog_use;
 mod failures;
 mod hub_members;
 mod install_readiness;
+mod keep_copy;
 mod legacy_archive;
 mod member_name_sync;
 mod move_record_gone;
@@ -785,6 +786,7 @@ async fn served_agent_archive_v1_records_match_published_files() {
             ("source-failures.json", Box::pin(failures::source()).await),
             ("restore-failures.json", restore_failures),
             ("race.json", Box::pin(race::run()).await),
+            ("kept-chat-copy.json", Box::pin(keep_copy::record()).await),
         ]));
     }))
     .await;

@@ -81,6 +81,14 @@ pub(crate) struct CutRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReleaseRequest {
+    pub(crate) cut_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) keep_copy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SealRequest {
     #[serde(rename = "cutId")]
@@ -209,7 +217,7 @@ pub(crate) enum Request {
     #[serde(rename = "cut.accept")]
     Accept(CutRequest),
     #[serde(rename = "cut.release")]
-    Release(CutRequest),
+    Release(ReleaseRequest),
 }
 
 impl Request {
@@ -234,8 +242,8 @@ impl Request {
             | Self::Read(request)
             | Self::Handoff(request)
             | Self::Abort(request)
-            | Self::Accept(request)
-            | Self::Release(request) => &request.cut_id,
+            | Self::Accept(request) => &request.cut_id,
+            Self::Release(request) => &request.cut_id,
         }
     }
 
@@ -795,9 +803,21 @@ impl DoorClient {
         self.call(Request::Accept(cut.clone())).await
     }
     pub(crate) async fn release(&self, cut: &CutRequest) -> Result<ReleaseReply, DoorError> {
+        self.release_with_copy(cut, false).await
+    }
+
+    pub(crate) async fn release_with_copy(
+        &self,
+        cut: &CutRequest,
+        keep_copy: bool,
+    ) -> Result<ReleaseReply, DoorError> {
         // Release is idempotent and status cannot recover its stored outcome.
         // Leave retries to the durable releaser instead of probing cut.status.
-        self.once(&Request::Release(cut.clone())).await
+        self.once(&Request::Release(ReleaseRequest {
+            cut_id: cut.cut_id.clone(),
+            keep_copy,
+        }))
+        .await
     }
     /// Discards a waiting stream that a move delivered for `module` and that
     /// module never wrote to here. An exact repeat answers the same reply; a

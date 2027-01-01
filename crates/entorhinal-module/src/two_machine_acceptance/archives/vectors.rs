@@ -112,7 +112,9 @@ pub(super) fn verify_in(directory: &str, files: BTreeMap<&str, Vec<u8>>) {
         let path = root.join(name);
         sums.push_str(&format!("{:x}  {name}\n", Sha256::digest(&bytes)));
         if refresh {
-            std::fs::write(&path, bytes).unwrap();
+            if !std::fs::read(&path).is_ok_and(|current| current == bytes) {
+                std::fs::write(&path, bytes).unwrap();
+            }
         } else {
             assert_eq!(std::fs::read(&path).unwrap(), bytes, "{}", path.display());
         }

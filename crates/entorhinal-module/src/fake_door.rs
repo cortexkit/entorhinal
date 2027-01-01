@@ -1335,7 +1335,7 @@ fn archive_op(
             cut.outcome = Some(ReleaseOutcome::Aborted);
             Ok(released_reply(ReleaseOutcome::Aborted))
         }
-        Request::Release(_) => {
+        Request::Release(release) => {
             if let Some(outcome) = cut.outcome {
                 return Ok(released_reply(outcome));
             }
@@ -1343,6 +1343,9 @@ fn archive_op(
                 return Err(archive_refusal("archive_not_written", None));
             }
             cut.outcome = Some(ReleaseOutcome::Published);
+            if release.keep_copy {
+                return Ok(released_reply(ReleaseOutcome::Published));
+            }
             let refs: Vec<_> = cut.items.iter().map(|i| i.session_ref.clone()).collect();
             for session_ref in refs {
                 state

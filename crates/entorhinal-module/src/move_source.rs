@@ -43,6 +43,8 @@ use std::{
     time::Duration,
 };
 
+pub(super) mod keep_copy;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Progress {
     #[serde(default)]
@@ -104,6 +106,8 @@ struct Progress {
     archive_writer_ep: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep_copy: Option<keep_copy::Recovery>,
 }
 
 impl Progress {
@@ -651,7 +655,7 @@ impl Source {
     async fn save(&self, row: &mut AgentMove, plan: &Plan, clear: bool) -> Result<(), Failure> {
         row.plan =
             serde_json::to_value(plan).map_err(|_| Failure::new("plan.save", "plan_malformed"))?;
-        if plan.hub_gen.is_some() && row.step == Step::Released {
+        if plan.hub_gen.is_some() && row.step == Step::Released && plan.source.keep_copy.is_none() {
             // The receiver releases the hub objects; the source still has a
             // local reservation. Queue its release with the terminal checkpoint
             // so a restart cannot miss it. The store preserves any prior outcome.
@@ -2188,12 +2192,42 @@ impl Source {
         if record.state != State::Activated {
             return Err(Failure::new("hub.move", "invalid_state"));
         }
-        let handoff = self
-            .worker
-            .door
-            .handoff(&self.door_cut())
+        if plan.source.keep_copy.is_some() {
+            self.finish_keep_copy(row, plan).await?;
+        } else {
+            self.release_handoff(row, plan).await?;
+        }
+        self.release_participants(
+            row,
+            plan,
+            ReleaseDestination::Computer {
+                skipped: &record.skipped,
+            },
+        )
+        .await?;
+        let seen = hub_seen.ok_or_else(state_conflict)?;
+        let mut body = seen.body.clone();
+        body.state = HubState::Released;
+        row.record_version = self
+            .hub()?
+            .write_move(&body, Some(seen))
             .await
-            .map_err(|e| Failure::door("cut.handoff", e))?;
+            .map_err(hub_failure)? as i64;
+        self.forget_carried(row, plan).await?;
+        Self::change_step(row, plan, Step::Released);
+        self.save(row, plan, true).await?;
+        Ok(Duration::ZERO)
+    }
+
+    async fn release_handoff(&self, row: &mut AgentMove, plan: &mut Plan) -> Result<(), Failure> {
+        let handoff = match self.worker.door.handoff(&self.door_cut()).await {
+            Ok(handoff) => handoff,
+            Err(error) if keep_copy::history_changed(&error) => {
+                self.start_keep_copy(row, plan, false).await?;
+                return self.finish_keep_copy(row, plan).await;
+            }
+            Err(error) => return Err(Failure::door("cut.handoff", error)),
+        };
         if plan.source.handoff_state != Some(handoff.state) {
             // The first handoff checkpoint must precede any participant release.
             // An existing checkpoint without a box means omit it, even on an
@@ -2220,32 +2254,21 @@ impl Source {
             if !status.handoff.is_some_and(|h| {
                 matches!(h.state, HandoffState::Released | HandoffState::TakenOver)
             }) {
+                if handoff
+                    .code
+                    .as_deref()
+                    .is_some_and(keep_copy::changes_chats)
+                {
+                    self.start_keep_copy(row, plan, false).await?;
+                    return self.finish_keep_copy(row, plan).await;
+                }
                 return Err(Failure::new(
                     "cut.handoff",
                     handoff.code.as_deref().unwrap_or("handoff_not_covered"),
                 ));
             }
         }
-        self.release_participants(
-            row,
-            plan,
-            ReleaseDestination::Computer {
-                skipped: &record.skipped,
-            },
-        )
-        .await?;
-        let seen = hub_seen.ok_or_else(state_conflict)?;
-        let mut body = seen.body.clone();
-        body.state = HubState::Released;
-        row.record_version = self
-            .hub()?
-            .write_move(&body, Some(seen))
-            .await
-            .map_err(hub_failure)? as i64;
-        self.forget_carried(row, plan).await?;
-        Self::change_step(row, plan, Step::Released);
-        self.save(row, plan, true).await?;
-        Ok(Duration::ZERO)
+        Ok(())
     }
 
     async fn release_archive(
@@ -2260,15 +2283,7 @@ impl Source {
             .ok_or_else(|| Failure::new("archive.release", "archive_id_missing"))?;
         self.release_participants(row, plan, ReleaseDestination::Archive(archive_id))
             .await?;
-        let reply = self
-            .worker
-            .door
-            .release(&self.door_cut())
-            .await
-            .map_err(|e| Failure::door("cut.release", e))?;
-        if reply.outcome != ReleaseOutcome::Published {
-            return Err(Failure::new("cut.release", "door_protocol"));
-        }
+        self.release_archive_door(row, plan).await?;
         self.forget_carried(row, plan).await?;
         Self::change_step(row, plan, Step::Done);
         self.save(row, plan, true).await

@@ -194,7 +194,10 @@ pub(super) fn read_status(
         .ok_or_else(|| {
             HandlerError::new("unknown_cut", "no local cut of this kind has that cut_id")
         })?;
-    Ok(json!({"cut_id":row.cut_id,"agent_id":row.agent_id,"state":cut_state(&row, kind)}))
+    let mut view =
+        json!({"cut_id":row.cut_id,"agent_id":row.agent_id,"state":cut_state(&row, kind)});
+    crate::move_source::keep_copy::show_fact(&mut view, &row);
+    Ok(view)
 }
 
 fn modules(row: &AgentMove) -> impl Iterator<Item = &str> {
