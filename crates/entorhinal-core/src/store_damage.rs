@@ -114,3 +114,49 @@ impl Database {
         result
     }
 }
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        // Closing normally writes the log into the database. Once damage was
+        // met that could destroy what a repair needs, and the library sees only
+        // the errors that its own calls return, not those of the read
+        // connection or of a query that kept its error to itself.
+        if self.damage.detected() {
+            self.inner.keep_log_at_close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+
+    use crate::{scratch_cleanup::ScratchCleanup, RegistryStore};
+
+    #[test]
+    fn closing_keeps_the_log_only_after_damage() {
+        for damaged in [false, true] {
+            let folder = std::env::temp_dir().join(format!(
+                "ck-entorhinal-damage-{damaged}-{}",
+                std::process::id()
+            ));
+            let _cleanup = ScratchCleanup(folder.clone());
+            let store = RegistryStore::open(&StorageDescriptor {
+                module_id: "entorhinal".into(),
+                storage_namespace: "test".into(),
+                isolation: Isolation::Module,
+                backend: StorageBackend::Sqlite {
+                    path: folder.join("store.db").to_str().unwrap().into(),
+                },
+            })
+            .unwrap();
+            let log = folder.join("store.db-wal");
+            assert!(std::fs::metadata(&log).unwrap().len() > 0);
+            if damaged {
+                store.damage().mark();
+            }
+            drop(store);
+            assert_eq!(log.exists(), damaged);
+        }
+    }
+}
