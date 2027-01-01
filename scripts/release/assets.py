@@ -38,6 +38,9 @@ MANIFEST_NAME = "release-manifest.json"
 RESTORE_DECLARATION = {
     "how": "command",
     "how_joined": "command",
+    # A backup of another group is refused here; nothing may be downloaded for or
+    # placed in another module before that answer.
+    "check_first": True,
     "copies": True,
 }
 # Every file `assemble` writes, and so every file a release publishes.
