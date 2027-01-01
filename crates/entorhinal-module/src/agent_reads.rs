@@ -2177,6 +2177,7 @@ mod tests {
             "mail.access",
         ];
         let expected_mutations = [
+            crate::record_creation::WORKSPACE,
             "placement.backfill",
             "user.set",
             "store.adopt",

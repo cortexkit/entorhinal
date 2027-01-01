@@ -22,6 +22,8 @@ use crate::{
 };
 
 const DIRECTORY: &str = "projects-place-v1";
+#[path = "projects_place/phone_creation.rs"]
+mod phone_creation;
 const PAIRED_DESKTOP: RouteKey = (80, 1);
 const PAIRED_PHONE: RouteKey = (81, 1);
 const WORKSPACE: &str = "wk-studio";

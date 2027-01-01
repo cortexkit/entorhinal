@@ -1,0 +1,279 @@
+use entorhinal_core::{
+    agent::AgentPrecheck, record_creation::Creation, RegisterRequest, RegistryStore,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
+use subc_protocol::{scope::FederatedPeerClass, Principal};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::time::{timeout_at, Instant};
+
+use crate::{invalid_params, HandlerError, ProjectsHandler, RouteAdmission};
+
+pub(super) use entorhinal_core::record_creation::WORKSPACE;
+
+mod prompt;
+use prompt::{CreationPrompt, Kind};
+
+pub(super) fn phone(admission: &RouteAdmission) -> bool {
+    admission
+        .paired_peer()
+        .is_some_and(|peer| peer.peer_class == FederatedPeerClass::Phone)
+}
+
+pub(super) fn admit_workspace(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    if (admission.principal == Some(Principal::Direct) && admission.is_unscoped_local())
+        || (admission.flow_id.is_none()
+            && admission.claim_scope().is_none()
+            && (phone(admission) || admission.paired_app_device().is_some()))
+    {
+        return Ok(());
+    }
+    Err(HandlerError::new(
+        "write_not_permitted",
+        "creating a workspace requires a local operator or paired desktop or phone",
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewWorkspace {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceRequest {
+    name: String,
+    request_key: String,
+}
+
+#[derive(Default)]
+pub(super) struct PhoneCreationKeys(Mutex<HashMap<String, Weak<AsyncMutex<()>>>>);
+
+impl PhoneCreationKeys {
+    async fn acquire(
+        &self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<OwnedMutexGuard<()>, HandlerError> {
+        let lock = {
+            let mut active = self.0.lock().unwrap();
+            active.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lock) = active.get(key).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(AsyncMutex::new(()));
+                active.insert(key.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        timeout_at(deadline, lock.lock_owned()).await.map_err(|_| {
+            HandlerError::new("operator_declined", "the earlier request has not finished")
+        })
+    }
+}
+
+fn normalize_phone(method: &str, params: &mut Value) -> Result<(), HandlerError> {
+    fn trim(params: &mut Value, field: &str) {
+        if let Some(value) = params[field].as_str() {
+            params[field] = json!(value.trim());
+        }
+    }
+    trim(params, "name");
+    if method == WORKSPACE {
+        return Ok(());
+    }
+    if ["roots", "derivedRootParents"].iter().any(|field| {
+        params[*field]
+            .as_array()
+            .is_some_and(|roots| !roots.is_empty())
+    }) {
+        return Err(HandlerError::new(
+            "write_not_permitted",
+            "a phone can only register a project without folders",
+        ));
+    }
+    trim(params, "workspaceId");
+    let workspace = params
+        .as_object_mut()
+        .and_then(|object| object.remove("workspace"));
+    let domain = params.get("domain").cloned();
+    // Include the defaults in well-formed register input. A malformed field
+    // must not mask a conflict with an already used key; decode it after replay.
+    if let Ok(request) = serde_json::from_value::<RegisterRequest>(params.clone()) {
+        *params = json!(request);
+    }
+    if let Some(domain) = domain {
+        params["domain"] = domain;
+    }
+    if let Some(mut workspace) = workspace {
+        trim(&mut workspace, "name");
+        params["workspace"] = workspace;
+    }
+    Ok(())
+}
+
+pub(super) struct PhoneReplay {
+    pub guard: OwnedMutexGuard<()>,
+    pub digest: String,
+    pub reply: Option<Vec<u8>>,
+}
+
+impl ProjectsHandler {
+    pub(super) async fn prepare_phone_creation(
+        &self,
+        method: &str,
+        params: &mut Value,
+        deadline: Instant,
+    ) -> Result<Option<PhoneReplay>, HandlerError> {
+        normalize_phone(method, params)?;
+        let Some(key) = params["requestKey"].as_str().map(str::to_owned) else {
+            return Ok(None);
+        };
+        let guard = self.phone_creation_keys.acquire(&key, deadline).await?;
+        // Check the saved request before validating new names or allocating
+        // IDs. Both the shared and standalone paths use the normalized input.
+        let digest = crate::hub_write::params_digest(method, &json!([params, null]))?;
+        let proof = digest.clone();
+        let op = method.to_owned();
+        let reply = self
+            .read_blocking(method, move |store| {
+                if let Some(reply) = store.hub_local_reply(&key, &proof)? {
+                    return crate::shared_write::hub_reply(reply).map(Some);
+                }
+                Ok(store.phone_creation_cache(&op, &key, &proof)?)
+            })
+            .await?;
+        Ok(Some(PhoneReplay {
+            guard,
+            digest,
+            reply,
+        }))
+    }
+}
+
+pub(super) fn decode(
+    method: &str,
+    mut params: Value,
+    phone: bool,
+) -> Result<Creation, HandlerError> {
+    if method == WORKSPACE {
+        let req: WorkspaceRequest = serde_json::from_value(params).map_err(invalid_params)?;
+        if req.request_key.trim().is_empty() {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "requestKey must not be empty",
+            ));
+        }
+        return Ok(Creation::workspace(
+            workspace_id()?,
+            &req.name,
+            req.request_key,
+            phone,
+        )?);
+    }
+
+    let workspace = params
+        .as_object_mut()
+        .and_then(|object| object.remove("workspace"));
+    let has_domain = params.get("domain").is_some();
+    let mut request: RegisterRequest = serde_json::from_value(params).map_err(invalid_params)?;
+    if !request.roots.is_empty() || !request.derived_root_parents.is_empty() {
+        return Err(HandlerError::new(
+            "write_not_permitted",
+            "a phone can only register a project without folders",
+        ));
+    }
+    if has_domain {
+        return Err(HandlerError::new(
+            "invalid_params",
+            "domain is not supported when creating a project from a phone",
+        ));
+    }
+    let workspace = workspace
+        .map(serde_json::from_value::<NewWorkspace>)
+        .transpose()
+        .map_err(invalid_params)?;
+    if workspace.is_some() && request.workspace_id.is_some() {
+        return Err(HandlerError::new(
+            "invalid_params",
+            "send workspaceId or workspace, not both",
+        ));
+    }
+    if workspace.is_some() {
+        request.workspace_id = Some(workspace_id()?);
+    }
+    if request.project_id.is_none() {
+        request.project_id = Some(format!("pj-{}", &crate::hub_write::new_op_id()?[..16]));
+    }
+    Ok(Creation::project(
+        request,
+        workspace.map(|workspace| workspace.name),
+    )?)
+}
+
+fn workspace_id() -> Result<String, HandlerError> {
+    // Workspace IDs are opaque and must not depend on the name.
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    let hex = crate::log_client::encode_hex(&bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+pub(super) fn precheck(
+    creation: &Creation,
+    store: &RegistryStore,
+    computer: &str,
+    digest: Option<&str>,
+) -> Result<(AgentPrecheck, Option<String>), HandlerError> {
+    if let Some(reply) = creation.cached(store, digest)? {
+        return Ok((AgentPrecheck::Cached(reply), None));
+    }
+    let existing = creation.existing_workspace_name(store)?;
+    let prompt = match creation {
+        Creation::Workspace { name, .. } => {
+            CreationPrompt::new(Kind::Workspace, name, None, computer)
+        }
+        Creation::Project {
+            request,
+            new_workspace,
+        } => {
+            let (kind, workspace) = if let Some(name) = new_workspace {
+                (Kind::ProjectWithNewWorkspace, Some(name.as_str()))
+            } else if let Some(name) = &existing {
+                (Kind::ProjectInWorkspace, Some(name.as_str()))
+            } else {
+                (Kind::Project, None)
+            };
+            CreationPrompt::new(kind, &request.name, workspace, computer)
+        }
+    };
+    Ok((AgentPrecheck::Ready(prompt.summary()), existing))
+}
+
+impl ProjectsHandler {
+    pub(super) fn creation_computer(&self) -> String {
+        self.self_display_name()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                self.health.origin.daemon_id().map_or_else(
+                    || "this computer".into(),
+                    |id| format!("computer {}", id.chars().take(8).collect::<String>()),
+                )
+            })
+    }
+}
