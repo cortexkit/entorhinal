@@ -371,6 +371,9 @@ struct Watched {
     revisions: HashMap<String, u64>,
     role_seen: HashMap<String, (u64, u64)>,
     held: HashSet<String>,
+    /// The writer of each held residence record whose key this computer does not
+    /// have, because the two computers never paired.
+    unmet: HashMap<String, String>,
     move_times: HashMap<String, i64>,
 }
 
@@ -853,6 +856,16 @@ impl Residence {
         Ok(Some((body, record.header().entry_id.clone())))
     }
 
+    /// The computer that recorded where `agent` lives, when this computer can't
+    /// verify the record because the two never paired. `None` while the watch
+    /// isn't current: then any writer's key may still be on its way.
+    pub(super) fn unmet_writer(&self, agent: &str) -> Option<String> {
+        if !self.ready() {
+            return None;
+        }
+        self.watched.read().unwrap().unmet.get(&key(agent)).cloned()
+    }
+
     pub(super) async fn fence_restore_retirement(
         &self,
         agent: &str,
@@ -924,11 +937,9 @@ impl Residence {
     /// each of them again if the bucket still has it, and otherwise nothing
     /// would ever settle the key.
     fn forget_dropped(&self, pending: &HashMap<String, HeldDelivery>) {
-        self.watched
-            .write()
-            .unwrap()
-            .held
-            .retain(|key| pending.contains_key(key));
+        let mut watched = self.watched.write().unwrap();
+        watched.held.retain(|key| pending.contains_key(key));
+        watched.unmet.retain(|key, _| pending.contains_key(key));
     }
 
     fn finish_initial_watch(&self) {
@@ -1163,7 +1174,16 @@ impl Residence {
                 result = Err(error);
             }
         }
+        let unmet = (residence && delivery.waiting_for_anchor)
+            .then(|| UnverifiedRecord::parse(&key, &delivery.entry.value).ok())
+            .flatten()
+            .map(|record| record.header().writer.clone());
         let mut watched = self.watched.write().unwrap();
+        if let Some(writer) = unmet {
+            watched.unmet.insert(key.clone(), writer);
+        } else {
+            watched.unmet.remove(&key);
+        }
         let settled = result.is_ok();
         if let Err(error) = result {
             // Losing the log or vault is not evidence that the value is bad.

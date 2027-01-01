@@ -206,7 +206,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     let confirmed = BTreeSet::from(retirement.clone());
     let deadline = Instant::now() + Duration::from_secs(30);
     let check = handler
-        .check_joined_restore_take(RUN, LOST_MACHINE, None, deadline)
+        .check_joined_restore_take(RUN, LOST_MACHINE, None, None, deadline)
         .await
         .unwrap();
     assert_eq!(check.target_agent_ids, [lost.clone(), unclaimed.clone()]);
@@ -221,7 +221,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     assert_eq!(check.skipped_archived, std::slice::from_ref(&archived));
     assert_eq!(
         handler
-            .execute_joined_restore_take(RUN, LOST_MACHINE, &BTreeSet::new(), false, deadline)
+            .execute_joined_restore_take(RUN, LOST_MACHINE, &BTreeSet::new(), false, None, deadline)
             .await
             .unwrap_err()
             .code,
@@ -230,7 +230,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     assert_eq!(rig.stream.info().await.unwrap().state.last_sequence, 6);
 
     let (result, ()) = tokio::join!(
-        handler.execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, deadline),
+        handler.execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, None, deadline),
         async {
             within(through(handler, 9)).await;
             // All retirements committed, but neither takeover can land until
@@ -273,7 +273,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     }
     let head_before_retry = rig.stream.info().await.unwrap().state.last_sequence;
     let retry = handler
-        .execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, deadline)
+        .execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, None, deadline)
         .await
         .unwrap();
     assert!(retry.retired.is_empty() && retry.taken.is_empty());
@@ -292,4 +292,95 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
             .revision,
         archive_revision
     );
+}
+
+/// B follows the shared list past a computer it never paired with, so it can't
+/// verify where that computer's Fonsos live.
+#[tokio::test]
+async fn restore_passes_over_fonsos_recorded_by_a_computer_it_never_met() {
+    const UNMET: &str = "cccccccccccccccccccccccccccccccc";
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    configure(&rig, Arc::new(Image(HashMap::new()))).await;
+    let local = append_create(&rig, &rig.b, AgentOperation::create(1, "Local".into())).await;
+    claim(&rig, &local, 0, B, record(B, B, 1, false)).await;
+    let lost = append_create(&rig, &rig.a, AgentOperation::create(2, "Lost".into())).await;
+    claim(&rig, &lost, 0, A, record(A, A, 1, false)).await;
+    let mut beyond = Vec::new();
+    for (number, name, holder) in [(3, "Theirs", UNMET), (4, "Handed over", A)] {
+        let agent = append_create(&rig, &rig.a, AgentOperation::create(number, name.into())).await;
+        put(&rig, &agent, 0, UNMET, record(UNMET, holder, 1, false)).await;
+        let service = rig.b.handler.residence().unwrap();
+        until(|| service.unmet_writer(&agent).as_deref() == Some(UNMET)).await;
+        beyond.push(agent);
+    }
+    let handed_over = beyond.pop().unwrap();
+
+    assert_eq!(
+        result(here(&rig.b).await),
+        json!({"here_now":[{"what":"fonsos","count":1,"ids":[local],"names":["Local"]}]})
+    );
+
+    let handler = &rig.b.handler;
+    store_of(handler)
+        .apply_entry("fixture.machine", "{}", "test", None, |tx| {
+            tx.execute(
+                "INSERT INTO member_box(author,box_id) VALUES(?1,?2)",
+                [A, LOST_MACHINE],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    remove_lost_member(&rig).await;
+    let confirmed = BTreeSet::from([local]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let lived_there = BTreeSet::from([lost.clone(), handed_over.clone()]);
+
+    // The backup says that one of them lived on the lost computer. The others
+    // come back at once, and the refusal is one that the takeover retries.
+    let refusal = handler
+        .execute_joined_restore_take(
+            RUN,
+            LOST_MACHINE,
+            &confirmed,
+            true,
+            Some(&lived_there),
+            deadline,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "hub_not_ready");
+    assert!(refusal.message.contains(UNMET), "{}", refusal.message);
+    let service = handler.residence().unwrap();
+    until_async(|| async {
+        service
+            .restore_claim(&lost, deadline)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(record, _)| record.computer() == Some(B))
+    })
+    .await;
+
+    // Without a list nobody knows whether they lived there.
+    assert!(handler
+        .execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, true, None, deadline)
+        .await
+        .is_err());
+
+    let lived_there = BTreeSet::from([lost.clone()]);
+    let done = handler
+        .execute_joined_restore_take(
+            RUN,
+            LOST_MACHINE,
+            &confirmed,
+            true,
+            Some(&lived_there),
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.already_here, [lost]);
+    assert!(done.taken.is_empty());
 }

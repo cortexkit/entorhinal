@@ -43,6 +43,7 @@ impl FakeService {
             fleet: "synthetic-fleet".into(),
             confirmed: Default::default(),
             projected: Vec::new(),
+            lived_there: None,
             retire_names: Default::default(),
             plan_digest: self.reply.plan_sha256.clone().unwrap(),
             document_digest: "1".repeat(64),
@@ -172,4 +173,80 @@ async fn restore_first_start_retries_mark_done_after_takeover_and_restart() {
         .await
         .unwrap();
     assert_eq!(service.marks.load(Ordering::SeqCst), 2);
+}
+
+/// Serves like the module does, with a storage descriptor added to the
+/// stand-in's HELLO_ACK, which has none.
+struct Served {
+    handler: crate::ServedHandler,
+    storage: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl subc_client_rs::ModuleHandler for Served {
+    async fn handle(
+        &self,
+        ctx: subc_client_rs::RequestCtx,
+        body: Vec<u8>,
+    ) -> subc_client_rs::HandlerOutcome {
+        self.handler.handle(ctx, body).await
+    }
+
+    async fn on_hello_ack(&self, ack: &subc_protocol::ModuleHelloAckBody) {
+        let ack = subc_protocol::ModuleHelloAckBody {
+            storage: Some(self.storage.clone()),
+            ..ack.clone()
+        };
+        self.handler.on_hello_ack(&ack).await;
+    }
+}
+
+/// The SDK runs the HELLO_ACK hook before it returns the connection. A takeover
+/// that needs the connection in the hook would silently never start.
+#[tokio::test]
+async fn restore_first_start_asks_the_service_when_the_module_starts() {
+    let scratch = ScratchDir::new("restore-start-served");
+    let data = scratch.path();
+    drop(fleet_fixture(
+        data,
+        "synthetic-replacement",
+        "synthetic-fleet",
+        &[],
+    ));
+    let service = FakeService::new(data);
+    service.work(Stage::Prepared).write(data).unwrap();
+    service.publish();
+
+    let served = ProjectsHandler::with_runtime("synthetic-replacement".into(), || 0).into_served();
+    let (handler, takeover) = (served.0.clone(), served.1.clone());
+    let storage = serde_json::to_value(crate::restore_cli::test_support::descriptor(data)).unwrap();
+    let mut connection = None;
+    let mut module = subc_client_rs::test_support::ModuleHarness::start(
+        |handle| {
+            connection = Some(handle);
+            Served {
+                handler: served,
+                storage,
+            }
+        },
+        [],
+    )
+    .await;
+    takeover.start(connection.unwrap());
+
+    let asked = time::timeout(Duration::from_secs(30), async {
+        while let Some(frame) = module.next_frame().await {
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&frame.body) {
+                if body["op"] == "restore.run" {
+                    return Some(body);
+                }
+            }
+        }
+        None
+    })
+    .await
+    .expect("the takeover must ask for its confirmed run");
+    assert_eq!(asked.unwrap()["run"], RUN);
+    module.shutdown().await;
+    crate::tests::stop_store_tasks(&handler).await;
 }

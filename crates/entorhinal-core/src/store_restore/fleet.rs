@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -56,6 +56,28 @@ impl RestoreFleet {
             origin_name,
             members,
         })
+    }
+
+    /// Fonsos that lived on this store's own computer, wherever they were made.
+    pub(super) fn residents(
+        &self,
+        conn: &Connection,
+        version: u32,
+        fonsos: &[LiveFonso],
+    ) -> rusqlite::Result<BTreeSet<String>> {
+        let Some(own) = self.origin.as_deref().filter(|_| version >= 26) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut residents = BTreeSet::new();
+        for fonso in fonsos {
+            let holder = hub_store::kv_cached(conn, &format!("residence.{}", fonso.agent_id))?
+                .and_then(|cached| cached.body)
+                .and_then(|body| body["holder"].as_str().map(str::to_owned));
+            if holder.as_deref() == Some(own) {
+                residents.insert(fonso.agent_id.clone());
+            }
+        }
+        Ok(residents)
     }
 
     /// Advisory only: unknown claims or creators must not hide a possible loss.

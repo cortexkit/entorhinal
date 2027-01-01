@@ -1,6 +1,6 @@
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
@@ -53,30 +53,44 @@ impl Service for ModuleHandle {
     }
 }
 
-pub(crate) fn start_takeover(
-    handler: &Arc<ProjectsHandler>,
-    registered: &Mutex<Option<ModuleHandle>>,
-    ack: &subc_protocol::ModuleHelloAckBody,
-) {
-    let Ok(descriptor) = crate::descriptor_from_ack(ack) else {
-        return;
-    };
-    let cortexkit_store_types::StorageBackend::Sqlite { path } = descriptor.backend else {
-        return;
-    };
-    let Some(data) = Path::new(&path).parent().map(Path::to_owned) else {
-        return;
-    };
-    let Some(module) = registered.lock().unwrap().take() else {
-        return;
-    };
-    let handler = Arc::downgrade(handler);
-    let started = Instant::now();
-    tokio::spawn(async move {
-        if let Err(error) = drive(handler, &data, &module, started).await {
-            tracing::warn!(%error, "could not finish the pending restore takeover");
+/// A takeover that a restore left for this start. The SDK calls the HELLO_ACK
+/// hook, which names the data folder, before it hands out the connection that
+/// the takeover asks the service with, so it can only start once both are there.
+pub(crate) struct PendingTakeover {
+    handler: Weak<ProjectsHandler>,
+    data: Mutex<Option<PathBuf>>,
+}
+
+impl PendingTakeover {
+    pub(crate) fn new(handler: &Arc<ProjectsHandler>) -> Self {
+        Self {
+            handler: Arc::downgrade(handler),
+            data: Mutex::default(),
         }
-    });
+    }
+
+    pub(crate) fn acknowledged(&self, ack: &subc_protocol::ModuleHelloAckBody) {
+        let Ok(descriptor) = crate::descriptor_from_ack(ack) else {
+            return;
+        };
+        let cortexkit_store_types::StorageBackend::Sqlite { path } = descriptor.backend else {
+            return;
+        };
+        *self.data.lock().unwrap() = Path::new(&path).parent().map(Path::to_owned);
+    }
+
+    pub(crate) fn start(&self, module: ModuleHandle) {
+        let Some(data) = self.data.lock().unwrap().take() else {
+            return;
+        };
+        let handler = self.handler.clone();
+        let started = Instant::now();
+        tokio::spawn(async move {
+            if let Err(error) = drive(handler, &data, &module, started).await {
+                tracing::warn!(%error, "could not finish the pending restore takeover");
+            }
+        });
+    }
 }
 
 async fn drive(
@@ -317,7 +331,13 @@ async fn take(
         ));
     }
     let check = handler
-        .check_joined_restore_take(&work.run, &work.lost, Some(&work.confirmed), deadline)
+        .check_joined_restore_take(
+            &work.run,
+            &work.lost,
+            Some(&work.confirmed),
+            work.lived_there.as_ref(),
+            deadline,
+        )
         .await?;
     ready.store(true, Ordering::Relaxed);
     for fonso in check.made_here {
@@ -335,7 +355,14 @@ async fn take(
         }
     }
     let result = handler
-        .execute_joined_restore_take(&work.run, &work.lost, &work.confirmed, true, deadline)
+        .execute_joined_restore_take(
+            &work.run,
+            &work.lost,
+            &work.confirmed,
+            true,
+            work.lived_there.as_ref(),
+            deadline,
+        )
         .await?;
     Ok(!result.taken.is_empty() || !result.already_here.is_empty())
 }

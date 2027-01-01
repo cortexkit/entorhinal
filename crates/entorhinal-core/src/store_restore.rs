@@ -7,6 +7,7 @@
 //! `store.adopt` so `verify` and `rebuild` replay it identically.
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -325,6 +326,8 @@ pub struct OfflineStoreInspection {
     pub file_bytes: u64,
     pub fleet: RestoreFleet,
     pub projected_origin: Vec<LiveFonso>,
+    /// Ids of the Fonsos whose verified residence was the store's own computer.
+    pub lived_there: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,6 +374,9 @@ pub fn inspect_store_path_readonly(
     } else {
         Vec::new()
     };
+    let lived_there = fleet
+        .residents(&conn, schema_version, &inventory.fonsos)
+        .map_err(corrupt)?;
     Ok(OfflineStoreInspection {
         schema_version,
         inventory,
@@ -378,6 +384,7 @@ pub fn inspect_store_path_readonly(
         file_bytes: metadata.len(),
         fleet,
         projected_origin,
+        lived_there,
     })
 }
 
