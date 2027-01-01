@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use entorhinal_catalog::is_hex;
 use entorhinal_core::hub_recovery::{
-    OutgoingPage, RecordOutcome, RecoverySettlement, ENVELOPE_LIMIT,
+    OutgoingPage, RecordOutcome, RecoverySettlement, StoredRecoveryRecord, ENVELOPE_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -188,6 +188,17 @@ impl Service<'_> {
             key: String,
         }
         let Address { key } = serde_json::from_slice(&bytes).map_err(|_| invalid_params())?;
+        let (_, candidate) = record::decode(&key, &bytes)?;
+        if !self.scope(&candidate) {
+            return Err(scope_mismatch());
+        }
+        // An identical verified envelope remains a duplicate even if the
+        // author later leaves. Only fresh evidence needs the current proof.
+        if matches!(self.stored(&key).await.map_err(|_| hub_not_ready())?,
+            Some(StoredRecoveryRecord::Verified { envelope, .. }) if envelope == bytes)
+        {
+            return Ok(json!({}));
+        }
         let body = self.verify_delivery(&key, &bytes).await?;
         // Commit first: the relay can let go once the store owns the retry.
         let bytes = match self
