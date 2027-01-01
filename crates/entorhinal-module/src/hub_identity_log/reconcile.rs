@@ -72,7 +72,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         {
             Ok(Some(incident)) => {
                 crate::hub_move::restore_reconcile_fence(&self.health, &incident);
-                self.commits.notify_waiters();
+                self.sql.recovery_pending().notify_one();
                 if let Err(error) = crate::hub_reconcile::handoff_hold(
                     &self.sql,
                     self.permission_recovery.as_ref(),

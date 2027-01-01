@@ -185,6 +185,8 @@ impl Service<'_> {
                     store.save_hub_recovery_record_with_change(&hub, &fleet, &row, received)?;
                 if new_fact {
                     sql.recovery_changed().notify_waiters();
+                    // The worker needs a permit even if it is between passes.
+                    sql.recovery_pending().notify_one();
                 }
                 Ok(outcome)
             })

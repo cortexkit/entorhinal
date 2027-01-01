@@ -4,6 +4,7 @@
 pub(super) mod peers;
 mod read;
 mod recovery;
+pub(crate) use recovery::RecoveryHistory;
 mod vouch;
 pub(super) use read::{admit, METHOD};
 #[cfg(test)]

@@ -49,6 +49,10 @@ impl HubSql {
         &self.operations.recovery_changed
     }
 
+    pub(crate) fn recovery_pending(&self) -> &tokio::sync::Notify {
+        &self.operations.recovery_pending
+    }
+
     pub(super) fn new(
         slot: &Arc<Mutex<Option<RegistryStore>>>,
         operations: Arc<SqlOperations>,
