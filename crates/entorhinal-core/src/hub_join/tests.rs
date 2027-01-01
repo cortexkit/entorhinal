@@ -4,6 +4,8 @@ use crate::{
 };
 use serde_json::json;
 
+mod package_losses;
+
 #[test]
 fn project_id_namespace_hub_join_refuses_new_project_rows_and_aliases() {
     for (local_id, fleet_id, alias) in [

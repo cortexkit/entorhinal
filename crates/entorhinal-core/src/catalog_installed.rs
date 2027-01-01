@@ -155,16 +155,30 @@ impl CatalogInstalled {
 
 impl InstalledPackage {
     fn held_manifest(&self, folder: &Path) -> Option<record::Manifest> {
-        let bytes = read_verified(folder, self.manifest_sha256.as_deref()?).ok()?;
-        if bytes.len() > MANIFEST_MAX {
-            return None;
-        }
-        let manifest = record::parse_manifest(&bytes).ok()?;
-        (manifest.name == self.name
-            && manifest.version == self.version
-            && root_kind_name(manifest.kind) == self.kind)
-            .then_some(manifest)
+        held_manifest(
+            folder,
+            self.manifest_sha256.as_deref()?,
+            &self.name,
+            &self.version,
+            &self.kind,
+        )
     }
+}
+
+pub(crate) fn held_manifest(
+    folder: &Path,
+    digest: &str,
+    name: &str,
+    version: &str,
+    kind: &str,
+) -> Option<record::Manifest> {
+    let bytes = read_verified(folder, digest).ok()?;
+    if bytes.len() > MANIFEST_MAX {
+        return None;
+    }
+    let manifest = record::parse_manifest(&bytes).ok()?;
+    (manifest.name == name && manifest.version == version && root_kind_name(manifest.kind) == kind)
+        .then_some(manifest)
 }
 
 fn memory_profile(manifest: &record::Manifest) -> Option<InstalledMemoryProfile> {

@@ -94,7 +94,7 @@ fn unsettled(count: i64) -> RegistryError {
 
 impl RegistryStore {
     pub fn record_empty_hub_join(&self, hub: &str, now: i64) -> Result<bool, RegistryError> {
-        let mut report = serde_json::json!({"hub_id":hub,"agents":[],"projects":[],"workspaces":[],"profile_differs":false,"dropped_pins":[],"fleet_computers":[]});
+        let mut report = serde_json::json!({"hub_id":hub,"agents":[],"projects":[],"workspaces":[],"profile_differs":false,"dropped_pins":[],"dropped_packages":[],"fleet_computers":[]});
         report["report_digest"] =
             entorhinal_catalog::sha256_hex(crate::shared_entry::canonical_bytes(&report)).into();
         report["state"] = "done".into();

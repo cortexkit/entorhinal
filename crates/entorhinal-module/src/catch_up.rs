@@ -609,6 +609,7 @@ fn switch_gate_line(error: &HandlerError) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod package_losses;
     use super::*;
     use crate::{
         hub_identity_log::{LocalReplan, SharedLog},

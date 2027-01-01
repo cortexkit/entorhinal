@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use rusqlite::{types::ValueRef, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -6,12 +9,15 @@ use serde_json::{json, Value};
 
 use crate::{
     agent::{normalize_agent_name, AgentChangeEntry},
+    catalog_agent::CatalogPin,
     mutations::{append, domain, validate_project_id_prefix},
     shared_entry::{
         canonical_bytes, decode_error, ProjectEntry, SharedRow, SharedState, TableChanges,
     },
     RegistryError, RegistryStore,
 };
+
+mod losses;
 
 pub(crate) const LOCAL_ROOTS: &str = "hub.join_roots";
 
@@ -35,6 +41,8 @@ pub struct JoinImage {
     roots: Roots,
     residence: BTreeMap<String, CachedResidence>,
     living_members: BTreeSet<String>,
+    install_lock: Vec<CatalogPin>,
+    folder: PathBuf,
 }
 
 /// The claim cache's last verified residence record for one agent, as
@@ -90,6 +98,8 @@ impl RegistryStore {
                 roots,
                 residence,
                 living_members: crate::hub_store::active_hub_members(conn)?,
+                install_lock: crate::catalog_install_target::read(conn)?.closure,
+                folder: self.store_folder().to_owned(),
             })
         })
     }
@@ -600,6 +610,7 @@ impl JoinPlan {
         let mut mapping = BTreeMap::<String, String>::new();
         let a = &own.shared;
         let b = &fleet.shared;
+        let losses = losses::Inputs::new(a, b, &own.install_lock, &fleet.install_lock, &own.folder);
         let machine_name = a
             .rows("member_name")
             .iter()
@@ -695,7 +706,16 @@ impl JoinPlan {
             } else {
                 format!("Add project {} ({shown_old})", prompt_label(name))
             });
-            projects.push(json!({"old_id":old,"new_id":new,"name":name,"matched":matched,"placement_changed":placement_changed}));
+            let mut item = json!({"old_id":old,"new_id":new,"name":name,"matched":matched,"placement_changed":placement_changed});
+            if let Some(pack) = losses.pack_dropped(old, new) {
+                summary.push(format!(
+                    "Project {} loses its chosen memory pack {}.",
+                    prompt_label(name),
+                    prompt_label(&pack),
+                ));
+                item["pack_dropped"] = pack.into();
+            }
+            projects.push(item);
         }
         for table in ["project_root_key", "project_alias"] {
             for row in a.rows(table) {
@@ -803,6 +823,7 @@ impl JoinPlan {
             .collect();
         let mut staying = Vec::new();
         let mut carried = Vec::new();
+        let mut living_carried = BTreeMap::new();
         for mut entry in own.agents {
             let row = &mut entry.row;
             if let Some(Residence::Away(holder)) = places.get(&row.agent_id) {
@@ -858,6 +879,7 @@ impl JoinPlan {
                 summary.push(format!("Return Fonso {}", prompt_label(&theirs.name)));
                 agents.push(json!({"agent_id":row.agent_id,"name":theirs.name,"workspace_id":theirs.workspace_id,"returning":true}));
                 claims.push(row.agent_id.clone());
+                living_carried.insert(row.agent_id.clone(), theirs.name.clone());
                 continue;
             }
             if !kept.contains(&row.agent_id) {
@@ -996,6 +1018,9 @@ impl JoinPlan {
                 ));
             }
             agents.push(item);
+            if row.status == "live" {
+                living_carried.insert(row.agent_id.clone(), row.name.clone());
+            }
             let op = match row.status.as_str() {
                 "merged" => "agent.merge",
                 "retired" => "agent.dispose",
@@ -1056,6 +1081,7 @@ impl JoinPlan {
         if profile_differs {
             summary.push("Keep the fleet's profile".into());
         }
+        let (dropped_pins, dropped_packages) = losses.packages(&living_carried, &mut summary);
         let mut fleet_computers: Vec<_> = b
             .rows("member_name")
             .iter()
@@ -1076,7 +1102,7 @@ impl JoinPlan {
             &fleet_computers,
         );
         summary.insert(0, question);
-        let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":[],"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
+        let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":dropped_pins,"dropped_packages":dropped_packages,"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
         report["report_digest"] = entorhinal_catalog::sha256_hex(canonical_bytes(&report)).into();
         report["state"] = "review".into();
         report["summary"] = json!(summary);

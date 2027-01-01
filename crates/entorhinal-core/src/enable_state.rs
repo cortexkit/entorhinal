@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -18,6 +18,17 @@ use crate::{
 };
 
 pub(crate) const HUB_SNAPSHOT: &str = "hub.snapshot";
+
+fn registry_is_empty(conn: &Connection) -> rusqlite::Result<bool> {
+    // Joining an existing log replaces its install set as well as its projects
+    // and Fonsos, so a computer with only packages still needs a review.
+    conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace)
+             AND NOT EXISTS(SELECT 1 FROM agent) AND NOT EXISTS(SELECT 1 FROM catalog_install_lock)",
+        [],
+        |r| r.get(0),
+    )
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,9 +165,7 @@ impl RegistryStore {
                 ("enabling", Some(plan)) => base == 0 && cursor == 0
                     && plan.enable_id == snapshot.migration_id && plan.snapshot_digest == digest
                     && plan.preimage == preimage,
-                ("disabled", None) => cursor == 0 && tx.query_row(
-                    "SELECT NOT EXISTS(SELECT 1 FROM agent) AND NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace)", [], |r| r.get(0),
-                )?,
+                ("disabled", None) => cursor == 0 && registry_is_empty(tx)?,
                 _ => false,
             };
             if old_base.is_some() || !allowed {
@@ -194,9 +203,7 @@ impl RegistryStore {
     }
 
     pub fn enable_registry_is_empty(&self) -> Result<bool, RegistryError> {
-        self.read(|conn| conn.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace) AND NOT EXISTS(SELECT 1 FROM agent)",
-            [], |r| r.get(0)))
+        self.read(registry_is_empty)
     }
     /// Check the existing agent.cutover journal row and registry counts without
     /// writing. A refusal must leave the journal, saved identity-log state and
@@ -211,6 +218,8 @@ impl RegistryStore {
                 Err(domain("authority_not_cut_over", "Fonsos exist without agent.cutover"))
             } else if head > 0 && counts != (0, 0, 0) {
                 Err(domain("join_requires_empty_registry", format!("projects={}, workspaces={}, agents={}", counts.0, counts.1, counts.2)))
+            } else if head > 0 && !registry_is_empty(conn)? {
+                Err(domain("join_requires_empty_registry", "This computer has installed packages. Joining without a review could remove them."))
             } else { Ok(()) })
         })?
     }

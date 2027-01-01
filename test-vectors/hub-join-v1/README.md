@@ -13,6 +13,10 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
   The historical `join-report.json` also shows report refusals, including the
   count of unsettled writes in `pending_writes`.
 - `join-report-empty.json` shows `done` without review for an empty registry.
+- `join-report-package-losses.json` shows a computer with no Fonsos or
+  projects that still needs a review. Its installed Assistant package isn't
+  installed in the other group, and no Fonso uses it. The review gives the
+  package's verified title and includes the loss in the summary and digest.
 - `join-report-removed.json` shows the refusal when the target fleet has removed
   the joining computer and it must be readmitted first.
 - `join-apply.json` shows Direct confirmation refusals and the durable result.

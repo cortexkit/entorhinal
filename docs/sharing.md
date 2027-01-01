@@ -66,7 +66,8 @@ Verify: `ck projects log status` shows `enabled`, with
 
 ## Join from another machine
 
-A machine joins with an **empty** registry: no projects, workspaces or Fonsos.
+A machine can join without a review only with an **empty** registry: no
+projects, workspaces, Fonsos, or installed packages.
 
 ```sh
 ck projects log enable
@@ -89,7 +90,11 @@ To move a computer that already shares through another hub, use
 (`join_archived_agents_present`), or while a Fonso it would bring is archived
 on the computers it joins (`join_agent_archived_in_fleet`). Restore those
 Fonsos first, then join. Fonsos held or archived by another computer stay
-behind and do not block the join.
+behind and do not block the join. Before confirming, check which installed
+packages this computer will lose and which Fonsos use them. A package isn't
+lost if the other group has it at another version. The review also names
+projects that lose their chosen memory pack. The join doesn't bring over
+packages or memory pack choices from this computer.
 
 If a first-machine enable is interrupted after saving its plan, the machine
 finishes that plan in the background, including after a restart. Running

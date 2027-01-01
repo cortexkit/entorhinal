@@ -13,6 +13,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 mod agent_names;
 mod log_cache;
+mod package_losses;
 
 const DIRECT: crate::RouteKey = (81, 1);
 
@@ -1117,6 +1118,7 @@ async fn hub_join_empty_registry_completes_without_a_review() {
         "projects",
         "workspaces",
         "dropped_pins",
+        "dropped_packages",
     ] {
         assert_eq!(report[key], json!([]));
     }

@@ -1180,6 +1180,27 @@ members. With sharing disabled or without an installed hub, the reply has an
 empty member list, no hub ID or log position, and `stale: false`.
 See the [served replies](../test-vectors/hub-members-v1/).
 
+Show every `hub.join_report` summary line before asking for confirmation. The
+first line is the confirmation question. The join uses the other group's
+install set and does not bring over packages from this computer. The report
+always includes `dropped_packages: [{name, version, title?, used_by}]`, ordered
+by package name. It lists packages selected on this computer that aren't
+installed at any version in the other group, not packages installed only as
+dependencies. `title` comes from the same verified release as in
+`catalog.installed` and is omitted when unavailable. `used_by` lists the
+sorted names of Fonsos that are still live after the join and come from this
+computer, using their new names if renamed. Packages without such users have
+an empty `used_by`. `dropped_pins: [{agent_id, packages}]` lists those Fonsos
+by ID, with each one's lost `@scope/name@version` selections ordered by name.
+
+A project entry has `pack_dropped: "@scope/name@version"` only if the join
+discards its chosen memory pack: a new project arrives without the old
+choice, and a matched project takes the other group's choice. The summary
+lists those changes and up to ten lost packages, with a count of the rest.
+The structured report lists every loss. The digest includes the structured
+loss fields; apply refuses `join_report_changed` if the losses change after
+the review.
+
 Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
 `pending_writes` (`detail.count`; return to the old hub to settle those writes), and
 `join_member_removed` (this computer was removed from the selected fleet; readmit it first).

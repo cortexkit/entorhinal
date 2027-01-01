@@ -222,6 +222,19 @@ fn no_join() -> HandlerError {
     HandlerError::new("no_join_pending", "there is no hub join waiting for review")
 }
 
+fn report_has_nothing_to_review(report: &Value) -> bool {
+    report["profile_differs"] == false
+        && [
+            "agents",
+            "projects",
+            "workspaces",
+            "staying",
+            "dropped_packages",
+        ]
+        .iter()
+        .all(|key| report[key].as_array().is_some_and(Vec::is_empty))
+}
+
 fn cancel_summary(report: &Value) -> String {
     let names: Vec<_> = report["fleet_computers"]
         .as_array()
@@ -366,15 +379,12 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         let can_auto_complete = admission.principal == Some(subc_protocol::Principal::Direct)
             && admission.flow_id.is_none()
-            && plan.report["profile_differs"] == false
-            && ["agents", "projects", "workspaces", "staying"]
-                .iter()
-                .all(|key| plan.report[key].as_array().is_some_and(Vec::is_empty))
+            && report_has_nothing_to_review(&plan.report)
             && self.with_store(|s| Ok(s.catalog_install_selection()?.pins.is_empty()))?;
         if can_auto_complete {
             plan.report["summary"] = json!([]);
             attempt.step = "save";
-            let pending = self.save_hub_join(&target, plan, deadline).await?;
+            let pending = self.save_hub_join(&target, plan, deadline, true).await?;
             attempt.step = "apply";
             let mut timings = timing::Steps {
                 reviews,
@@ -511,7 +521,7 @@ impl ProjectsHandler {
             return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
         }
         attempt.step = "save";
-        let pending = self.save_hub_join(&target, plan, recheck).await?;
+        let pending = self.save_hub_join(&target, plan, recheck, false).await?;
         if pending.plan["report"]["report_digest"] != request.report_digest {
             return Err(changed());
         }
@@ -609,6 +619,7 @@ impl ProjectsHandler {
         target: &Target,
         plan: JoinPlan,
         deadline: Instant,
+        without_review: bool,
     ) -> Result<PendingJoin, HandlerError> {
         let _guard = timeout_at(deadline, self.writer.lock())
             .await
@@ -623,6 +634,11 @@ impl ProjectsHandler {
         let saved = json!(plan);
         let pending = self
             .with_store(|s| {
+                // A package can be selected while the report is being read.
+                // Check under the writer lock before committing an unreviewed join.
+                if without_review && !s.catalog_install_selection()?.pins.is_empty() {
+                    return Ok(None);
+                }
                 s.begin_hub_join(&target.hub.id, &target.fleet, &target.old_fleet, &saved)?;
                 s.pending_hub_join()
             })?
@@ -654,4 +670,16 @@ impl ProjectsHandler {
         }
         crate::encode_result(json!({"id_changes":result?}))
     }
+}
+
+#[test]
+fn hub_join_report_auto_completion_requires_no_package_losses() {
+    let mut report = json!({
+        "profile_differs":false,"agents":[],"projects":[],"workspaces":[],"staying":[],
+        "dropped_packages":[],"dropped_pins":[],
+    });
+    assert!(report_has_nothing_to_review(&report));
+    report["dropped_packages"] =
+        json!([{"name":"@example/assistant","version":"1.0.0","used_by":[]}]);
+    assert!(!report_has_nothing_to_review(&report));
 }
