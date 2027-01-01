@@ -1409,6 +1409,11 @@ fn unavailable(reason: &str) -> HandlerError {
 }
 
 #[cfg(test)]
+pub(super) fn fixture_hub_unavailable(reason: HubUnavailableReason) -> HandlerError {
+    unavailable(&Hub::bus_failure(BusError::HubUnavailable(reason)).0)
+}
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
