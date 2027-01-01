@@ -18,11 +18,23 @@ pub(crate) struct Steps {
 }
 
 impl Steps {
-    pub(crate) async fn measure<T>(elapsed: &mut Duration, future: impl Future<Output = T>) -> T {
-        let started = Instant::now();
-        let result = future.await;
-        *elapsed += started.elapsed();
-        result
+    /// Boxes the step: a wrapper that held it by value would double the step's
+    /// size in every caller, and these callers already nest deeply enough to
+    /// overflow a 2 MiB thread stack.
+    pub(crate) fn measure<'a, T>(
+        elapsed: &'a mut Duration,
+        future: impl Future<Output = T> + Send + 'a,
+    ) -> impl Future<Output = T> + Send + 'a
+    where
+        T: Send + 'a,
+    {
+        let future = Box::pin(future);
+        async move {
+            let started = Instant::now();
+            let result = future.await;
+            *elapsed += started.elapsed();
+            result
+        }
     }
 
     pub(crate) fn log<T>(&self, source: &str, started: Instant, result: &Result<T, HandlerError>) {

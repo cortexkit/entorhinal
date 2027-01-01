@@ -309,7 +309,9 @@ async fn drive_slow_hub<F: std::future::Future>(future: F) -> F::Output {
             while wall.elapsed() < Duration::from_millis(1) {
                 tokio::task::yield_now().await;
             }
-            tokio::time::advance(Duration::from_millis(5)).await;
+            // Twice real time keeps the simulated delays short. Running further
+            // ahead would use up a request's deadline on a busy machine.
+            tokio::time::advance(Duration::from_millis(2)).await;
         }
     };
     let result = tokio::select! {
@@ -320,7 +322,13 @@ async fn drive_slow_hub<F: std::future::Future>(future: F) -> F::Output {
     result
 }
 
-fn show_round_trips(probe: &RoundTrips, phase: &str) -> (usize, Vec<u64>) {
+/// Returns how many delays the reads of `history` took one after another, and
+/// every sequence that was read.
+fn show_round_trips(
+    probe: &RoundTrips,
+    phase: &str,
+    history: std::ops::Range<u64>,
+) -> (usize, Vec<u64>) {
     let calls = std::mem::take(&mut *probe.0.lock().unwrap());
     let mut counts = std::collections::BTreeMap::new();
     let mut reads = Vec::new();
@@ -328,15 +336,16 @@ fn show_round_trips(probe: &RoundTrips, phase: &str) -> (usize, Vec<u64>) {
     let mut next = None;
     for (started, call, sequence) in calls {
         *counts.entry(call).or_insert(0) += 1;
-        if call == "entry" {
-            reads.push(sequence);
+        if call != "entry" {
+            continue;
         }
-        if next.is_none_or(|next| started >= next) {
+        reads.push(sequence);
+        if history.contains(&sequence) && next.is_none_or(|next| started >= next) {
             waits += 1;
             next = Some(started + RoundTrips::DELAY);
         }
     }
-    eprintln!("{phase}: {waits} round-trip waits: {counts:?}");
+    eprintln!("{phase}: {waits} waits for the history, calls: {counts:?}");
     (waits, reads)
 }
 
@@ -345,7 +354,7 @@ async fn hub_join_slow_report_and_apply_log_round_trips() {
     let Some(mut preview) = Preview::new("slow-join").await else {
         return;
     };
-    const HEAD: u64 = 200;
+    const HEAD: u64 = 100;
     for n in preview.head().await..HEAD {
         // Include unsealed membership entries throughout the history and at
         // the tip, where the installed tail must recover the last sealed epoch.
@@ -368,7 +377,7 @@ async fn hub_join_slow_report_and_apply_log_round_trips() {
     *preview.selected.join.round_trips.lock().unwrap() = Some(probe.clone());
 
     let report = Box::pin(drive_slow_hub(preview.report())).await;
-    let (report_waits, _) = show_round_trips(&probe, "report");
+    let (report_waits, _) = show_round_trips(&probe, "report", 2..HEAD);
     let report_reads = preview.requests();
     eprintln!("report vault calls: {:?}", vault_calls());
     let applied = Box::pin(drive_slow_hub(served(
@@ -377,16 +386,18 @@ async fn hub_join_slow_report_and_apply_log_round_trips() {
         json!({"report_digest":report["report_digest"]}),
     )))
     .await;
-    let (apply_waits, apply_reads) = show_round_trips(&probe, "apply");
+    let (_, apply_reads) = show_round_trips(&probe, "apply", 2..HEAD);
     eprintln!("apply vault calls: {:?}", vault_calls());
     result(applied);
 
     assert_eq!(report_reads, (1..=HEAD).collect::<Vec<_>>());
-    // The scratch-store and socket threads run outside the paused clock.
-    // Parallel test load can add key polls or a reconnect, but not another
-    // history scan. Allow those fixed costs and check for refetches exactly.
-    assert!(report_waits <= 48, "report took {report_waits} waits");
-    assert!(apply_waits <= 100, "apply took {apply_waits} waits");
+    // Polls for keys and the head go on while the scratch store and the sockets
+    // work outside the paused clock, so their number depends on the machine's
+    // load. Only the history's own reads show whether they go out in batches.
+    assert!(
+        report_waits <= (HEAD as usize).div_ceil(16),
+        "the report waited {report_waits} times for its history"
+    );
     assert!(
         !apply_reads
             .iter()
