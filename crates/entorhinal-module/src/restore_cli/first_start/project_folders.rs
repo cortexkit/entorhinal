@@ -1,0 +1,222 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    io,
+    path::Path,
+    sync::Weak,
+    time::Duration,
+};
+
+use cortexkit_causes::{Cause, Group, Value, MAX_VALUE_TEXT_CHARS};
+use tokio::time::{self, Instant};
+
+use super::{
+    state::{Stage, Work},
+    worker::{Service, RETRY},
+    TAKEOVER_TODO,
+};
+use crate::{restore_ops::JoinedRestoreTakeResult, HandlerError, ProjectsHandler};
+
+const FOLDERS_TODO: &str = "projects_need_folder";
+
+pub(super) fn todo(projects: BTreeMap<String, String>) -> Option<Cause> {
+    let count = projects.len() as u64;
+    if count == 0 {
+        return None;
+    }
+    let mut names: Vec<_> = projects.into_values().collect();
+    names.sort();
+    names.truncate(10);
+    // Older registrations can contain text that cause values cannot carry.
+    // Keep those projects in the to-do without letting a display name block restore.
+    let names = names.iter().map(|name| {
+        name.replace(char::is_control, " ")
+            .chars()
+            .take(MAX_VALUE_TEXT_CHARS)
+            .collect::<String>()
+    });
+    Some(
+        Cause::new(FOLDERS_TODO, Group::SETTINGS)
+            .with_value("projects", Value::names(names, count))
+            .with_value("count", Value::count(count)),
+    )
+}
+
+pub(super) async fn after_take(
+    handler: &ProjectsHandler,
+    projects: &Option<BTreeSet<String>>,
+    result: &JoinedRestoreTakeResult,
+) -> Result<Option<BTreeSet<String>>, HandlerError> {
+    let Some(projects) = projects.clone() else {
+        return Ok(None);
+    };
+    let returned: BTreeSet<_> = result
+        .taken
+        .iter()
+        .chain(&result.already_here)
+        .cloned()
+        .collect();
+    if returned.is_empty() {
+        return Ok(Some(BTreeSet::new()));
+    }
+    handler
+        .served_hub_sql()
+        .run(
+            deadline(),
+            "restore_projects_with_returned_fonsos",
+            move |store| {
+                Ok(Some(store.restore_projects_with_returned_fonsos(
+                    &projects, &returned,
+                )?))
+            },
+        )
+        .await
+}
+
+pub(super) async fn wait_for_folders(
+    handler: Weak<ProjectsHandler>,
+    projects: Option<BTreeSet<String>>,
+) -> bool {
+    let Some(projects) = projects else {
+        return false;
+    };
+    let Some(active) = handler.upgrade() else {
+        return false;
+    };
+    let commits = active.commits.clone();
+    // The residence feed also wakes the move driver once its verified view
+    // catches up. The SQL commit can arrive before that view is ready to read.
+    let mut residence_changes = active.move_wake.subscribe();
+    drop(active);
+    loop {
+        let changed = commits.notified();
+        let Some(active) = handler.upgrade() else {
+            return false;
+        };
+        match pending(&active, &projects).await {
+            Ok(false) => return true,
+            Ok(true) => (),
+            Err(error) => {
+                tracing::debug!(code = error.code, "could not check restore project folders")
+            }
+        }
+        drop(active);
+        tokio::select! {
+            _ = changed => {},
+            _ = residence_changes.notified() => {},
+        }
+    }
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
+async fn pending(
+    handler: &ProjectsHandler,
+    projects: &BTreeSet<String>,
+) -> Result<bool, HandlerError> {
+    let deadline = deadline();
+    let projects = projects.clone();
+    let agents = handler
+        .served_hub_sql()
+        .run(deadline, "restore_missing_project_folders", move |store| {
+            Ok(store.restore_fonsos_without_project_folders(&projects)?)
+        })
+        .await?;
+    if agents.is_empty() {
+        return Ok(false);
+    }
+    let residence = handler
+        .residence()
+        .filter(|residence| residence.ready())
+        .ok_or_else(|| {
+            HandlerError::new("hub_not_ready", "Waiting for the fleet's Fonso locations.")
+        })?;
+    for agent in agents {
+        if residence.unmet_writer(&agent).is_some() {
+            // A computer that never paired with this one can't place a Fonso here.
+            continue;
+        }
+        if residence
+            .restore_claim(&agent, deadline)
+            .await?
+            .is_some_and(|(record, _)| record.computer() == Some(residence.box_id()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) async fn finish(
+    data: &Path,
+    service: &dyn Service,
+    work: &mut Work,
+    watch: impl Future<Output = bool>,
+) -> io::Result<()> {
+    let Stage::Complete { took, mut marked } = work.stage else {
+        return Ok(());
+    };
+    let run = work.run.clone();
+    let mark_takeover = mark(service, &run, TAKEOVER_TODO);
+    let mark_folders = mark(service, &run, FOLDERS_TODO);
+    tokio::pin!(watch, mark_takeover, mark_folders);
+    let mut watching = work
+        .project_folders
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
+    let mut folder_done = work
+        .project_folders
+        .as_ref()
+        .is_some_and(BTreeSet::is_empty);
+    // The two rows are independent: an outage while recording one completion
+    // must not hold back the other or keep the restore-in-progress marker open.
+    while watching || folder_done || !marked {
+        tokio::select! {
+            found = &mut mark_takeover, if !marked => {
+                marked = true;
+                work.stage = Stage::Complete { took, marked };
+                work.confirmed.clear();
+                work.projected.clear();
+                work.retire_names.clear();
+                if !found {
+                    // The service no longer has the run's to-do list.
+                    watching = false;
+                    folder_done = false;
+                    work.project_folders = None;
+                }
+            }
+            ready = &mut watch, if watching => {
+                watching = false;
+                if !ready {
+                    // The handler closed before we could check, not because the work is done.
+                    continue;
+                }
+                folder_done = true;
+                work.project_folders = Some(BTreeSet::new());
+            }
+            _ = &mut mark_folders, if folder_done => {
+                folder_done = false;
+                work.project_folders = None;
+            }
+        }
+        work.write(data)?;
+    }
+    Ok(())
+}
+
+async fn mark(service: &dyn Service, run: &str, code: &str) -> bool {
+    loop {
+        match service.mark_done(run, code).await {
+            Ok(found) => return found,
+            Err(error) => {
+                tracing::warn!(%error, code, "could not mark the restore to-do done; will retry");
+                time::sleep(RETRY).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

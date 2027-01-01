@@ -20,6 +20,10 @@ pub(super) struct Work {
     /// in a file that an earlier version wrote.
     #[serde(default)]
     pub lived_there: Option<BTreeSet<String>>,
+    // None means no folder to-do remains. Some(empty) means the to-do can be
+    // marked done, but the service has not acknowledged it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_folders: Option<BTreeSet<String>>,
     pub retire_names: BTreeMap<String, BTreeSet<String>>,
     pub plan_digest: String,
     pub document_digest: String,

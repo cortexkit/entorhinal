@@ -18,6 +18,8 @@ use std::sync::Mutex;
 
 const RUN: &str = "rr_synthetic_restore";
 
+mod project_folders;
+
 #[tokio::test]
 async fn restore_cli_own_backup_in_the_same_fleet_is_a_no_op() {
     let scratch = ScratchDir::new("restore-cli-own-current-fleet");

@@ -7,7 +7,9 @@ use cortexkit_restore::{
     What,
 };
 use cortexkit_store_types::StorageDescriptor;
-use entorhinal_core::store_restore::{check_offline_restore_lease, OfflineHereInspection};
+use entorhinal_core::store_restore::{
+    check_offline_restore_lease, missing_restore_project_folders, OfflineHereInspection,
+};
 
 use super::{
     fleet::PreparedBackup, folder_error, joined_refusal, offline_rows, refused, restore_error,
@@ -16,6 +18,7 @@ use super::{
 use crate::restore_ops::{comes_back_fonsos, confirmed_retire_ids};
 
 mod authority;
+mod project_folders;
 mod state;
 mod worker;
 
@@ -73,6 +76,11 @@ impl OfflineCall<'_> {
             )
         } else {
             check_offline_restore_lease(&self.data_dir, &self.descriptor).map_err(restore_error)?;
+            let projects = missing_restore_project_folders(
+                &self.data_dir.join("store.db"),
+                backup.inspection.resident_folder_projects.clone(),
+            )
+            .map_err(state_error)?;
             let work = Work {
                 run: run.into(),
                 lost: lost.into(),
@@ -85,6 +93,7 @@ impl OfflineCall<'_> {
                 confirmed,
                 projected: projected.into_iter().map(|fonso| fonso.agent_id).collect(),
                 lived_there: Some(backup.inspection.lived_there.clone()),
+                project_folders: (!projects.is_empty()).then(|| projects.keys().cloned().collect()),
                 retire_names: authority::retire_names(plan, &retire_rows),
                 plan_digest: plan
                     .canonical_digest()
@@ -114,13 +123,18 @@ impl OfflineCall<'_> {
                 || "the main computer".to_owned(),
                 |name| format!("‹{name}›"),
             );
-            let answer = Answer::new(
+            let mut answer = Answer::new(
                 AnswerResult::Placed,
                 format!("Your Fonsos {source} come back when this computer reaches {destination}."),
             )
             .with_todo(todo)
             .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?
             .with_pending_start();
+            if let Some(todo) = project_folders::todo(projects) {
+                answer = answer
+                    .with_todo(todo)
+                    .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?;
+            }
             publish(&self.data_dir, &work, backup)?;
             answer
         };
@@ -193,6 +207,7 @@ pub(super) fn undo(
             .map_err(state_error)?,
     };
     work.stage = Stage::Cancelled { took };
+    work.project_folders = None;
     work.confirmed.clear();
     work.projected.clear();
     work.retire_names.clear();
@@ -206,6 +221,15 @@ pub(super) fn undo(
         "The pending Fonso takeover was cancelled."
     };
     Ok(Some(Answer::new(AnswerResult::Undone, sentence)))
+}
+
+pub(super) fn end_folder_watch(data: &Path) -> Decision<()> {
+    if let Some(mut work) = Work::read(data).map_err(state_error)? {
+        if work.project_folders.take().is_some() {
+            work.write(data).map_err(state_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn state_error(error: io::Error) -> Box<Answer> {

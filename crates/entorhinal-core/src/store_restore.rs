@@ -7,7 +7,7 @@
 //! `store.adopt` so `verify` and `rebuild` replay it identically.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -27,7 +27,9 @@ use crate::{
 
 mod fleet;
 mod floors;
+mod project_folders;
 pub use fleet::RestoreFleet;
+pub use project_folders::missing_restore_project_folders;
 
 /// A non-retired, non-merged Fonso (agent) as reported to restore callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +330,8 @@ pub struct OfflineStoreInspection {
     pub projected_origin: Vec<LiveFonso>,
     /// Ids of the Fonsos whose verified residence was the store's own computer.
     pub lived_there: BTreeSet<String>,
+    /// Named projects of those Fonsos that had a registered folder in the backup.
+    pub resident_folder_projects: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,6 +381,8 @@ pub fn inspect_store_path_readonly(
     let lived_there = fleet
         .residents(&conn, schema_version, &inventory.fonsos)
         .map_err(corrupt)?;
+    let resident_folder_projects =
+        project_folders::in_backup(&conn, schema_version, &lived_there).map_err(corrupt)?;
     Ok(OfflineStoreInspection {
         schema_version,
         inventory,
@@ -385,6 +391,7 @@ pub fn inspect_store_path_readonly(
         fleet,
         projected_origin,
         lived_there,
+        resident_folder_projects,
     })
 }
 

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -20,18 +21,18 @@ use tokio::time::{self, Instant};
 
 use super::{
     authority::retire_names,
+    project_folders,
     state::{atomic_json, remove, sync_folder, Stage, Work},
-    TAKEOVER_TODO,
 };
 use crate::{restore_ops::confirmed_retire_ids, HandlerError, ProjectsHandler, MODULE_ID};
 
 const START_BUDGET: Duration = Duration::from_secs(60);
-const RETRY: Duration = Duration::from_secs(2);
+pub(super) const RETRY: Duration = Duration::from_secs(2);
 
 #[async_trait::async_trait]
-trait Service: Send + Sync {
+pub(super) trait Service: Send + Sync {
     async fn restore_run(&self, run: &str) -> Result<RestoreRunReply, HandlerError>;
-    async fn mark_done(&self, run: &str) -> Result<(), String>;
+    async fn mark_done(&self, run: &str, code: &str) -> Result<bool, String>;
 }
 
 #[async_trait::async_trait]
@@ -45,10 +46,9 @@ impl Service for ModuleHandle {
             .map_err(|error| HandlerError::new(codes::RUN_UNKNOWN, error.to_string()))
     }
 
-    async fn mark_done(&self, run: &str) -> Result<(), String> {
-        self.restore_own_todo(run, TAKEOVER_TODO, true)
+    async fn mark_done(&self, run: &str, code: &str) -> Result<bool, String> {
+        self.restore_own_todo(run, code, true)
             .await
-            .map(drop)
             .map_err(|error| error.to_string())
     }
 }
@@ -93,7 +93,7 @@ impl PendingTakeover {
     }
 }
 
-async fn drive(
+pub(super) async fn drive(
     handler: Weak<ProjectsHandler>,
     data: &Path,
     service: &dyn Service,
@@ -260,11 +260,12 @@ async fn drive(
                 }
             };
             match outcome {
-                Ok(took) => {
+                Ok((took, projects)) => {
                     work.stage = Stage::Complete {
                         took,
                         marked: false,
                     };
+                    work.project_folders = projects;
                     work.write(data)?;
                     break;
                 }
@@ -289,25 +290,10 @@ async fn drive(
             }
         }
     }
-    if let Stage::Complete { took, marked } = work.stage {
+    if matches!(work.stage, Stage::Complete { .. }) {
         clear_marker(data, &mut marker)?;
-        if !marked {
-            loop {
-                match service.mark_done(&work.run).await {
-                    Ok(()) => {
-                        work.stage = Stage::Complete { took, marked: true };
-                        work.confirmed.clear();
-                        work.projected.clear();
-                        work.retire_names.clear();
-                        return work.write(data);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "could not mark the Fonso restore to-do done; will retry");
-                        time::sleep(RETRY).await;
-                    }
-                }
-            }
-        }
+        let watch = project_folders::wait_for_folders(handler, work.project_folders.clone());
+        project_folders::finish(data, service, &mut work, watch).await?;
     }
     Ok(())
 }
@@ -316,7 +302,7 @@ async fn take(
     handler: &ProjectsHandler,
     work: &Work,
     ready: &AtomicBool,
-) -> Result<bool, HandlerError> {
+) -> Result<(bool, Option<BTreeSet<String>>), HandlerError> {
     let deadline = Instant::now() + Duration::from_secs(120);
     let fleet = handler
         .served_hub_sql()
@@ -364,7 +350,11 @@ async fn take(
             deadline,
         )
         .await?;
-    Ok(!result.taken.is_empty() || !result.already_here.is_empty())
+    let projects = project_folders::after_take(handler, &work.project_folders, &result).await?;
+    Ok((
+        !result.taken.is_empty() || !result.already_here.is_empty(),
+        projects,
+    ))
 }
 
 fn clear_marker(data: &Path, marker: &mut Option<Restored>) -> io::Result<()> {

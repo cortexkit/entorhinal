@@ -44,6 +44,7 @@ impl FakeService {
             confirmed: Default::default(),
             projected: Vec::new(),
             lived_there: None,
+            project_folders: None,
             retire_names: Default::default(),
             plan_digest: self.reply.plan_sha256.clone().unwrap(),
             document_digest: "1".repeat(64),
@@ -64,8 +65,9 @@ impl Service for FakeService {
         Ok(self.reply.clone())
     }
 
-    async fn mark_done(&self, run: &str) -> Result<(), String> {
+    async fn mark_done(&self, run: &str, code: &str) -> Result<bool, String> {
         assert_eq!(run, RUN);
+        assert_eq!(code, super::super::TAKEOVER_TODO);
         assert!(
             !self.data.join(RESTORED_NAME).exists(),
             "marking done must not hold restore open"
@@ -73,7 +75,7 @@ impl Service for FakeService {
         if self.marks.fetch_add(1, Ordering::SeqCst) == 0 {
             Err("service offline".into())
         } else {
-            Ok(())
+            Ok(true)
         }
     }
 }
