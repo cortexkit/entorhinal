@@ -4267,6 +4267,9 @@ fn manifest() -> ModuleManifest {
             // They also accept `picks.grant`, `catalog.review_picked_grants` is
             // served, and the apply operations take `grant_containers`.
             "catalog-review-picks-grant/v1".to_owned(),
+            // These flow template features extend `flow.growth_text` in catalog reviews.
+            "catalog-review-flow-template-text/v1".to_owned(),
+            "catalog-review-flow-template-words/v1".to_owned(),
             // `agent.set_github_identity` accepts `replace_app_id` and `expected_app_id`.
             "agent-github-identity-cas/v1".to_owned(),
             // `approve_workspace_root_confirmed` accepts `expected_root`.
@@ -7828,6 +7831,8 @@ mod tests {
                 "agent-session-role/v1",
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
+                "catalog-review-flow-template-text/v1",
+                "catalog-review-flow-template-words/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
                 "agent-data-refs/v1",

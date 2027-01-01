@@ -22,6 +22,25 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const REVIEW: &str = "compact/v2";
 /// Optional display text on a flow's access growth entries.
 pub(crate) const FLOW_GROWTH_TEXT: &str = "flow.growth_text";
+pub(crate) const FLOW_TEMPLATE_TEXT: &str = "flow.template_text";
+pub(crate) const FLOW_TEMPLATE_WORDS: &str = "flow.template_words";
+
+/// Each level also accepts the features of the preceding levels.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TemplateWording {
+    #[default]
+    None,
+    Text,
+    Words,
+}
+
+impl TemplateWording {
+    pub(crate) fn features(self) -> impl Iterator<Item = &'static str> {
+        [FLOW_TEMPLATE_TEXT, FLOW_TEMPLATE_WORDS]
+            .into_iter()
+            .take(self as usize)
+    }
+}
 
 /// Optional reply features this build accepts, sent sorted as the check
 /// request's `accepts`. A consumer adds such a member to its reply only when
@@ -43,6 +62,12 @@ pub(crate) struct AcceptedPicks {
     pub packages: bool,
     /// See [`super::PICKS_GRANT`].
     pub grant: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AcceptedFeatures {
+    pub picks: AcceptedPicks,
+    pub template: TemplateWording,
 }
 
 /// Each consumer's whole reply, in canonical JSON.
@@ -123,7 +148,7 @@ async fn request<'a>(
     requires: &BTreeMap<String, Vec<String>>,
     replacements: &Replacements,
     connect_ref: Option<&str>,
-    accepted: AcceptedPicks,
+    accepted: AcceptedFeatures,
 ) -> (Vec<&'a ReviewPackage<'a>>, Result<Value, HandlerError>) {
     let required = dependency_closure(
         packages
@@ -153,11 +178,17 @@ async fn request<'a>(
         }
     }
     let mut accepts = ACCEPTS.to_vec();
-    if accepted.packages {
+    if accepted.picks.packages {
         accepts.push(PICKS_PACKAGES);
     }
-    if accepted.grant {
+    if accepted.picks.grant {
         accepts.push(PICKS_GRANT);
+    }
+    if checked
+        .iter()
+        .any(|pkg| pkg.package.pin.kind == Kind::Flow && pkg.before.is_some())
+    {
+        accepts.extend(accepted.template.features());
     }
     accepts.sort_unstable();
     let mut params = json!({"plan_id":plan_id,"packages":wire,"review":REVIEW,"accepts":accepts});
@@ -223,7 +254,7 @@ pub(crate) async fn check(
     requires: &BTreeMap<String, Vec<String>>,
     replacements: &Replacements,
     connect_ref: Option<&str>,
-    accepted: AcceptedPicks,
+    accepted: AcceptedFeatures,
 ) -> Result<Vec<Section>, HandlerError> {
     let mut ordered: Vec<_> = consumers
         .iter()
@@ -281,7 +312,7 @@ pub(crate) async fn check(
             .into_iter()
             .filter(|pkg| !pkg.context_only())
             .collect();
-        let section = validate(consumer, &displayed, replacements, &reply, accepted)?;
+        let section = validate(consumer, &displayed, replacements, &reply, accepted.picks)?;
         if section.picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(violation(
                 &consumer.module,
@@ -1297,7 +1328,7 @@ mod tests {
                 &BTreeMap::new(),
                 &Replacements::new(),
                 None,
-                AcceptedPicks::default(),
+                AcceptedFeatures::default(),
             )
             .await
             .and_then(|checked| assemble(checked, &Default::default(), "test-connect-ref"));

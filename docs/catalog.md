@@ -1086,6 +1086,16 @@ features are:
   with `detail.field: "card_facts.update"`, even if the app didn't opt in.
   Changes to the text change the review digest; if apply returns a replacement
   review, its text is shown only when the original review opted in.
+- `flow.template_text`: extends `flow.growth_text` to `template_changed` rows.
+  The optional `text` uses the same 200-character limit and contains complete
+  sentences. `catalog-review-flow-template-text/v1` advertises support.
+- `flow.template_words`: extends `flow.template_text` with an optional `words`
+  list of up to 32 shared cause phrases, each naming its `module`. `text` remains
+  the English fallback. `catalog-review-flow-template-words/v1` advertises support.
+  The template features have no effect without their prerequisites. Entorhinal
+  sends them to Automations only for flow updates that opt in. It preserves
+  negotiated text and phrases unchanged and includes them in the digest. It
+  validates but discards unsolicited template text and words.
 - `package.changelog`: publisher-supplied release notes on `packages[].changelog`
   for added and updated packages. The object contains `source: "publisher"`,
   `entries: [{version, changes}]` in newest-first order, and `earlier_missing`.
@@ -1127,7 +1137,8 @@ apply refuses replacement with `review_applying`; try again after it settles.
 for a proposal's review too. If the review has a pick section with `packages` or
 `grant` and `accepts` doesn't list `picks.packages` or `picks.grant`, it refuses
 `review_requires_newer_app` with the missing name in `detail.feature`. With no
-`flow.growth_text` in `accepts`, it omits that optional text. With no
+`flow.growth_text` in `accepts`, it omits that optional text. Template text and
+words likewise require their respective names and prerequisites in `accepts`. With no
 `package.changelog` in `accepts`, it omits publisher notes, even if prepare
 included them. Neither omission changes the stored review or its digest.
 `catalog.review_source {review_id, source_ref,
