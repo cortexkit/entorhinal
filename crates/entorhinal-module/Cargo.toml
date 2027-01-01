@@ -43,7 +43,7 @@ cortexkit-log = { workspace = true }
 cortexkit-cli-output = "0.1.0"
 cortexkit-doctor = "0.7.9"
 cortexkit-causes = "0.1.0"
-cortexkit-restore = "0.1.6"
+cortexkit-restore = "0.1.22"
 rusqlite = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
