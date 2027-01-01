@@ -1764,6 +1764,10 @@ pub(crate) mod tests {
                         }
                         continue;
                     }
+                    if *method == crate::record_creation::WORKSPACE {
+                        f.refusal(CALLER, method, Value::Null, "write_not_permitted");
+                        continue;
+                    }
                     let confirmed_folder_write = matches!(
                         *method,
                         "approve_root"

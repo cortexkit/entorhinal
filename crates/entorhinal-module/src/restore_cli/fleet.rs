@@ -190,6 +190,8 @@ fn connect_sentence(peers: &[(String, Option<String>)]) -> String {
     }
 }
 
+// Callers hold refusals boxed, as `Decision` does.
+#[allow(clippy::boxed_local)]
 fn handler_refusal(answer: Box<cortexkit_restore::answer::Answer>) -> HandlerError {
     let mut error = HandlerError::new(&answer.code, answer.sentence);
     if !answer.extra.is_empty() {

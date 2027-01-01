@@ -1433,8 +1433,9 @@ mod archive_driver {
             unreachable!("archive recovery uses the recorded plan")
         }
 
+        // Asked for what Engram takes with a seal; the plan itself is recorded.
         async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-            unreachable!("archive recovery uses the recorded plan")
+            Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![]).catalog)
         }
 
         async fn open_participant(

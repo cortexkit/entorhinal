@@ -1255,6 +1255,7 @@ mod tests {
                     "hub_move_receipt",
                     "hub_leave_reservation",
                     "hub_leave_receipt",
+                    "hub_recovery_record",
                     "hub_reconcile_incident",
                     "pending_reconcile",
                     "hub_reconcile_status",

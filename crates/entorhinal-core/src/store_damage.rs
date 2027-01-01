@@ -41,6 +41,19 @@ impl RegistryError {
     }
 }
 
+/// Whether the last SQLite call on this connection reported damage. Most reads
+/// return their own errors inside a successful result, where the caller of
+/// `work` can't see them.
+#[allow(unsafe_code)]
+pub(crate) fn reported_by(conn: &Connection) -> bool {
+    // The borrowed connection keeps the handle open for this call.
+    let code = unsafe { rusqlite::ffi::sqlite3_errcode(conn.handle()) };
+    matches!(
+        code & 0xff,
+        rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
+    )
+}
+
 pub(crate) struct Database {
     inner: SqliteStore,
     damage: Damage,
@@ -59,14 +72,30 @@ impl Database {
         &self,
         work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        self.run(|db| db.with_conn(work))
+        self.run(|db| {
+            db.with_conn(|conn| {
+                let result = work(conn);
+                if reported_by(conn) {
+                    self.damage.mark();
+                }
+                result
+            })
+        })
     }
 
     pub(crate) fn with_conn_fenced<T>(
         &self,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        self.run(|db| db.with_conn_fenced(work))
+        self.run(|db| {
+            db.with_conn_fenced(|tx| {
+                let result = work(tx);
+                if reported_by(tx) {
+                    self.damage.mark();
+                }
+                result
+            })
+        })
     }
 
     fn run<T>(

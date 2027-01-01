@@ -19,6 +19,7 @@ const RESET_LOG_COLUMNS: &[&str] = &[
     "hub_move_hold_until_ms",
     "hub_move_hold_key",
     "hub_move_persistent",
+    "recovery_revision",
 ];
 const PRESERVED_LOG_COLUMNS: &[&str] = &["id"];
 
@@ -325,6 +326,7 @@ fn non_default_log_values() -> Vec<(&'static str, rusqlite::types::Value)> {
         ("hub_move_hold_until_ms", Sql::Integer(123_456)),
         ("hub_move_hold_key", Sql::Text("hold-request".into())),
         ("hub_move_persistent", Sql::Integer(1)),
+        ("recovery_revision", Sql::Integer(5)),
     ]
 }
 
@@ -376,8 +378,12 @@ fn seed_hub_tables(store: &RegistryStore) {
          INSERT INTO hub_move_admission(request_key,hold_until_ms) VALUES('move-hub-1',999999);
         INSERT INTO hub_move_receipt VALUES('move-receipt-1',1,'hub-target');
         INSERT INTO hub_move_committed_hold VALUES(1,'move-receipt-1');
-        INSERT INTO hub_leave_reservation VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
-        INSERT INTO hub_leave_receipt VALUES('leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
+        INSERT INTO hub_leave_reservation(id,request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id)
+            VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
+        INSERT INTO hub_recovery_record(key,kind,incident_id,signer,envelope,body_sha256,state)
+            VALUES('recovery.hold.i.s','hold','i','s',X'01','0000000000000000000000000000000000000000000000000000000000000000','verified');
+        INSERT INTO hub_leave_receipt(request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id)
+            VALUES('leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_reconcile_incident(id,incident_id,fleet_id,hub_id,origin,cause,detected_at_ms,local_applied_position)
             VALUES(1,'incident-1','fleet-old','hub-old','origin','lists_parted',100,12);
         INSERT INTO hub_seed_epoch_marker VALUES(1,'hub-old',3,'mint-1');
