@@ -2127,10 +2127,25 @@ pub(crate) fn journal_generation(conn: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+pub struct OfflineVerification {
+    pub journal_matches: bool,
+    pub outdated_root_paths: std::collections::BTreeSet<String>,
+}
+
 /// Verify an existing read-only snapshot, replaying only in memory.
-pub fn verify_connection(source: &Connection) -> rusqlite::Result<VerifyReply> {
+pub fn verify_connection(source: &Connection) -> rusqlite::Result<OfflineVerification> {
     let copy = super::read_connection::copy_snapshot(source)?;
-    verify_snapshot(&copy)
+    let tx = copy.unchecked_transaction()?;
+    let outdated_root_paths = super::root_keys::disk_mismatches(&tx)?
+        .into_iter()
+        .map(|(root, _)| root)
+        .collect();
+    let journal_matches = replay_and_compare(&tx)?.ok;
+    tx.rollback()?;
+    Ok(OfflineVerification {
+        journal_matches,
+        outdated_root_paths,
+    })
 }
 
 fn verify_snapshot(conn: &Connection) -> rusqlite::Result<VerifyReply> {
@@ -2154,7 +2169,11 @@ fn verify_snapshot(conn: &Connection) -> rusqlite::Result<VerifyReply> {
                 }
             }
     let generation = journal_generation(&tx)?;
-    mismatches.extend(super::root_keys::disk_mismatches(&tx)?);
+    mismatches.extend(
+        super::root_keys::disk_mismatches(&tx)?
+            .into_iter()
+            .map(|(root, key)| format!("root_key_mismatch:{root}:{}:{}", key.kind, key.root_key)),
+    );
     mismatches.extend(super::agent::placement_mismatches(&tx)?);
     let replay = replay_and_compare(&tx)?;
     tx.rollback()?;
