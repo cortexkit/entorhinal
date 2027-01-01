@@ -3247,6 +3247,16 @@ fn format_agent_take(value: &Value) -> String {
     )
 }
 
+#[test]
+fn cli_moves_prints_missing_target_part_sentence() {
+    let error =
+        crate::move_admission::part_unavailable_on_target("browser", "Web Browser", "Studio");
+    let body = json!({"moves":[{"reason":error.code,"detail":{"message":error.message}}]});
+    assert!(format_agent_moves(&body).contains(
+        "Web Browser isn't running on Studio. Turn it on or install it there, then move the Fonso again."
+    ));
+}
+
 fn format_agent_moves(value: &Value) -> String {
     let moves = value["moves"].as_array().cloned().unwrap_or_default();
     if moves.is_empty() {
@@ -3316,6 +3326,11 @@ fn format_agent_moves(value: &Value) -> String {
                         text(module)
                     ));
                 }
+            }
+            if let (Some("participant_unavailable_on_target"), Some(message)) =
+                (row["reason"].as_str(), row["detail"]["message"].as_str())
+            {
+                lines.push(format!("  {message}"));
             }
             // Drops reported on import mean the move must never read as a
             // clean success. Reasons are the participants' own words, shown as

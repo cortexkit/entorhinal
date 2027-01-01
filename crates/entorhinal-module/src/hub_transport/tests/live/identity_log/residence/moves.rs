@@ -929,7 +929,17 @@ async fn hub_move_does_not_seal_when_a_required_export_has_no_target_provider() 
         row.reason.as_deref(),
         Some("participant_unavailable_on_target")
     );
-    assert_eq!(row.detail.unwrap()["detail"]["module"], "data");
+    let detail = row.detail.unwrap();
+    assert_eq!(detail["detail"]["module"], "data");
+    assert_eq!(
+        detail["detail"]["causes"][0]["code"],
+        "move_part_not_on_target"
+    );
+    assert_eq!(detail["detail"]["causes"][0]["values"]["part"], "Data");
+    assert!(detail["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Data isn't running on "));
     assert!(f.door.calls().is_empty());
     assert!(f.a.watched_move(CUT).await.unwrap().is_none());
     assert!(f.from.frozen().is_empty());

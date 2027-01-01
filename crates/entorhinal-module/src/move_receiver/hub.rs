@@ -440,8 +440,10 @@ impl Receiver {
                     }
                     Some(MovePosition::Receiver) => {
                         if progress.hub_return.is_none() {
-                            progress.hub_return =
-                                Some(hub.plan_transfer(&seen.body, Some(source_episode)).await?);
+                            progress.hub_return = Some(
+                                hub.plan_transfer(&seen.body, Some(source_episode), None)
+                                    .await?,
+                            );
                             self.save(row, progress).await?;
                         }
                     }
