@@ -528,6 +528,14 @@ prints “nothing to seed” and does not prompt.
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
 
+Project removal, project merge and workspace removal previews refuse
+`bound_by_live_agent` if a Fonso that still belongs to the registration is
+working or archived. The refusal keeps `detail.agent_ids` and adds
+`detail.agents: [{agent_id, name, state?}]` for the same first 20 Fonsos, sorted
+by ID. Only archived Fonsos have `state: "archived"`. Move or retire a working
+Fonso; bring back or retire an archived Fonso. Archiving again does not release
+its project. Retirement ends the Fonso's identity but leaves the archive record.
+
 A paired desktop uses the same daemon-stamped federated app route as `add_root`.
 Invalid writes are refused before prompting. Confirmation happens on the asking
 computer without a trusted-desktop shortcut. Folder paths are interpreted on

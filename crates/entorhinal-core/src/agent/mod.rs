@@ -46,6 +46,8 @@ use rusqlite::Connection;
 
 use crate::RegistryError;
 
+mod removal_blockers;
+
 /// A live agent's project must stay present, so its identity and name claim
 /// keep referring to a project: removing it, or merging it into a successor,
 /// is refused. Placing or moving the project instead carries its live heads'
@@ -80,15 +82,15 @@ pub(crate) fn check_unbound(
             OR EXISTS(SELECT 1 FROM project_workspace pw
                       WHERE pw.project_id=a.project_id AND pw.workspace_id=?1))"
     };
+    if with_detail {
+        return removal_blockers::check(conn, kind, id, predicate);
+    }
     let ids = conn
         .prepare(&format!(
             "SELECT a.agent_id FROM agent a WHERE a.terminal_reason IS NULL AND {predicate}
-         ORDER BY a.agent_id LIMIT ?2"
+         ORDER BY a.agent_id LIMIT 1"
         ))?
-        .query_map(
-            rusqlite::params![id, if with_detail { 20 } else { 1 }],
-            |row| row.get::<_, String>(0),
-        )?
+        .query_map([id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if ids.is_empty() {
         Ok(())
@@ -96,7 +98,7 @@ pub(crate) fn check_unbound(
         Err(RegistryError::Domain {
             code: "bound_by_live_agent".into(),
             message: format!("{kind} {id} is bound by a live Fonso"),
-            detail: with_detail.then(|| serde_json::json!({"agent_ids":ids})),
+            detail: None,
         })
     }
 }
