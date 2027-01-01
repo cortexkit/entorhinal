@@ -1,0 +1,21 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "reply": {
+    "error": {
+      "code": "not_verified",
+      "detail": {
+        "cause": "operator_declined"
+      },
+      "message": "The mail change was not verified"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "00492780273b67778f80922b02ffa8eaec9c5b5695b695c667e1cd749302a03c",
+      "request_id": "assign",
+      "review_id": "00000000000000000000000000000001"
+    }
+  }
+}

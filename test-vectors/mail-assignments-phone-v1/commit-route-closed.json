@@ -1,0 +1,21 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "reply": {
+    "error": {
+      "code": "not_verified",
+      "detail": {
+        "cause": "route_closed"
+      },
+      "message": "The mail change was not verified"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "e1d968629a2ef8ba2c05b1c882a21baf245394c6f052d41a54418e6d44db7ce6",
+      "request_id": "takeover",
+      "review_id": "00000000000000000000000000000003"
+    }
+  }
+}

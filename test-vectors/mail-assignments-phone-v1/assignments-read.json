@@ -1,0 +1,50 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "assignments": [
+        {
+          "address": "billing@example.com",
+          "address_id": "adr-1",
+          "agent_id": "agent_0123456789abcdef",
+          "assignment_id": "00000000000000000000000000000002",
+          "computer_id": "01010101010101010101010101010101",
+          "module_id": "plexus",
+          "revision": "1",
+          "rule": {
+            "all_new": true
+          },
+          "source": "gmail",
+          "state": "pending",
+          "waiting": [
+            {
+              "computer_id": "01010101010101010101010101010101",
+              "reason": "not_confirmed"
+            }
+          ]
+        }
+      ],
+      "limit": {
+        "active": [],
+        "restricted": true,
+        "restriction_revision": "1",
+        "waiting": [
+          {
+            "computer_id": "01010101010101010101010101010101",
+            "reason": "not_confirmed"
+          }
+        ]
+      },
+      "log_position": "4",
+      "sync_state": "current"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_read",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  }
+}

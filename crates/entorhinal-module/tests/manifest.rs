@@ -94,6 +94,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "hub-admit-target/v1",
             "hub-leave/v1",
             "mail-assignments/v1",
+            "mail-assignments-phone/v1",
             "operator-app/v1",
             "caller-attestation/v1"
         ])
@@ -125,6 +126,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         ("project.removal_receipts", "query"),
         ("mail.prepare", "mutate"),
         ("mail.commit", "mutate"),
+        ("mail.result", "query"),
         ("mail.assignments_read", "query"),
         ("mail.assignments_watch", "query"),
         ("mail.active", "query"),
@@ -141,6 +143,27 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         .unwrap()
         .iter()
         .any(|op| op == "mail.commit"));
+    let phone_mail = manifest["provider_declarations"]["callosum"]["phone_operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|op| {
+            let name = op["name"].as_str()?.strip_prefix("mail.")?;
+            assert_eq!(op["audience"], serde_json::json!(["phone"]));
+            Some(name)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        phone_mail,
+        [
+            "assignments_read",
+            "assignments_watch",
+            "prepare",
+            "commit",
+            "result"
+        ]
+        .into()
+    );
     let rebind: Vec<_> = operations
         .iter()
         .filter(|op| op["name"] == "rebind_root")

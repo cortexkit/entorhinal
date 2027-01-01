@@ -12,7 +12,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     changed, decode, hub_not_ready,
+    operator::Operator,
     prepare::{inspect_store, Change, LiveReview, StoreReview},
+    question::Question,
     revision, validate_id, BOUND,
 };
 use crate::{
@@ -78,7 +80,7 @@ impl Commit {
 }
 
 /// The CortexKit service refuses a longer question without showing it.
-const SUMMARY_LIMIT: usize = 200;
+pub(super) const SUMMARY_LIMIT: usize = 200;
 
 /// Fit a name into `limit` characters, keeping both ends: the end of an
 /// address is the domain it belongs to.
@@ -96,20 +98,47 @@ fn shorten(text: &str, limit: usize) -> String {
         .collect()
 }
 
-fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
+enum Summary {
+    Desktop(String),
+    Phone(Question),
+}
+
+impl Summary {
+    fn render(&self) -> String {
+        match self {
+            Self::Desktop(text) => text.clone(),
+            Self::Phone(question) => question.render(),
+        }
+    }
+}
+
+fn summary(
+    review: &MailReview,
+    change: &Change,
+    snapshot: &Value,
+    paired: Option<(&str, &str)>,
+) -> Summary {
     use entorhinal_core::prompt_text::escape_untrusted as escape;
     let address = snapshot["live"]["address"]["address"]
         .as_str()
-        .map(escape)
-        .unwrap_or_default();
-    let agent = escape(
-        snapshot["store"]["agent_name"]
-            .as_str()
-            .unwrap_or(&review.agent_id),
-    );
-    let agent = shorten(&agent, 32);
+        .unwrap_or("");
+    let agent = snapshot["store"]["agent_name"]
+        .as_str()
+        .unwrap_or(&review.agent_id);
     // Name the limit only where this change begins it.
     let limited = snapshot["store"]["agent"]["restriction"]["broad_access_restricted"] == true;
+    if let Some((computer, phone)) = paired {
+        return Summary::Phone(Question::fit(
+            change.kind(),
+            agent,
+            address,
+            computer,
+            phone,
+            !limited,
+        ));
+    }
+    let agent = shorten(&escape(agent), 32);
+    let address = escape(address);
     let limit = if limited {
         ""
     } else {
@@ -128,8 +157,8 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
         Change::LiftLimit => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
     }
     };
-    let room = SUMMARY_LIMIT.saturating_sub(question("").chars().count());
-    question(&shorten(&address, room))
+    let room = SUMMARY_LIMIT - question("").chars().count();
+    Summary::Desktop(question(&shorten(&address, room)))
 }
 
 /// Say why the person's check failed, so that an app blames the person only
@@ -190,11 +219,12 @@ impl ProjectsHandler {
     pub(super) async fn mail_commit(
         &self,
         params: Value,
-        caller: String,
+        operator_route: Operator<'_>,
         route: RouteKey,
         disconnected: CancellationToken,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        let caller = operator_route.key();
         let request: Commit = decode(params)?;
         validate_id(&request.review_id)?;
         validate_id(&request.digest)?;
@@ -259,7 +289,16 @@ impl ProjectsHandler {
             }
         }
         if review.needs_presence || lifting {
-            let summary = summary(&review, &change, &snapshot);
+            let target;
+            let paired = match operator_route {
+                Operator::Desktop => None,
+                Operator::Phone(peer) => {
+                    target = self.paired_prompt_target();
+                    Some((target.as_str(), peer.peer_name.as_str()))
+                }
+            };
+            let question = summary(&review, &change, &snapshot, paired);
+            let summary = question.render();
             tokio::select! {
                 biased;
                 _ = disconnected.cancelled() => return Err(not_verified("route_closed", None)),
@@ -300,7 +339,7 @@ impl ProjectsHandler {
                 })
                 .await?;
             let live = self
-                .mail_live_review(&change, &rows, &local, deadline)
+                .mail_live_review(&change, &rows, &local, operator_route.is_phone(), deadline)
                 .await?;
             if snapshot["store"] != rows.fingerprint() || snapshot["live"] != json!(live) {
                 return Err(changed());
@@ -607,7 +646,7 @@ mod tests {
             };
             let snapshot =
                 json!({"live":{"address":{"address":address}},"store":{"agent_name":name}});
-            let text = summary(&review, &change, &snapshot);
+            let text = summary(&review, &change, &snapshot, None).render();
             assert!(text.chars().count() <= SUMMARY_LIMIT, "{text}");
             assert!(text.contains(&name), "{text}");
             if change.target().is_some() || matches!(change, Change::Edit { .. }) {

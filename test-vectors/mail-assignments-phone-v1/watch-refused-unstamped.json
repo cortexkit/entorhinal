@@ -1,0 +1,17 @@
+{
+  "caller": "reserved:callosum",
+  "harness": "fed-phone:11111111111111111111111111111111",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_watch",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  },
+  "scope": null
+}
