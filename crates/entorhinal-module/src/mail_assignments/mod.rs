@@ -1,4 +1,5 @@
 mod commit;
+mod history;
 mod operator;
 mod prepare;
 mod provider_client;
@@ -103,6 +104,7 @@ pub(super) struct Mail {
     /// Wakes the page's watches after a read of the page was refused.
     pub(super) reread: Arc<Notify>,
     task: Mutex<Option<JoinHandle<()>>>,
+    history: history::History,
     fresh: Arc<Mutex<Option<FreshFlight>>>,
     commit: tokio::sync::Mutex<()>,
     pub(super) ack_revision: Arc<AtomicI64>,
@@ -119,6 +121,7 @@ impl Default for Mail {
             wake: Arc::default(),
             reread: Arc::default(),
             task: Mutex::default(),
+            history: history::History::default(),
             fresh: Arc::default(),
             commit: tokio::sync::Mutex::default(),
             ack_revision: Arc::default(),

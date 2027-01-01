@@ -935,13 +935,14 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "mail_computer_ack",
         "mail_review",
         "mail_commit_receipt",
+        "mail_history_outbox",
         "mail_local_provider_ack",
     ];
     after_schema.retain(|item| {
         item[1] != "mail_retire_assignments"
             && !item[2].as_str().is_some_and(|table| mail.contains(&table))
     });
-    assert_eq!(count - after_schema.len(), 20, "{name}: mail schema");
+    assert_eq!(count - after_schema.len(), 22, "{name}: mail schema");
     for table in mail {
         assert!(
             rows(&conn, &format!("SELECT * FROM {table}")).is_empty(),

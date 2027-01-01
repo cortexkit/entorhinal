@@ -104,6 +104,7 @@ pub(crate) fn clear_local_projections(
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "mail_review",
     "mail_commit_receipt",
+    "mail_history_outbox",
     "mail_local_provider_ack",
     "computer_replacement",
     "self_identity",

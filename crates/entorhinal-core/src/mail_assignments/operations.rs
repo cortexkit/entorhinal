@@ -145,7 +145,7 @@ impl JournalWriter<'_> {
         change: MailMutation,
         actor: &str,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.apply_reviewed_mail_mutation(change, actor, None, None)
+        self.apply_reviewed_mail_mutation(change, actor, None, None, &[])
     }
 
     /// Commits the local reply and consumes the review in the same transaction
@@ -157,12 +157,14 @@ impl JournalWriter<'_> {
         actor: &str,
         receipt: Option<&super::MailCommitReceipt>,
         expected_mail_generation: Option<i64>,
+        history: &[super::history::Report],
     ) -> Result<Vec<u8>, RegistryError> {
         change.normalize()?;
         let op = change.op();
         self.mutation(op, None, |tx| {
             if let Some(receipt) = receipt {
                 super::complete_review(tx, receipt)?;
+                super::history::enqueue(tx, history)?;
             }
             // Report assignments that still block a lift before testing for
             // assignments that came and went. A mismatch rolls back both writes.

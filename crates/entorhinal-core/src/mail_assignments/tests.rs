@@ -1,5 +1,6 @@
 use super::*;
 
+mod history;
 mod lift_limit;
 use crate::mutations::tests::{result, Fixture};
 use crate::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
