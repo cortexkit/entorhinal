@@ -203,7 +203,7 @@ fn key(keys: &TestKeys) -> Key {
     }
 }
 
-fn own_key(box_id: &str, keys: &TestKeys) -> Value {
+pub(crate) fn own_key(box_id: &str, keys: &TestKeys) -> Value {
     json!({"box_id":box_id,"fingerprint":box_id,"version":keys.key_version(),
            "pub":keys.public_hex(),"history":[key(keys)]})
 }

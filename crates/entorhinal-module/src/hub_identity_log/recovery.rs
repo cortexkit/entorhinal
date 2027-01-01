@@ -6,6 +6,7 @@ use super::*;
 
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(60);
+const FOLLOW_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wake {
@@ -87,12 +88,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     Request::Ingest(_) => hub_recovery::hub_not_ready(),
                     _ => error,
                 })?;
+        self.follow_membership(&snapshot, deadline.min(Instant::now() + FOLLOW_BUDGET))
+            .await;
         let bucket = if let (false, Some(hub), Some(fleet)) = (
             matches!(&request, Request::Outgoing(_)),
             &snapshot.hub_id,
             &snapshot.fleet_id,
         ) {
-            let budget = deadline.min(Instant::now() + Duration::from_secs(2));
+            let budget = deadline.min(Instant::now() + FOLLOW_BUDGET);
             self.link
                 .transport
                 .recovery_bucket(hub, fleet, budget)
@@ -113,6 +116,41 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
         .run(request)
         .await
+    }
+
+    /// The ordinary tail extends the membership proof only for membership
+    /// entries, so any other entry leaves the proof behind the applied list,
+    /// and a record judged against it would wait until the next reconnect.
+    /// When this fails, the caller finds the proof not ready and retries.
+    async fn follow_membership(&self, snapshot: &RecoverySnapshot, deadline: Instant) {
+        let applied = snapshot.applied_log_position;
+        if self
+            .membership
+            .through()
+            .is_none_or(|through| through >= applied)
+        {
+            return;
+        }
+        let followed = async {
+            let fenced = self
+                .sql
+                .run(deadline, "hub_recovery_fenced", |store| {
+                    Ok(store.hub_reconcile_incident()?.is_some())
+                })
+                .await?;
+            // This computer's proof still follows the lost branch then. Reading
+            // on in the surviving list would mix the two.
+            if !fenced {
+                self.membership.discover_cached(applied, deadline).await?;
+            }
+            Ok::<_, HandlerError>(())
+        };
+        if let Err(error) = followed.await {
+            tracing::debug!(
+                code = error.code,
+                "membership proof did not follow the applied list"
+            );
+        }
     }
 
     fn recovery_service<'a>(
@@ -146,6 +184,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 Ok(store.hub_reconcile_incident()?.is_some())
             })
             .await?;
+        self.follow_membership(&scope, deadline).await;
         let service = self.recovery_service(scope, self.membership.as_ref(), deadline);
         if fenced {
             service.stage_bucket(key, bytes).await?;
@@ -302,9 +341,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 self.membership.as_ref(),
                 Instant::now() + READ_BUDGET,
             );
-            let starts = if expires {
+            let id = incident.incident_id.clone();
+            let unsettled = self
+                .sql
+                .run(deadline, "hub_recovery_unsettled_starts", move |store| {
+                    Ok(!store.hub_recovery_starts_to_clean(&id)?.is_empty())
+                })
+                .await?;
+            let starts = if expires || !unsettled {
                 Vec::new()
             } else {
+                self.follow_membership(&snapshot, service.deadline).await;
                 service.settled_starts(&incident.incident_id).await?
             };
             if expires || (incident.finished_at.is_some() && !starts.is_empty()) {
@@ -373,6 +420,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 Ok(OriginIntents::new(store.hub_recovery_intents(&own)?))
             })
             .await?;
+        if incident.is_none() {
+            let own = own_id.clone();
+            if intents.holds().next().is_some()
+                || intents.starts().next().is_some()
+                || self
+                    .sql
+                    .run(deadline, "has_hub_recovery_work", move |store| {
+                        Ok(store.has_hub_recovery_work(&own)?)
+                    })
+                    .await?
+            {
+                self.follow_membership(&snapshot, deadline).await;
+            }
+        }
         let private = incident
             .as_ref()
             .map(|_| self.link.transport.for_reconcile(hub, Arc::default()));
