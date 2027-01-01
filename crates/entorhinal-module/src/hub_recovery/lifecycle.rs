@@ -47,6 +47,9 @@ async fn persist_finish(
 
 pub(crate) enum StatusLookup {
     Finished,
+    /// The installed Connected Devices doesn't know permission recovery, so it
+    /// hasn't paused anything either.
+    Unsupported,
     Current(Option<PermissionRecoveryStatus>),
 }
 
@@ -65,16 +68,14 @@ pub(crate) async fn status(
         return Ok(StatusLookup::Finished);
     }
     let budget = deadline.min(Instant::now() + CALL_BUDGET);
-    let reply = timeout_at(budget, async {
-        if client.advertises_permission_recovery(budget).await.ok() == Some(true) {
-            client.status(id, budget).await.ok().flatten()
-        } else {
-            None
-        }
-    })
-    .await
-    .ok()
-    .flatten();
+    let reply = match timeout_at(budget, client.advertises_permission_recovery(budget)).await {
+        Ok(Ok(true)) => timeout_at(budget, client.status(id, budget))
+            .await
+            .ok()
+            .and_then(|reply| reply.ok().flatten()),
+        Ok(Ok(false)) => return Ok(StatusLookup::Unsupported),
+        _ => None,
+    };
     if let Some(phase) = reply
         .as_ref()
         .and_then(PermissionRecoveryStatus::terminal_phase)
@@ -103,6 +104,7 @@ struct LastPoll {
     at: Instant,
     revision: u64,
     missing: Vec<String>,
+    paused: bool,
 }
 
 impl RecoveryPoll {
@@ -133,8 +135,10 @@ impl RecoveryPoll {
             if previous.is_none_or(|p| {
                 p.revision != incident.fact_revision || now >= p.at + STATUS_INTERVAL
             }) {
-                let StatusLookup::Current(reply) = status(sql, client, &id, deadline).await? else {
-                    continue;
+                let (reply, paused) = match status(sql, client, &id, deadline).await? {
+                    StatusLookup::Finished => continue,
+                    StatusLookup::Unsupported => (None, false),
+                    StatusLookup::Current(reply) => (reply, true),
                 };
                 if reply
                     .as_ref()
@@ -155,16 +159,19 @@ impl RecoveryPoll {
                         at: now,
                         revision: incident.fact_revision,
                         missing,
+                        paused,
                     },
                 );
             }
             let current = &self.0[&id];
             let due = current.at + STATUS_INTERVAL;
             next = Some(next.map_or(due, |at: Instant| at.min(due)));
-            missing_by_hub
-                .entry(incident.hub_id)
-                .or_default()
-                .extend(current.missing.iter().cloned());
+            if current.paused {
+                missing_by_hub
+                    .entry(incident.hub_id)
+                    .or_default()
+                    .extend(current.missing.iter().cloned());
+            }
         }
         let names = if missing_by_hub.values().any(|ids| !ids.is_empty()) {
             sql.run(deadline, "hub_recovery_computer_names", |store| {
