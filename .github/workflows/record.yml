@@ -1,0 +1,22 @@
+name: Record
+on: push
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - name: Record
+        env: {ENTO_WRITE_SERVED_VECTORS: '1', TMPDIR: /dev/shm}
+        run: cargo nextest run --workspace --locked --no-fail-fast -E 'test(mail)'
+      - name: Compare
+        env: {TMPDIR: /dev/shm}
+        run: cargo nextest run --workspace --locked --no-fail-fast -E 'test(mail)'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: vectors, path: test-vectors}
