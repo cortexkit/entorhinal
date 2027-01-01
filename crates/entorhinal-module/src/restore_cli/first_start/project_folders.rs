@@ -118,12 +118,26 @@ async fn pending(
 ) -> Result<bool, HandlerError> {
     let deadline = deadline();
     let projects = projects.clone();
-    let agents = handler
+    let found = handler
         .served_hub_sql()
-        .run(deadline, "restore_missing_project_folders", move |store| {
-            Ok(store.restore_fonsos_without_project_folders(&projects)?)
+        .run(deadline, "restore_project_folders", move |store| {
+            Ok(store.restore_project_fonsos_and_folders(&projects)?)
         })
         .await?;
+    let agents = tokio::task::spawn_blocking(move || {
+        found
+            .into_iter()
+            .filter(|project| {
+                !project
+                    .folders
+                    .iter()
+                    .any(|folder| Path::new(folder).is_dir())
+            })
+            .flat_map(|project| project.agents)
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
     if agents.is_empty() {
         return Ok(false);
     }
