@@ -101,3 +101,39 @@ fn move_hint(names: &[&str]) -> (String, String) {
     };
     (format!("{MOVE_PAUSED} Turn on {computers} and wait until {answer} answered, then choose the new main computer again."), computers)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_health_uses_computer_names_and_only_names_the_first_three() {
+        let health = Health::default();
+        let names = BTreeMap::from([
+            ("01".into(), "Garden shed".into()),
+            ("02".into(), "Attic".into()),
+            ("04".into(), "Spare".into()),
+            ("05".into(), "Kitchen".into()),
+        ]);
+        let set = |ids: &[&str]| {
+            health.replace(
+                "00",
+                &names,
+                &BTreeMap::from([("hub".into(), ids.iter().map(|id| (*id).into()).collect())]),
+            )
+        };
+        for (ids, expected) in [
+            (&[][..], "Shared permissions are paused until your other computers have answered."),
+            (&["00"][..], "Shared permissions are paused while this computer checks its own records."),
+            (&["01", "02"][..], "Shared permissions are paused until Garden shed and Attic have answered."),
+            (&["03"][..], "Shared permissions are paused until another computer has answered."),
+            (&["01", "02", "03", "04", "05"][..], "Shared permissions are paused until Garden shed, Attic, another computer and 2 more have answered."),
+        ] {
+            set(ids);
+            assert_eq!(health.summary().as_deref(), Some(expected));
+        }
+        assert_eq!(health.move_refusal("other hub").message, "Your computers are still bringing their shared permissions together. Turn on your other computers and wait until they have answered, then choose the new main computer again.");
+        health.replace("00", &names, &BTreeMap::new());
+        assert!(health.summary().is_none());
+    }
+}
