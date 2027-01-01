@@ -3763,7 +3763,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     ("attach_root", PhoneOperationDetails { audience: &["app", "phone"], title: "Attach a folder to a project", description: "Attach a local folder to a project root and approve it after Verify it's you." }),
     (catalog_install_target::SET, PhoneOperationDetails { audience: &["phone"], title: "Add, remove, or update packages", description: "Change local packages after Verify it's you." }),
     (catalog_install_target::UPDATE_PREVIEW, PhoneOperationDetails { audience: &["phone"], title: "Preview package updates", description: "See verified file changes and affected package usage." }),
-    (catalog_installed::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List installed packages", description: "List local packages and the Fonsos that use them." }),
+    (catalog_installed::METHOD, PhoneOperationDetails { audience: &["app", "phone", "simulator"], title: "List installed packages", description: "List local packages and the Fonsos that use them." }),
     (catalog_auto_updates::SET, PhoneOperationDetails { audience: &["app", "phone"], title: "Turn automatic package updates on or off", description: "Change fleet-wide package auto-updates after Verify it's you." }),
     (catalog_poll::CHECK_UPDATES, PhoneOperationDetails { audience: &["app", "phone"], title: "Check for package updates", description: "Start or join a local check for installable updates." }),
     (catalog_install_target::review_v2::APPLY, PhoneOperationDetails { audience: &["app", "phone"], title: "Apply a reviewed package change", description: "Apply a reviewed package change after Verify it's you." }),
@@ -3777,7 +3777,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (catalog_publish::PREVIEW_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Preview a package release", description: "Pack and check package folders on this computer to preview a release." }),
     (catalog_publish::PUBLISH_RELEASE, PhoneOperationDetails { audience: &["app", "phone"], title: "Publish a package release", description: "Sign and upload a previewed release after Verify it's you." }),
     (catalog_publish::PUBLISHABLE_SCOPES, PhoneOperationDetails { audience: &["app", "phone"], title: "List publisher scopes you can use", description: "List scopes you can publish to from this computer." }),
-    (watches::CATALOG_INSTALLED, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow installed package changes", description: "Follow local package changes live." }),
+    (watches::CATALOG_INSTALLED, PhoneOperationDetails { audience: &["app", "phone", "simulator"], title: "Follow installed package changes", description: "Follow local package changes live." }),
     ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List registered projects, their workspaces and tags." }),
     (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See where project and workspace folders are held." }),
     (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Follow changes to project and workspace computers live." }),
@@ -7627,7 +7627,11 @@ mod tests {
             let audience = entry["audience"].as_array().unwrap();
             assert!(!audience.is_empty(), "{name}");
             assert!(
-                audience.iter().all(|who| who == "app" || who == "phone"),
+                audience.iter().all(|who| who == "app"
+                    || who == "phone"
+                    || (who == "simulator"
+                        && [catalog_installed::METHOD, watches::CATALOG_INSTALLED]
+                            .contains(&name))),
                 "{name}"
             );
             // Connected Devices grants exactly what is declared, so a typo
