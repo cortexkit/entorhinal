@@ -52,7 +52,10 @@ impl OperatorConfirmer for Prompt {
         route: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
         assert_eq!(route, ROUTE);
-        assert_eq!(summary, "Start a new shared registry for this account?");
+        assert_eq!(
+            summary,
+            "Start the shared list of Fonsos and projects on this computer?"
+        );
         self.requests.record("consent");
         self.entered.notify_one();
         if let Some(release) = &self.release {

@@ -1572,6 +1572,11 @@ is [sharing.md](sharing.md).
 Other callers get `write_not_permitted` (`identity_log.enable`) or
 `caller_forbidden` (`member.set_name`).
 
+When starting a new shared list requires Verify it's you, `identity_log.enable`
+asks “Start the shared list of Fonsos and projects on this computer?” Both no hub
+chosen and a chosen hub the computer cannot reach refuse `hub_unavailable`.
+See the [served identity-log enable replies](../test-vectors/identity-log-enable-v1/).
+
 ### Automatic computer names
 
 While sharing is enabled, this computer also takes its member name from
