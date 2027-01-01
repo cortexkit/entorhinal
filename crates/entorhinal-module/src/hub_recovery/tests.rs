@@ -26,6 +26,8 @@ use super::{
     *,
 };
 
+mod propagation;
+mod relay;
 mod replay;
 
 const A: &str = "0000000000000000000000000000000a";
@@ -190,11 +192,20 @@ impl Proof for Membership {
             .1
             .filter(|n| *n <= applied)
     }
-    fn signed(&self, wire: &UnverifiedRecord, _: u64) -> bool {
+    fn signed(&self, wire: &UnverifiedRecord, _: u64) -> Result<(), HandlerError> {
         let header = wire.header();
-        self.episodes
+        let (_, _, key) = self
+            .episodes
             .get(&(header.writer.clone(), header.writer_ep))
-            .is_some_and(|(_, _, key)| wire.signed_by(key))
+            .ok_or_else(writer_unknown)?;
+        if wire.signed_by(key) {
+            Ok(())
+        } else {
+            Err(HandlerError::new(
+                "signature_invalid",
+                "test signature does not match",
+            ))
+        }
     }
 }
 

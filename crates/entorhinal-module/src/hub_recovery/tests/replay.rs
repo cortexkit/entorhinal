@@ -434,7 +434,7 @@ async fn hub_recovery_origin_restarts_after_admission_before_signing_intents() {
         )
         .unwrap();
     drop(store);
-    async fn sign(f: &Fixture, confirmed: Option<&str>) {
+    async fn sign(f: &Fixture) {
         let store = f.sql.test_store();
         let signer = ClaustrumCredentialResolver::with_target(f.other_keys.clone(), 0);
         Service {
@@ -447,14 +447,11 @@ async fn hub_recovery_origin_restarts_after_admission_before_signing_intents() {
             bucket: None,
             deadline: Instant::now() + Duration::from_secs(10),
         }
-        .sign_intents(
-            OriginIntents::new(store.hub_recovery_intents(B).unwrap()),
-            confirmed,
-        )
+        .sign_intents(&OriginIntents::new(store.hub_recovery_intents(B).unwrap()))
         .await
         .unwrap();
     }
-    sign(&f, Some(&f.recovery)).await;
+    sign(&f).await;
     assert_eq!(f.revision(), 0);
     assert_eq!(f.sql.test_store().hub_recovery_intents(B).unwrap().len(), 2);
     f.member
@@ -463,7 +460,7 @@ async fn hub_recovery_origin_restarts_after_admission_before_signing_intents() {
     // Admission has reached the applied cursor but no signing has happened.
     f.restart();
     assert_eq!(f.sql.test_store().hub_recovery_intents(B).unwrap().len(), 2);
-    sign(&f, None).await;
+    sign(&f).await;
     assert!(f
         .sql
         .test_store()
@@ -482,10 +479,10 @@ async fn hub_recovery_origin_restarts_after_admission_before_signing_intents() {
         assert_eq!(wire.header().writer_ep, 1);
         assert!(wire.signed_by(&f.other_keys.public_hex()));
     }
-    sign(&f, None).await;
+    sign(&f).await;
     assert_eq!(f.revision(), 2);
     assert!(
         f.hub.0.lock().unwrap().values.is_empty(),
-        "part one never puts hold or start in the bucket"
+        "signing commits the exact bytes before any bucket publication"
     );
 }

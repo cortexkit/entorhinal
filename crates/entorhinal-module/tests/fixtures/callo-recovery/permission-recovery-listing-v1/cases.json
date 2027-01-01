@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {
+      "notices": [
+        {
+          "revision": "7"
+        },
+        {
+          "revision": "07"
+        },
+        {
+          "revision": "8"
+        }
+      ],
+      "request": {
+        "method": "hub.recovery_watch",
+        "params": {}
+      }
+    }
+  ],
+  "v": 1
+}
