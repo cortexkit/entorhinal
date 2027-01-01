@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00"}},"request":{"name":"Full","request_key":"Full","source":{"kind":"url","url":"https://fixtures.invalid/full"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00","message":"there is not enough space for this project folder","reason":"disk_full","state":"failed"}},"request":{"job_id":"folder-fixture-00"}}
+]

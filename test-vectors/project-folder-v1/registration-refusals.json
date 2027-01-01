@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"root_key_exists","message":"Another project already uses this repository or folder name."},"request":{"name":"Contended","request_key":"another-request","source":{"kind":"url","url":"https://github.com/folder-fixture-owner/folder-fixture-repo"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-00","message":"Another project already uses this repository or folder name.","reason":"root_key_exists","state":"failed"}},"request":{"job_id":"folder-fixture-00"}}
+]

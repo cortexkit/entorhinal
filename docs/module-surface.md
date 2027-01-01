@@ -507,9 +507,9 @@ prints “nothing to seed” and does not prompt.
 | `project.removal_receipt {removal_id}` | query | Read `{removal_id, project_id, removed_at_ms, owners}`. Direct and paired Desktop see all owner entries. A local `reserved:<module>` caller sees only entries for that module. |
 | `project.removal_receipts {project_id?}` | query | List `{receipts: [...]}`, optionally for one project, with the same view as `project.removal_receipt`. The `project.removal` key in `entorhinal.changes` advances when a receipt lands; re-read the receipts to discover it. |
 | `project.folder_add {request_key, name, source, workspace_id?, project?}` | mutate | Confirm and start a machine-local job to create or clone one project folder. Returns `{job_id}`. |
-| `project.folder_job {job_id}` | query | Read the machine-local job state, progress, and outcome. |
+| `project.folder_job {job_id}` | query | Read the machine-local job state, progress, and outcome. A finished clone waiting to retry stays `registering` and reports `waiting_for: "main_computer"`. The field is optional. |
 | `project.folder_jobs_watch {}` | watch | Sends cursor-only `resync` notices after opening and when jobs change; re-read `project.folder_job` after a notice. Uses the shared per-route and global watch limits. |
-| `project.folder_cancel {job_id}` | mutate | Confirm cancellation of a job before registration, stop its Git process, and remove its staging checkout. Returns the resulting job status. |
+| `project.folder_cancel {job_id}` | mutate | Confirm cancellation before registration or between attempts when no write is open. Stops Git and removes an unfinished copy, or keeps a finished clone and returns its `path`. Refuses with `folder_job_not_cancellable` while a registration may still take effect. Returns the resulting job status. |
 | `resolve_remote` | query | Find the project owning a GitHub repository through its live owned remotes. |
 | `resolve_root_key` | query | List local roots mapped to a project's machine-neutral root key. |
 | `preview_attach_root` | query | Match a checkout to an existing project and root key without attaching it. |
@@ -551,6 +551,22 @@ prints “nothing to seed” and does not prompt.
 | `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one transaction on the target, with one prompt for `ck` or a paired device. Trusted local Alfonso Desktop can skip the prompt. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
+
+Folder jobs retry `hub_not_ready`, `hub_unavailable`, `identity_log_contended`,
+and `hub_write_unsettled` for finished clones, using the same registration request
+key. They wait 2, 5, and 15 seconds, then a minute between attempts, for up to 30
+minutes. Each attempt checks that the original approval still applies, the path
+still identifies the same folder, and the repository does not belong to another
+project. On timeout or cancellation between attempts, the status can contain a
+`path` without a `project_id`: the folder was kept but not registered.
+
+A registration that may still take effect stays `registering` until its outcome
+is known, including across restart. If the retry window ends with the write
+still open, `reason: "hub_write_unsettled"` explains why the job is still running.
+Restart doesn't start a new registration. If none is open and the checkout was
+finished, the job reports `interrupted` and the path of the kept folder. It puts
+the folder at the requested path if possible; if it can't, it reports where the
+folder was left without replacing anything.
 
 New restores use the stopped `ck-entorhinal restore` command; these two legacy operations check the verified backup's fleet before taking over anything. They return `connect_first` with the backup's remaining fleet computers, `other_group` when placement would displace this computer's fleet, and `in_use` when the backup needs whole-store placement with the module stopped.
 

@@ -30,6 +30,13 @@ registration. When the hub write's outcome is unknown, the job is still
 rate-limit refusal, including its retry delay and a message telling the operator
 when to try again.
 
+`registration-wait.json` shows `waiting_for: "main_computer"` on a finished clone
+and a later `hub_not_ready` failure with a `path` but no `project_id`: the app
+kept the folder without registering it. `registration-refusals.json` shows
+`root_key_exists` both when starting a job and when another project took the
+repository during a wait. `disk-full.json` shows a clone stopping with
+`disk_full` and no folder left behind.
+
 Regenerate from the repository root:
 
 ```sh

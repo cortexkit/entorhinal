@@ -7,7 +7,7 @@ use crate::{
 };
 #[cfg(not(windows))]
 use std::process::Stdio;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use subc_client_rs::{HandlerOutcome, ModuleHandler};
 use tokio::sync::mpsc;
 
@@ -72,6 +72,7 @@ pub(super) struct GitFixture {
     secret_seen: Arc<Mutex<bool>>,
     started: Arc<tokio::sync::Notify>,
     sequence: Arc<AtomicU64>,
+    clone_calls: Arc<AtomicU64>,
     missing: bool,
 }
 
@@ -93,6 +94,7 @@ impl GitFixture {
         source: &Source,
     ) -> Option<&'static [u8]> {
         let url = source.url()?;
+        self.clone_calls.fetch_add(1, Ordering::Relaxed);
         let os_command = command.as_std();
         #[cfg(not(windows))]
         let program = PathBuf::from(os_command.get_program());
@@ -170,6 +172,20 @@ impl GitFixture {
                 *command = git::git_command(&program);
                 command.args(["credential", "fill"]).stdin(Stdio::piped());
                 return Some(b"protocol=https\nhost=fixtures.invalid\n\n");
+            }
+        }
+        if url.ends_with("/full") {
+            #[cfg(windows)]
+            return windows_fixture(command, "full");
+            #[cfg(not(windows))]
+            {
+                *command = git::git_command(&program);
+                command.args([
+                    "-c",
+                    "alias.fixture-full=!echo 'No space left on device' >&2; exit 1",
+                    "fixture-full",
+                ]);
+                return None;
             }
         }
         if matches!(
@@ -279,6 +295,10 @@ fn project_folder_git_fixture() {
         }
         "private" => {
             eprintln!("fatal: terminal prompts disabled");
+            std::process::exit(1);
+        }
+        "full" => {
+            eprintln!("No space left on device");
             std::process::exit(1);
         }
         "secret" => {
@@ -486,14 +506,35 @@ pub(super) struct RegistrationGate {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     resume_registration: bool,
+    error: Mutex<Option<HandlerError>>,
+    attempts: AtomicU64,
+    lose_reply: AtomicBool,
 }
 
 impl RegistrationGate {
     pub(super) async fn wait(&self) -> Option<HandlerError> {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
         self.entered.notify_one();
         self.release.notified().await;
-        (!self.resume_registration)
-            .then(|| HandlerError::new("hub_write_unsettled", "no confirmed hub reply"))
+        self.error.lock().unwrap().take().or_else(|| {
+            (!self.resume_registration)
+                .then(|| HandlerError::new("hub_write_unsettled", "no confirmed hub reply"))
+        })
+    }
+
+    pub(super) fn lose_reply(&self) -> bool {
+        self.lose_reply.swap(false, Ordering::Relaxed)
+    }
+
+    async fn entered(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.entered.notified())
+            .await
+            .unwrap();
+    }
+
+    fn refuse(&self, code: &str, message: &str) {
+        *self.error.lock().unwrap() = Some(HandlerError::new(code, message));
+        self.release.notify_one();
     }
 }
 
@@ -533,6 +574,7 @@ impl Fixture {
             secret_seen: Arc::default(),
             started: Arc::default(),
             sequence: Arc::default(),
+            clone_calls: Arc::default(),
             missing,
         };
         let confirm = Arc::new(Confirm::default());
@@ -704,7 +746,13 @@ fn record_with_progress(op: &str, request: Value, mut reply: Value, root: &Path)
             .unwrap()
             .to_string_lossy();
         reply["result"]["path"] = json!(format!("<workspace folder>/{name}"));
-        reply["result"]["project_id"] = json!("<registered project id>");
+        if reply["result"].get("project_id").is_some() {
+            reply["result"]["project_id"] = json!("<registered project id>");
+        }
+        if let Some(message) = reply["result"]["message"].as_str() {
+            reply["result"]["message"] =
+                json!(message.replace(&*root.to_string_lossy(), "<workspace folder>"));
+        }
     }
     format!(
         "  {}",
@@ -1001,6 +1049,7 @@ async fn project_folder_states_vectors() {
         .expect("folder job did not enter registration");
     let prompts = f.confirm.0.lock().unwrap().len();
     let refused = call(&f.handler, CANCEL, job.clone()).await;
+    persist_pending_registration(&f.handler, id);
     gate.release.notify_one();
     assert_eq!(refused["code"], "folder_job_not_cancellable");
     assert_eq!(refused["message"], "the checkout is being registered");
@@ -1510,7 +1559,10 @@ async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
     let restarted = handler(f.git.clone(), f.confirm.clone());
     restarted.on_hello_ack(&hello_ack(&f.descriptor)).await;
     let interruption = call(&restarted, JOB, json!({"job_id":job_id})).await;
-    assert_eq!(interruption["result"]["reason"], "interrupted");
+    assert_eq!(interruption["result"]["state"], "registering");
+    assert_eq!(interruption["result"]["reason"], "hub_write_unsettled");
+    let cancel = call(&restarted, CANCEL, json!({"job_id":job_id})).await;
+    assert_eq!(cancel["code"], "folder_job_not_cancellable");
     assert!(final_path.join("payload").is_file());
     std::fs::write(final_path.join("user-notes.txt"), "written by the user").unwrap();
     restarted.with_store(|store| {
@@ -1738,6 +1790,331 @@ async fn project_folder_job_settles_when_its_unfinished_folder_cannot_be_deleted
     folders.stop().await;
 }
 
+const FIXTURE_REPOSITORY: &str = "https://github.com/folder-fixture-owner/folder-fixture-repo";
+
+fn clone_request(name: &str, url: &str) -> Value {
+    add(name, json!({"kind":"url","url":url}))
+}
+
+async fn start_clone(f: &Fixture, request: Value) -> (String, &RegistrationGate) {
+    let gate = f
+        .handler
+        .project_folders
+        .registration_gate
+        .get_or_init(|| async {
+            RegistrationGate {
+                resume_registration: true,
+                ..Default::default()
+            }
+        })
+        .await;
+    let reply = call(&f.handler, ADD, request).await;
+    let id = reply["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    gate.entered().await;
+    (id.into(), gate)
+}
+
+async fn wait_for_main_computer(f: &Fixture, id: &str) -> Value {
+    let reply = f
+        .wait_for_job(id, |status| {
+            status["waiting_for"] == "main_computer" || status["state"] == "failed"
+        })
+        .await;
+    assert_eq!(reply["result"]["state"], "registering", "{reply}");
+    assert!(reply["result"].get("reason").is_none());
+    reply
+}
+
+fn assert_registered_once(f: &Fixture, id: &str, reply: &Value) {
+    assert_eq!(reply["result"]["state"], "done", "{reply}");
+    assert!(reply["result"].get("waiting_for").is_none());
+    assert_eq!(f.git.clone_calls.load(Ordering::Relaxed), 1);
+    let cached = f
+        .handler
+        .with_store(|store| {
+            assert_eq!(store.enumerate(Some("wk-folder"))?.projects.len(), 1);
+            Ok(store
+                .shared_request_cache("register", Some(&registration_key(id)))?
+                .unwrap())
+        })
+        .unwrap();
+    let cached: Value = serde_json::from_slice(&cached).unwrap();
+    assert_eq!(cached["result"]["projectId"], reply["result"]["project_id"]);
+    f.no_staging();
+}
+
+#[tokio::test]
+async fn project_folder_retries_registration_without_recloning() {
+    let f = Fixture::new("folder-retry", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Retry", FIXTURE_REPOSITORY)).await;
+    tokio::time::pause();
+    gate.refuse("hub_unavailable", "The main computer is unavailable");
+    wait_for_main_computer(&f, &id).await;
+    assert!(f.root.join("Retry/hello.txt").is_file());
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 1);
+    assert!(f
+        .handler
+        .with_store(|store| Ok(store.enumerate(Some("wk-folder"))?.projects.is_empty()))
+        .unwrap());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    gate.entered().await;
+    gate.release.notify_one();
+    assert_registered_once(&f, &id, &f.settle(&id).await);
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 2);
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_uses_the_saved_reply_when_registration_succeeds_but_the_reply_is_lost() {
+    let f = Fixture::new("folder-lost-reply", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Saved reply", FIXTURE_REPOSITORY)).await;
+    gate.lose_reply.store(true, Ordering::Relaxed);
+    gate.release.notify_one();
+    assert_registered_once(&f, &id, &f.settle(&id).await);
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 1);
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_retries_an_open_registration_under_the_same_request_key() {
+    let f = Fixture::new("folder-open-retry", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Open request", FIXTURE_REPOSITORY)).await;
+    let pending = persist_pending_registration(&f.handler, &id);
+    tokio::time::pause();
+    gate.refuse(
+        "hub_write_unsettled",
+        "The main computer has not confirmed the registration",
+    );
+    wait_for_main_computer(&f, &id).await;
+    let refused = call(&f.handler, CANCEL, json!({"job_id":id})).await;
+    assert_eq!(refused["code"], "folder_job_not_cancellable");
+    tokio::time::advance(Duration::from_secs(2)).await;
+    gate.entered().await;
+    gate.release.notify_one();
+    assert_registered_once(&f, &id, &f.settle(&id).await);
+    let reply = f
+        .handler
+        .with_store(|store| store.shared_request_cache("register", Some(&pending.request_key)))
+        .unwrap();
+    assert!(reply.is_some());
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_cancel_while_waiting_keeps_the_checkout() {
+    let f = Fixture::new("folder-cancel-waiting", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Keep on cancel", FIXTURE_REPOSITORY)).await;
+    tokio::time::pause();
+    gate.refuse("identity_log_contended", "The main computer is busy");
+    wait_for_main_computer(&f, &id).await;
+    let reply = call(&f.handler, CANCEL, json!({"job_id":id})).await;
+    assert_eq!(reply["result"]["state"], "cancelled", "{reply}");
+    assert_eq!(
+        reply["result"]["path"],
+        json!(f.root.join("Keep on cancel"))
+    );
+    assert!(reply["result"].get("project_id").is_none());
+    assert!(reply["result"].get("waiting_for").is_none());
+    assert!(f.root.join("Keep on cancel/hello.txt").is_file());
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 1);
+    f.no_staging();
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_nontransient_registration_refusal_ends_the_job() {
+    let f = Fixture::new("folder-fatal", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Refused", FIXTURE_REPOSITORY)).await;
+    tokio::time::pause();
+    gate.refuse("root_key_conflict", "The repository no longer matches");
+    let failed = f.settle(&id).await;
+    assert_eq!(failed["result"]["state"], "failed", "{failed}");
+    assert_eq!(failed["result"]["reason"], "root_key_conflict");
+    assert!(failed["result"].get("waiting_for").is_none());
+    assert!(!f.root.join("Refused").exists());
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 1);
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_wait_expires_but_keeps_checkout_vectors() {
+    let f = Fixture::new("folder-wait-limit", false).await;
+    f.set_root().await;
+    let (id, gate) = start_clone(&f, clone_request("Wait limit", FIXTURE_REPOSITORY)).await;
+    tokio::time::pause();
+    gate.refuse("hub_not_ready", "The main computer is not ready");
+    let waiting = wait_for_main_computer(&f, &id).await;
+    tokio::time::advance(Duration::from_secs(30 * 60)).await;
+    let failed = f.settle(&id).await;
+    assert_eq!(failed["result"]["state"], "failed", "{failed}");
+    assert_eq!(failed["result"]["reason"], "hub_not_ready");
+    assert_eq!(failed["result"]["path"], json!(f.root.join("Wait limit")));
+    assert!(failed["result"].get("project_id").is_none());
+    assert!(failed["result"].get("waiting_for").is_none());
+    assert!(f.root.join("Wait limit/hello.txt").is_file());
+    assert_eq!(gate.attempts.load(Ordering::Relaxed), 1);
+    f.no_staging();
+    let job = json!({"job_id":id});
+    published_file(
+        DIR,
+        "registration-wait.json",
+        vec![
+            record(JOB, job.clone(), waiting, &f.root),
+            record(JOB, job, failed, &f.root),
+        ],
+    );
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_checks_repository_ownership_again_after_waiting_vectors() {
+    let f = Fixture::new("folder-taken", false).await;
+    f.set_root().await;
+    run_sql(&f.handler, "UPDATE identity_log_state SET state='enabled'");
+    let request = clone_request("Contended", FIXTURE_REPOSITORY);
+    let (id, gate) = start_clone(&f, request.clone()).await;
+    tokio::time::pause();
+    gate.refuse("hub_not_ready", "The main computer is not ready");
+    wait_for_main_computer(&f, &id).await;
+
+    // Model another computer registering the repository without using this
+    // job's copy or its request key.
+    let registered = call(
+        &f.handler,
+        "register",
+        json!({
+            "workspaceId":"wk-folder", "name":"Other project", "roots":[f.git.fixture]
+        }),
+    )
+    .await;
+    let other = registered["result"]["projectId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{registered}"));
+    run_sql(
+        &f.handler,
+        &format!(
+            "INSERT INTO project_root_key (project_id,kind,root_key,created_at)
+         VALUES ('{other}','remote','folder-fixture-owner/folder-fixture-repo',700);"
+        ),
+    );
+    tokio::time::advance(Duration::from_secs(2)).await;
+    gate.entered().await;
+    gate.release.notify_one();
+    let failed = f.settle(&id).await;
+    assert_eq!(failed["result"]["state"], "failed", "{failed}");
+    assert_eq!(failed["result"]["reason"], "root_key_exists");
+    assert!(failed["result"].get("project_id").is_none());
+    assert!(!f.root.join("Contended").exists());
+    let mut again = request;
+    again["request_key"] = json!("another-request");
+    let refused = call(&f.handler, ADD, again.clone()).await;
+    assert_eq!(refused["code"], "root_key_exists");
+    assert_eq!(f.git.clone_calls.load(Ordering::Relaxed), 1);
+    published_file(
+        DIR,
+        "registration-refusals.json",
+        vec![
+            record(ADD, again, refused, &f.root),
+            record(JOB, json!({"job_id":id}), failed, &f.root),
+        ],
+    );
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_disk_full_vectors() {
+    let f = Fixture::new("folder-full", false).await;
+    f.set_root().await;
+    let request = clone_request("Full", "https://fixtures.invalid/full");
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let job = json!({"job_id":id});
+    let failed = f.settle(id).await;
+    assert_eq!(failed["result"]["state"], "failed");
+    assert_eq!(failed["result"]["reason"], "disk_full", "{failed}");
+    f.no_staging();
+    published_file(
+        DIR,
+        "disk-full.json",
+        vec![
+            record(ADD, request, accepted, &f.root),
+            record(JOB, job, failed, &f.root),
+        ],
+    );
+    f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_restart_publishes_only_the_finished_staged_checkout() {
+    let f = Fixture::new("folder-finished-staging", true).await;
+    f.set_root().await;
+    for (id, name, state, occupied) in [
+        ("fixture-complete", "Complete", State::Registering, false),
+        ("fixture-occupied", "Occupied", State::Registering, true),
+        ("fixture-partial", "Partial", State::CheckingOut, false),
+    ] {
+        let stage = staging(&f.root, id);
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join("payload"), "fixture checkout").unwrap();
+        if occupied {
+            let target = f.root.join(name);
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("keep"), "another folder").unwrap();
+        }
+        f.handler
+            .with_store(|store| {
+                let key = entorhinal_core::project_folder::source_key(None, name);
+                let destination =
+                    store.project_folder_destination(Some("wk-folder"), None, &key)?;
+                store.insert_project_folder_job(NewJob {
+                    id,
+                    request_key: id,
+                    digest: "fixture",
+                    destination: &destination,
+                    name,
+                    project: None,
+                    source_key: &key,
+                    deadline: (Instant::now() + SQL_BUDGET).into_std(),
+                })?;
+                let mut status = Status::preparing(id.into());
+                status.state = state;
+                store.update_project_folder_job(&status, file_id(&stage).as_deref())?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let restarted = restart(&f).await;
+    let complete = reaches(&restarted, "fixture-complete", "reason", "interrupted").await;
+    assert_eq!(complete["state"], "failed");
+    assert_eq!(complete["path"], json!(f.root.join("Complete")));
+    assert!(f.root.join("Complete/payload").is_file());
+    assert!(!staging(&f.root, "fixture-complete").exists());
+    let occupied = reaches(&restarted, "fixture-occupied", "reason", "interrupted").await;
+    let occupied_stage = staging(&f.root, "fixture-occupied");
+    assert_eq!(occupied["path"], json!(occupied_stage));
+    assert!(occupied_stage.join("payload").is_file());
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("Occupied/keep")).unwrap(),
+        "another folder"
+    );
+    let partial = reaches(&restarted, "fixture-partial", "reason", "interrupted").await;
+    assert!(partial.get("path").is_none());
+    assert!(!staging(&f.root, "fixture-partial").exists());
+    assert!(!f.root.join("Partial").exists());
+    assert!(restarted
+        .with_store(|store| Ok(store.enumerate(Some("wk-folder"))?.projects.is_empty()))
+        .unwrap());
+    crate::tests::stop_store_tasks(&restarted).await;
+}
+
 /// Record a job whose published checkout waits for the hub to register it,
 /// with its request sent and not yet answered.
 fn seed_registering(
@@ -1745,17 +2122,8 @@ fn seed_registering(
     job_id: &str,
     name: &str,
 ) -> entorhinal_core::hub_store::HubAttemptWrite {
-    use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
     let final_path = f.root.join(name);
     std::fs::create_dir(&final_path).unwrap();
-    let attempt = HubAttemptWrite {
-        request_key: registration_key(job_id),
-        params_digest: "fixture".into(),
-        key: format!("hub-key-{job_id}"),
-        expected: 0,
-        value: vec![],
-        step: "entry".into(),
-    };
     f.handler
         .with_store(|store| {
             let key = entorhinal_core::project_folder::source_key(None, name);
@@ -1773,6 +2141,27 @@ fn seed_registering(
             let mut status = Status::preparing(job_id.into());
             status.state = State::Registering;
             store.update_project_folder_job(&status, file_id(&final_path).as_deref())?;
+            Ok(())
+        })
+        .unwrap();
+    persist_pending_registration(&f.handler, job_id)
+}
+
+fn persist_pending_registration(
+    handler: &ProjectsHandler,
+    job_id: &str,
+) -> entorhinal_core::hub_store::HubAttemptWrite {
+    use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
+    let attempt = HubAttemptWrite {
+        request_key: registration_key(job_id),
+        params_digest: "fixture".into(),
+        key: format!("hub-key-{job_id}"),
+        expected: 0,
+        value: vec![],
+        step: "entry".into(),
+    };
+    handler
+        .with_store(|store| {
             assert!(store.persist_hub_attempt(
                 &attempt,
                 &HubAttemptSend {
@@ -1866,14 +2255,14 @@ async fn project_folder_job_that_cannot_settle_does_not_hold_up_the_others() {
     let second = seed_registering(&f, "b-second", "Second");
     let restarted = restart(&f).await;
     for job in ["a-first", "b-second"] {
-        reaches(&restarted, job, "reason", "interrupted").await;
+        reaches(&restarted, job, "reason", "hub_write_unsettled").await;
     }
     refuse_checkpoints(&restarted, "a-first");
     answer(&restarted, "a-first", &first, refused());
     answer(&restarted, "b-second", &second, refused());
     reaches(&restarted, "b-second", "reason", "root_key_conflict").await;
-    let waiting = reaches(&restarted, "a-first", "reason", "interrupted").await;
-    assert_eq!(waiting["state"], "failed");
+    let waiting = reaches(&restarted, "a-first", "reason", "hub_write_unsettled").await;
+    assert_eq!(waiting["state"], "registering");
     run_sql(&restarted, "DROP TRIGGER refuse_checkpoint;");
     reaches(&restarted, "a-first", "reason", "root_key_conflict").await;
     crate::tests::stop_store_tasks(&restarted).await;
@@ -1917,7 +2306,7 @@ async fn project_folder_job_settles_when_its_registered_project_is_already_gone(
         f.set_root().await;
         let attempt = seed_registering(&f, "landed", "Landed");
         let restarted = restart(&f).await;
-        reaches(&restarted, "landed", "reason", "interrupted").await;
+        reaches(&restarted, "landed", "reason", "hub_write_unsettled").await;
         answer(
             &restarted,
             "landed",

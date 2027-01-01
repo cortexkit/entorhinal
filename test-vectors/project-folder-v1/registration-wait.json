@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-00","state":"registering","waiting_for":"main_computer"}},"request":{"job_id":"folder-fixture-00"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-00","message":"The main computer could not register the folder. The folder was left at <workspace folder>/Wait limit.","path":"<workspace folder>/Wait limit","reason":"hub_not_ready","state":"failed"}},"request":{"job_id":"folder-fixture-00"}}
+]

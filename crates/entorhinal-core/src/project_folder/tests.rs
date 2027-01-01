@@ -46,7 +46,7 @@ fn project_folder_destination_refuses_an_owned_root_key_before_clone() {
         .unwrap_err();
     assert!(
         matches!(error, RegistryError::Domain { ref code, ref message, detail: None }
-        if code == "root_key_exists" && message == "owner/repo belongs to project_id pj-owner; use attach_root"),
+        if code == "root_key_exists" && message == "Another project already uses this repository or folder name."),
         "{error:?}"
     );
 }

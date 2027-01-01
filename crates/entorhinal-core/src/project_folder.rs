@@ -98,6 +98,12 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingFor {
+    MainComputer,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Status {
     pub job_id: String,
@@ -122,6 +128,8 @@ pub struct Status {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<WaitingFor>,
 }
 
 impl Status {
@@ -139,6 +147,7 @@ impl Status {
             reason: None,
             message: None,
             retry_after_ms: None,
+            waiting_for: None,
         }
     }
 }
@@ -345,6 +354,9 @@ fn recheck_destination(
     check_target(conn, workspace, project)?;
     match destination(conn, Some(workspace), project, key) {
         Ok(current) if &current == approved => Ok(()),
+        Err(error) if matches!(&error, RegistryError::Domain { code, .. } if code == "root_key_exists") => {
+            Err(error)
+        }
         _ => Err(stale_registration()),
     }
 }
@@ -421,20 +433,13 @@ fn destination(
                 "workspace_id is required for a new project",
             )
         })?;
-        if let Some(owner) = conn
-            .query_row(
-                "SELECT project_id FROM project_root_key WHERE kind=?1 AND root_key=?2 LIMIT 1",
-                params![key.kind, key.root_key],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
+        if conn
+            .prepare("SELECT 1 FROM project_root_key WHERE kind=?1 AND root_key=?2")?
+            .exists(params![key.kind, key.root_key])?
         {
             return Err(domain(
                 "root_key_exists",
-                format!(
-                    "{} belongs to project_id {owner}; use attach_root",
-                    key.root_key
-                ),
+                "Another project already uses this repository or folder name.",
             ));
         }
         workspace_id

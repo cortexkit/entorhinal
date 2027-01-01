@@ -3402,9 +3402,11 @@ impl ProjectsHandler {
         job_id: &str,
         principal: &str,
         sql: &Arc<crate::move_driver::SqlOperations>,
+        retry_deadline: Option<Instant>,
     ) -> Result<String, HandlerError> {
         self.admit_store_write()?;
         let deadline = Instant::now() + DEADLINE;
+        let deadline = retry_deadline.map_or(deadline, |end| end.min(deadline));
         let writer = timeout_at(deadline, self.writer.clone().lock_owned())
             .await
             .map_err(|_| {

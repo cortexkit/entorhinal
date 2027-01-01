@@ -18,7 +18,7 @@ use cortexkit_claustrum_client::{
 };
 use entorhinal_core::{
     file_id,
-    project_folder::{Destination, NewJob, State, Status, Unfinished},
+    project_folder::{Destination, NewJob, Registration, State, Status, Unfinished, WaitingFor},
     RegistryStore, RootKey,
 };
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,8 @@ pub(super) const WATCH: &str = "project.folder_jobs_watch";
 pub(super) const CANCEL: &str = "project.folder_cancel";
 
 const SQL_BUDGET: Duration = Duration::from_secs(8);
+const REGISTRATION_BUDGET: Duration = Duration::from_secs(30 * 60);
+const REGISTRATION_DELAYS: [u64; 3] = [2, 5, 15];
 /// Waits between attempts to delete an unfinished checkout. A process that is
 /// just exiting can still hold a file in it; later than this, the folder is
 /// left for the person instead of keeping the job unfinished.
@@ -340,6 +342,7 @@ pub(super) struct Folders {
     active: Mutex<HashMap<String, Arc<Control>>>,
     stop: CancellationToken,
     pending_hub: tokio::sync::Notify,
+    unsettled_checkpoints: Mutex<HashSet<String>>,
     recovery_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     settlement_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     git: git::Git,
@@ -363,6 +366,7 @@ impl Default for Folders {
             active: Mutex::default(),
             stop: CancellationToken::new(),
             pending_hub: tokio::sync::Notify::new(),
+            unsettled_checkpoints: Mutex::default(),
             recovery_task: Mutex::default(),
             settlement_task: Mutex::default(),
             git: git::Git::default(),
@@ -403,6 +407,12 @@ impl Control {
         self.phase
             .compare_exchange(PREPARING, REGISTERING, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    fn allow_cancel_between_attempts(&self) {
+        // Only the registration worker can leave this phase. Cancel cannot
+        // succeed while a write may still take effect.
+        self.phase.store(PREPARING, Ordering::Release);
     }
 }
 
@@ -636,72 +646,59 @@ impl Work {
         let parent = PathBuf::from(&job.parent);
         let stage = staging(&parent, &job.status.job_id);
         let target = parent.join(&job.name);
-        let registering = job.awaiting_hub || job.status.state == State::Registering;
-        let published = if registering {
-            Some(
-                self.registration_outcome(&job.status.job_id, &target)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        if matches!(&published, Some(RegistrationOutcome::Missing)) {
-            if let Some(workspace) = job.target_workspace_id.clone() {
-                let project = job.target_project_id.clone();
-                let check = self
-                    .sql(Instant::now() + SQL_BUDGET, move |store| {
-                        Ok(store.check_project_folder_target(&workspace, project.as_deref())?)
-                    })
-                    .await;
-                match check {
-                    Ok(()) => {}
-                    Err(error) if target_removed(&error) => {
-                        let left = if target.exists() { target } else { stage };
-                        return self.refused_pending(job, left, error).await;
-                    }
-                    Err(error) => return Err(error),
+        let finished_checkout = job.status.state == State::Registering;
+        if finished_checkout || job.awaiting_hub {
+            match self
+                .registration_outcome(&job.status.job_id, &target, job.target_project_id.is_some())
+                .await?
+            {
+                RegistrationOutcome::Done(project) => {
+                    return self.done(job.status, project, &target).await;
                 }
+                RegistrationOutcome::Refused(error) => {
+                    return self.refused_pending(job.status, &target, error).await;
+                }
+                RegistrationOutcome::Pending => return self.wait_for_hub(job.status).await,
+                RegistrationOutcome::Missing => {}
             }
-        }
-        match published {
-            Some(RegistrationOutcome::Done(project)) => {
-                return self.done(job.status, project, &target).await;
-            }
-            Some(RegistrationOutcome::Refused(error)) => {
-                return self.refused_pending(job, target, error).await;
-            }
-            Some(RegistrationOutcome::Pending) => {
-                return self.interrupted_at_hub(job).await;
-            }
-            Some(RegistrationOutcome::Missing) if job.awaiting_hub => {
-                return self.interrupted_at_hub(job).await;
-            }
-            Some(RegistrationOutcome::Missing) | None => {}
         }
         let mut left = None;
         if let Some(id) = job.checkout_file_id.clone() {
-            let same_parent =
-                disk(move || Ok(file_id(&parent).as_deref() == Some(job.parent_file_id.as_str())))
-                    .await?;
-            if same_parent {
+            if finished_checkout || job.awaiting_hub {
+                let expected_parent = job.parent_file_id;
+                left = disk(move || {
+                    if file_id(&parent).as_deref() != Some(&expected_parent) {
+                        return Ok(None);
+                    }
+                    let path = if file_id(&target).as_deref() == Some(&id) {
+                        target
+                    } else if file_id(&stage).as_deref() != Some(&id) {
+                        return Ok(None);
+                    } else if rename_exclusive(&stage, &target).is_ok() {
+                        target
+                    } else {
+                        // Never overwrite another folder to make the checkout visible.
+                        stage
+                    };
+                    Ok(Some((path, "the folder was left at")))
+                })
+                .await?;
+            } else if disk(move || {
+                Ok(file_id(&parent).as_deref() == Some(job.parent_file_id.as_str()))
+            })
+            .await?
+            {
                 if let Err(error) = self.remove_checkout(&stage, &id).await {
                     tracing::warn!(target: "store", code = %error.code, "could not clean up project folder job");
                     left = Some((
                         stage,
                         "its unfinished folder could not be deleted and was left at",
                     ));
-                } else if registering {
-                    // The user can see the final folder and may have added
-                    // files to it, so report it instead of deleting it.
-                    let published = target.clone();
-                    if disk(move || Ok(file_id(&published).as_deref() == Some(id.as_str()))).await?
-                    {
-                        left = Some((target, "the folder was left at"));
-                    }
                 }
             }
         }
         job.status.state = State::Failed;
+        job.status.waiting_for = None;
         job.status.reason = Some("interrupted".into());
         job.status.message = Some(match left {
             Some((path, note)) => {
@@ -715,12 +712,27 @@ impl Work {
         self.checkpoint(&job.status, None).await
     }
 
-    async fn interrupted_at_hub(&self, mut job: Unfinished) -> Result<(), HandlerError> {
-        job.status.state = State::Failed;
-        job.status.reason = Some("interrupted".into());
-        job.status.message =
-            Some("folder creation was interrupted while the hub was registering it".into());
-        self.save(&job.status, None, true).await
+    async fn wait_for_hub(&self, mut status: Status) -> Result<(), HandlerError> {
+        // The write can still register the checkout. Do not report a final
+        // outcome or let cancellation succeed until we know what it did.
+        status.state = State::Registering;
+        status.waiting_for = None;
+        status.reason = Some("hub_write_unsettled".into());
+        status.message =
+            Some("the folder was created; its hub registration has not settled".into());
+        self.save(&status, None, true).await
+    }
+
+    async fn hand_off_registration(&self, status: &Status) {
+        if let Err(error) = self.wait_for_hub(status.clone()).await {
+            tracing::warn!(target: "store", code = %error.code, "could not record unsettled project folder registration");
+            self.folders
+                .unsettled_checkpoints
+                .lock()
+                .unwrap()
+                .insert(status.job_id.clone());
+            self.folders.pending_hub.notify_one();
+        }
     }
 
     async fn done(
@@ -734,6 +746,7 @@ impl Work {
         status.path = Some(path.to_string_lossy().into_owned());
         status.reason = None;
         status.message = None;
+        status.waiting_for = None;
         self.checkpoint(&status, None).await
     }
 
@@ -741,6 +754,7 @@ impl Work {
         &self,
         job: &str,
         path: &Path,
+        existing_project: bool,
     ) -> Result<RegistrationOutcome, HandlerError> {
         let lookup = path.to_string_lossy().into_owned();
         let key = registration_key(job);
@@ -749,14 +763,27 @@ impl Work {
             // One transaction applies the registration here and saves its
             // reply. So once the reply is there, a later read that finds no
             // owner for the path means the project has been removed since.
-            let applied = applied_registration(store, &key, attempt.as_ref())?;
-            if let Some(project) = store.project_folder_registered_path(&lookup)? {
-                return Ok(RegistrationOutcome::Done(project));
+            let mut applied = applied_registration(store, &key, attempt.as_ref())?;
+            if applied.is_none() && attempt.is_none() {
+                let op = if existing_project {
+                    "add_root"
+                } else {
+                    "register"
+                };
+                if let Some(reply) = store.shared_request_cache(op, Some(&key))? {
+                    applied = Some(registration_reply(&reply)?);
+                }
             }
             if let Some(result) = applied {
-                return Ok(RegistrationOutcome::Refused(
-                    result.err().unwrap_or_else(removed_after_registration),
-                ));
+                return Ok(match result {
+                    Err(error) => RegistrationOutcome::Refused(error),
+                    Ok(project_id) => match store.project_folder_registered_path(&lookup)? {
+                        Some(owner) if project_id.is_none_or(|id| id == owner) => {
+                            RegistrationOutcome::Done(owner)
+                        }
+                        _ => RegistrationOutcome::Refused(removed_after_registration()),
+                    },
+                });
             }
             let Some(attempt) = attempt else {
                 return Ok(RegistrationOutcome::Missing);
@@ -813,6 +840,7 @@ impl Work {
         unrecovered: &mut HashSet<String>,
         failing: &mut HashSet<String>,
     ) -> Result<bool, HandlerError> {
+        unrecovered.extend(self.folders.unsettled_checkpoints.lock().unwrap().drain());
         let jobs = self
             .sql(Instant::now() + SQL_BUDGET, |store| {
                 Ok(store.unfinished_project_folders()?)
@@ -852,10 +880,16 @@ impl Work {
     /// Whether the job's registration has an outcome, which is then saved.
     async fn settle_awaiting(&self, job: Unfinished) -> Result<bool, HandlerError> {
         let path = Path::new(&job.parent).join(&job.name);
-        match self.registration_outcome(&job.status.job_id, &path).await? {
+        match self
+            .registration_outcome(&job.status.job_id, &path, job.target_project_id.is_some())
+            .await?
+        {
             RegistrationOutcome::Done(project) => self.done(job.status, project, &path).await?,
-            RegistrationOutcome::Refused(error) => self.refused_pending(job, path, error).await?,
-            RegistrationOutcome::Pending | RegistrationOutcome::Missing => return Ok(false),
+            RegistrationOutcome::Refused(error) => {
+                self.refused_pending(job.status, &path, error).await?
+            }
+            RegistrationOutcome::Pending => return Ok(false),
+            RegistrationOutcome::Missing => self.recover_job(job).await?,
         }
         Ok(true)
     }
@@ -864,13 +898,13 @@ impl Work {
     /// been visible for a long time, so it can hold files the user added.
     async fn refused_pending(
         &self,
-        job: Unfinished,
-        path: PathBuf,
+        mut status: Status,
+        path: &Path,
         error: HandlerError,
     ) -> Result<(), HandlerError> {
-        let mut status = job.status;
         let location = path.to_string_lossy().into_owned();
         status.state = State::Failed;
+        status.waiting_for = None;
         status.reason = Some(error.code);
         status.message = Some(format!(
             "{}. The folder was left at {location}.",
@@ -896,7 +930,7 @@ fn applied_registration(
     store: &RegistryStore,
     key: &str,
     attempt: Option<&entorhinal_core::hub_store::HubAttempt>,
-) -> Result<Option<Result<(), HandlerError>>, HandlerError> {
+) -> Result<Option<RegistrationReply>, HandlerError> {
     let digest = attempt.map_or("", |attempt| attempt.write.params_digest.as_str());
     let reply = match store.hub_local_reply(key, digest) {
         Ok(Some(reply)) => reply,
@@ -904,20 +938,26 @@ fn applied_registration(
         Err(entorhinal_core::RegistryError::Domain { code, .. })
             if code == "request_key_conflict" =>
         {
-            return Ok(Some(Ok(())))
+            return Ok(Some(Ok(None)))
         }
         Err(error) => return Err(error.into()),
     };
-    let reply: Value = serde_json::from_slice(&reply)
+    registration_reply(&reply).map(Some)
+}
+
+type RegistrationReply = Result<Option<String>, HandlerError>;
+
+fn registration_reply(reply: &[u8]) -> Result<RegistrationReply, HandlerError> {
+    let reply: Value = serde_json::from_slice(reply)
         .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
     let refused = &reply["error"];
-    Ok(Some(match refused["code"].as_str() {
+    Ok(match refused["code"].as_str() {
         Some(code) => {
             let message = refused["message"].as_str().unwrap_or(code);
             Err(HandlerError::new(code, message))
         }
-        None => Ok(()),
-    }))
+        None => Ok(reply["result"]["projectId"].as_str().map(str::to_owned)),
+    })
 }
 
 fn removed_after_registration() -> HandlerError {
@@ -1040,7 +1080,11 @@ impl ProjectsHandler {
                     .ok_or_else(|| {
                         HandlerError::new(
                             "folder_job_not_cancellable",
-                            "the job is no longer running",
+                            if status.state == State::Registering {
+                                "the checkout is being registered"
+                            } else {
+                                "the job is no longer running"
+                            },
                         )
                     })?;
                 if control.phase.load(Ordering::Acquire) == REGISTERING {
@@ -1272,6 +1316,7 @@ struct CheckoutPaths {
     final_path: PathBuf,
     file: Option<String>,
     published: bool,
+    keep: bool,
 }
 
 impl Work {
@@ -1289,60 +1334,41 @@ impl Work {
             final_path: plan.target(),
             file: None,
             published: false,
+            keep: false,
         };
         let mut status = Status::preparing(id.clone());
         let result = self
-            .create_checkout(&handler, &plan, &control, &mut paths, &mut status, git)
+            .create_checkout(&plan, &control, &mut paths, &mut status, git)
             .await;
+        let result = match result {
+            Ok(registration) => {
+                self.register_checkout(
+                    &handler,
+                    &plan,
+                    &control,
+                    &mut paths,
+                    &mut status,
+                    registration,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
         match result {
-            Ok(project_id) => {
-                status.state = State::Done;
-                status.project_id = Some(project_id);
-                status.path = Some(paths.final_path.to_string_lossy().into_owned());
-            }
-            Err(error) if paths.published => {
-                // A reply deadline does not cancel a blocking registration.
-                // Check the durable outcome before touching the published path.
-                self.folders.sql.wait().await;
-                match self.registration_outcome(&id, &paths.final_path).await {
-                    Ok(RegistrationOutcome::Done(project)) => {
-                        if let Err(error) = self.done(status, project, &paths.final_path).await {
-                            tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
-                        }
-                    }
-                    Ok(RegistrationOutcome::Refused(refused)) => {
-                        self.fail(status, paths, refused).await
-                    }
-                    Ok(RegistrationOutcome::Missing) if error.code != "hub_write_unsettled" => {
-                        self.fail(status, paths, error).await
-                    }
-                    _ => {
-                        status.reason = Some("hub_write_unsettled".into());
-                        status.message = Some(
-                            "the folder was created; its hub registration has not settled".into(),
-                        );
-                        if let Err(error) = self.save(&status, None, true).await {
-                            tracing::warn!(target: "store", code = %error.code, "could not record unsettled project folder registration");
-                        }
-                    }
+            Ok(Some(project_id)) => {
+                if let Err(error) = self.done(status, project_id, &paths.final_path).await {
+                    tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
                 }
-                self.finish(&id, &control);
-                return;
             }
-            Err(error) => {
-                self.fail(status, paths, error).await;
-                self.finish(&id, &control);
-                return;
-            }
-        }
-        if let Err(error) = self.checkpoint(&status, None).await {
-            tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
+            Ok(None) => {} // A write is still open, or shutdown left the job for recovery.
+            Err(error) => self.fail(status, paths, error).await,
         }
         self.finish(&id, &control);
     }
 
     async fn fail(&self, mut status: Status, paths: CheckoutPaths, error: HandlerError) {
-        let keep_checkout = target_removed(&error);
+        let keep_checkout = paths.keep || target_removed(&error);
+        status.waiting_for = None;
         status.state = if error.code == "cancelled" {
             State::Cancelled
         } else {
@@ -1358,15 +1384,23 @@ impl Work {
             status.message = Some(error.message);
         }
         if keep_checkout {
-            status.path = Some(
-                if paths.published {
-                    &paths.final_path
-                } else {
-                    &paths.stage
-                }
-                .to_string_lossy()
-                .into_owned(),
-            );
+            let path = if paths.published {
+                &paths.final_path
+            } else {
+                &paths.stage
+            };
+            let location = path.to_string_lossy().into_owned();
+            if paths.keep {
+                let message = status
+                    .message
+                    .take()
+                    .unwrap_or_else(|| "Folder creation was cancelled".into());
+                status.message = Some(format!(
+                    "{}. The folder was left at {location}.",
+                    message.trim_end_matches('.')
+                ));
+            }
+            status.path = Some(location);
         } else {
             let left = if paths.published {
                 paths.final_path.to_string_lossy().into_owned()
@@ -1447,13 +1481,12 @@ impl Work {
 
     async fn create_checkout(
         &self,
-        handler: &Weak<ProjectsHandler>,
         plan: &Arc<Plan>,
         control: &Control,
         paths: &mut CheckoutPaths,
         status: &mut Status,
         git: git::LocatedGit,
-    ) -> Result<String, HandlerError> {
+    ) -> Result<Registration, HandlerError> {
         let cancel = &control.cancel;
         let is_clone = !matches!(plan.request.source, Source::Empty);
         let token = if let Source::Github {
@@ -1531,6 +1564,15 @@ impl Work {
         if !control.register() {
             return Err(cancelled());
         }
+        let checkout = paths.file.clone().expect("created checkout has a file id");
+        let stage = paths.stage.clone();
+        let checked = plan.clone();
+        let file = checkout.clone();
+        disk(move || check_checkout(&checked.destination, &stage, &file)).await?;
+        // Recovery can preserve this checkout even if the process stops
+        // before the rename. Earlier checkpoints may contain partial clones.
+        status.state = State::Registering;
+        self.checkpoint(status, None).await?;
         let checked = plan.clone();
         let removed = match self
             .sql(Instant::now() + SQL_BUDGET, move |store| {
@@ -1542,20 +1584,12 @@ impl Work {
             Err(error) if target_removed(&error) => Some(error),
             Err(error) => return Err(error),
         };
-        status.state = State::Registering;
-        self.checkpoint(status, None).await?;
         let from = paths.stage.clone();
         let to = paths.final_path.clone();
-        let checkout = paths.file.clone().expect("created checkout has a file id");
         let checked = plan.clone();
         let file = checkout.clone();
         disk(move || {
-            if file_id(Path::new(&checked.destination.root)).as_deref()
-                != Some(&checked.destination.file_id)
-                || file_id(&from).as_deref() != Some(&file)
-            {
-                return Err(stale());
-            }
+            check_checkout(&checked.destination, &from, &file)?;
             rename_exclusive(&from, &to).map_err(|error| {
                 if to.symlink_metadata().is_ok() {
                     folder_exists()
@@ -1569,6 +1603,132 @@ impl Work {
         if let Some(error) = removed {
             return Err(error);
         }
+        Ok(Registration {
+            destination: plan.destination.clone(),
+            project_id: plan.request.project_id().map(str::to_owned),
+            root_key: plan.key.clone(),
+            path: paths.final_path.to_string_lossy().into_owned(),
+            file_id: checkout,
+            label: plan.request.name.clone(),
+        })
+    }
+
+    async fn register_checkout(
+        &self,
+        handler: &Weak<ProjectsHandler>,
+        plan: &Plan,
+        control: &Control,
+        paths: &mut CheckoutPaths,
+        status: &mut Status,
+        registration: Registration,
+    ) -> Result<Option<String>, HandlerError> {
+        let is_clone = !matches!(plan.request.source, Source::Empty);
+        let mut deadline = None;
+        let mut last_transient = None;
+        let mut delays = REGISTRATION_DELAYS.into_iter().chain(std::iter::repeat(60));
+        let mut open = false;
+        loop {
+            let result = self
+                .registration_attempt(handler, plan, status, &registration, deadline)
+                .await;
+            let error = match result {
+                Ok(project) => return Ok(Some(project)),
+                Err(error) => error,
+            };
+            // A reply deadline does not cancel a blocking registration.
+            // Look up this request's outcome before retrying or cleaning up.
+            self.folders.sql.wait().await;
+            match self
+                .registration_outcome(
+                    &status.job_id,
+                    &paths.final_path,
+                    registration.project_id.is_some(),
+                )
+                .await
+            {
+                Ok(RegistrationOutcome::Done(project)) => return Ok(Some(project)),
+                Ok(RegistrationOutcome::Refused(error)) => {
+                    paths.keep |= open;
+                    return Err(error);
+                }
+                Ok(RegistrationOutcome::Pending) => open = true,
+                Ok(RegistrationOutcome::Missing) => open = false,
+                Err(_) => {
+                    self.hand_off_registration(status).await;
+                    return Ok(None);
+                }
+            }
+            let transient = transient_registration(&error);
+            if transient {
+                last_transient = Some(error.code.clone());
+            }
+            if !open
+                && error.code == "catalog_timeout"
+                && deadline.is_some_and(|end| Instant::now() >= end)
+            {
+                // The retry window can shorten an attempt's usual deadline.
+                // Keep the checkout when that deadline, not a refusal, ends the wait.
+                paths.keep = true;
+                return Err(registration_timed_out(
+                    last_transient.as_deref().unwrap_or("hub_unavailable"),
+                ));
+            }
+            if !is_clone || !transient {
+                if open {
+                    self.hand_off_registration(status).await;
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+
+            let now = Instant::now();
+            let end = *deadline.get_or_insert(now + REGISTRATION_BUDGET);
+            let next = now + Duration::from_secs(delays.next().expect("unbounded retry delays"));
+            if !open {
+                control.allow_cancel_between_attempts();
+            }
+            status.waiting_for = Some(WaitingFor::MainComputer);
+            if let Err(error) = self.checkpoint(status, None).await {
+                if open {
+                    // Even a failed status write must not permit deletion or
+                    // cancellation of a checkout whose registration can land.
+                    self.hand_off_registration(status).await;
+                    return Ok(None);
+                }
+                tracing::warn!(target: "store", code = %error.code, "could not record project folder wait");
+            }
+            tokio::select! {
+                biased;
+                _ = self.folders.stop.cancelled() => return Ok(None),
+                _ = control.cancel.cancelled(), if !open => {
+                    paths.keep = true;
+                    return Err(cancelled());
+                }
+                _ = tokio::time::sleep_until(next.min(end)) => {}
+            }
+            if Instant::now() >= end {
+                if open {
+                    self.hand_off_registration(status).await;
+                    return Ok(None);
+                }
+                paths.keep = true;
+                return Err(registration_timed_out(&error.code));
+            }
+            if !open && !control.register() {
+                paths.keep = true;
+                return Err(cancelled());
+            }
+        }
+    }
+
+    async fn registration_attempt(
+        &self,
+        handler: &Weak<ProjectsHandler>,
+        plan: &Plan,
+        status: &Status,
+        registration: &Registration,
+        deadline: Option<Instant>,
+    ) -> Result<String, HandlerError> {
         // Pause after publishing the checkout so tests can read and cancel during registration.
         #[cfg(test)]
         if let Some(gate) = self.folders.registration_gate.get() {
@@ -1576,25 +1736,56 @@ impl Work {
                 return Err(error);
             }
         }
-        let registration = entorhinal_core::project_folder::Registration {
-            destination: plan.destination.clone(),
-            project_id: plan.request.project_id().map(str::to_owned),
-            root_key: plan.key.clone(),
-            path: paths.final_path.to_string_lossy().into_owned(),
-            file_id: checkout,
-            label: plan.request.name.clone(),
-        };
-        handler
+        let result = handler
             .upgrade()
             .ok_or_else(crate::hub_write::store_unavailable)?
             .register_project_folder(
-                registration,
+                registration.clone(),
                 &status.job_id,
                 &plan.principal,
                 &self.folders.sql,
+                deadline,
             )
-            .await
+            .await;
+        #[cfg(test)]
+        if result.is_ok()
+            && self
+                .folders
+                .registration_gate
+                .get()
+                .is_some_and(tests::RegistrationGate::lose_reply)
+        {
+            return Err(HandlerError::new(
+                "hub_write_unsettled",
+                "no confirmed hub reply",
+            ));
+        }
+        result
     }
+}
+
+fn check_checkout(
+    destination: &Destination,
+    path: &Path,
+    checkout: &str,
+) -> Result<(), HandlerError> {
+    if file_id(Path::new(&destination.root)).as_deref() != Some(&destination.file_id)
+        || file_id(path).as_deref() != Some(checkout)
+    {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+fn transient_registration(error: &HandlerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "hub_not_ready" | "hub_unavailable" | "identity_log_contended" | "hub_write_unsettled"
+    )
+}
+
+fn registration_timed_out(code: &str) -> HandlerError {
+    HandlerError::new(code, "The main computer could not register the folder")
 }
 
 fn copy_progress(status: &mut Status, progress: git::Progress) {

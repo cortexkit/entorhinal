@@ -246,23 +246,18 @@ An empty folder starts with Git initialized and no commits. Cloning uses this
 computer's Git without its user configuration, hooks, prompts, or credential
 helpers. Submodules and LFS objects are not downloaded; a finished job tells
 the app if the checkout uses either. Turn on GitHub repository access before
-cloning from a connected GitHub installation. Entorhinal declares the vault
-grant for these tokens in its manifest (`provider_declarations.claustrum`),
-so no hand-made grant is needed; after placement `ck auth grants --declared`
-shows `exact opaque:cortexkit-github installation_token` for entorhinal.
-The Credential Vault mints a
-short-lived token for the selected repository. Git uses it only for that clone
-and does not save it with the checkout. Empty folders and public URLs work
-without the vault.
+cloning from a connected GitHub installation. No separate permission setup is
+needed. Git uses temporary access to the selected repository only for that
+clone and does not save it with the folder. Empty folders and public URLs work
+without connecting a GitHub account.
 
 When the checkout is ready, it is registered, bound, and approved on this
 computer without another Verify it's you. To get an existing project on this computer,
 choose that project and the same source; its recorded root key must match.
 Key ownership follows the same rules as hand-registered folders.
 
-Failed and cancelled clones remove their staging folders. Restarting Entorhinal
-cleans up unfinished jobs and marks them `interrupted`. If Git is not installed,
-the app receives `git_missing`; if a public server requires credentials, it
+Failed and cancelled downloads normally remove their partial copies. If Git is
+not installed, the app receives `git_missing`; if a public server requires credentials, it
 receives `url_not_public`. A full disk fails with `disk_full`. Other Git
 failures report `clone_failed`; output from a Git process that received a
 credential is not returned. GitHub failures can also report
@@ -272,17 +267,20 @@ credential is not returned. GitHub failures can also report
 wait before retrying. `github_unavailable` means access is off or the vault
 couldn't provide GitHub access at the time.
 
-A clone that has already moved into its final folder is kept while the shared
-registry cannot confirm whether registration succeeded (`hub_write_unsettled`,
-or `interrupted` after restart). Do not remove it or retry with the same folder
-while that outcome is unknown. The job reports the result when the registry
-settles: `done` on success, or `failed` on a definite refusal. That later
-refusal leaves the folder where it is and gives its path in the failure message;
-nothing you added there is deleted. The same applies if Entorhinal stops after
-the move but before registration starts: after restart, the job is `interrupted`
-and names the folder it left. Clones that fail or are cancelled before the move
-still remove their hidden staging folders. If the project or workspace was
-removed, registration fails but the checkout is kept.
+If the main computer isn't ready to register a finished clone, the app keeps
+the folder and tries again for up to 30 minutes. It waits 2 seconds, then 5,
+then 15, and then one minute between further attempts. If you cancel while the
+job is waiting to try again, or if it gives up, the app shows where it kept the
+folder. You can use **Add folder** to register it without downloading it again.
+Other refusals stop the job right away. If the project or workspace was removed,
+the app keeps the folder and shows its location.
+
+If registration may already have gone through, the job keeps running and can't
+be cancelled until the main computer confirms the result, even after a restart.
+Don't move the folder or try to add it again while the app is still registering
+it. If the app restarts before a finished folder was sent for registration, it
+won't start a new registration. It shows where the folder was kept so you can
+add it yourself. A download that wasn't finished is cleaned up instead.
 
 ## Approve a project for autonomous work
 
