@@ -51,6 +51,11 @@ verified local manifest include `memory_profile`, with the manifest's role,
 whose installed version's manifest has no title, and one whose manifest isn't available on this computer
 even though a later version's titled manifest is held.
 
+`many-packages.json` exercises large Catalog pages with 300 packages of varied kinds, scopes,
+titles and profile summaries, roots and dependencies, Fonso and project uses, approval, waiting and failure.
+No row has an update offer or automatic-update marker; see `update-available.json`,
+`update-check.json` and `../catalog-auto-updates-v1/inventory.json`. The reply has no withdrawal marker.
+
 `update-available.json` records an inventory before discovery, then the offers
 from an hourly poll of a signed test registry:
 
@@ -139,12 +144,14 @@ commands:
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_many_packages_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
+cargo test --workspace --all-targets --locked -- catalog_installed_many_packages_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
 
-The first three runs write the samples and `SHA256SUMS`. The next three compare the
+The first four runs write the samples and `SHA256SUMS`. The next four compare the
 real handler replies with the published samples. The last verifies the hashes.

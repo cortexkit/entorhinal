@@ -11,6 +11,8 @@ use entorhinal_core::{
 
 #[path = "catalog_installed/github_row.rs"]
 mod github_row;
+#[path = "catalog_installed/many.rs"]
+mod many;
 #[path = "catalog_installed/memory_profiles.rs"]
 mod memory_profiles;
 #[path = "catalog_installed/pending_error.rs"]
@@ -186,6 +188,7 @@ fn write_sums() {
         "dependency-updates.json",
         "empty.json",
         "github-row.json",
+        "many-packages.json",
         "memory-profiles.json",
         "mixed.json",
         "pending-error.json",
