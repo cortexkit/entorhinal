@@ -21,6 +21,21 @@
       "code": "fonsos_not_taken_over",
       "group": "other",
       "about": "The joined restore skipped taking over Fonsos because the backup did not record which computer it came from. The user can take them over under Computers."
+    },
+    {
+      "code": "connect_first",
+      "group": "other",
+      "about": "Connect this computer with one of the computers that shared with the lost computer, then start the restore again."
+    },
+    {
+      "code": "other_group",
+      "group": "other",
+      "about": "Restore the backup on a computer that does not share with other computers."
+    },
+    {
+      "code": "fonsos_waiting_for_fleet",
+      "group": "wait",
+      "about": "The lost computer's Fonsos come back when this computer reaches its fleet."
     }
   ]
 }

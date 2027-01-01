@@ -437,10 +437,12 @@ async fn serve_module_async(
     module_started_at: Instant,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (handler, refusal, confirmer) = served_handler(module_started_at)?;
+    let restore_connection = handler.1.clone();
     // The SDK reads `--subc` and `SUBC_MODULE_ID` exactly as `serve` does, but
     // returns the live handle. Install it before polling the serve future so no
     // request can need a confirmation before the confirmer has a connection.
     let (handle, serving) = subc_client_rs::serve_from_env_with_handle(manifest(), handler).await?;
+    *restore_connection.lock().unwrap() = Some(handle.clone());
     confirmer.set_module_handle(handle);
     serve_until_refused(serving, &refusal).await?;
     Ok(())
@@ -471,14 +473,17 @@ fn served_handler(
 /// `ProjectsHandler`, which also points back to it weakly (`this`). A served
 /// read upgrades that handle to run on the blocking pool with an owned
 /// handler; `spawn_blocking` cannot borrow one.
-struct ServedHandler(Arc<ProjectsHandler>);
+struct ServedHandler(
+    Arc<ProjectsHandler>,
+    Arc<Mutex<Option<subc_client_rs::ModuleHandle>>>,
+);
 
 impl ProjectsHandler {
     fn into_served(self) -> ServedHandler {
         let handler = Arc::new(self);
         // A fresh handler has no self-handle yet, so this cannot fail.
         let _ = handler.this.set(Arc::downgrade(&handler));
-        ServedHandler(handler)
+        ServedHandler(handler, Arc::default())
     }
 }
 
@@ -519,6 +524,7 @@ impl ModuleHandler for ServedHandler {
 
     async fn on_hello_ack(&self, ack: &ModuleHelloAckBody) {
         self.0.on_hello_ack(ack).await;
+        restore_cli::start_takeover(&self.0, &self.1, ack);
     }
 
     async fn health(&self) -> HealthReport {

@@ -8,7 +8,7 @@ use std::time::Instant;
 pub(crate) const V14_STORE_ORIGIN: &str =
     "CREATE TABLE store_origin(machine_id TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL);";
 
-fn recorded_origin(conn: &Connection) -> rusqlite::Result<Option<String>> {
+pub(crate) fn recorded_origin(conn: &Connection) -> rusqlite::Result<Option<String>> {
     conn.query_row("SELECT machine_id FROM store_origin", [], |row| row.get(0))
         .optional()
 }

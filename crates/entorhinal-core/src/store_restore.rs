@@ -24,6 +24,10 @@ use crate::{
     check_schema_compatibility, open_immutable_store, RegistryError, RegistryStore, SCHEMA_VERSION,
 };
 
+mod fleet;
+mod floors;
+pub use fleet::RestoreFleet;
+
 /// A non-retired, non-merged Fonso (agent) as reported to restore callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,19 +189,36 @@ pub enum OfflineHereInspection {
         inventory: RestoreInventory,
         origin: LocalOriginCheck,
     },
-    Joined,
+    Joined {
+        fleet: RestoreFleet,
+        inventory: RestoreInventory,
+        projected_here: Vec<LiveFonso>,
+    },
     Unreadable(String),
 }
 
 /// Inspect the destination without taking the writer lease or opening a store
 /// that could migrate it. The transaction keeps the mode and counts at one WAL snapshot.
 pub fn inspect_offline_store_here(db_path: &Path) -> OfflineHereInspection {
-    use OfflineHereInspection::{Missing, Unreadable};
+    match stopped_snapshot(db_path, inspect_here_snapshot) {
+        Ok(Some(inspection)) => inspection,
+        Ok(None) => OfflineHereInspection::Missing,
+        Err(error) => OfflineHereInspection::Unreadable(error.to_string()),
+    }
+}
+
+fn stopped_snapshot<T>(
+    db_path: &Path,
+    inspect: impl Fn(Connection) -> rusqlite::Result<T>,
+) -> io::Result<Option<T>> {
     let before = match fs::metadata(db_path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Missing,
-        Err(error) => return Unreadable(error.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
         Ok(metadata) if !metadata.is_file() || metadata.len() < 100 => {
-            return Unreadable("expected a SQLite database file".into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a SQLite database file",
+            ));
         }
         Ok(metadata) => metadata,
     };
@@ -214,15 +235,22 @@ pub fn inspect_offline_store_here(db_path: &Path) -> OfflineHereInspection {
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .and_then(inspect_here_snapshot)
-        .unwrap_or_else(|error| Unreadable(error.to_string()))
+        .and_then(&inspect)
+        .map(Some)
+        .map_err(io::Error::other)
+    };
+    let changed = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the database or its WAL changed during inspection",
+        )
     };
     match wal() {
         Ok((true, true)) => read_wal(),
         Ok((false, false)) => {
             // SQLite can create WAL sidecars even on a read-only connection.
             // With no WAL to read, immutable mode avoids writing those files.
-            let inspection = open_immutable_store(db_path).and_then(inspect_here_snapshot);
+            let inspection = open_immutable_store(db_path).and_then(&inspect);
             match wal() {
                 Ok((true, true)) => read_wal(),
                 Ok((false, false)) => match fs::metadata(db_path) {
@@ -234,26 +262,57 @@ pub fn inspect_offline_store_here(db_path: &Path) -> OfflineHereInspection {
                                 .zip(after.modified().ok())
                                 .is_some_and(|(before, after)| before == after) =>
                     {
-                        inspection.unwrap_or_else(|error| Unreadable(error.to_string()))
+                        inspection.map(Some).map_err(io::Error::other)
                     }
-                    _ => Unreadable("the database changed during inspection".into()),
+                    _ => Err(changed()),
                 },
-                Ok(_) => Unreadable("the database WAL changed during inspection".into()),
-                Err(error) => Unreadable(error.to_string()),
+                Ok(_) => Err(changed()),
+                Err(error) => Err(error),
             }
         }
-        Ok(_) => Unreadable("the database WAL sidecars are incomplete".into()),
-        Err(error) => Unreadable(error.to_string()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the database WAL sidecars are incomplete",
+        )),
+        Err(error) => Err(error),
     }
+}
+
+pub fn restore_take_recorded(path: &Path, run: &str) -> io::Result<bool> {
+    let prefix = format!("restore:{run}:take:");
+    Ok(stopped_snapshot(path, |conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hub_attempt
+             WHERE step='agent.take' AND substr(request_key,1,length(?1))=?1 AND outcome IS NOT NULL)",
+            [&prefix],
+            |row| row.get::<_, bool>(0),
+        )
+    })?.unwrap_or(false))
 }
 
 fn inspect_here_snapshot(conn: Connection) -> rusqlite::Result<OfflineHereInspection> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA query_only = ON; BEGIN")?;
-    if joined_state(&conn)? == Some(true) {
-        return Ok(OfflineHereInspection::Joined);
+    let schema = match check_schema_compatibility(&conn) {
+        Ok(schema) => schema,
+        Err(error) => return Ok(OfflineHereInspection::Unreadable(error.to_string())),
+    };
+    if !schema.can_serve() {
+        return Ok(OfflineHereInspection::Unreadable(
+            "the local store needs a newer version".into(),
+        ));
     }
-    let inventory = inspect_inventory(&conn)?;
+    let version = schema.migrated.recorded;
+    let inventory = inspect_inventory_at(&conn, version)?;
+    if joined_state(&conn)? == Some(true) {
+        let fleet = RestoreFleet::read(&conn, version)?;
+        let projected_here = fleet.projected_here(&conn, version, &inventory.fonsos)?;
+        return Ok(OfflineHereInspection::Joined {
+            fleet,
+            inventory,
+            projected_here,
+        });
+    }
     let origin = check_local_origin(&conn, inventory.fonsos.clone())?;
     Ok(OfflineHereInspection::Local { inventory, origin })
 }
@@ -264,6 +323,8 @@ pub struct OfflineStoreInspection {
     pub inventory: RestoreInventory,
     pub origin: LocalOriginCheck,
     pub file_bytes: u64,
+    pub fleet: RestoreFleet,
+    pub projected_origin: Vec<LiveFonso>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,11 +363,21 @@ pub fn inspect_store_path_readonly(
     }
     let inventory = inspect_inventory_at(&conn, schema_version).map_err(corrupt)?;
     let origin = check_local_origin(&conn, inventory.fonsos.clone()).map_err(corrupt)?;
+    let fleet = RestoreFleet::read(&conn, schema_version).map_err(corrupt)?;
+    let projected_origin = if fleet.id.is_some() {
+        fleet
+            .projected_here(&conn, schema_version, &inventory.fonsos)
+            .map_err(corrupt)?
+    } else {
+        Vec::new()
+    };
     Ok(OfflineStoreInspection {
         schema_version,
         inventory,
         origin,
         file_bytes: metadata.len(),
+        fleet,
+        projected_origin,
     })
 }
 
@@ -384,6 +455,7 @@ pub enum UndoOutcome {
 
 pub struct RestoreAdoption<'a> {
     pub source_machine_id: &'a str,
+    pub preserve_fleet_for: Option<&'a str>,
     pub restore_run: &'a str,
     pub this_computer: bool,
     pub now_ms: i64,
@@ -650,12 +722,21 @@ fn stage_and_adopt_backup_store_inner(
         remove_staging(data_dir, true)?;
         copy_staging(&resolved_backup, &staging, inspection.file_bytes, progress)?;
         let store = RegistryStore::open_restore_staging(descriptor, &staging, &lease)?;
-        let inventory = store.apply_replacement_restore(
-            adoption.source_machine_id,
-            adoption.restore_run,
-            adoption.this_computer,
-            adoption.now_ms,
-        )?;
+        let staged_fleet = store.restore_fleet()?;
+        let inventory = if staged_fleet.id.is_some()
+            && adoption.preserve_fleet_for.is_some()
+            && adoption.preserve_fleet_for == staged_fleet.origin.as_deref()
+        {
+            floors::preserve(&store, &data_dir.join("store.db"), &staged_fleet)?;
+            store.restore_inventory()?
+        } else {
+            store.apply_replacement_restore(
+                adoption.source_machine_id,
+                adoption.restore_run,
+                adoption.this_computer,
+                adoption.now_ms,
+            )?
+        };
         if !store.verify()?.ok {
             return Err(OfflineRestoreError::ReplayMismatch);
         }

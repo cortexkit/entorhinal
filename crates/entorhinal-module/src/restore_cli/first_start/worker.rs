@@ -1,0 +1,373 @@
+use std::{
+    io,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    time::Duration,
+};
+
+use cortexkit_restore::{
+    answer::{codes, HereNow},
+    folder::{Refusal, Restored, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
+    run::{Phase, RestoreRunReply},
+    What,
+};
+use entorhinal_core::store_restore::LiveFonso;
+use subc_client_rs::ModuleHandle;
+use tokio::time::{self, Instant};
+
+use super::{
+    authority::retire_names,
+    state::{atomic_json, remove, Stage, Work},
+    TAKEOVER_TODO,
+};
+use crate::{restore_ops::confirmed_retire_ids, HandlerError, ProjectsHandler, MODULE_ID};
+
+const START_BUDGET: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(2);
+
+#[async_trait::async_trait]
+trait Service: Send + Sync {
+    async fn restore_run(&self, run: &str) -> Result<RestoreRunReply, HandlerError>;
+    async fn mark_done(&self, run: &str) -> Result<(), String>;
+}
+
+#[async_trait::async_trait]
+impl Service for ModuleHandle {
+    async fn restore_run(&self, run: &str) -> Result<RestoreRunReply, HandlerError> {
+        let value = self
+            .restore_run(run)
+            .await
+            .map_err(|error| HandlerError::new(codes::RUN_UNKNOWN, error.to_string()))?;
+        RestoreRunReply::from_value(value)
+            .map_err(|error| HandlerError::new(codes::RUN_UNKNOWN, error.to_string()))
+    }
+
+    async fn mark_done(&self, run: &str) -> Result<(), String> {
+        self.restore_own_todo(run, TAKEOVER_TODO, true)
+            .await
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn start_takeover(
+    handler: &Arc<ProjectsHandler>,
+    registered: &Mutex<Option<ModuleHandle>>,
+    ack: &subc_protocol::ModuleHelloAckBody,
+) {
+    let Ok(descriptor) = crate::descriptor_from_ack(ack) else {
+        return;
+    };
+    let cortexkit_store_types::StorageBackend::Sqlite { path } = descriptor.backend else {
+        return;
+    };
+    let Some(data) = Path::new(&path).parent().map(Path::to_owned) else {
+        return;
+    };
+    let Some(module) = registered.lock().unwrap().take() else {
+        return;
+    };
+    let handler = Arc::downgrade(handler);
+    let started = Instant::now();
+    tokio::spawn(async move {
+        if let Err(error) = drive(handler, &data, &module, started).await {
+            tracing::warn!(%error, "could not finish the pending restore takeover");
+        }
+    });
+}
+
+async fn drive(
+    handler: Weak<ProjectsHandler>,
+    data: &Path,
+    service: &dyn Service,
+    started: Instant,
+) -> io::Result<()> {
+    let mut marker = match Restored::take(data) {
+        Ok(marker) => marker,
+        Err(error) => return Restored::refuse_in(data, error.code()).map_err(io::Error::other),
+    };
+    let mut work = match Work::read(data) {
+        Ok(Some(work)) => work,
+        Ok(None) if marker.is_none() => return Ok(()),
+        Ok(None) | Err(_) => {
+            return refuse(
+                data,
+                marker.as_ref(),
+                HandlerError::new(
+                    codes::RUN_UNKNOWN,
+                    "The pending Fonso restore is missing its confirmed plan.",
+                ),
+            );
+        }
+    };
+    if marker.as_ref().is_some_and(|marker| {
+        marker.handoff.module != MODULE_ID
+            || marker
+                .handoff
+                .restore_run
+                .as_deref()
+                .is_some_and(|run| run != work.run)
+    }) {
+        return refuse(
+            data,
+            marker.as_ref(),
+            HandlerError::new(
+                codes::RUN_UNKNOWN,
+                "The pending Fonso restore does not match the confirmed plan.",
+            ),
+        );
+    }
+    if matches!(work.stage, Stage::Cancelled { .. }) {
+        for file in [RESTORED_NAME, REFUSED_NAME, PROGRESS_NAME] {
+            remove(data, file)?;
+        }
+        return Ok(());
+    }
+    if marker.is_some() && Restored::refusal(data).map_err(io::Error::other)?.is_some() {
+        return Ok(());
+    }
+    let mut heartbeat = time::interval(Duration::from_secs(10));
+    if matches!(
+        work.stage,
+        Stage::Prepared | Stage::Authorized { deferred: false }
+    ) {
+        let Some(marker) = marker.as_ref() else {
+            return Ok(());
+        };
+        let authorized = async {
+            let reply = service.restore_run(&work.run).await?;
+            let (plan, step) = reply
+                .verify_step_for(&work.run, MODULE_ID)
+                .map_err(|error| HandlerError::new(codes::RUN_UNKNOWN, error.to_string()))?;
+            if !matches!(step.phase, Phase::Place | Phase::Start)
+                || reply.plan_sha256.as_deref() != Some(&work.plan_digest)
+                || step
+                    .document_sha256
+                    .as_deref()
+                    .is_some_and(|digest| digest != work.document_digest)
+                || plan
+                    .lost
+                    .as_ref()
+                    .is_some_and(|lost| lost.machine_id != work.lost)
+                || plan.here.machine_id == work.lost
+            {
+                return Err(HandlerError::new(
+                    codes::RUN_UNKNOWN,
+                    "The pending Fonso restore does not match the confirmed plan.",
+                ));
+            }
+            let rows = if work.projected.is_empty() {
+                Vec::new()
+            } else {
+                vec![
+                    HereNow::from_all(What::FONSOS, work.projected.clone(), None).map_err(
+                        |error| HandlerError::new(codes::RUN_UNKNOWN, error.to_string()),
+                    )?,
+                ]
+            };
+            let projected: Vec<_> = work
+                .projected
+                .iter()
+                .map(|id| LiveFonso {
+                    agent_id: id.clone(),
+                    name: String::new(),
+                })
+                .collect();
+            let confirmed = confirmed_retire_ids(plan, &rows, &projected)
+                .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
+            if confirmed != work.confirmed || retire_names(plan, &rows) != work.retire_names {
+                return Err(HandlerError::new(
+                    codes::PLAN_CHANGED,
+                    "The pending retirements do not match the confirmed plan.",
+                ));
+            }
+            Ok(())
+        };
+        let authorized = time::timeout_at(started + START_BUDGET, authorized);
+        tokio::pin!(authorized);
+        let outcome = loop {
+            tokio::select! {
+                result = &mut authorized => break result,
+                _ = heartbeat.tick() => marker.write_progress(0, None, What::FONSOS).map_err(io::Error::other)?,
+            }
+        };
+        match outcome {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => return refuse(data, Some(marker), error),
+            Err(_) => {
+                return refuse(
+                    data,
+                    Some(marker),
+                    HandlerError::new(
+                        codes::RUN_UNKNOWN,
+                        "The service could not confirm the pending Fonso restore in time.",
+                    ),
+                )
+            }
+        }
+        if matches!(work.stage, Stage::Prepared) {
+            work.stage = Stage::Authorized { deferred: false };
+            work.write(data)?;
+        }
+    }
+    if let Stage::Authorized { deferred } = work.stage {
+        if marker.is_none() && !deferred {
+            return Ok(());
+        }
+        if deferred {
+            clear_marker(data, &mut marker)?;
+        }
+        loop {
+            let outcome = {
+                let Some(handler) = handler.upgrade() else {
+                    return Ok(());
+                };
+                let ready = AtomicBool::new(false);
+                let attempt = take(&handler, &work, &ready);
+                tokio::pin!(attempt);
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = &mut attempt => break result,
+                        _ = heartbeat.tick(), if marker.is_some() => {
+                            if let Some(marker) = &marker {
+                                marker.write_progress(0, None, What::FONSOS).map_err(io::Error::other)?;
+                            }
+                        }
+                        _ = time::sleep_until(started + START_BUDGET), if marker.is_some() && !ready.load(Ordering::Relaxed) => {
+                            if !ready.load(Ordering::Relaxed) {
+                                break Err(HandlerError::new("hub_not_ready", "The fleet will finish restore when it is reachable."));
+                            }
+                        }
+                    }
+                }
+            };
+            match outcome {
+                Ok(took) => {
+                    work.stage = Stage::Complete {
+                        took,
+                        marked: false,
+                    };
+                    work.write(data)?;
+                    break;
+                }
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "hub_not_ready" | "hub_unavailable" | "store_unavailable"
+                    ) =>
+                {
+                    if marker.is_some() && Instant::now() >= started + START_BUDGET {
+                        work.stage = Stage::Authorized { deferred: true };
+                        work.write(data)?;
+                        clear_marker(data, &mut marker)?;
+                    }
+                    time::sleep(RETRY).await;
+                }
+                Err(error) => {
+                    refuse(data, marker.as_ref(), error)?;
+                    work.stage = Stage::Refused;
+                    return work.write(data);
+                }
+            }
+        }
+    }
+    if let Stage::Complete { took, marked } = work.stage {
+        clear_marker(data, &mut marker)?;
+        if !marked {
+            loop {
+                match service.mark_done(&work.run).await {
+                    Ok(()) => {
+                        work.stage = Stage::Complete { took, marked: true };
+                        work.confirmed.clear();
+                        work.projected.clear();
+                        work.retire_names.clear();
+                        return work.write(data);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not mark the Fonso restore to-do done; will retry");
+                        time::sleep(RETRY).await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn take(
+    handler: &ProjectsHandler,
+    work: &Work,
+    ready: &AtomicBool,
+) -> Result<bool, HandlerError> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let fleet = handler
+        .served_hub_sql()
+        .run(deadline, "restore_start_fleet", |store| {
+            Ok(store.restore_fleet()?.id)
+        })
+        .await?;
+    if fleet.as_deref() != Some(&work.fleet) {
+        return Err(HandlerError::new(
+            codes::PLAN_CHANGED,
+            "This computer's fleet changed before it could take over Fonsos.",
+        ));
+    }
+    let check = handler
+        .check_joined_restore_take(&work.run, &work.lost, Some(&work.confirmed), deadline)
+        .await?;
+    ready.store(true, Ordering::Relaxed);
+    for fonso in check.made_here {
+        if work
+            .retire_names
+            .get(&fonso.agent_id)
+            .is_some_and(|names| !names.contains(&fonso.name))
+        {
+            let mut error = HandlerError::new(
+                codes::PLAN_CHANGED,
+                "A Fonso's name changed after the restore was confirmed.",
+            );
+            error.detail = Some(serde_json::json!({"ids":[fonso.agent_id], "names":[fonso.name]}));
+            return Err(error);
+        }
+    }
+    let result = handler
+        .execute_joined_restore_take(&work.run, &work.lost, &work.confirmed, true, deadline)
+        .await?;
+    Ok(!result.taken.is_empty() || !result.already_here.is_empty())
+}
+
+fn clear_marker(data: &Path, marker: &mut Option<Restored>) -> io::Result<()> {
+    if let Some(marker) = marker.take() {
+        marker.done().map_err(io::Error::other)?;
+        subc_os::sync_directory(data)?;
+    }
+    remove(data, PROGRESS_NAME)
+}
+
+fn refuse(data: &Path, marker: Option<&Restored>, error: HandlerError) -> io::Result<()> {
+    let mut refusal = Refusal::new(error.code);
+    if let Some(detail) = error.detail {
+        refusal.causes = detail.get("causes").cloned();
+        if let Some(values) = detail.get("values").and_then(serde_json::Value::as_object) {
+            refusal.values.extend(values.clone());
+        } else {
+            for key in ["names", "ids"] {
+                if let Some(value) = detail.get(key) {
+                    refusal.values.insert(key.into(), value.clone());
+                }
+            }
+        }
+    }
+    if let Some(marker) = marker {
+        marker.refuse_with(&refusal).map_err(io::Error::other)
+    } else {
+        atomic_json(&data.join(REFUSED_NAME), &refusal)
+    }
+}
+
+#[cfg(test)]
+mod tests;

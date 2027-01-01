@@ -70,7 +70,7 @@ One SQLite store in the folder the daemon's storage descriptor names, opened beh
 
 Package files live outside SQLite, in a content-addressed folder beside the store, and are re-verified on every read. At startup the module writes `engram-catalog.json` beside the store, telling engram's backup how to copy `store.db`.
 
-**Replacement-computer restore.** `ck-entorhinal restore --here` reads a SQLite snapshot without taking the writer lease. Offline placement verifies the handoff, rechecks what would be lost under that lease, and adopts and verifies a staging copy before swapping files. Undo keeps the replaced state under `taken-back/` before moving the original files back. Joined restore leaves local files alone: Direct, unscoped management calls verify the active restore run with the CortexKit service (`restore.run`) and check the confirmed plan before taking over Fonsos. Run-based calls refuse with `run_unknown` if the service cannot be reached, does not support `restore.run`, or reports a different run, step, or plan; they never fall back to manual mode.
+**Replacement-computer restore.** While Fonsos and Projects is stopped, `ck-entorhinal restore` verifies the handoff and compares the stores' fleets: a different fleet with other computers requires connecting to it first, while a standalone destination can accept a standalone backup under its writer lease. In the same fleet, the store stays in place and the module takes over Fonsos after startup using the confirmed plan, saving unfinished work if the hub is unreachable; a backup from this same computer instead does nothing in the same fleet, or keeps its shared log for catch-up when it replaces the store.
 
 ## How a request runs
 

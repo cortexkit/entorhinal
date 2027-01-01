@@ -1560,7 +1560,7 @@ fn store_restore_here_reads_live_wal_under_an_active_writer_lease() {
         .unwrap();
     assert!(matches!(
         inspect_offline_store_here(&path),
-        OfflineHereInspection::Joined
+        OfflineHereInspection::Joined { .. }
     ));
 }
 
@@ -1619,6 +1619,7 @@ fn descriptor_at(store: &RegistryStore, dir: &Path) -> cortexkit_store::StorageD
 
 fn adoption(this_computer: bool) -> RestoreAdoption<'static> {
     RestoreAdoption {
+        preserve_fleet_for: None,
         source_machine_id: OLD_MACHINE,
         restore_run: "run-stage",
         this_computer,

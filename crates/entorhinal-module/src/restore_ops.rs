@@ -8,6 +8,7 @@ use std::{
 
 use cortexkit_restore::{
     answer::{codes, AnswerError, CountRow, HereNow},
+    plan::{NotInPlan, Plan},
     run::{HereReply, Phase, RestoreRunReply},
     What,
 };
@@ -234,7 +235,7 @@ impl ProjectsHandler {
         } else {
             let service = self.ready_restore_residence(deadline).await?;
             match self
-                .scan_joined_restore(&service, None, None, deadline)
+                .scan_joined_restore(&service, None, None, None, deadline)
                 .await
             {
                 Ok(check) => Ok(HereReply::rows(
@@ -310,13 +311,24 @@ impl ProjectsHandler {
         let (plan, step) = reply
             .verify_step_for(&run, crate::MODULE_ID)
             .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
-        if !plan.joined || step.phase != phase {
+        if step.phase != phase {
             return Err(HandlerError::new(
                 codes::RUN_UNKNOWN,
                 "The restore run is not at the requested joined step.",
             ));
         }
-        let Some(lost) = plan.lost.as_ref() else {
+        let (backup, already_current) = self.admit_restore_fleet(plan, step, deadline).await?;
+        if already_current {
+            return encode_result(
+                json!({"comes_back": [], "here_now": [], "skipped_archived": [], "already_current": true}),
+            );
+        }
+        let lost = plan
+            .lost
+            .as_ref()
+            .map(|lost| lost.machine_id.as_str())
+            .or(backup.fleet.origin.as_deref());
+        let Some(lost) = lost else {
             plan.may_delete(crate::MODULE_ID, &[])
                 .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
             return if phase == Phase::Check {
@@ -338,11 +350,17 @@ impl ProjectsHandler {
                 }))
             };
         };
+        if lost == plan.here.machine_id {
+            return Err(HandlerError::new(
+                codes::PLAN_CHANGED,
+                "The lost computer is this computer.",
+            ));
+        }
         let check = self
-            .check_joined_restore_take(&run, &lost.machine_id, deadline)
+            .check_joined_restore_take(&run, lost, None, deadline)
             .await?;
         let here_now = here_now_rows(&check.made_here, None).map_err(invalid_inventory)?;
-        plan.may_delete(crate::MODULE_ID, &here_now)
+        let confirmed = confirmed_retire_ids(plan, &here_now, &check.made_here)
             .map_err(|error| HandlerError::new(error.code(), error.to_string()))?;
         if phase == Phase::Check {
             return encode_result(json!({
@@ -351,24 +369,8 @@ impl ProjectsHandler {
                 "skipped_archived": check.skipped_archived,
             }));
         }
-        let mut confirmed = BTreeSet::new();
-        for row in plan.modules.iter().flat_map(|module| &module.lost_here) {
-            if row.what.as_str() != What::FONSOS {
-                continue;
-            }
-            if row.ids_sha256.is_none() {
-                confirmed.extend(row.ids.iter().cloned());
-            } else if here_now.iter().any(|here| {
-                here.what.as_str() == What::FONSOS
-                    && here.ids_sha256 == row.ids_sha256
-                    && here.count == row.count
-            }) {
-                // The digest match authorizes IDs beyond the displayed prefix.
-                confirmed.extend(check.made_here.iter().map(|f| f.agent_id.clone()));
-            }
-        }
         let result = self
-            .execute_joined_restore_take(&run, &lost.machine_id, &confirmed, deadline)
+            .execute_joined_restore_take(&run, lost, &confirmed, false, deadline)
             .await?;
         encode_result(json!({
             "retired": result.retired,
@@ -447,6 +449,7 @@ impl ProjectsHandler {
         service: &Residence,
         run: Option<&str>,
         lost_machine_id: Option<&str>,
+        keep_foreign: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeCheck, HandlerError> {
         let lost = lost_machine_id.map(str::to_owned);
@@ -473,7 +476,11 @@ impl ProjectsHandler {
             let agent = &fonso.agent_id;
             match self.restore_origin(service, agent, run, deadline).await? {
                 RestoreOrigin::MadeHere(_) => check.made_here.push(fonso),
-                RestoreOrigin::NotMadeHere => bad.push(fonso),
+                RestoreOrigin::NotMadeHere
+                    if !keep_foreign.is_some_and(|ids| ids.contains(agent)) =>
+                {
+                    bad.push(fonso)
+                }
                 RestoreOrigin::TakenByRun => check.target_agent_ids.push(fonso.agent_id),
                 RestoreOrigin::Elsewhere(holder) if check.lost_boxes.contains(&holder) => {
                     check.target_agent_ids.push(fonso.agent_id);
@@ -522,6 +529,31 @@ enum RestoreOrigin {
     Archived(String),
 }
 
+pub(crate) fn confirmed_retire_ids(
+    plan: &Plan,
+    here_now: &[HereNow],
+    made_here: &[LiveFonso],
+) -> Result<BTreeSet<String>, NotInPlan> {
+    plan.may_delete(crate::MODULE_ID, here_now)?;
+    let mut confirmed = BTreeSet::new();
+    for row in plan.modules.iter().flat_map(|module| &module.lost_here) {
+        if row.what.as_str() != What::FONSOS {
+            continue;
+        }
+        if row.ids_sha256.is_none() {
+            confirmed.extend(row.ids.iter().cloned());
+        } else if here_now.iter().any(|here| {
+            here.what.as_str() == What::FONSOS
+                && here.ids_sha256 == row.ids_sha256
+                && here.count == row.count
+        }) {
+            // The digest match authorizes IDs beyond the displayed prefix.
+            confirmed.extend(made_here.iter().map(|f| f.agent_id.clone()));
+        }
+    }
+    Ok(confirmed)
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct JoinedRestoreTakeCheck {
     pub(super) target_agent_ids: Vec<String>,
@@ -547,11 +579,18 @@ impl ProjectsHandler {
         &self,
         restore_run: &str,
         lost_machine_id: &str,
+        keep_foreign: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeCheck, HandlerError> {
         let service = self.ready_restore_residence(deadline).await?;
-        self.scan_joined_restore(&service, Some(restore_run), Some(lost_machine_id), deadline)
-            .await
+        self.scan_joined_restore(
+            &service,
+            Some(restore_run),
+            Some(lost_machine_id),
+            keep_foreign,
+            deadline,
+        )
+        .await
     }
 
     pub(super) async fn execute_joined_restore_take(
@@ -559,11 +598,17 @@ impl ProjectsHandler {
         restore_run: &str,
         lost_machine_id: &str,
         confirmed_retire_ids: &BTreeSet<String>,
+        keep_confirmed_foreign: bool,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeResult, HandlerError> {
         self.require_not_replaced()?;
         let check = self
-            .check_joined_restore_take(restore_run, lost_machine_id, deadline)
+            .check_joined_restore_take(
+                restore_run,
+                lost_machine_id,
+                keep_confirmed_foreign.then_some(confirmed_retire_ids),
+                deadline,
+            )
             .await?;
         let retire_ids: BTreeSet<_> = check.made_here.iter().map(|f| f.agent_id.clone()).collect();
         if !retire_ids.is_subset(confirmed_retire_ids) {
@@ -619,6 +664,7 @@ impl ProjectsHandler {
                         .fence_restore_retirement(&agent, &entry_id, deadline)
                         .await?;
                 }
+                RestoreOrigin::NotMadeHere if keep_confirmed_foreign => continue,
                 RestoreOrigin::NotMadeHere => {
                     return Err(origin_refusal(&[LiveFonso {
                         agent_id: agent,

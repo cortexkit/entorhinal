@@ -34,6 +34,7 @@ pub struct JoinImage {
     agents: Vec<AgentChangeEntry>,
     roots: Roots,
     residence: BTreeMap<String, CachedResidence>,
+    living_members: BTreeSet<String>,
 }
 
 /// The claim cache's last verified residence record for one agent, as
@@ -88,6 +89,7 @@ impl RegistryStore {
                 agents,
                 roots,
                 residence,
+                living_members: crate::hub_store::active_hub_members(conn)?,
             })
         })
     }
@@ -1013,6 +1015,7 @@ impl JoinPlan {
         let mut fleet_computers: Vec<_> = b
             .rows("member_name")
             .iter()
+            .filter(|row| fleet.living_members.contains(text(row, "author")))
             .map(|row| {
                 text(row, "display_name")
                     .split(|ch: char| ch.is_whitespace() && !crate::prompt_text::is_invisible(ch))
@@ -1331,6 +1334,61 @@ mod tests {
             "Workshop",
             200,
         )
+    }
+
+    #[test]
+    fn hub_join_reports_only_living_fleet_computers() {
+        let local = Fixture::new("join-living-local");
+        let fleet = Fixture::new("join-living-fleet");
+        fleet
+            .store
+            .initialize_hub_join_replay("synthetic-hub")
+            .unwrap();
+        fleet
+            .store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "UPDATE identity_log_state SET last_applied_position=3;
+                 INSERT INTO member_name(author,display_name) VALUES
+                    ('box-b','Kitchen table'),('box-c','Old computer');",
+                )?;
+                for (position, kind, id) in [
+                    (1, "member.key", "box-b"),
+                    (2, "member.admitted", "box-c"),
+                    (3, "member.removed", "box-c"),
+                ] {
+                    crate::hub_store::replay_membership(
+                        tx,
+                        kind,
+                        &json!({"box_id": id}),
+                        position,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let plan = build(&local, &fleet).unwrap();
+        assert_eq!(plan.report["fleet_computers"], json!(["Kitchen table"]));
+        assert!(fleet
+            .store
+            .fleet_computer_labels()
+            .unwrap()
+            .iter()
+            .any(|(id, name)| { id == "box-c" && name.as_deref() == Some("Old computer") }));
+        local
+            .store
+            .begin_hub_join("synthetic-hub", "fleet-b", "fleet-a", &plan.report)
+            .unwrap();
+        local
+            .store
+            .finish_hub_join(0, &plan.report, &json!([]), 201)
+            .unwrap();
+        assert_eq!(
+            local.store.hub_join_result().unwrap().unwrap().report["fleet_computers"],
+            json!(["Kitchen table"])
+        );
     }
 
     fn created<'a>(plan: &'a JoinPlan, id: &str) -> &'a Value {
