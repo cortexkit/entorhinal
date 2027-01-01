@@ -325,6 +325,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             step = 2;
         }
         if step == 2 {
+            movement.set_join_target(Some(target.clone()))?;
             Box::pin(self.replay_join(sql.clone(), &target, deadline, false)).await?;
             let health = runtime.health.clone();
             sql.run(deadline, "refresh default install failures", move |store| {
@@ -808,10 +809,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         review: bool,
     ) -> Result<IdentityLog<T, U>, HandlerError> {
         let (hub, fleet) = (target.hub.id.as_str(), target.fleet.as_str());
-        let head = self.log_head(deadline).await?;
-        let first = self
+        let cache = self.health.hub.movement.join_log(target);
+        let transport = self
             .link
             .transport
+            .for_join(target, &cache, deadline)
+            .await?;
+        let head = transport.log_head(deadline).await?;
+        let first = transport
             .log_entry(1, deadline)
             .await?
             .ok_or_else(hub_join::unavailable)?;
@@ -838,7 +843,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             self.box_id.clone(),
             0,
             Link {
-                transport: self.link.transport.clone(),
+                transport,
                 trust: self.link.trust.clone(),
                 signer: self.link.signer.clone(),
                 peers: self.link.peers.clone(),

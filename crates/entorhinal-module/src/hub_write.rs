@@ -430,14 +430,23 @@ impl Transport for Hub {
         sequence: u64,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
-        self.session(deadline)
-            .await?
-            .log_entry(sequence, deadline)
-            .await
+        let fetch = |sequence, deadline| async move {
+            self.session(deadline)
+                .await?
+                .log_entry(sequence, deadline)
+                .await
+        };
+        match &self.join_log {
+            Some(log) => log.entry(sequence, deadline, fetch).await,
+            None => fetch(sequence, deadline).await,
+        }
     }
 
     async fn log_head(&self, deadline: Instant) -> Result<u64, HandlerError> {
-        self.session(deadline).await?.log_head(deadline).await
+        match &self.join_log {
+            Some(log) => Ok(log.head()),
+            None => self.session(deadline).await?.log_head(deadline).await,
+        }
     }
 
     async fn kv_entry(

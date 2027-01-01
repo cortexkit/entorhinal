@@ -369,10 +369,12 @@ impl Failure {
 
 pub(super) struct Hub {
     connector: Arc<SubcConnector>,
-    bus: Mutex<Option<HubConnection>>,
-    local_bus: Mutex<Option<BusClient>>,
+    bus: Arc<Mutex<Option<HubConnection>>>,
+    local_bus: Arc<Mutex<Option<BusClient>>>,
     health: Arc<HealthGauges>,
     reconcile_hub: Option<String>,
+    join_hub: Option<crate::hub_move::HubRef>,
+    pub(super) join_log: Option<crate::hub_join::log_cache::Reader>,
 }
 
 struct HubConnection {
@@ -384,21 +386,49 @@ impl Hub {
     pub(super) fn new(connector: SubcConnector, health: Arc<HealthGauges>) -> Arc<Self> {
         Arc::new(Self {
             connector: Arc::new(connector),
-            bus: Mutex::default(),
-            local_bus: Mutex::default(),
+            bus: Arc::default(),
+            local_bus: Arc::default(),
             health,
             reconcile_hub: None,
+            join_hub: None,
+            join_log: None,
         })
     }
 
     pub(super) fn for_reconcile(&self, hub: &str, health: Arc<HealthGauges>) -> Arc<Self> {
         Arc::new(Self {
             connector: self.connector.clone(),
-            bus: Mutex::default(),
-            local_bus: Mutex::default(),
+            bus: Arc::default(),
+            local_bus: Arc::default(),
             health,
             reconcile_hub: Some(hub.to_owned()),
+            join_hub: None,
+            join_log: None,
         })
+    }
+
+    pub(super) async fn for_join(
+        &self,
+        target: &crate::hub_join::Target,
+        cache: &crate::hub_join::log_cache::Cache,
+        deadline: Instant,
+    ) -> Result<Arc<Self>, HandlerError> {
+        // Reuse the connection, but bind reads to the selected hub and keep
+        // the checked log view off the transport used by the installed tail.
+        let mut bound = Self {
+            connector: self.connector.clone(),
+            bus: self.bus.clone(),
+            local_bus: self.local_bus.clone(),
+            health: self.health.clone(),
+            reconcile_hub: None,
+            join_hub: Some(target.hub.clone()),
+            join_log: None,
+        };
+        bound.join_log = Some(
+            crate::hub_join::log_cache::Reader::open(cache, &target.fleet, &bound, deadline)
+                .await?,
+        );
+        Ok(Arc::new(bound))
     }
 
     pub(super) fn activate(&self) {
@@ -563,6 +593,13 @@ impl Hub {
             .is_some_and(|expected| hub.as_ref().map(|hub| hub.id.as_str()) != Some(expected))
         {
             return Err(Failure::code("reconcile_hub_changed"));
+        }
+        if self
+            .join_hub
+            .as_ref()
+            .is_some_and(|expected| hub.as_ref() != Some(expected))
+        {
+            return Err(Failure::code("join_hub_changed"));
         }
         if changes.has_changed().unwrap_or(true) {
             return Err(Failure::code("hub_connection_changed"));

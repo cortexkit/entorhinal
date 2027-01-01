@@ -12,6 +12,7 @@ use crate::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 mod agent_names;
+mod log_cache;
 
 const DIRECT: crate::RouteKey = (81, 1);
 
@@ -1137,6 +1138,14 @@ async fn switch_to_fleet(
     fleet: &mut IdentityRig,
     name: &str,
 ) -> Arc<ScopedKeys> {
+    switch_to_fleet_with_leaf(local, fleet, name).await.0
+}
+
+async fn switch_to_fleet_with_leaf(
+    local: &IdentityRig,
+    fleet: &mut IdentityRig,
+    name: &str,
+) -> (Arc<ScopedKeys>, Arc<Leaf>) {
     let node = &local.a;
     let keys = Arc::new(ScopedKeys {
         old: first_id(local).await,
@@ -1149,9 +1158,9 @@ async fn switch_to_fleet(
     let selected = chosen_leaf(fleet, &node.handler, name).await;
     node.handler.stop_hub_tail().await;
     observe_hub(node, "cd", 2);
-    activate_scoped(&node.handler, selected, &keys);
+    activate_scoped(&node.handler, selected.clone(), &keys);
     pending(node).await;
-    keys
+    (keys, selected)
 }
 
 #[tokio::test]
@@ -1661,7 +1670,9 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
     };
     let mut fleet = IdentityRig::new().await.unwrap();
     seed_registry(&fleet.b, B, "Studio").await;
-    let keys = select_fleet(&local, &mut fleet, "cancel-join").await;
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Workshop").await;
+    let (keys, selected) = switch_to_fleet_with_leaf(&local, &mut fleet, "cancel-join").await;
     let node = &mut local.a;
     let prompt = confirm(&mut node.handler);
     let server = Box::pin(super::epochs::join_server(&fleet)).await;
@@ -1755,7 +1766,18 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
     .await;
 
     // Confirm again and stop at checkpoint 0 once more.
+    selected.join.reads.lock().unwrap().clear();
     let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let head = fleet
+        .b
+        .log
+        .log_head(Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        *selected.join.reads.lock().unwrap(),
+        (1..=head).collect::<Vec<_>>()
+    );
     let request = json!({"report_digest":report["report_digest"]});
     keys.state.lock().unwrap().interrupt_adopt = true;
     let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;

@@ -56,6 +56,7 @@ pub(super) struct MoveState {
     changed: tokio::sync::Notify,
     installs: AtomicU64,
     join_target: Mutex<Option<(crate::hub_join::Target, String)>>,
+    join_log: Mutex<Option<std::sync::Arc<crate::hub_join::log_cache::Cache>>>,
     pub join_wait: crate::hub_join::wait::JoinWait,
     pub join_keys: crate::hub_join::KeySource,
     pub join_fetch: tokio::sync::Mutex<crate::hub_join::fetch::Slot>,
@@ -122,6 +123,7 @@ impl MoveState {
             Some(hub) => Some((hub, entorhinal_core::hub_leave::new_id()?)),
             None => None,
         };
+        self.join_log.lock().unwrap().take();
         self.join_wait.reset(target.is_some());
         self.join_changes.fetch_add(1, Ordering::Release);
         self.changed.notify_waiters();
@@ -138,6 +140,36 @@ impl MoveState {
             .unwrap()
             .as_ref()
             .map(|(target, _)| target.clone())
+    }
+
+    pub fn join_log(
+        &self,
+        selected: &crate::hub_join::Target,
+    ) -> std::sync::Arc<crate::hub_join::log_cache::Cache> {
+        let target = self.join_target.lock().unwrap();
+        if target
+            .as_ref()
+            .is_some_and(|(target, _)| target == selected)
+        {
+            self.join_log
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Default::default)
+                .clone()
+        } else {
+            // A saved join can resume before a target has been selected in memory.
+            Default::default()
+        }
+    }
+
+    pub fn clear_join_log(&self, hub: &str, fleet: &str) {
+        let target = self.join_target.lock().unwrap();
+        if target
+            .as_ref()
+            .is_some_and(|(target, _)| target.hub.id == hub && target.fleet == fleet)
+        {
+            self.join_log.lock().unwrap().take();
+        }
     }
 
     pub fn for_current_join(&self, selected: &crate::hub_join::Target, f: impl FnOnce()) {

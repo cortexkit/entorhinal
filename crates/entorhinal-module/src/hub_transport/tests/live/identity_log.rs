@@ -67,6 +67,28 @@ async fn hub_reader_regression_epoch_feed_only_receives_epoch_and_join_keys() {
 }
 
 struct Leaf {
+    state: Arc<LeafState>,
+    join_log: Option<crate::hub_join::log_cache::Reader>,
+    join_bound: bool,
+}
+
+impl std::ops::Deref for Leaf {
+    type Target = LeafState;
+
+    fn deref(&self) -> &LeafState {
+        &self.state
+    }
+}
+
+#[derive(Default)]
+struct JoinProbe {
+    reads: StdMutex<Vec<u64>>,
+    barrier: StdMutex<Option<Arc<Barrier>>>,
+    stall: StdMutex<Option<(u64, Arc<tokio::sync::Notify>)>>,
+    history: StdMutex<Option<Vec<Vec<u8>>>>,
+}
+
+struct LeafState {
     box_id: BoxId,
     client: async_nats::Client,
     health: Arc<HealthGauges>,
@@ -78,6 +100,7 @@ struct Leaf {
     refuse_kv: std::sync::atomic::AtomicBool,
     epoch_gate: StdMutex<Option<(String, Gate)>>,
     head_gate: StdMutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    join: JoinProbe,
 }
 
 enum Gate {
@@ -94,9 +117,57 @@ impl Leaf {
     fn session(&self) -> Session {
         Session::new(self.client.clone(), self.health.clone())
     }
+
+    async fn read_log_entry(
+        &self,
+        position: u64,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        self.reads.lock().unwrap().push(position);
+        self.requests
+            .lock()
+            .unwrap()
+            .push(format!("log:{position}"));
+        if self.join_bound {
+            self.join.reads.lock().unwrap().push(position);
+            let barrier = self.join.barrier.lock().unwrap().clone();
+            if let Some(barrier) = barrier {
+                barrier.wait().await;
+            }
+            let stall = self.join.stall.lock().unwrap().clone();
+            if let Some((from, entered)) = stall {
+                if position >= from {
+                    entered.notify_one();
+                    pending::<()>().await;
+                }
+            }
+            if let Some(history) = &*self.join.history.lock().unwrap() {
+                return Ok(history.get(position as usize - 1).cloned());
+            }
+        }
+        self.session().log_entry(position, deadline).await
+    }
 }
 
 impl LogTransport for Leaf {
+    async fn for_join(
+        self: &Arc<Self>,
+        target: &crate::hub_join::Target,
+        cache: &crate::hub_join::log_cache::Cache,
+        deadline: Instant,
+    ) -> Result<Arc<Self>, HandlerError> {
+        let mut bound = Self {
+            state: self.state.clone(),
+            join_log: None,
+            join_bound: true,
+        };
+        bound.join_log = Some(
+            crate::hub_join::log_cache::Reader::open(cache, &target.fleet, &bound, deadline)
+                .await?,
+        );
+        Ok(Arc::new(bound))
+    }
+
     async fn seed_session(&self, _deadline: Instant) -> Result<Option<Session>, HandlerError> {
         Ok(Some(self.session()))
     }
@@ -113,6 +184,10 @@ impl LogTransport for Leaf {
             .await
     }
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
+        assert!(
+            !self.join_bound,
+            "a join replay transport must not follow the installed log"
+        );
         let leaf = self.clone();
         Feed::log(self.health.clone(), applied, move |cursor| {
             Binding {
@@ -139,15 +214,24 @@ impl Transport for Leaf {
         position: u64,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
-        self.reads.lock().unwrap().push(position);
-        self.requests
-            .lock()
-            .unwrap()
-            .push(format!("log:{position}"));
-        self.session().log_entry(position, deadline).await
+        match &self.join_log {
+            Some(log) => {
+                log.entry(position, deadline, |p, d| self.read_log_entry(p, d))
+                    .await
+            }
+            None => self.read_log_entry(position, deadline).await,
+        }
     }
 
     async fn log_head(&self, deadline: Instant) -> Result<u64, HandlerError> {
+        if let Some(log) = &self.join_log {
+            return Ok(log.head());
+        }
+        if self.join_bound {
+            if let Some(history) = &*self.join.history.lock().unwrap() {
+                return Ok(history.len() as u64);
+            }
+        }
         self.requests.lock().unwrap().push("head".into());
         let gate = self.head_gate.lock().unwrap().take();
         if let Some((entered, release)) = gate {
@@ -338,17 +422,22 @@ async fn leaf(
         .await
         .unwrap();
     let leaf = Arc::new(Leaf {
-        box_id: id.parse().unwrap(),
-        client,
-        health,
-        gate: StdMutex::default(),
-        refuse_log_kind_after: StdMutex::default(),
-        sends: StdMutex::default(),
-        reads: StdMutex::default(),
-        head_gate: StdMutex::default(),
-        requests: StdMutex::default(),
-        refuse_kv: std::sync::atomic::AtomicBool::new(false),
-        epoch_gate: StdMutex::default(),
+        join_log: None,
+        join_bound: false,
+        state: Arc::new(LeafState {
+            box_id: id.parse().unwrap(),
+            client,
+            health,
+            gate: StdMutex::default(),
+            refuse_log_kind_after: StdMutex::default(),
+            sends: StdMutex::default(),
+            reads: StdMutex::default(),
+            head_gate: StdMutex::default(),
+            requests: StdMutex::default(),
+            refuse_kv: std::sync::atomic::AtomicBool::new(false),
+            epoch_gate: StdMutex::default(),
+            join: JoinProbe::default(),
+        }),
     });
     within(async {
         while leaf.session().log().await.is_err() {
@@ -446,7 +535,11 @@ fn result(outcome: HandlerOutcome) -> Value {
 }
 
 async fn through(handler: &ProjectsHandler, sequence: u64) {
-    let position = BASE + sequence as i64;
+    through_base(handler, BASE, sequence).await;
+}
+
+async fn through_base(handler: &ProjectsHandler, base: i64, sequence: u64) {
+    let position = base + sequence as i64;
     loop {
         let notified = handler.commits.notified();
         tokio::pin!(notified);

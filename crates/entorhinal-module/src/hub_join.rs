@@ -18,6 +18,7 @@ use tokio::time::{timeout_at, Instant};
 use crate::{fleet_record::SealedBody, hub_move::HubRef, HandlerError, ProjectsHandler, RouteKey};
 
 pub(super) mod fetch;
+pub(super) mod log_cache;
 pub(super) mod wait;
 
 pub(super) const REPORT: &str = "hub.join_report";
@@ -536,7 +537,10 @@ impl ProjectsHandler {
         if *confirmation.cancelled.borrow() {
             return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
         }
-        movement.join_fetch.lock().await.stop().await;
+        let mut fetch = timeout_at(deadline, movement.join_fetch.lock())
+            .await
+            .map_err(|_| unavailable())?;
+        fetch.stop().await;
         let keys = movement.join_keys.get();
         // Adoption is the first change, and it is recorded by advancing past
         // checkpoint 0. If the vault already made the target fleet current
@@ -554,6 +558,8 @@ impl ProjectsHandler {
         if !self.with_store(|s| s.cancel_hub_join())? {
             return Err(not_cancellable());
         }
+        movement.clear_join_log(&pending.hub_id, &pending.fleet_id);
+        drop(fetch);
         movement.join_applying.store(false, Ordering::Release);
         movement.join_changes.fetch_add(1, Ordering::Release);
         self.commits.notify_waiters();
@@ -571,6 +577,7 @@ impl ProjectsHandler {
             if let Err(error) = JoinKeys::drop(keys.as_ref(), &target.fleet).await {
                 tracing::warn!(code = %error.code, "could not release preview keys after a declined join");
             }
+            movement.clear_join_log(&target.hub.id, &target.fleet);
         }
     }
 
