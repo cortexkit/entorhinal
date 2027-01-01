@@ -3816,7 +3816,7 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_remove::REMOVED, PhoneOperationDetails { audience: &["app", "phone"], title: "List removed projects", description: "List previously removed projects with their last known names and removal times." }),
     (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read a past removal's result and choices by ID." }),
     (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List removal outcomes, optionally for one project." }),
-    ("register", PhoneOperationDetails { audience: &["app", "phone"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
+    ("register", PhoneOperationDetails { audience: &["app", "phone"], title: "Register a project", description: "Register a project after Verify it's you. From a phone, create a project without folders." }),
     (record_creation::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Create a workspace", description: "Create a named workspace after Verify it's you." }),
     (register_many::METHOD, PhoneOperationDetails { audience: &["app"], title: "Register several projects", description: "Register up to 200 projects and create their new workspaces with one Verify it's you." }),
     (relocate_root::METHOD, PhoneOperationDetails { audience: &["app"], title: "Locate a moved project folder", description: "Replace and approve a project's folder on this computer after Verify it's you." }),
