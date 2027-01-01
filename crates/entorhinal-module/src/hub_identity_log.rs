@@ -2723,6 +2723,7 @@ struct KeyPublisher<T, U>(IdentityLog<T, U>);
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
     async fn run(self, mut cursor: watch::Receiver<Option<u64>>) {
+        let mut membership = self.0.membership.changes();
         let mut gate_until = None;
         loop {
             if !self.0.sql.available() {
@@ -2745,12 +2746,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
                     retry_at = gate_until;
                 }
             }
-            let changed = match retry_at {
-                Some(at) => tokio::select! {
-                    changed = cursor.changed() => changed,
-                    () = tokio::time::sleep_until(at) => Ok(()),
+            let changed = tokio::select! {
+                changed = cursor.changed() => changed,
+                changed = membership.changed() => {
+                    // A newly paired computer or changed proof can remove the
+                    // reason publication was held, even on an idle log.
+                    gate_until = None;
+                    changed
                 },
-                None => cursor.changed().await,
+                () = async {
+                    match retry_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => Ok(()),
             };
             if changed.is_err() {
                 return;

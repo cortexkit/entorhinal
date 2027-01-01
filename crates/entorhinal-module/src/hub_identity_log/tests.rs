@@ -69,6 +69,7 @@ impl LogTransport for Positions {
 
 mod reconcile;
 mod replacement;
+mod vouch_wake;
 
 impl Transport for Positions {
     async fn log_entry(
@@ -120,7 +121,7 @@ impl Transport for Positions {
         unreachable!()
     }
     async fn kv_fence_entry(&self, key: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
-        assert_eq!(key, "epoch");
+        assert!(key == "epoch" || key.starts_with("node."));
         Ok(None)
     }
     async fn send(
