@@ -216,7 +216,7 @@ pub fn decode_github_identity(value: Value) -> Result<Option<GithubIdentity>, Ag
 fn avatar_layout_hex_chars(avatar_type: &str) -> Result<usize, AgentRegistryError> {
     // Type name strings copied from the avatar library (`cortexkit-avatar`
     // root constants WILD_PLUS, SPROUTS, PIXEL_CRITTERS, KNITTED_TOYS,
-    // SMALL_ROBOTS, DRAWN_HEADS, FOLDED_PAPER); no dependency is added for them.
+    // SMALL_ROBOTS, DRAWN_HEADS, FOLDED_PAPER, ABSTRACT); no dependency is added for them.
     match avatar_type {
         "creature.classic" => Ok(2048),
         "creature.wild"
@@ -226,7 +226,8 @@ fn avatar_layout_hex_chars(avatar_type: &str) -> Result<usize, AgentRegistryErro
         | "creature.knitted-toys"
         | "creature.small-robots"
         | "creature.drawn-heads"
-        | "creature.folded-paper" => Ok(32_768),
+        | "creature.folded-paper"
+        | "creature.abstract" => Ok(32_768),
         _ => Err(AgentRegistryError::invalid_request(format!(
             "unknown avatar type '{avatar_type}'"
         ))),
@@ -500,7 +501,7 @@ mod tests {
         );
     }
 
-    // The seven newer creature types share the wild 16,384-byte genome layout:
+    // The newer creature types share the wild 16,384-byte genome layout:
     // each accepts a 32,768-character genome and refuses a classic-length one.
     // Type names match the avatar library's root constants.
     #[test]
@@ -513,6 +514,7 @@ mod tests {
             "creature.small-robots",
             "creature.drawn-heads",
             "creature.folded-paper",
+            "creature.abstract",
         ] {
             assert_eq!(
                 validate_agent_avatar(&"a".repeat(32_768), Some(avatar_type), Some(1)),

@@ -305,6 +305,7 @@ fn avatar_type_label(avatar_type: &str) -> String {
         "creature.small-robots" => "Small robots".into(),
         "creature.drawn-heads" => "Drawn heads".into(),
         "creature.folded-paper" => "Folded paper".into(),
+        "creature.abstract" => "Abstract".into(),
         _ => match avatar_type.strip_prefix("creature.") {
             Some(kind) => {
                 let mut label = kind.replace('-', " ");
@@ -1019,6 +1020,7 @@ mod tests {
             ("creature.small-robots", "Small robots"),
             ("creature.drawn-heads", "Drawn heads"),
             ("creature.folded-paper", "Folded paper"),
+            ("creature.abstract", "Abstract"),
         ] {
             assert_eq!(avatar_type_label(avatar_type), expected);
         }
