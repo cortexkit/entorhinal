@@ -20,7 +20,7 @@ use tokio::time::{self, Instant};
 
 use super::{
     authority::retire_names,
-    state::{atomic_json, remove, Stage, Work},
+    state::{atomic_json, remove, sync_folder, Stage, Work},
     TAKEOVER_TODO,
 };
 use crate::{restore_ops::confirmed_retire_ids, HandlerError, ProjectsHandler, MODULE_ID};
@@ -343,7 +343,7 @@ async fn take(
 fn clear_marker(data: &Path, marker: &mut Option<Restored>) -> io::Result<()> {
     if let Some(marker) = marker.take() {
         marker.done().map_err(io::Error::other)?;
-        subc_os::sync_directory(data)?;
+        sync_folder(data)?;
     }
     remove(data, PROGRESS_NAME)
 }
