@@ -152,45 +152,6 @@ impl<T: Transport + Send + Sync> Membership<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn hub_recovery_history_resumes_by_comparing_one_entry_and_fetching_only_the_suffix() {
-        let mut prefix = Prefix::default();
-        let mut fetched = Vec::new();
-        let mut entry = |sequence| {
-            fetched.push(sequence);
-            std::future::ready(Ok(Some(vec![sequence as u8])))
-        };
-        assert!(!prefix.extend(5, &[1], 3, &mut entry).await.unwrap());
-        assert!(prefix.extend(5, &[1], 3, &mut entry).await.unwrap());
-        assert_eq!(fetched, [1, 2, 3, 3, 4, 5]);
-
-        fetched.clear();
-        assert!(prefix
-            .extend(5, &[1], 3, |sequence| {
-                fetched.push(sequence);
-                std::future::ready(Ok(Some(vec![sequence as u8])))
-            })
-            .await
-            .unwrap());
-        assert_eq!(fetched, [5]);
-
-        fetched.clear();
-        assert!(prefix
-            .extend(5, &[1], 5, |sequence| {
-                fetched.push(sequence);
-                let value = if sequence == 5 { 9 } else { sequence as u8 };
-                std::future::ready(Ok(Some(vec![value])))
-            })
-            .await
-            .unwrap());
-        assert_eq!(fetched, [5, 1, 2, 3, 4, 5]);
-    }
-}
-
 impl<T: Transport + Send + Sync> crate::hub_recovery::Proof for Membership<T> {
     fn own_signing_ep(&self, applied: u64) -> Option<u64> {
         self.can_write(applied)
@@ -265,5 +226,44 @@ impl<T: Transport + Send + Sync> crate::hub_recovery::Proof for Membership<T> {
                 "The permission recovery signature does not match the author",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hub_recovery_history_resumes_by_comparing_one_entry_and_fetching_only_the_suffix() {
+        let mut prefix = Prefix::default();
+        let mut fetched = Vec::new();
+        let mut entry = |sequence| {
+            fetched.push(sequence);
+            std::future::ready(Ok(Some(vec![sequence as u8])))
+        };
+        assert!(!prefix.extend(5, &[1], 3, &mut entry).await.unwrap());
+        assert!(prefix.extend(5, &[1], 3, &mut entry).await.unwrap());
+        assert_eq!(fetched, [1, 2, 3, 3, 4, 5]);
+
+        fetched.clear();
+        assert!(prefix
+            .extend(5, &[1], 3, |sequence| {
+                fetched.push(sequence);
+                std::future::ready(Ok(Some(vec![sequence as u8])))
+            })
+            .await
+            .unwrap());
+        assert_eq!(fetched, [5]);
+
+        fetched.clear();
+        assert!(prefix
+            .extend(5, &[1], 5, |sequence| {
+                fetched.push(sequence);
+                let value = if sequence == 5 { 9 } else { sequence as u8 };
+                std::future::ready(Ok(Some(vec![value])))
+            })
+            .await
+            .unwrap());
+        assert_eq!(fetched, [5, 1, 2, 3, 4, 5]);
     }
 }

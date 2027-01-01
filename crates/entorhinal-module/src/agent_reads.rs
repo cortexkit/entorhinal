@@ -2244,6 +2244,7 @@ mod tests {
             "hub.admit_move",
             "hub.cancel_move",
             "hub.recovery_publish",
+            "hub.recovery_ingest_envelope",
             "hub.move_committed",
             "hub.join_apply",
             "hub.reconcile_apply",

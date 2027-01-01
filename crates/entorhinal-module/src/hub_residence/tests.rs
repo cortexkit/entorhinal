@@ -472,6 +472,8 @@ struct Fixture {
 
 #[tokio::test]
 async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_hold() {
+    use futures_util::StreamExt as _;
+
     let f = Fixture::new("fenced-recovery-readiness", "unexpected_write");
     let hub = "1".repeat(64);
     let fleet = "2".repeat(32);

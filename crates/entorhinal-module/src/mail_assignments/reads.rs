@@ -517,7 +517,7 @@ impl ProjectsHandler {
         }).await
     }
 
-    pub(super) async fn mail_active(
+    pub(crate) async fn mail_active(
         &self,
         params: Value,
         deadline: Instant,

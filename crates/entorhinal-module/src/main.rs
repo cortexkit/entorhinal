@@ -5626,6 +5626,7 @@ mod tests {
                 "hub.leave_finalize",
                 "hub.leave_abort",
                 "hub.recovery_publish",
+                "hub.recovery_ingest_envelope",
                 "mail.prepare",
                 "mail.commit",
                 "mail.restriction_ack",
