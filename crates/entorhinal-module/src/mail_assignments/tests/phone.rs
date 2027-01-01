@@ -166,7 +166,12 @@ async fn phone_served_vectors() {
     .await;
     assert_eq!(applied["status"], "done");
     assert_eq!(f.ok(PHONE, COMMIT, request).await, applied);
-    let text = "Let Fonso Mail owner read mail from billing@example.com? This limits wider mail access on all computers; on ‹computer 01010101›, asked from ‹Asking phone›";
+    let text = "Let \"Mail owner\" read the mail of \"billing@example.com\" on \"computer 01010101\", and no other mail on any computer?";
+    assert_eq!(
+        f.prompt.words.lock().unwrap().as_ref().unwrap(),
+        &json!({"module":"entorhinal","code":"ask_mail_assign_and_limit",
+            "values":{"fonso":"Mail owner","address":"billing@example.com","computer":"computer 01010101"}})
+    );
     assert_eq!(
         &*f.prompt.calls.lock().unwrap(),
         &[

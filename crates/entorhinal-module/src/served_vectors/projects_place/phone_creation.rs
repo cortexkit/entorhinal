@@ -202,6 +202,12 @@ fn assert_prompt(f: &Place, count: usize, fragments: &[&str]) {
         assert!(summary.contains(part), "{part} not in {summary}");
     }
     assert!(summary.chars().count() <= 200, "{summary}");
+    let words = f.prompt.words.lock().unwrap();
+    let words = words.as_ref().expect("a phone question is also a phrase");
+    assert_eq!(words["module"], "entorhinal");
+    for value in words["values"].as_object().unwrap().values() {
+        assert!(summary.contains(&format!("\"{}\"", value.as_str().unwrap())));
+    }
 }
 
 #[tokio::test]

@@ -86,6 +86,7 @@ impl crate::watches::WatchTransport for NoopWatchTransport {
 #[derive(Default)]
 struct Prompt {
     calls: Mutex<Vec<(RouteKey, String)>>,
+    words: Mutex<Option<Value>>,
     decline: AtomicBool,
     unavailable: AtomicBool,
     on_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -118,6 +119,16 @@ impl OperatorConfirmer for Prompt {
         _: &str,
     ) -> Result<(), OperatorConfirmError> {
         panic!("mail presence must never use the trusted-app bypass");
+    }
+
+    async fn ask_operator(
+        &self,
+        summary: &str,
+        words: Option<Value>,
+        route: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        self.words.lock().unwrap().clone_from(&words);
+        self.confirm_operator(summary, route).await
     }
 }
 

@@ -3,7 +3,6 @@ mod history;
 mod operator;
 mod prepare;
 mod provider_client;
-mod question;
 mod reads;
 mod sync;
 
@@ -30,6 +29,8 @@ use crate::{
     hub_identity_log::SharedLog, hub_write::HubSql, HandlerError, ProjectsHandler, RouteAdmission,
     RouteKey,
 };
+#[cfg(test)]
+pub(super) use commit::sample_questions;
 use operator::Operator;
 use provider_client::{MailSourceClient, Providers};
 

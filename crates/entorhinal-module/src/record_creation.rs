@@ -11,12 +11,11 @@ use subc_protocol::{scope::FederatedPeerClass, Principal};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::time::{timeout_at, Instant};
 
-use crate::{invalid_params, HandlerError, ProjectsHandler, RouteAdmission};
+use crate::{
+    invalid_params, phone_question::PhoneQuestion, HandlerError, ProjectsHandler, RouteAdmission,
+};
 
 pub(super) use entorhinal_core::record_creation::WORKSPACE;
-
-mod prompt;
-use prompt::{CreationPrompt, Kind};
 
 pub(super) fn phone(admission: &RouteAdmission) -> bool {
     admission
@@ -234,6 +233,47 @@ fn workspace_id() -> Result<String, HandlerError> {
     ))
 }
 
+/// The question, with the name of an existing workspace as it was checked.
+pub(super) fn question(
+    creation: &Creation,
+    existing: Option<&str>,
+    computer: &str,
+) -> PhoneQuestion {
+    let (code, sentence, name, workspace) = match creation {
+        Creation::Workspace { name, .. } => (
+            "ask_create_workspace",
+            "Create workspace {name} on {computer}?",
+            name,
+            None,
+        ),
+        Creation::Project {
+            request,
+            new_workspace: Some(workspace),
+        } => (
+            "ask_create_project_and_workspace",
+            "Create project {name} in the new workspace {workspace} on {computer}?",
+            &request.name,
+            Some(workspace.as_str()),
+        ),
+        Creation::Project { request, .. } if existing.is_some() => (
+            "ask_create_project_in",
+            "Create project {name} in the workspace {workspace} on {computer}?",
+            &request.name,
+            existing,
+        ),
+        Creation::Project { request, .. } => (
+            "ask_create_project",
+            "Create project {name} on {computer}?",
+            &request.name,
+            None,
+        ),
+    };
+    let mut names = vec![("name", name.as_str())];
+    names.extend(workspace.map(|workspace| ("workspace", workspace)));
+    names.push(("computer", computer));
+    PhoneQuestion::new(code, sentence, &names)
+}
+
 pub(super) fn precheck(
     creation: &Creation,
     store: &RegistryStore,
@@ -244,36 +284,27 @@ pub(super) fn precheck(
         return Ok((AgentPrecheck::Cached(reply), None));
     }
     let existing = creation.existing_workspace_name(store)?;
-    let prompt = match creation {
-        Creation::Workspace { name, .. } => {
-            CreationPrompt::new(Kind::Workspace, name, None, computer)
-        }
-        Creation::Project {
-            request,
-            new_workspace,
-        } => {
-            let (kind, workspace) = if let Some(name) = new_workspace {
-                (Kind::ProjectWithNewWorkspace, Some(name.as_str()))
-            } else if let Some(name) = &existing {
-                (Kind::ProjectInWorkspace, Some(name.as_str()))
-            } else {
-                (Kind::Project, None)
-            };
-            CreationPrompt::new(kind, &request.name, workspace, computer)
-        }
-    };
-    Ok((AgentPrecheck::Ready(prompt.summary()), existing))
+    let summary = question(creation, existing.as_deref(), computer).summary();
+    Ok((AgentPrecheck::Ready(summary), existing))
 }
 
-impl ProjectsHandler {
-    pub(super) fn creation_computer(&self) -> String {
-        self.self_display_name()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| {
-                self.health.origin.daemon_id().map_or_else(
-                    || "this computer".into(),
-                    |id| format!("computer {}", id.chars().take(8).collect::<String>()),
-                )
-            })
-    }
+/// One question of each kind, for the published list.
+#[cfg(test)]
+pub(super) fn sample_questions(name: &str, workspace: &str, computer: &str) -> Vec<PhoneQuestion> {
+    let project = |new_workspace: Option<&str>| Creation::Project {
+        request: serde_json::from_value(json!({"name": name})).unwrap(),
+        new_workspace: new_workspace.map(str::to_owned),
+    };
+    let alone = Creation::Workspace {
+        id: "wk-sample".into(),
+        name: name.into(),
+        key: "sample".into(),
+        phone: true,
+    };
+    vec![
+        question(&alone, None, computer),
+        question(&project(None), None, computer),
+        question(&project(None), Some(workspace), computer),
+        question(&project(Some(workspace)), None, computer),
+    ]
 }

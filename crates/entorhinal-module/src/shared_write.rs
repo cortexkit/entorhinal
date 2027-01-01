@@ -4289,7 +4289,7 @@ impl ProjectsHandler {
                 let params = request.params.clone();
                 let clock = self.clock;
                 let computer =
-                    (create_workspace || phone_register).then(|| self.creation_computer());
+                    (create_workspace || phone_register).then(|| self.paired_prompt_target());
                 let summary_suffix = if phone_folder {
                     admission
                         .paired_peer()
@@ -4466,6 +4466,17 @@ impl ProjectsHandler {
                 // bound expires first and drops its future, withdrawing the prompt.
                 // Checked approvals and paired folder approvals require a
                 // prompt, not a named operation the daemon could skip.
+                let phone_words = match &prepared {
+                    Some(Write::Creation(creation, existing, _)) if paired_phone => {
+                        let question = super::record_creation::question(
+                            creation,
+                            existing.as_deref(),
+                            &self.paired_prompt_target(),
+                        );
+                        (question.summary() == checked.summary()).then(|| question.words())
+                    }
+                    _ => None,
+                };
                 let confirm = if !paired_project
                     && !phone_folder
                     && !phone_register
@@ -4486,7 +4497,7 @@ impl ProjectsHandler {
                     )
                 } else {
                     self.operator_confirmer
-                        .confirm_operator(checked.summary(), key)
+                        .ask_operator(checked.summary(), phone_words, key)
                 };
                 tokio::select! {
                     biased;

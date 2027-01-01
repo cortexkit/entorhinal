@@ -45,6 +45,7 @@ struct Prompt {
     count: AtomicUsize,
     next: Mutex<Option<HeldPrompt>>,
     summary: Mutex<String>,
+    words: Mutex<Option<Value>>,
     route: Mutex<Option<RouteKey>>,
 }
 
@@ -82,6 +83,11 @@ impl OperatorConfirmer for Prompt {
             route, PAIRED_PHONE,
             "phone folder approvals need an actual presence prompt"
         );
+        self.confirm_operator(summary, route).await
+    }
+
+    async fn ask_operator(&self, summary: &str, words: Option<Value>, route: RouteKey) -> Decision {
+        self.words.lock().unwrap().clone_from(&words);
         self.confirm_operator(summary, route).await
     }
 }
