@@ -554,8 +554,6 @@ pub(super) trait SharedLog: Send + Sync {
         Err(crate::hub_recovery::hub_not_ready())
     }
 
-    async fn finish_recovery_origin(&self, _recovery_id: &str, _deadline: Instant) {}
-
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
         None
     }
@@ -685,11 +683,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         deadline: Instant,
     ) -> Result<Value, HandlerError> {
         Box::pin(self.run_recovery(request, sql, deadline)).await
-    }
-
-    async fn finish_recovery_origin(&self, recovery_id: &str, deadline: Instant) {
-        self.finish_origin_intents(Some(recovery_id), deadline)
-            .await;
     }
 
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
@@ -2808,14 +2801,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
                             .map(|wait| Instant::now() + wait);
                     }
                     retry_at = gate_until;
-                }
-                if self
-                    .0
-                    .finish_origin_intents(None, Instant::now() + Duration::from_secs(2))
-                    .await
-                {
-                    let origin_retry = Instant::now() + KEY_RETRY_MAX;
-                    retry_at = Some(retry_at.map_or(origin_retry, |at| at.min(origin_retry)));
                 }
             }
             let changed = tokio::select! {

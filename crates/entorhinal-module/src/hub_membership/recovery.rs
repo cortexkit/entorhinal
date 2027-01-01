@@ -1,5 +1,78 @@
 use super::*;
 
+impl<T: Transport + Send + Sync> Membership<T> {
+    /// Do not seed this view from the installed membership scan: its suffix can
+    /// belong to the lost history. Recovery may read the surviving history but
+    /// must not write it into the ordinary tail's proof cache.
+    pub(crate) async fn recovery_view(
+        &self,
+        transport: Arc<T>,
+        fleet: &str,
+        first: &[u8],
+        deadline: Instant,
+    ) -> Result<(Self, u64), HandlerError> {
+        let head = transport.log_head(deadline).await?;
+        if head == 0 {
+            return Err(crate::hub_recovery::hub_not_ready());
+        }
+        let current = self.source.read(deadline).await?;
+        let anchors = self
+            .sql
+            .run(deadline, "hub_recovery_anchors", |store| {
+                Ok(store.hub_anchors()?)
+            })
+            .await?;
+        let mut candidates = BTreeMap::new();
+        let mut tip = Vec::new();
+        for sequence in 1..=head {
+            let bytes = transport
+                .log_entry(sequence, deadline)
+                .await?
+                .ok_or_else(crate::hub_recovery::hub_not_ready)?;
+            if sequence == 1 && bytes != first {
+                return Err(crate::hub_recovery::hub_not_ready());
+            }
+            if let Some(candidate) = Candidate::parse(&bytes) {
+                candidates.insert(sequence, candidate);
+            }
+            if sequence == head {
+                tip = bytes;
+            }
+        }
+        let (proof, _) = resolve(
+            &candidates,
+            &anchors,
+            &current,
+            head,
+            &Direct {
+                own_box: self.own_box(),
+                fleet_id: Some(fleet),
+                roster: &current,
+            },
+        )?;
+        if transport.log_head(deadline).await? != head
+            || transport.log_entry(head, deadline).await?.as_deref() != Some(&tip)
+        {
+            return Err(crate::hub_recovery::hub_not_ready());
+        }
+        let view = Self::new(
+            transport,
+            self.sql.clone(),
+            AnchorSource {
+                peers: self.source.peers.clone(),
+                own_box: self.source.own_box.clone(),
+                signer: self.source.signer.clone(),
+            },
+        );
+        *view.view.write().unwrap() = View {
+            proof,
+            current,
+            through: Some(head),
+        };
+        Ok((view, head))
+    }
+}
+
 impl<T: Transport + Send + Sync> crate::hub_recovery::Proof for Membership<T> {
     fn own_signing_ep(&self, applied: u64) -> Option<u64> {
         self.can_write(applied)
@@ -60,12 +133,19 @@ impl<T: Transport + Send + Sync> crate::hub_recovery::Proof for Membership<T> {
             .filter(|n| *n <= applied)
     }
 
-    fn signed(&self, envelope: &UnverifiedRecord, applied: u64) -> bool {
+    fn signed(&self, envelope: &UnverifiedRecord, applied: u64) -> Result<(), HandlerError> {
         // Recovery uses the episode pinned by the start, not a newer episode
         // or a fleet key needed only for a sealed body.
-        self.kv_key(envelope, applied, Sight::FirstOrAfterGap)
-            .ok()
-            .flatten()
-            .is_some_and(|key| envelope.signed_by(&key))
+        let key = self
+            .kv_key(envelope, applied, Sight::FirstOrAfterGap)?
+            .ok_or_else(crate::hub_recovery::writer_unknown)?;
+        if envelope.signed_by(&key) {
+            Ok(())
+        } else {
+            Err(HandlerError::new(
+                "signature_invalid",
+                "The permission recovery signature does not match the author",
+            ))
+        }
     }
 }

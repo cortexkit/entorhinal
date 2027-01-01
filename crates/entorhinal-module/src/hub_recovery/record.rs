@@ -233,21 +233,42 @@ impl Body {
     }
 }
 
-pub(super) fn parse(key: &str, bytes: &[u8]) -> Option<(UnverifiedRecord, Body)> {
+pub(super) fn decode(key: &str, bytes: &[u8]) -> Result<(UnverifiedRecord, Body), HandlerError> {
+    use super::{
+        invalid_params,
+        service::{scope_mismatch, too_large},
+    };
     if bytes.len() > ENVELOPE_LIMIT {
-        return None;
+        return Err(too_large());
     }
-    let kind = match key.split('.').nth(1)? {
+    let kind = match key.split('.').nth(1).ok_or_else(invalid_params)? {
         "hold" => Kind::Hold,
         "start" => Kind::Start,
         "page" => Kind::Page,
         "receipt" => Kind::Receipt,
         "done" => Kind::Done,
-        _ => return None,
+        _ => return Err(invalid_params()),
     };
-    let envelope = UnverifiedRecord::parse(key, bytes).ok()?;
-    let body = Body::parse(kind, envelope.unsealed()?.clone())?;
-    (body.key() == key && body.signer() == envelope.header().writer).then_some((envelope, body))
+    let envelope = UnverifiedRecord::parse(key, bytes).map_err(|_| invalid_params())?;
+    if envelope.header().kind != "recovery" {
+        return Err(invalid_params());
+    }
+    let body = Body::parse(
+        kind,
+        envelope.unsealed().ok_or_else(invalid_params)?.clone(),
+    )
+    .ok_or_else(invalid_params)?;
+    if body.signer() != envelope.header().writer {
+        return Err(if matches!(kind, Kind::Hold | Kind::Start) {
+            scope_mismatch()
+        } else {
+            invalid_params()
+        });
+    }
+    if body.key() != key {
+        return Err(invalid_params());
+    }
+    Ok((envelope, body))
 }
 
 fn pairs_valid(pairs: &[Value]) -> bool {

@@ -9,20 +9,27 @@ use crate::{
     hub_identity_log::SharedLog, hub_write::HubSql, HandlerError, ProjectsHandler, RouteKey,
 };
 
+mod delivery;
 mod origin;
 mod record;
+mod relay;
 mod service;
 #[cfg(test)]
 mod tests;
 
+pub(super) use origin::hold_intent;
 pub(super) use origin::{origin_intents, OriginIntents};
 pub(super) use record::Body;
+pub(super) use relay::writer_unknown;
 pub(super) use service::{snapshot, Proof, Service};
 
 pub(super) const PUBLISH: &str = "hub.recovery_publish";
 pub(super) const READ: &str = "hub.recovery_read";
 pub(super) const WITNESS: &str = "hub.recovery_witness";
-pub(super) const METHODS: &[&str] = &[PUBLISH, READ, WITNESS];
+pub(super) const OUTGOING: &str = "hub.recovery_outgoing";
+pub(super) const INGEST: &str = "hub.recovery_ingest_envelope";
+pub(super) const WATCH: &str = "hub.recovery_watch";
+pub(super) const METHODS: &[&str] = &[PUBLISH, READ, WITNESS, OUTGOING, INGEST, WATCH];
 pub(super) const RESERVE: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -63,14 +70,14 @@ pub(super) fn hub_not_ready() -> HandlerError {
     )
 }
 
-fn not_ready() -> HandlerError {
+pub(super) fn not_ready() -> HandlerError {
     HandlerError::new(
         "not_ready",
         "The verified permission recovery record is not ready",
     )
 }
 
-fn invalid_params() -> HandlerError {
+pub(super) fn invalid_params() -> HandlerError {
     HandlerError::new("invalid_params", "Invalid permission recovery request")
 }
 
@@ -117,10 +124,18 @@ pub(super) enum Request {
     },
     Read(ReadParams),
     Witness(ReadParams),
+    Outgoing(relay::Outgoing),
+    Ingest(relay::Ingest),
 }
 
 impl Request {
     pub(super) fn decode(method: &str, params: Value) -> Result<Self, HandlerError> {
+        if method == OUTGOING {
+            return relay::Outgoing::decode(params).map(Self::Outgoing);
+        }
+        if method == INGEST {
+            return relay::Ingest::decode(params).map(Self::Ingest);
+        }
         if method == PUBLISH {
             let p: PublishParams = serde_json::from_value(params).map_err(|_| invalid_params())?;
             if !is_hex(&p.incident_id, 32)
@@ -173,7 +188,7 @@ impl ProjectsHandler {
         let log = self.hub_shared_log.lock().unwrap().clone();
         let sql = self.served_hub_sql();
         let run = async {
-            if method == PUBLISH {
+            if matches!(method, PUBLISH | INGEST) {
                 let writer = self.recovery_writer.clone();
                 let registration = admission.disconnected.clone();
                 // Once signing starts, keep the writer until the SQLite save
@@ -238,5 +253,7 @@ async fn dispatch(
         }
         Request::Read(_) => Err(not_ready()),
         Request::Witness(_) => service::unknown(&sql, deadline).await,
+        Request::Outgoing(_) => Err(not_ready()),
+        Request::Ingest(_) => Err(hub_not_ready()),
     }
 }

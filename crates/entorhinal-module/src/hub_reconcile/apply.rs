@@ -158,8 +158,6 @@ impl ProjectsHandler {
             )
             .await?;
         }
-        log.finish_recovery_origin(&recovery_id, deadline.min(Instant::now() + CALL_BUDGET))
-            .await;
         let start = client
             .start(
                 &current.identity,
