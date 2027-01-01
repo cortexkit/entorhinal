@@ -41,7 +41,7 @@ impl<S: Subscriber> Layer<S> for Capture {
 fn transport_warning_carries_target_method_variant_and_display_text() {
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_logs::with_default(subscriber, || {
         warn_route_call_error(
             &RouteTarget::InternalService {
                 module_id: "engram".into(),
@@ -136,7 +136,7 @@ fn other_non_module_variants_are_named_without_discarding_the_error() {
     ];
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_logs::with_default(subscriber, || {
         for (error, _) in &cases {
             warn_call_error("subc", "control", "catalog.list", error);
         }
@@ -154,7 +154,7 @@ fn other_non_module_variants_are_named_without_discarding_the_error() {
 fn module_refusals_do_not_emit_transport_warnings() {
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_logs::with_default(subscriber, || {
         for code in ["invalid_request", "cancelled"] {
             warn_call_error(
                 "cingulate",

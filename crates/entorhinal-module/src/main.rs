@@ -107,6 +107,8 @@ mod project_folder;
 mod replacement_watch;
 mod restore_cli;
 mod restore_ops;
+#[cfg(test)]
+mod test_logs;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -4991,7 +4993,7 @@ mod tests {
                 .expect("request clock has a start and finish tick for every request")
         });
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let _subscriber = tracing::subscriber::set_default(FleetWarnings(warnings.clone()));
+        let _subscriber = crate::test_logs::set_default(FleetWarnings(warnings.clone()));
 
         // Two long-polls: one relying on the default wait, one asking for it.
         handler.handle_request(
@@ -8174,7 +8176,7 @@ mod startup_tests {
         let path = dir.join("engram-catalog.json");
         std::fs::create_dir(&path).unwrap();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let _subscriber = tracing::subscriber::set_default(Warnings(warnings.clone()));
+        let _subscriber = crate::test_logs::set_default(Warnings(warnings.clone()));
         let handler = ProjectsHandler::new().unwrap();
 
         handler.on_hello_ack(&tests::hello_ack(&descriptor)).await;

@@ -424,7 +424,7 @@ async fn assert_describe_advertised(samples: &BTreeMap<String, Value>, stem: &st
         .with_writer(move || output.clone())
         .finish();
     let mut invalid = InvalidFormats::new();
-    let advertised = tracing::subscriber::with_default(subscriber, || {
+    let advertised = crate::test_logs::with_default(subscriber, || {
         advertised_participant(
             described[0].client.module_id.clone(),
             description,

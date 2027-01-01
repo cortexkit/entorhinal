@@ -2014,7 +2014,7 @@ async fn advertise_described(
         .with_ansi(false)
         .with_writer(move || output.clone())
         .finish();
-    let participants = tracing::subscriber::with_default(subscriber, || {
+    let participants = crate::test_logs::with_default(subscriber, || {
         described
             .into_iter()
             .map(|(module, reply)| advertised_participant(module.into(), reply, invalid))

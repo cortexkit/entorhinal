@@ -462,7 +462,7 @@ async fn cerebellum_agent_data_samples_describe_archive_and_formats_reach_the_hu
         .with_writer(move || output.clone())
         .finish();
     let mut invalid = InvalidFormats::new();
-    let advertised = tracing::subscriber::with_default(subscriber, || {
+    let advertised = crate::test_logs::with_default(subscriber, || {
         advertised_participant(
             described[0].client.module_id.clone(),
             description,

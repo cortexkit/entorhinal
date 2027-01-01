@@ -1247,7 +1247,7 @@ async fn project_folder_never_reports_credential_bearing_git_output() {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || writer.clone())
         .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let _capture = crate::test_logs::set_default(subscriber);
     tracing::info!("capturing project folder logs");
     let request = add(
         "Secret failure",

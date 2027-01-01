@@ -494,7 +494,7 @@ fn check_advertisement(host: &Host, reply: &Value, prepare: &PrepareReply) {
         .with_writer(move || output.clone())
         .finish();
     let mut invalid = InvalidFormats::new();
-    let advertised = tracing::subscriber::with_default(subscriber, || {
+    let advertised = crate::test_logs::with_default(subscriber, || {
         advertised_participant("thalamus".to_owned(), description, &mut invalid)
     });
     let bytes = log.0.lock().unwrap();

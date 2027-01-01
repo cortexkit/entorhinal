@@ -366,7 +366,7 @@ fn capture_advertisement_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::De
         .with_ansi(false)
         .with_writer(move || Trace(log.clone()))
         .finish();
-    (trace, tracing::subscriber::set_default(subscriber))
+    (trace, crate::test_logs::set_default(subscriber))
 }
 
 #[tokio::test]

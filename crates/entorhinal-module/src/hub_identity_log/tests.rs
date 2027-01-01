@@ -1156,7 +1156,7 @@ async fn tail_retries_own_key_read_with_backoff(class: CredentialErrorClass) -> 
         .with_writer(move || output.clone())
         .finish();
     // The test runtime runs on this one thread, so the spawned tail logs here.
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = crate::test_logs::set_default(subscriber);
     let (_scratch, tail, keys, _publication) = flaky_tail().await;
     let next = signed(&tail, 2, 2, B, member(B)).await;
     put(&tail, &next);
@@ -1839,7 +1839,7 @@ async fn hub_identity_log_tail_logs_backs_off_and_reports_retryable_reconnect_er
         .with_ansi(false)
         .with_writer(move || output.clone())
         .finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = crate::test_logs::set_default(subscriber);
 
     let (_scratch, mut tail) = tail(0).await;
     let first = signed(&tail, 1, 1, A, part(1, 1)).await;

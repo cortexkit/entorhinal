@@ -774,7 +774,7 @@ async fn served_agent_archive_v1_records_match_published_files() {
         .with_ansi(false)
         .with_writer(move || Trace(log.clone()))
         .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let _capture = crate::test_logs::set_default(subscriber);
     tracing::info!("archive recorder started");
     // Another test can cause tracing to skip the seal warning, so also check
     // the fields the driver chose to log before tracing applies its filters.
