@@ -18,6 +18,7 @@ use tokio::time::{timeout_at, Instant};
 use crate::{fleet_record::SealedBody, hub_move::HubRef, HandlerError, ProjectsHandler, RouteKey};
 
 pub(super) mod fetch;
+pub(super) mod wait;
 
 pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
@@ -308,8 +309,28 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        let mut attempt = wait::Attempt::new(
+            &self.health.hub.movement.join_wait,
+            wait::Operation::Report,
+            received,
+        );
+        let result = self
+            .read_join_report(params, key, received, &mut attempt)
+            .await;
+        attempt.finish(&result);
+        result
+    }
+
+    async fn read_join_report(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+        attempt: &mut wait::Attempt<'_>,
+    ) -> Result<Vec<u8>, HandlerError> {
         self.admit(REPORT, key)?;
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        attempt.step = "stored_report";
         let deadline = received + crate::catch_up::READ_DEADLINE;
         if let Some(pending) = self.with_store(|s| s.pending_hub_join())? {
             let mut report = pending.plan["report"].clone();
@@ -332,7 +353,8 @@ impl ProjectsHandler {
                 .ok_or_else(no_join)?;
             return crate::encode_result(done.report);
         }
-        let (target, mut plan) = self.build_join_report(deadline).await?;
+        let (target, mut plan) = self.build_join_report(deadline, attempt).await?;
+        attempt.step = "report";
         // Auto-complete without a review only for a genuinely empty Direct
         // registry: no agents, projects, workspaces, profile difference, or
         // installed packages that would be wiped silently, and never from a
@@ -347,7 +369,9 @@ impl ProjectsHandler {
             && self.with_store(|s| Ok(s.catalog_install_selection()?.pins.is_empty()))?;
         if can_auto_complete {
             plan.report["summary"] = json!([]);
+            attempt.step = "save";
             let pending = self.save_hub_join(&target, plan, deadline).await?;
+            attempt.step = "apply";
             Box::pin(self.run_hub_join(pending)).await?;
             let done = self
                 .with_store(|s| s.hub_join_result())?
@@ -360,30 +384,41 @@ impl ProjectsHandler {
     async fn build_join_report(
         &self,
         deadline: Instant,
+        attempt: &mut wait::Attempt<'_>,
     ) -> Result<(Target, JoinPlan), HandlerError> {
+        attempt.step = "selected_hub";
         let movement = &self.health.hub.movement;
         let target = movement.join_target().ok_or_else(no_join)?;
-        if movement.connection().hub.as_ref() != Some(&target.hub) {
-            return Err(unavailable());
+        let report = async {
+            if movement.connection().hub.as_ref() != Some(&target.hub) {
+                return Err(unavailable());
+            }
+            attempt.step = "settle_local_writes";
+            self.served_hub_sql()
+                .run(deadline, "hub_join_pending_writes", |s| {
+                    Ok(s.require_hub_join_settled()?)
+                })
+                .await?;
+            attempt.step = "active_log";
+            let log = self
+                .hub_shared_log
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(unavailable)?;
+            attempt.step = "replay_review";
+            let plan = log.join_plan(&target, (self.clock)(), deadline).await?;
+            attempt.step = "recheck_target";
+            if movement.join_target().as_ref() != Some(&target)
+                || movement.connection().hub.as_ref() != Some(&target.hub)
+            {
+                return Err(changed());
+            }
+            Ok(plan)
         }
-        self.served_hub_sql()
-            .run(deadline, "hub_join_pending_writes", |s| {
-                Ok(s.require_hub_join_settled()?)
-            })
-            .await?;
-        let log = self
-            .hub_shared_log
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(unavailable)?;
-        let plan = log.join_plan(&target, (self.clock)(), deadline).await?;
-        if movement.join_target().as_ref() != Some(&target)
-            || movement.connection().hub.as_ref() != Some(&target.hub)
-        {
-            return Err(changed());
-        }
-        Ok((target, plan))
+        .await;
+        movement.for_current_join(&target, || movement.join_wait.report_result(&report));
+        Ok((target, report?))
     }
 
     pub(super) async fn hub_join_apply(
@@ -392,22 +427,45 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        let mut attempt = wait::Attempt::new(
+            &self.health.hub.movement.join_wait,
+            wait::Operation::Apply,
+            received,
+        );
+        let result = self
+            .apply_join_report(params, key, received, &mut attempt)
+            .await;
+        attempt.finish(&result);
+        result
+    }
+
+    async fn apply_join_report(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+        attempt: &mut wait::Attempt<'_>,
+    ) -> Result<Vec<u8>, HandlerError> {
         self.admit(APPLY, key)?;
         self.require_no_hub_leave()?;
         let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        attempt.step = "stored_report";
         if let Some(pending) = self.with_store(|s| s.pending_hub_join())? {
             if pending.plan["report"]["report_digest"] != request.report_digest {
                 return Err(changed());
             }
+            attempt.step = "apply";
             return Box::pin(self.run_hub_join(pending)).await;
         }
         let (target, plan) = self
-            .build_join_report(received + crate::catch_up::READ_DEADLINE)
+            .build_join_report(received + crate::catch_up::READ_DEADLINE, attempt)
             .await?;
+        attempt.step = "verify_report";
         if plan.report["report_digest"] != request.report_digest {
             return Err(changed());
         }
         let summary = plan.report["summary"][0].as_str().ok_or_else(changed)?;
+        attempt.step = "confirmation";
         let confirmation = match self.confirm_move_control(summary, key, received).await {
             Ok(confirmation) => confirmation,
             Err(error) => {
@@ -418,18 +476,22 @@ impl ProjectsHandler {
             }
         };
         let recheck = Instant::now() + crate::catch_up::READ_DEADLINE;
-        let (same_target, plan) = self.build_join_report(recheck).await?;
+        let (same_target, plan) = self.build_join_report(recheck, attempt).await?;
+        attempt.step = "verify_report";
         if same_target != target || plan.report["report_digest"] != request.report_digest {
             return Err(changed());
         }
         if *confirmation.cancelled.borrow() {
+            attempt.step = "confirmation";
             self.drop_declined_keys(&target).await;
             return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
         }
+        attempt.step = "save";
         let pending = self.save_hub_join(&target, plan, recheck).await?;
         if pending.plan["report"]["report_digest"] != request.report_digest {
             return Err(changed());
         }
+        attempt.step = "apply";
         Box::pin(self.run_hub_join(pending)).await
     }
 

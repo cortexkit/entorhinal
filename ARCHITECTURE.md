@@ -171,6 +171,7 @@ A replacement notice from Connected Devices overrides local Fonso and role resid
 The module reports `Ok`; `Degraded` while it waits for a predecessor's lease, when the store is from another machine, when the identity log is stalled or failing, after move errors or a move task panic, when explicit connections to the local account bus have failed for at least 60 seconds (`bus_unreachable`), while waiting for hub join confirmation (`hub_join_pending`), while seeding a new hub, when the hub's location records were reset, when hub residence catch-up has stayed unready for at least 60 seconds (`hub_not_ready`), or when starter packages failed to install automatically (`defaultInstallFailures`); and `Failing` while the store is not open. Its metrics cover the generation, query counts and latency, `readyAfterMs`, liveness counters, identity-log state and progress, hub watches and leases, open moves, catalog polling, open watches and pending cut releases.
 
 A degraded or failing report uses `summary` to name the cause in one plain-language sentence; an `Ok` report has no summary.
+While a hub join waits for review, the `hubJoinWait` health metric names the blocking step and its code. The module logs each change of that reason once.
 
 The first explicit local-bus connection failure sets `busUnreachableSinceMs` (Unix milliseconds). Any successful local-bus connection clears it. Deliberate closes and failures internal to the bus SDK's automatic reconnect loop do not count. The federated hub link has separate health fields.
 
