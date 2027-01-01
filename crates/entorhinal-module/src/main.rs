@@ -205,6 +205,7 @@ mod head_handover;
 #[allow(dead_code)]
 mod participant_discovery;
 mod permissions;
+mod plan_facts;
 mod retired_chats;
 mod role_leases;
 mod roles;
@@ -789,6 +790,7 @@ struct HealthGauges {
     placement_facts_published: AtomicU64,
     placement_facts_unpublished: AtomicU64,
     origin: store_origin::Origin,
+    plan_facts: plan_facts::Publisher,
     catalog: catalog_poll::Gauges,
     store_ready: AtomicBool,
     store_failed: AtomicBool,
@@ -1951,6 +1953,7 @@ impl ProjectsHandler {
         // The catalog poller can submit SQL through the active hub log. Drain it
         // again after the poller has stopped so no new hub job can outlive stop.
         self.hub_sql.wait().await;
+        self.health.plan_facts.stop().await;
         // Every store install starts blocking catalog jobs (the built-in registry
         // and the starter seed) that hold a store handle; Windows cannot delete a
         // scratch folder while one is still open.
@@ -2134,6 +2137,7 @@ impl ModuleHandler for ProjectsHandler {
                         module_started_at,
                         Instant::now,
                     );
+                    health.plan_facts.start(&store);
                     // Clear "opening" only after the outcome is installed. Clearing
                     // it first left a window where health read neither opening nor
                     // ready and reported the store as failing, which the daemon
@@ -2163,6 +2167,7 @@ impl ModuleHandler for ProjectsHandler {
                     self.module_started_at,
                     Instant::now,
                 );
+                self.health.plan_facts.start(&self.store);
                 root_maintenance::start(
                     &self.store,
                     self.health.clone(),
@@ -4703,22 +4708,35 @@ struct EngramCatalogEntry {
     mechanism: &'static str,
     path: &'static str,
     writer_interaction: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture: Option<&'static str>,
 }
 
 fn engram_catalog() -> EngramCatalog {
     EngramCatalog {
         schema_version: 1,
         module_id: "entorhinal",
-        entries: vec![EngramCatalogEntry {
-            entry_id: "entorhinal/store",
-            class: "portable",
-            // Only a few percent of the pages change in a day, so a page copy
-            // uploads far less than the whole file. It needs WAL, which
-            // opening the store already requires.
-            mechanism: "page-db",
-            path: "store.db",
-            writer_interaction: "read-transaction-live",
-        }],
+        entries: vec![
+            EngramCatalogEntry {
+                entry_id: "entorhinal/store",
+                class: "portable",
+                // Only a few percent of the pages change in a day, so a page copy
+                // uploads far less than the whole file. It needs WAL, which
+                // opening the store already requires.
+                mechanism: "page-db",
+                path: "store.db",
+                writer_interaction: "read-transaction-live",
+                capture: None,
+            },
+            EngramCatalogEntry {
+                entry_id: "entorhinal/plan-facts",
+                class: "portable",
+                mechanism: "filetree",
+                path: plan_facts::FOLDER,
+                writer_interaction: "none",
+                capture: Some("after_databases"),
+            },
+        ],
     }
 }
 
@@ -8082,6 +8100,14 @@ mod startup_tests {
         "      \"mechanism\": \"page-db\",\n",
         "      \"path\": \"store.db\",\n",
         "      \"writer_interaction\": \"read-transaction-live\"\n",
+        "    },\n",
+        "    {\n",
+        "      \"entry_id\": \"entorhinal/plan-facts\",\n",
+        "      \"class\": \"portable\",\n",
+        "      \"mechanism\": \"filetree\",\n",
+        "      \"path\": \"plan-facts\",\n",
+        "      \"writer_interaction\": \"none\",\n",
+        "      \"capture\": \"after_databases\"\n",
         "    }\n",
         "  ]\n",
         "}\n",

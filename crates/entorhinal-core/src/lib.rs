@@ -8,7 +8,7 @@
 use std::{
     fmt,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -730,6 +730,7 @@ pub struct RegistryStore {
     /// omitted; the shared-token worktree fallback is available in either mode.
     ids: Arc<binding::IdSource>,
     where_notifications: where_notify::WhereNotifications,
+    restore_fleet_listener: Arc<Mutex<Option<where_notify::Listener>>>,
     waiting_notifications: agent_waiting::Notifications,
     session_notifications: session_notify::SessionNotifications,
     catalog_notifications: catalog_freshness::Notifications,
@@ -980,6 +981,7 @@ impl RegistryStore {
             db: Arc::new(store_damage::Database::new(db, damage)),
             ids: Arc::new(binding::IdSource::Random),
             where_notifications: where_notify::WhereNotifications::default(),
+            restore_fleet_listener: Arc::default(),
             waiting_notifications: agent_waiting::Notifications::default(),
             session_notifications: session_notify::SessionNotifications::default(),
             catalog_notifications: catalog_freshness::Notifications::default(),

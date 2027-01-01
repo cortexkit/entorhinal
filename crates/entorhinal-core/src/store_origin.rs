@@ -323,6 +323,8 @@ impl RegistryStore {
         }
         *replacement = None;
         self.foreign.store(false, Ordering::Release);
+        drop(replacement);
+        self.notify_restore_fleet();
         Ok(())
     }
 }

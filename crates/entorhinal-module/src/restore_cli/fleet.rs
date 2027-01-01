@@ -1,7 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use cortexkit_causes::{Cause, Causes, Group, Value as CauseValue};
-use cortexkit_restore::{answer::codes, folder::Handoff, plan::Plan, run::Step};
+use cortexkit_restore::{
+    answer::codes,
+    folder::Handoff,
+    plan::Plan,
+    run::{HereReply, Step},
+};
 use entorhinal_core::store_restore::{
     inspect_store_path_readonly, OfflineStoreInspection, RestoreFleet,
 };
@@ -78,7 +83,7 @@ pub(crate) enum Placement {
 pub(crate) const ALREADY_CURRENT: &str =
     "The Fonsos and projects on this computer are already up to date with your other computers.";
 
-fn placement(
+pub(crate) fn placement(
     backup: &RestoreFleet,
     here: Option<&RestoreFleet>,
     own: Option<&str>,
@@ -118,21 +123,28 @@ impl OfflineCall<'_> {
         backup: &RestoreFleet,
         here: &OfflineHereInspection,
     ) -> Placement {
-        let here = match here {
-            OfflineHereInspection::Joined { fleet, .. } => Some(fleet),
-            _ => None,
-        };
-        let plan = self.verified.map(|(plan, _)| plan);
-        let own = plan
-            .map(|plan| plan.here.machine_id.as_str())
-            .or_else(|| here.and_then(|fleet| fleet.origin.as_deref()));
-        placement(
-            backup,
-            here,
-            own,
-            plan.and_then(|plan| plan.lost.as_ref().map(|lost| lost.machine_id.as_str())),
-        )
+        offline_placement(backup, here, self.verified.map(|(plan, _)| plan))
     }
+}
+
+pub(super) fn offline_placement(
+    backup: &RestoreFleet,
+    here: &OfflineHereInspection,
+    plan: Option<&Plan>,
+) -> Placement {
+    let here = match here {
+        OfflineHereInspection::Joined { fleet, .. } => Some(fleet),
+        _ => None,
+    };
+    let own = plan
+        .map(|plan| plan.here.machine_id.as_str())
+        .or_else(|| here.and_then(|fleet| fleet.origin.as_deref()));
+    placement(
+        backup,
+        here,
+        own,
+        plan.and_then(|plan| plan.lost.as_ref().map(|lost| lost.machine_id.as_str())),
+    )
 }
 
 pub(crate) fn has_peers(fleet: &RestoreFleet, own: &str) -> bool {
@@ -140,7 +152,7 @@ pub(crate) fn has_peers(fleet: &RestoreFleet, own: &str) -> bool {
 }
 
 impl Placement {
-    pub(super) fn refusal(&self) -> Decision<()> {
+    pub(crate) fn refusal(&self) -> Decision<()> {
         let (code, sentence) = match self {
             Self::ConnectFirst(peers) => (CONNECT_FIRST, connect_sentence(peers)),
             Self::OtherGroup => (OTHER_GROUP, "This computer shares with other computers, so this backup can't take its place here. Restore it on a computer that shares with no other.".to_owned()),
@@ -176,6 +188,17 @@ impl Placement {
             ));
         }
         self.refusal().map_err(handler_refusal)
+    }
+
+    pub(crate) fn here_refusal(&self) -> Option<HereReply> {
+        let mut answer = self.refusal().err()?;
+        let values = match answer.extra.remove("values") {
+            Some(serde_json::Value::Object(values)) => values.into_iter().collect(),
+            _ => Default::default(),
+        };
+        let mut reply = HereReply::refused(answer.code, values);
+        reply.extra = answer.extra;
+        Some(reply)
     }
 }
 

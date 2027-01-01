@@ -12,7 +12,7 @@ use std::{
 use cortexkit_cli_output::{errln, Report};
 use cortexkit_restore::{
     answer::{codes, Answer, AnswerError, AnswerResult, CountRow, HereNow, Progress},
-    call::{Call, CallKind, EXIT_WRONG_CALL},
+    call::{Call, CallError, CallKind, EXIT_WRONG_CALL},
     folder::{Destination, FolderError, Handoff},
     plan::Plan,
     run::{Phase, Step},
@@ -24,7 +24,7 @@ use entorhinal_core::{
         check_offline_restore_lease, inspect_offline_store_here,
         stage_and_adopt_backup_store_guarded, undo_restore_swap, LocalOriginCheck,
         OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
-        RestoreInventory,
+        RestoreFleet, RestoreInventory,
     },
     SCHEMA_VERSION,
 };
@@ -40,7 +40,7 @@ use crate::{
 };
 
 mod first_start;
-mod fleet;
+pub(crate) mod fleet;
 pub(super) use first_start::PendingTakeover;
 
 const STORE_ENTRY: &str = "entorhinal/store";
@@ -103,8 +103,37 @@ fn joined_refusal(code: &str, values: Option<Value>) -> Box<Answer> {
     answer
 }
 
+fn parse_call(args: &[OsString]) -> Result<(Call, Option<RestoreFleet>), CallError> {
+    // The restore contract supplies --facts, but the shared parser only knows
+    // the base command. Let it continue to validate all other arguments.
+    let mut base = Vec::new();
+    let mut facts = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--facts" {
+            let value = args
+                .next()
+                .filter(|value| !value.to_string_lossy().starts_with("--"))
+                .ok_or_else(|| CallError::new("--facts needs a JSON object"))?;
+            if facts.replace(value).is_some() {
+                return Err(CallError::new("--facts given twice"));
+            }
+        } else {
+            base.push(arg);
+        }
+    }
+    let call = Call::parse(base)?;
+    if facts.is_some() && !call.is_here() {
+        return Err(CallError::new("--facts can only be used with --here"));
+    }
+    let facts = facts
+        .and_then(|value| value.to_str())
+        .and_then(|text| crate::plan_facts::from_bytes(text.as_bytes()));
+    Ok((call, facts))
+}
+
 pub(super) fn run(args: &[OsString]) -> ExitCode {
-    let call = match Call::parse(args) {
+    let (call, facts) = match parse_call(args) {
         Ok(call) => call,
         Err(error) => {
             let _ = error.write_report(io::stderr().lock());
@@ -128,6 +157,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         .map(|path| path.join("cortexkit").join(MODULE_ID));
     match runtime.block_on(write_call(
         &call,
+        facts.as_ref(),
         &LocalRestoreRunClient,
         default_data_dir,
         io::stdout().lock(),
@@ -142,6 +172,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
 
 pub(crate) async fn write_call<W: Write>(
     call: &Call,
+    facts: Option<&RestoreFleet>,
     client: &dyn RestoreRunClient,
     default_data_dir: Option<PathBuf>,
     writer: W,
@@ -149,7 +180,7 @@ pub(crate) async fn write_call<W: Write>(
     if call.json {
         let mut progress = Progress::new(writer, What::FONSOS);
         let mut output_error = None;
-        let answer = execute(call, client, default_data_dir, &mut |done, total| {
+        let answer = execute(call, facts, client, default_data_dir, &mut |done, total| {
             // Finish the restore even if a progress line cannot be delivered.
             // A later successful answer cannot repair that incomplete stream.
             if output_error.is_none() {
@@ -162,7 +193,7 @@ pub(crate) async fn write_call<W: Write>(
         }
         progress.write_answer(&answer)
     } else {
-        let answer = execute(call, client, default_data_dir, &mut |_, _| {}).await;
+        let answer = execute(call, facts, client, default_data_dir, &mut |_, _| {}).await;
         answer.validate()?;
         let mut report = Report::new(writer);
         writeln!(report, "{}", answer.sentence)?;
@@ -173,16 +204,18 @@ pub(crate) async fn write_call<W: Write>(
 
 async fn execute(
     call: &Call,
+    facts: Option<&RestoreFleet>,
     client: &dyn RestoreRunClient,
     default_data_dir: Option<PathBuf>,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Answer {
-    let outcome = execute_call(call, client, default_data_dir, progress).await;
+    let outcome = execute_call(call, facts, client, default_data_dir, progress).await;
     outcome.unwrap_or_else(|answer| *answer)
 }
 
 async fn execute_call(
     call: &Call,
+    facts: Option<&RestoreFleet>,
     client: &dyn RestoreRunClient,
     default_data_dir: Option<PathBuf>,
     progress: &mut dyn FnMut(u64, Option<u64>),
@@ -215,14 +248,16 @@ async fn execute_call(
     let (data_dir, descriptor) = destination(verified.map(|(_, step)| step), default_data_dir)?;
     match &call.kind {
         CallKind::Here => {
+            let here = inspect_offline_store_here(&data_dir.join("store.db"));
+            if let Some(backup) = facts {
+                fleet::offline_placement(backup, &here, verified.map(|(plan, _)| plan))
+                    .refusal()?;
+            }
             let mut answer = Answer::new(
                 AnswerResult::Nothing,
                 "The local store was inspected without changing it.",
             );
-            answer.here_now = offline_rows(
-                inspect_offline_store_here(&data_dir.join("store.db")),
-                false,
-            )?;
+            answer.here_now = offline_rows(here, false)?;
             Ok(answer)
         }
         CallKind::Undo { folder } => {
@@ -605,6 +640,7 @@ mod cli_output_tests {
                 for kind in [ErrorKind::BrokenPipe, ErrorKind::Other] {
                     let result = write_call(
                         &call,
+                        None,
                         &UnavailableRestoreRunClient,
                         Some(scratch.path().to_path_buf()),
                         fail(kind),
@@ -650,6 +686,7 @@ mod cli_output_tests {
         let mut writer = FailFirstFlush::default();
         let result = write_call(
             &call,
+            None,
             &UnavailableRestoreRunClient,
             Some(data.clone()),
             &mut writer,

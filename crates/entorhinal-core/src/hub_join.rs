@@ -321,10 +321,20 @@ impl RegistryStore {
     }
 
     pub fn finish_hub_join_replay(&self, hub: &str) -> Result<(), RegistryError> {
-        self.db.with_conn_fenced(|tx| {
-            tx.execute("UPDATE identity_log_state SET installed_hub_id=?1 WHERE id=1 AND state='enabled'", [hub])?;
-            Ok(())
-        }).map_err(RegistryError::Store)
+        let changed = self
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET installed_hub_id=?1
+                        WHERE id=1 AND state='enabled' AND installed_hub_id IS NOT ?1",
+                    [hub],
+                )
+            })
+            .map_err(RegistryError::Store)?;
+        if changed != 0 {
+            self.notify_restore_fleet();
+        }
+        Ok(())
     }
 }
 

@@ -395,6 +395,8 @@ pub fn inspect_store_path_readonly(
     })
 }
 
+pub const PLAN_FACTS_FOLDER: &str = "plan-facts";
+
 const LIVE_ENTRIES: &[&str] = &[
     "store.db",
     "store.db-wal",
@@ -402,6 +404,7 @@ const LIVE_ENTRIES: &[&str] = &[
     "store.db-journal",
     "catalog",
     "engram-catalog.json",
+    PLAN_FACTS_FOLDER,
     "session-moves",
 ];
 const STAGING: &str = "store.db.restore-staging";

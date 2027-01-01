@@ -12,7 +12,7 @@ use cortexkit_restore::{
     run::{HereReply, Phase, RestoreRunReply},
     What,
 };
-use entorhinal_core::store_restore::{LiveFonso, LocalOriginCheck, RestoreInventory};
+use entorhinal_core::store_restore::{LiveFonso, LocalOriginCheck, RestoreFleet, RestoreInventory};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
@@ -210,16 +210,20 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         admit_here(&self.admission_for(route))?;
-        if !params.as_object().is_some_and(serde_json::Map::is_empty) {
+        if !params
+            .as_object()
+            .is_some_and(|object| object.keys().all(|key| key == "facts"))
+        {
             return Err(HandlerError::new(
                 "invalid_request",
-                "restore.here expects an empty object",
+                "restore.here expects an object with optional facts",
             ));
         }
         if self.health.store_refusal.damaged() {
             return crate::store_damage::unreadable_here();
         }
-        match self.restore_here_inventory(received).await {
+        let facts = params.get("facts").and_then(crate::plan_facts::from_value);
+        match self.restore_here_inventory(received, facts).await {
             Err(error)
                 if error.code == crate::store_damage::CODE
                     || self.health.store_refusal.damaged() =>
@@ -230,14 +234,35 @@ impl ProjectsHandler {
         }
     }
 
-    async fn restore_here_inventory(&self, received: Instant) -> Result<Vec<u8>, HandlerError> {
+    async fn restore_here_inventory(
+        &self,
+        received: Instant,
+        facts: Option<RestoreFleet>,
+    ) -> Result<Vec<u8>, HandlerError> {
         let deadline = received + Duration::from_secs(5);
         let local = self
             .served_hub_sql()
-            .run(deadline, "restore_here", |store| {
-                Ok(store.inspect_local_restore_inventory()?)
+            .run(deadline, "restore_here", move |store| {
+                if let Some(backup) = facts {
+                    let here = store.restore_fleet()?;
+                    if let Some(refusal) = crate::restore_cli::fleet::placement(
+                        &backup,
+                        here.id.is_some().then_some(&here),
+                        here.origin.as_deref(),
+                        None,
+                    )
+                    .here_refusal()
+                    {
+                        return Ok(Err(refusal));
+                    }
+                }
+                Ok(Ok(store.inspect_local_restore_inventory()?))
             })
             .await?;
+        let local = match local {
+            Ok(local) => local,
+            Err(refusal) => return encode_result(refusal),
+        };
         let outcome = if let Some((inventory, origin)) = local {
             match origin {
                 LocalOriginCheck::MadeHere(fonsos) => Ok(HereReply::rows(

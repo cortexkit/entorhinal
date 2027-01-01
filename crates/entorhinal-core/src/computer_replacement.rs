@@ -425,6 +425,7 @@ impl RegistryStore {
         *cached = Some(row);
         drop(cached);
         self.notify_current_sessions();
+        self.notify_restore_fleet();
         Ok(KeptReleaseReport { applied: true })
     }
 }
