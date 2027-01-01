@@ -233,7 +233,7 @@ fn invalid_store(path: &Path, mode: Mode) -> CheckResult<Vec<Finding>> {
     Ok(vec![finding(
         "store.corrupt",
         Severity::Error,
-        "Fonsos and Projects' store failed its integrity check. Leave the folder as it is and send a report with `ck doctor --issue`.",
+        crate::store_damage::SUMMARY,
         store_evidence(path),
     )?])
 }

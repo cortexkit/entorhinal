@@ -208,6 +208,7 @@ mod sessions;
 mod shared_write;
 #[cfg(test)]
 mod sharing_baselines;
+mod store_damage;
 mod store_open;
 #[cfg(test)]
 mod store_open_tests;
@@ -1817,6 +1818,7 @@ impl ProjectsHandler {
         // still serializes whole mutation transactions; reads have a separate
         // connection and must not queue behind a writer holding that lock.
         operation(&store).map_err(|error| match &error {
+            _ if error.is_damaged() => store_damage::refusal(),
             RegistryError::Domain {
                 code,
                 detail: Some(_),
@@ -1924,6 +1926,13 @@ impl ModuleHandler for ProjectsHandler {
         _body: Value,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value, subc_protocol::ErrorBody> {
+        if matches!(
+            op,
+            PROJECTS_ENUMERATE_CONTROL_OP | PROJECTS_GENERATION_CONTROL_OP
+        ) && self.health.store_refusal.damaged()
+        {
+            return Err(store_damage::control_refusal());
+        }
         match op {
             PROJECTS_ENUMERATE_CONTROL_OP => self.control_enumerate().await,
             PROJECTS_GENERATION_CONTROL_OP => self.control_generation().await,
@@ -2123,6 +2132,7 @@ impl ModuleHandler for ProjectsHandler {
         let opening = self.health.store_opening.load(Ordering::Acquire);
         let ready = self.health.store_ready.load(Ordering::Relaxed);
         let failed = self.health.store_failed.load(Ordering::Relaxed);
+        let damaged = self.health.store_refusal.damaged();
         let bus_outage = self.health.local_bus.outage();
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
         let hub_barrier_degraded = self.health.hub_membership.load(Ordering::Acquire) == 1
@@ -2141,7 +2151,9 @@ impl ModuleHandler for ProjectsHandler {
         let health_default_install_failures =
             catalog_poll::health_default_install_failures(&default_install_failures);
         let degraded = |summary: &str| (HealthStatus::Degraded, Some(summary.to_owned()));
-        let (status, summary) = if opening {
+        let (status, summary) = if damaged {
+            (HealthStatus::Failing, Some(store_damage::SUMMARY.into()))
+        } else if opening {
             degraded("Waiting for the previous run to release the Fonsos and Projects store.")
         } else if failed || !ready {
             (
@@ -2180,7 +2192,9 @@ impl ModuleHandler for ProjectsHandler {
         } else {
             (HealthStatus::Ok, self.health.replacement.summary())
         };
-        let detail = if opening {
+        let detail = if damaged {
+            Some(store_damage::CODE.into())
+        } else if opening {
             Some("projects storage lease is held by an exiting predecessor; retrying".to_string())
         } else if !ready {
             Some(self.health.store_refusal.get().map_or_else(
@@ -2265,6 +2279,9 @@ impl ModuleHandler for ProjectsHandler {
             }))))))),
         };
         if let Some(metrics) = report.metrics.as_mut() {
+            if damaged {
+                metrics["causes"] = store_damage::causes();
+            }
             if let Some(outage) = bus_outage {
                 metrics["busUnreachableSinceMs"] = json!(outage.since_ms);
             }
@@ -2376,14 +2393,14 @@ impl ProjectsHandler {
         {
             return error.into_outcome();
         }
+        if let Err(error) = self.admit_store_method(&request.method) {
+            return error.into_outcome();
+        }
         if request.method == store_origin::ADOPT {
             return match self.adopt_store(request.params, key, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
-        }
-        if let Err(error) = self.admit_store_method(&request.method) {
-            return error.into_outcome();
         }
         if request.method == restore_ops::HERE {
             return match Box::pin(self.serve_restore_here(request.params, key, received)).await {
@@ -3234,6 +3251,7 @@ impl ProjectsHandler {
         });
         let mut reply = match tokio::time::timeout(CONTROL_ENUMERATE_DEADLINE, read).await {
             Ok(Ok(Ok(reply))) => reply,
+            Ok(Ok(Err(error))) if error.is_damaged() => return Err(store_damage::control_refusal()),
             Ok(Ok(Err(error))) => {
                 return Err(unavailable(&format!("registry read failed: {error}")))
             }
@@ -3269,6 +3287,7 @@ impl ProjectsHandler {
         let read = tokio::task::spawn_blocking(move || store.generation());
         let generation = match tokio::time::timeout(CONTROL_ENUMERATE_DEADLINE, read).await {
             Ok(Ok(Ok(generation))) => generation,
+            Ok(Ok(Err(error))) if error.is_damaged() => return Err(store_damage::control_refusal()),
             Ok(Ok(Err(error))) => {
                 return Err(unavailable(&format!("registry read failed: {error}")))
             }
@@ -4542,7 +4561,7 @@ fn install_store_with_time(
                 );
                 health.ready_recorded.store(true, Ordering::Release);
             }
-            health.store_refusal.publish(None);
+            health.store_refusal.attach(&opened);
             health.store_failed.store(false, Ordering::Relaxed);
             health.catalog.refresh_default_install_failures(&opened);
             if !opened.is_foreign() {
@@ -4582,7 +4601,9 @@ fn install_store_with_time(
             }
             health.store_refusal.publish(error.refusal);
             health.catalog.set_default_install_failures(Vec::new());
-            health.store_ready.store(false, Ordering::Relaxed);
+            health
+                .store_ready
+                .store(health.store_refusal.damaged(), Ordering::Relaxed);
             health.store_failed.store(true, Ordering::Relaxed);
             *guard = None;
         }

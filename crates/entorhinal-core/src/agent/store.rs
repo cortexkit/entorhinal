@@ -52,6 +52,7 @@ impl From<AgentRegistryError> for AgentMutationError {
 impl From<RegistryError> for AgentMutationError {
     fn from(error: RegistryError) -> Self {
         match error {
+            error if error.is_damaged() => Self::new(crate::store_damage::CODE, error.to_string()),
             RegistryError::Domain {
                 code,
                 message,
@@ -69,6 +70,9 @@ impl From<RegistryError> for AgentMutationError {
 // (for example the holder of a name) so the serving layer can report it.
 impl From<AgentMutationError> for RegistryError {
     fn from(error: AgentMutationError) -> Self {
+        if error.code == crate::store_damage::CODE {
+            return RegistryError::Store(cortexkit_store::StoreError::Damaged(error.message));
+        }
         RegistryError::Domain {
             code: error.code,
             message: error.message,
@@ -78,7 +82,11 @@ impl From<AgentMutationError> for RegistryError {
 }
 impl From<rusqlite::Error> for AgentMutationError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::new("storage_error", error.to_string())
+        if cortexkit_store::sqlite_error_is_damaged(&error) {
+            Self::new(crate::store_damage::CODE, error.to_string())
+        } else {
+            Self::new("storage_error", error.to_string())
+        }
     }
 }
 

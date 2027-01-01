@@ -253,6 +253,9 @@ pub(super) const MUTATING_METHODS: &[&str] = &[
 
 impl From<AgentMutationError> for HandlerError {
     fn from(error: AgentMutationError) -> Self {
+        if error.code == super::store_damage::CODE {
+            return super::store_damage::refusal();
+        }
         Self {
             code: error.code,
             message: error.message,

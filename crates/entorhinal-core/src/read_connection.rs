@@ -49,10 +49,14 @@ pub(crate) struct ReadConnection {
     idle: Mutex<Vec<Connection>>,
     returned: Condvar,
     hook: Mutex<Option<ReadHook>>,
+    damage: crate::store_damage::Damage,
 }
 
 impl ReadConnection {
-    pub(crate) fn open(descriptor: &StorageDescriptor) -> Result<Self, RegistryError> {
+    pub(crate) fn open(
+        descriptor: &StorageDescriptor,
+        damage: crate::store_damage::Damage,
+    ) -> Result<Self, RegistryError> {
         let StorageBackend::Sqlite { path } = &descriptor.backend else {
             return Err(RegistryError::Database(
                 "registry requires SQLite storage".into(),
@@ -65,10 +69,31 @@ impl ReadConnection {
             idle: Mutex::new(readers),
             returned: Condvar::new(),
             hook: Mutex::new(None),
+            damage,
         })
     }
 
     pub(crate) fn read<T>(
+        &self,
+        query: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        if self.damage.detected() {
+            return Err(rusqlite::Error::SqliteFailure(
+                ffi::Error::new(ffi::SQLITE_CORRUPT),
+                None,
+            ));
+        }
+        let result = self.read_snapshot(query);
+        if result
+            .as_ref()
+            .is_err_and(cortexkit_store::sqlite_error_is_damaged)
+        {
+            self.damage.mark();
+        }
+        result
+    }
+
+    fn read_snapshot<T>(
         &self,
         query: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
