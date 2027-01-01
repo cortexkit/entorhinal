@@ -140,6 +140,7 @@ mod hub_move;
 mod hub_moves;
 mod hub_reconcile;
 mod hub_residence;
+mod hub_setup_health;
 mod hub_switch;
 // The hub backend starts this transport only when the store selects it.
 #[allow(dead_code)]
@@ -797,6 +798,7 @@ struct HealthGauges {
     /// Stays `HUB_SETUP_INACTIVE` when `catch_up` never started, such as in
     /// standalone unit tests without a hub runtime.
     hub_setup_state: AtomicU8,
+    hub_not_chosen_since: Mutex<Option<tokio::time::Instant>>,
     log_own_entries_applied: AtomicU64,
     log_mode: AtomicU64,
     log_applied: AtomicI64,
@@ -2181,6 +2183,7 @@ impl ModuleHandler for ProjectsHandler {
                 .hub
                 .barrier_outage()
                 .is_some_and(|(_, degraded)| degraded);
+        let hub_not_chosen = self.health.hub_not_chosen();
         let registry_root_unavailable = self
             .health
             .catalog
@@ -2221,6 +2224,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded("Copying shared records to a new hub.")
         } else if self.health.hub.bucket_was_reset() {
             degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
+        } else if hub_not_chosen {
+            degraded(hub_setup_health::NOT_CHOSEN_SUMMARY)
         } else if hub_barrier_degraded {
             degraded("Shared Fonso locations and role leases are waiting for the hub to catch up.")
         } else if registry_root_unavailable {
@@ -2255,6 +2260,8 @@ impl ModuleHandler for ProjectsHandler {
             Some("hub_seeding".to_string())
         } else if self.health.hub.bucket_was_reset() {
             Some("hub_bucket_reset".to_string())
+        } else if hub_not_chosen {
+            Some(hub_setup_health::NOT_CHOSEN.into())
         } else if hub_barrier_degraded {
             Some("hub_not_ready".to_string())
         } else if registry_root_unavailable {
