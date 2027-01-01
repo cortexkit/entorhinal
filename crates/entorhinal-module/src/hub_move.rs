@@ -46,6 +46,8 @@ struct ClockOrigin {
 #[derive(Default)]
 pub(super) struct MoveState {
     connection: Mutex<ConnectionState>,
+    #[cfg(test)]
+    pub leave_hub_status: Mutex<Option<Value>>,
     installed: Mutex<Option<String>>,
     clock: Mutex<Option<ClockOrigin>>,
     changed: tokio::sync::Notify,
@@ -138,11 +140,15 @@ impl MoveState {
         f(target.as_ref().map(|(target, _)| target.hub.id.as_str()))
     }
 
-    pub fn observed_join(&self) -> Option<entorhinal_core::hub_leave::ObservedJoin> {
+    pub fn observed_join(
+        &self,
+        selected: &HubRef,
+    ) -> Option<entorhinal_core::hub_leave::ObservedJoin> {
         self.join_target
             .lock()
             .unwrap()
             .as_ref()
+            .filter(|(target, _)| &target.hub == selected)
             .map(
                 |(target, join_id)| entorhinal_core::hub_leave::ObservedJoin {
                     join_id: join_id.clone(),

@@ -1,0 +1,3 @@
+[
+  {"op":"hub.leave_preview","request":{},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"code":"hub_not_ready","detail":null,"message":"the original hub is not ready yet; retry"}}
+]

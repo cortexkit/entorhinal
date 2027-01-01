@@ -7,6 +7,8 @@ use crate::{
     HandlerError,
 };
 
+mod offline_leave_tests;
+
 const CALLOSUM: RouteKey = (910, 1);
 const OWN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PEER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -23,20 +25,27 @@ struct HubFixture {
 
 impl HubFixture {
     async fn new(name: &str) -> Self {
+        Self::with_hubs(
+            name,
+            HubRef {
+                id: "01".repeat(32),
+                generation: 1,
+            },
+            HubRef {
+                id: "02".repeat(32),
+                generation: 2,
+            },
+        )
+        .await
+    }
+
+    async fn with_hubs(name: &str, old: HubRef, selected: HubRef) -> Self {
         let fixture = Fixture::new(name).await;
         fixture.handler.route_admissions().insert(
             CALLOSUM,
             RouteAdmission::from_bind(Some(reserved("callosum")), None),
         );
         fixture.handler.health.origin.set_daemon(Some(OWN.into()));
-        let old = HubRef {
-            id: "01".repeat(32),
-            generation: 1,
-        };
-        let selected = HubRef {
-            id: "02".repeat(32),
-            generation: 2,
-        };
         fixture.handler.with_store(|store| {
             store.record_first_hub_id(&old.id)?;
             store.apply_entry("fixture", "{}", "test", None, |tx| {
@@ -44,6 +53,7 @@ impl HubFixture {
                     INSERT INTO hub_log_entry VALUES(1,X'00');
                     INSERT INTO hub_committed_epoch VALUES(1,X'00','{}');")?;
                 tx.execute("INSERT INTO hub_membership VALUES(1,'member.key',?1)", [json!({"box_id":OWN}).to_string()])?;
+                tx.execute("INSERT INTO hub_log_writer VALUES(1,?1,?2,0)", params![OLD_FLEET,OWN])?;
                 Ok(())
             })
         }).unwrap();
@@ -54,6 +64,7 @@ impl HubFixture {
             hub: Some(old.clone()),
             moving: false,
         });
+        configure_hub(movement, &old);
         Self {
             fixture,
             old,
@@ -88,6 +99,7 @@ impl HubFixture {
     }
 
     fn observe(&self, hub: &HubRef) {
+        configure_hub(self.movement(), hub);
         self.movement().observe(ConnectionState {
             hub: Some(hub.clone()),
             moving: false,
@@ -162,6 +174,13 @@ impl HubFixture {
             .collect();
         published_file(directory, file, records);
     }
+}
+
+fn configure_hub(movement: &hub_move::MoveState, hub: &HubRef) {
+    *movement.leave_hub_status.lock().unwrap() = Some(json!({
+        "hub":{"id":hub.id,"generation":hub.generation.to_string()},
+        "linked":true,"state":"ready",
+    }));
 }
 
 #[tokio::test(start_paused = true)]

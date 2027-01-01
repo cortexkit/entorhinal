@@ -13,6 +13,10 @@ the store, and safe retries of prepare and finalize. Aborting a prepared leave
 does not release an earlier committed hub move hold. A finalized leave cannot
 be aborted.
 
-Regenerate with
-`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_leave_crash_recovery_served_vectors`.
+`target-unreachable.json` and `hub-not-ready.json` replay the Entorhinal calls
+from Connected Devices' [recorded requests](../../crates/entorhinal-module/tests/fixtures/hub-leave-v1/callosum-cases.json).
+A named but unreachable target can be canceled without a
+`fleet_id`. When the bus names no hub, preview refuses before confirmation.
+
+Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_leave`.
 Verify with `sha256sum -c SHA256SUMS` from this directory.

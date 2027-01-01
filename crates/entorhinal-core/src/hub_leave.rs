@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{hub_move, mutations::domain, RegistryError, RegistryStore};
 
+mod review;
+use review::candidate;
+pub use review::SelectedHub;
+pub(crate) use review::V85_HUB_LEAVE_REVIEW;
+
 #[cfg(test)]
 mod tests;
 
@@ -79,13 +84,16 @@ pub struct JoinBinding {
     pub join_id: String,
     pub hub_id: String,
     pub installed_hub_id: String,
-    pub fleet_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LeaveCandidate {
     pub binding: JoinBinding,
     pub old_fleet: String,
+    target_generation: u64,
+    saved_join_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,6 +109,8 @@ pub struct Reservation {
     pub request_key: String,
     pub reservation_id: String,
     pub binding: JoinBinding,
+    pub target_generation: Option<u64>,
+    saved_join_id: Option<String>,
 }
 
 pub enum Prepare {
@@ -148,72 +158,6 @@ fn changed() -> RegistryError {
     )
 }
 
-fn candidate(
-    conn: &Connection,
-    own: Option<&str>,
-    observed: Option<ObservedJoin>,
-    seeding: bool,
-) -> rusqlite::Result<Result<LeaveCandidate, RegistryError>> {
-    let saved = conn
-        .query_row(
-            "SELECT join_id,hub_id,fleet_id,old_fleet_id,step FROM pending_join WHERE id=1",
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    if saved.as_ref().is_some_and(|(_, _, _, _, step)| *step != 0) {
-        return Ok(Err(not_cancellable()));
-    }
-    let members = crate::hub_store::active_hub_members(conn)?;
-    if members.len() != 1 || own.is_none_or(|id| !members.contains(id)) {
-        return Ok(Err(domain(
-            "hub_has_other_members",
-            "the installed fleet is not verified as standalone",
-        )));
-    }
-    let Some(installed_hub_id) =
-        hub_move::installed_id(conn)?.filter(|id| entorhinal_catalog::is_hex(id, 64))
-    else {
-        return Ok(Err(not_cancellable()));
-    };
-    let join = match saved {
-        Some((Some(join_id), hub_id, fleet_id, old_fleet, 0)) => ObservedJoin {
-            join_id,
-            hub_id,
-            fleet_id,
-            old_fleet,
-        },
-        Some(_) => return Ok(Err(not_cancellable())),
-        None => match observed {
-            Some(join) => join,
-            None if seeding => {
-                return Ok(Err(domain(
-                    "hub_not_ready",
-                    "the selected hub's fleet is not known yet; retry",
-                )))
-            }
-            None => return Ok(Err(no_join())),
-        },
-    };
-    Ok(Ok(LeaveCandidate {
-        binding: JoinBinding {
-            join_id: join.join_id,
-            hub_id: join.hub_id,
-            installed_hub_id,
-            fleet_id: join.fleet_id,
-        },
-        old_fleet: join.old_fleet,
-    }))
-}
-
 fn read_binding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reservation> {
     Ok(Reservation {
         request_key: row.get(0)?,
@@ -224,12 +168,24 @@ fn read_binding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reservation> {
             installed_hub_id: row.get(4)?,
             fleet_id: row.get(5)?,
         },
+        target_generation: row
+            .get::<_, Option<String>>(6)?
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+        saved_join_id: row.get(7)?,
     })
 }
 
 fn reservation(conn: &Connection) -> rusqlite::Result<Option<Reservation>> {
     conn.query_row(
-        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id FROM hub_leave_reservation",
+        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id FROM hub_leave_reservation",
         [], read_binding,
     ).optional()
 }
@@ -237,21 +193,17 @@ fn reservation(conn: &Connection) -> rusqlite::Result<Option<Reservation>> {
 // An existing receipt without a reservation id records that the request was aborted.
 fn receipt(conn: &Connection, key: &str) -> rusqlite::Result<Option<Option<Reservation>>> {
     conn.query_row(
-        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id FROM hub_leave_receipt WHERE request_key=?1",
+        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id FROM hub_leave_receipt WHERE request_key=?1",
         [key],
         |r| if r.get::<_, Option<String>>(1)?.is_some() { read_binding(r).map(Some) } else { Ok(None) },
     ).optional()
 }
 
-fn prepare_check(
+fn replay_prepare(
     conn: &Connection,
     key: &str,
     binding: &JoinBinding,
-    now: i64,
-    own: Option<&str>,
-    observed: Option<ObservedJoin>,
-    seeding: bool,
-) -> rusqlite::Result<Result<Prepare, RegistryError>> {
+) -> rusqlite::Result<Result<Option<Reservation>, RegistryError>> {
     let existing = match receipt(conn, key)? {
         Some(None) => return Ok(Err(reused())),
         Some(Some(done)) => Some(done),
@@ -261,15 +213,31 @@ fn prepare_check(
         return Ok(if existing.request_key != key {
             Err(held())
         } else if &existing.binding == binding {
-            Ok(Prepare::Replay(existing))
+            Ok(Some(existing))
         } else {
             Err(reused())
         });
     }
+    Ok(Ok(None))
+}
+
+fn prepare_check(
+    conn: &Connection,
+    key: &str,
+    binding: &JoinBinding,
+    now: i64,
+    own: Option<&str>,
+    selected: &SelectedHub,
+) -> rusqlite::Result<Result<Prepare, RegistryError>> {
+    match replay_prepare(conn, key, binding)? {
+        Ok(Some(reservation)) => return Ok(Ok(Prepare::Replay(reservation))),
+        Ok(None) => (),
+        Err(error) => return Ok(Err(error)),
+    }
     if hub_move::admission_held(conn, now)? {
         return Ok(Err(held()));
     }
-    Ok(candidate(conn, own, observed, seeding)?
+    Ok(candidate(conn, own, selected)?
         .map_err(|error| match &error {
             RegistryError::Domain { code, .. }
                 if matches!(code.as_str(), "no_join_pending" | "hub_not_ready") =>
@@ -314,18 +282,25 @@ impl RegistryStore {
         self.read(reserved)
     }
 
+    pub fn hub_leave_prepare_replay(
+        &self,
+        key: &str,
+        binding: &JoinBinding,
+    ) -> Result<Option<Reservation>, RegistryError> {
+        self.read(|conn| replay_prepare(conn, key, binding))?
+    }
+
     pub fn hub_leave_preview(
         &self,
         now: i64,
         own: Option<&str>,
-        observed: Option<ObservedJoin>,
-        seeding: bool,
+        selected: &SelectedHub,
     ) -> Result<LeaveCandidate, RegistryError> {
         self.read(|conn| {
             if reserved(conn)? || hub_move::admission_held(conn, now)? {
                 return Ok(Err(held()));
             }
-            candidate(conn, own, observed, seeding)
+            candidate(conn, own, selected)
         })?
     }
 
@@ -335,10 +310,9 @@ impl RegistryStore {
         binding: &JoinBinding,
         now: i64,
         own: Option<&str>,
-        observed: Option<ObservedJoin>,
-        seeding: bool,
+        selected: &SelectedHub,
     ) -> Result<Prepare, RegistryError> {
-        self.read(|conn| prepare_check(conn, key, binding, now, own, observed, seeding))?
+        self.read(|conn| prepare_check(conn, key, binding, now, own, selected))?
     }
 
     pub fn hub_leave_prepare(
@@ -347,38 +321,40 @@ impl RegistryStore {
         checked: &LeaveCandidate,
         now: i64,
         own: Option<&str>,
-        observed: Option<ObservedJoin>,
-        seeding: bool,
+        selected: &SelectedHub,
     ) -> Result<Reservation, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
-                let current =
-                    match prepare_check(tx, key, &checked.binding, now, own, observed, seeding)? {
-                        Ok(Prepare::Replay(existing)) => return Ok(Ok(existing)),
-                        Ok(Prepare::CheckVault(current)) if &current == checked => current,
-                        Ok(_) => return Ok(Err(changed())),
-                        Err(e) => return Ok(Err(e)),
-                    };
+                let current = match prepare_check(tx, key, &checked.binding, now, own, selected)? {
+                    Ok(Prepare::Replay(existing)) => return Ok(Ok(existing)),
+                    Ok(Prepare::CheckVault(current)) if &current == checked => current,
+                    Ok(_) => return Ok(Err(changed())),
+                    Err(e) => return Ok(Err(e)),
+                };
                 let reservation_id = match new_id() {
                     Ok(id) => id,
                     Err(e) => return Ok(Err(e)),
                 };
                 let binding = current.binding;
                 tx.execute(
-                    "INSERT INTO hub_leave_reservation VALUES(1,?1,?2,?3,?4,?5,?6)",
+                    "INSERT INTO hub_leave_reservation VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![
                         key,
                         reservation_id,
                         binding.join_id,
                         binding.hub_id,
                         binding.installed_hub_id,
-                        binding.fleet_id
+                        binding.fleet_id,
+                        current.target_generation.to_string(),
+                        current.saved_join_id,
                     ],
                 )?;
                 Ok(Ok(Reservation {
                     request_key: key.to_owned(),
                     reservation_id,
                     binding,
+                    target_generation: Some(current.target_generation),
+                    saved_join_id: current.saved_join_id,
                 }))
             })
             .map_err(RegistryError::Store)?
@@ -420,14 +396,18 @@ impl RegistryStore {
             if hub_move::installed_id(tx)?.as_ref() != Some(&active.binding.installed_hub_id)
                 || tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM pending_join WHERE step!=0 OR join_id IS NOT ?1)",
-                    [&active.binding.join_id], |r| r.get::<_, bool>(0),
+                    [if active.target_generation.is_none() {
+                        Some(active.binding.join_id.as_str())
+                    } else {
+                        active.saved_join_id.as_deref()
+                    }], |r| r.get::<_, bool>(0),
                 )?
             {
                 return Ok(Err(not_cancellable()));
             }
             tx.execute("DELETE FROM pending_join WHERE step=0", [])?;
             tx.execute(
-                "INSERT INTO hub_leave_receipt SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id
+                "INSERT INTO hub_leave_receipt SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id
                  FROM hub_leave_reservation WHERE id=1",
                 [],
             )?;

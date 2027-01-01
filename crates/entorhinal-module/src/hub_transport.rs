@@ -1,6 +1,7 @@
 //! The provisioned hub's byte transport. It does not apply or queue writes.
 //! The backend owns verification, settlement, and the durable read cursors.
 
+pub(super) mod configured;
 mod feed;
 
 use std::{

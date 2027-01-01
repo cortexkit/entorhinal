@@ -1,0 +1,5 @@
+[
+  {"op":"hub.leave_preview","request":{},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"result":{"hub_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","installed_hub_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","join_id":"00000000000000000000000000000001"}}},
+  {"op":"hub.leave_prepare","request":{"hub_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","installed_hub_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","join_id":"00000000000000000000000000000001","request_key":"0123456789abcdef0123456789abcdef"},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"result":{"installed_hub_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","reservation_id":"00000000000000000000000000000002"}}},
+  {"op":"hub.leave_finalize","request":{"request_key":"0123456789abcdef0123456789abcdef","reservation_id":"00000000000000000000000000000002"},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"result":{}}}
+]

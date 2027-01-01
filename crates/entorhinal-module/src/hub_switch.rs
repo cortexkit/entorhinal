@@ -196,6 +196,14 @@ impl Runtime {
 }
 
 impl Switch {
+    pub(super) async fn configured_hub(&self) -> Result<crate::hub_move::HubRef, HandlerError> {
+        let (hub, _) = self
+            .probe
+            .transport()
+            .ok_or_else(crate::hub_leave::not_ready)?;
+        hub.configured_hub().await
+    }
+
     pub(super) async fn local_box(&self, deadline: Instant) -> Result<String, HandlerError> {
         self.probe.local_box(deadline).await
     }

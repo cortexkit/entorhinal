@@ -3095,8 +3095,7 @@ impl ProjectsHandler {
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
-            hub_leave::PREVIEW => self.hub_leave_preview(request.params),
-            hub_move::COMMITTED | hub_leave::PREPARE | hub_leave::FINALIZE | hub_leave::ABORT => Err(HandlerError::new(
+            hub_move::COMMITTED | hub_leave::PREVIEW | hub_leave::PREPARE | hub_leave::FINALIZE | hub_leave::ABORT => Err(HandlerError::new(
                 "served_path_required",
                 "hub protection writes require the asynchronous serving path",
             )),

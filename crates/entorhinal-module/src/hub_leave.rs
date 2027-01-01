@@ -2,13 +2,16 @@
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use entorhinal_core::hub_leave::{JoinBinding, Prepare, Reservation};
+use entorhinal_core::hub_leave::{JoinBinding, Prepare, Reservation, SelectedHub};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
 use crate::{hub_join::JoinKeys, HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
+
+mod configured;
+use configured::{changed, check_origin, present_fleet};
 
 pub(super) const PREVIEW: &str = "hub.leave_preview";
 pub(super) const PREPARE: &str = "hub.leave_prepare";
@@ -27,7 +30,8 @@ struct PrepareRequest {
     join_id: String,
     hub_id: String,
     installed_hub_id: String,
-    fleet_id: String,
+    #[serde(default, deserialize_with = "present_fleet")]
+    fleet_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +81,7 @@ pub(super) fn held() -> HandlerError {
     )
 }
 
-fn not_ready() -> HandlerError {
+pub(super) fn not_ready() -> HandlerError {
     HandlerError::new("hub_not_ready", "the original hub is not ready yet; retry")
 }
 
@@ -95,23 +99,15 @@ impl ProjectsHandler {
         Ok(())
     }
 
-    pub(super) fn hub_leave_preview(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+    async fn hub_leave_preview(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let _: Empty = parse(params)?;
-        let movement = &self.health.hub.movement;
+        let configured = self.leave_configured_hub().await?;
+        let selected = self.leave_selection(&configured);
         let candidate = self.with_store(|store| {
-            // The bus watch can connect before the log reader loads the
-            // installed hub from SQLite. A remote hub's fleet is still unknown
-            // until the reader checks its first log entry.
-            let seeding = movement.seeding()
-                || match movement.connection().hub {
-                    Some(hub) => store.installed_hub_id()?.is_some_and(|id| id != hub.id),
-                    None => false,
-                };
             store.hub_leave_preview(
                 self.hub_move_clock_ms(store)?,
                 self.health.origin.daemon_id(),
-                movement.observed_join(),
-                seeding,
+                &selected,
             )
         })?;
         crate::encode_result(candidate.binding)
@@ -126,7 +122,7 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(method, key)?;
         match method {
-            PREVIEW => self.hub_leave_preview(params),
+            PREVIEW => self.hub_leave_preview(params).await,
             PREPARE => self.prepare_hub_leave(parse(params)?, received).await,
             FINALIZE => self.finalize_hub_leave(parse(params)?, received).await,
             ABORT => {
@@ -156,23 +152,34 @@ impl ProjectsHandler {
         check_hex(&request.join_id, 32, "join_id")?;
         check_hex(&request.hub_id, 64, "hub_id")?;
         check_hex(&request.installed_hub_id, 64, "installed_hub_id")?;
-        check_hex(&request.fleet_id, 32, "fleet_id")?;
+        if let Some(fleet) = &request.fleet_id {
+            check_hex(fleet, 32, "fleet_id")?;
+        }
         let binding = JoinBinding {
             join_id: request.join_id,
             hub_id: request.hub_id,
             installed_hub_id: request.installed_hub_id,
             fleet_id: request.fleet_id,
         };
+        if let Some(previous) =
+            self.with_store(|store| store.hub_leave_prepare_replay(&request.request_key, &binding))?
+        {
+            return prepared(previous);
+        }
+        let configured = self.leave_configured_hub().await?;
+        if configured.id != binding.hub_id {
+            return Err(changed());
+        }
         let movement = &self.health.hub.movement;
         let check = || {
+            let selected = self.leave_selection(&configured);
             self.with_store(|store| {
                 store.hub_leave_prepare_check(
                     &request.request_key,
                     &binding,
                     self.hub_move_clock_ms(store)?,
                     self.health.origin.daemon_id(),
-                    movement.observed_join(),
-                    movement.seeding(),
+                    &selected,
                 )
             })
         };
@@ -205,18 +212,20 @@ impl ProjectsHandler {
                 }
             })?;
         fetch.stop().await;
+        if self.leave_configured_hub().await? != configured {
+            return Err(changed());
+        }
         let request_key = request.request_key;
         let reservation = self
             .move_sql(received, move |handler| {
-                let movement = &handler.health.hub.movement;
+                let selected: SelectedHub = handler.leave_selection(&configured);
                 handler.with_store(|store| {
                     store.hub_leave_prepare(
                         &request_key,
                         &checked,
                         handler.hub_move_clock_ms(store)?,
                         handler.health.origin.daemon_id(),
-                        movement.observed_join(),
-                        movement.seeding(),
+                        &selected,
                     )
                 })
             })
@@ -237,13 +246,11 @@ impl ProjectsHandler {
         let Some(reservation) = check()? else {
             return crate::encode_result(json!({}));
         };
+        let origin = self.leave_configured_hub().await?;
+        check_origin(&reservation, &origin)?;
         let movement = &self.health.hub.movement;
         let serving_origin = |connection: &crate::hub_move::ConnectionState| {
-            !connection.moving
-                && connection
-                    .hub
-                    .as_ref()
-                    .is_some_and(|hub| hub.id == reservation.binding.installed_hub_id)
+            !connection.moving && connection.hub.as_ref() == Some(&origin)
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         timeout_at(deadline, async {
@@ -272,32 +279,28 @@ impl ProjectsHandler {
             return Err(not_ready());
         }
         fetch.stop().await;
-        let keys = movement.join_keys.ready().ok_or_else(not_ready)?;
-        timeout_at(
-            deadline,
-            JoinKeys::drop(keys.as_ref(), &current.binding.fleet_id),
-        )
-        .await
-        .map_err(|_| not_ready())?
-        .map_err(|error| {
-            if error.code == "fleet_is_current" {
-                crate::hub_join::not_cancellable()
-            } else {
-                error
-            }
-        })?;
+        if let Some(fleet) = &current.binding.fleet_id {
+            let keys = movement.join_keys.ready().ok_or_else(not_ready)?;
+            timeout_at(deadline, JoinKeys::drop(keys.as_ref(), fleet))
+                .await
+                .map_err(|_| not_ready())?
+                .map_err(|error| {
+                    if error.code == "fleet_is_current" {
+                        crate::hub_join::not_cancellable()
+                    } else {
+                        error
+                    }
+                })?;
+        }
+        if self.leave_configured_hub().await? != origin {
+            return Err(changed());
+        }
         let key_owned = key.to_owned();
         let id_owned = id.to_owned();
-        let installed = current.binding.installed_hub_id.clone();
         let finalized = self
             .move_sql(received, move |handler| {
                 handler.health.hub.movement.with_connection(|connection| {
-                    if connection.moving
-                        || !connection
-                            .hub
-                            .as_ref()
-                            .is_some_and(|hub| hub.id == installed)
-                    {
+                    if connection.moving || connection.hub.as_ref() != Some(&origin) {
                         return Err(not_ready());
                     }
                     handler.with_store(|store| store.hub_leave_finalize(&key_owned, &id_owned))
