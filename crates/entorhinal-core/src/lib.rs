@@ -1722,7 +1722,7 @@ impl RegistryStore {
             }
         }
         if let Some(expected) = expected_registration_revision {
-            session_registration_revision::require_current(tx, request, by_ref.as_ref(), expected)?;
+            session_registration_revision::require_current(tx, request, role, expected)?;
         }
         let by_session = tx
             .query_row(
