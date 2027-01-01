@@ -81,8 +81,35 @@ pub(super) fn atomic_json(path: &Path, document: &impl Serialize) -> io::Result<
 
 pub(super) fn remove(data: &Path, file: &str) -> io::Result<()> {
     match fs::remove_file(data.join(file)) {
-        Ok(()) => subc_os::sync_directory(data),
+        Ok(()) => sync_folder(data),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+/// The shared helper refuses a path with a link anywhere in it. A home folder
+/// may well be reached through one, so give it the resolved path; otherwise a
+/// finished restore would fail on its last step there.
+pub(super) fn sync_folder(data: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let data = &fs::canonicalize(data)?;
+    subc_os::sync_directory(data)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_first_start_removes_its_files_below_a_linked_home() {
+        let scratch = cortexkit_test_support::ScratchDir::new("restore-linked-home");
+        let real = scratch.path().join("real");
+        let linked = scratch.path().join("linked");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        fs::write(linked.join("restored.json"), "{}").unwrap();
+        remove(&linked, "restored.json").unwrap();
+        assert!(!real.join("restored.json").exists());
+        remove(&linked, "restored.json").unwrap();
     }
 }
