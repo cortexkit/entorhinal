@@ -74,21 +74,17 @@ impl RegistryStore {
         open: bool,
     ) -> Result<Vec<crate::AgentSession>, crate::RegistryError> {
         self.read(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT runner,session_id,harness,ref_kind,ref,NULLIF(project_root,''),
-                        registered_at_ms,ended_at_ms,
-                        COALESCE((SELECT network FROM session_network AS history
-                                  WHERE history.ref_kind=session_binding.ref_kind
-                                    AND history.ref=session_binding.ref
-                                  ORDER BY since_ms DESC LIMIT 1), ?4),held_on,role
+            let columns = crate::session_registration_revision::SESSION_LIST_COLUMNS;
+            let mut statement = conn.prepare(&format!(
+                "SELECT {columns}
                  FROM session_binding WHERE agent_id=?1 AND harness=?2 AND session_id=?3
-                   AND (NOT ?5 OR ended_at_ms IS NULL)",
-            )?;
+                   AND (NOT ?4 OR ended_at_ms IS NULL)",
+            ))?;
             let mut rows = Vec::new();
             for (harness, session) in keys {
                 if let Some(row) = statement
                     .query_row(
-                        rusqlite::params![agent_id, harness, session, crate::NETWORK_ABSENT, open],
+                        rusqlite::params![agent_id, harness, session, open],
                         crate::AgentSession::from_row,
                     )
                     .optional()?

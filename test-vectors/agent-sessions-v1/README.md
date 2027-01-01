@@ -142,6 +142,11 @@ a backfill makes the data local.
 
 ## Files
 
+- **`registration-revision.json`**: a missing-reference conflict, guarded
+  creation, opt-in list, guarded rebind, and stale registration refusal with
+  the current row. The recorder checks the live revisions before mapping the
+  two process-wide counter values to `100` and `101` in the capture.
+
 - **`sessions-watch.json`**: real served StreamData frames from one `open:true`
   subscription: opening resync, one registration change, then one end reported
   as removed. Unlike unary samples, the request is the watch params object,
@@ -424,6 +429,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::node_self_box_record_matches_published_file -- --exact --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors_sessions_watch_records_match_published_file -- --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked session_role_records_match_published_files -- --nocapture
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- session_registration_revision_records_match_published_file
 ```
 
 The live hub samples require `nats-server` on `PATH`. Regenerate the new

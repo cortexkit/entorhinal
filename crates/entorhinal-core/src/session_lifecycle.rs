@@ -152,7 +152,8 @@ pub struct GoneSession {
 // The liveness bucket watch captures this watermark without waiting for
 // SQLite. Allocate a revision inside the binding write; a rollback may leave
 // a gap, but a later registration must never reuse a queued delete's revision.
-static REGISTRATION_CLOCK: AtomicI64 = AtomicI64::new(0);
+static REGISTRATION_CLOCK: AtomicI64 =
+    AtomicI64::new(crate::session_registration_revision::LEGACY_REVISION);
 
 pub(crate) fn observe_registration_clock(conn: &Connection) -> rusqlite::Result<()> {
     let revision = conn.query_row(
@@ -198,6 +199,8 @@ pub struct AgentSession {
     pub network: String,
     #[serde(rename = "heldOn", skip_serializing_if = "Option::is_none")]
     pub held_on: Option<String>,
+    #[serde(skip)]
+    pub registration_revision: i64,
 }
 
 impl AgentSession {
@@ -214,6 +217,9 @@ impl AgentSession {
             network: row.get(8)?,
             held_on: row.get(9)?,
             role: row.get(10)?,
+            registration_revision: crate::session_registration_revision::served_revision(
+                row.get(11)?,
+            ),
         })
     }
 }
@@ -521,13 +527,9 @@ impl RegistryStore {
                 )));
             }
             let open_clause = if open { "AND ended_at_ms IS NULL" } else { "" };
+            let columns = crate::session_registration_revision::SESSION_LIST_COLUMNS;
             let mut statement = conn.prepare(&format!(
-                "SELECT runner, session_id, harness, ref_kind, ref, NULLIF(project_root,''),
-                        registered_at_ms, ended_at_ms,
-                        COALESCE((SELECT network FROM session_network AS history
-                                  WHERE history.ref_kind=session_binding.ref_kind
-                                    AND history.ref=session_binding.ref
-                                  ORDER BY since_ms DESC LIMIT 1), ?6), held_on, role
+                "SELECT {columns}
                  FROM session_binding
                   WHERE agent_id=?1
                     {open_clause}
@@ -546,7 +548,6 @@ impl RegistryStore {
                         after.map(|cursor| cursor.session_ref.as_str()),
                         // One extra row says whether another page follows.
                         i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1),
-                        crate::NETWORK_ABSENT,
                     ],
                     AgentSession::from_row,
                 )?

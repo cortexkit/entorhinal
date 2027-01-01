@@ -5,6 +5,9 @@ use rusqlite::params;
 use super::*;
 use crate::{agent, SessionRegistration, MIGRATIONS};
 
+#[path = "session_registration_revision_tests.rs"]
+mod registration_revision;
+
 const AGENT: &str = "agent_0123456789abcdef";
 const OTHER: &str = "agent_fedcba9876543210";
 const RETIRED: &str = "agent_00000000000000aa";
@@ -1078,6 +1081,7 @@ fn agent_sessions_pages_newest_first_and_cursor_survives_inserts() {
             ended_at_ms: None,
             network: "unknown".into(),
             held_on: None,
+            registration_revision: 1,
         }
     );
     assert_eq!(first.sessions[1].ended_at_ms, Some(25));

@@ -398,6 +398,18 @@ fn activation_downgrades_a_colliding_row_to_a_placeholder_and_still_activates() 
     assert!(rows
         .iter()
         .all(|r| r.harness.is_none() && r.session_id.is_none() && r.registered_by == "move"));
+    let revisions = f
+        .store
+        .read(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT registration_revision FROM session_binding WHERE agent_id=?1")?;
+            let revisions = stmt.query_map([AGENT], |row| row.get::<_, i64>(0))?;
+            revisions.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert!(revisions.iter().all(|revision| *revision > 1));
+    assert_ne!(revisions[0], revisions[1]);
     assert_eq!(
         rows.iter()
             .find(|r| r.session_ref == by_host.session_ref)

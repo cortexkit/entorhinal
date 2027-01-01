@@ -2341,6 +2341,7 @@ mod tests {
                 "agent-data/v1",
                 "call-modes/v1",
                 "agent-session-role/v1",
+                "agent-session-registration-revision/v1",
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
                 "catalog-review-flow-template-text/v1",

@@ -3848,6 +3848,7 @@ impl ProjectsHandler {
             let clock = self.clock;
             let residence = self.residence();
             let hub_selected = self.hub_backend_selected();
+            let liveness = self.liveness.clone();
             let worker = tokio::task::spawn_blocking(move || {
                 // On a single-worker test runtime this panics before SQLite if
                 // registration is ever moved from this blocking thread back onto
@@ -3867,6 +3868,7 @@ impl ProjectsHandler {
                             now,
                             clock,
                             context,
+                            &liveness,
                         )
                     },
                 )

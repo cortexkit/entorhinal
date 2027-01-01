@@ -4262,6 +4262,7 @@ fn manifest() -> ModuleManifest {
             // refuses the unknown field, so callers send it only while the
             // live provider declares this.
             sessions::SESSION_ROLE_CAPABILITY.to_owned(),
+            sessions::SESSION_REGISTRATION_REVISION_CAPABILITY.to_owned(),
             // `catalog.review_prepare` and `catalog.review_get` accept `accepts: ["picks.packages"]`.
             "catalog-review-picks-packages/v1".to_owned(),
             // They also accept `picks.grant`, `catalog.review_picked_grants` is
@@ -7829,6 +7830,7 @@ mod tests {
                 "agent-data/v1",
                 "call-modes/v1",
                 "agent-session-role/v1",
+                "agent-session-registration-revision/v1",
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
                 "catalog-review-flow-template-text/v1",

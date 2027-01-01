@@ -4932,6 +4932,8 @@ async fn session_role_records_match_published_files() {
     );
 }
 
+mod session_registration_revision;
+
 /// Head and delegated rows side by side: the head session carries no `role`
 /// member at all, while the delegated session carries `"delegated"`. Both
 /// rows always carry `registered_at_ms`, with the head older so the
