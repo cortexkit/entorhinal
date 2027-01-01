@@ -45,6 +45,26 @@ pub(super) fn move_gate(box_id: &str, revision: u64) -> String {
 }
 
 impl Broker {
+    pub(super) fn restore_log(&self, head: usize) {
+        self.journal.lock().unwrap().truncate(head);
+        self.journal_changed.send_replace(head);
+    }
+
+    pub(super) fn recovery_entries(&self) -> BTreeMap<String, Vec<u8>> {
+        let latest: BTreeMap<_, _> = self
+            .bucket
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with("recovery."))
+            .cloned()
+            .collect();
+        latest
+            .into_iter()
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .collect()
+    }
+
     pub(super) fn head(&self) -> usize {
         *self.changed.borrow()
     }
@@ -368,6 +388,14 @@ impl LogTransport for LinkTransport {
         })
     }
 
+    async fn join_keys(
+        &self,
+        prefix: &str,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HandlerError> {
+        crate::hub_recovery::Bucket::keys(self, prefix, usize::MAX, deadline).await
+    }
+
     async fn kv_published_at(
         &self,
         _: &str,
@@ -375,5 +403,86 @@ impl LogTransport for LinkTransport {
         _: Instant,
     ) -> Result<Option<i64>, HandlerError> {
         Ok(Some(700))
+    }
+
+    async fn recovery_bucket(
+        &self,
+        hub: &str,
+        fleet: &str,
+        _: Instant,
+    ) -> Result<Box<dyn crate::hub_recovery::Bucket>, HandlerError> {
+        if self.1.hub.movement.installed_id().as_deref() != Some(hub)
+            || self
+                .0
+                .journal
+                .lock()
+                .unwrap()
+                .first()
+                .and_then(|wire| crate::hub_identity_log::fleet_id(wire))
+                .as_deref()
+                != Some(fleet)
+        {
+            return Err(crate::hub_recovery::hub_not_ready());
+        }
+        Ok(Box::new(Self(self.0.clone(), self.1.clone(), self.2)))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::hub_recovery::Bucket for LinkTransport {
+    async fn entry(&self, key: &str, deadline: Instant) -> Result<Option<KvEntry>, HandlerError> {
+        self.kv_entry(key, deadline).await
+    }
+
+    async fn keys(
+        &self,
+        prefix: &str,
+        limit: usize,
+        _: Instant,
+    ) -> Result<Vec<String>, HandlerError> {
+        let names: std::collections::BTreeSet<_> = self
+            .0
+            .bucket
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .map(|(key, _)| key.clone())
+            .collect();
+        if names.len() > limit {
+            return Err(crate::hub_recovery::hub_not_ready());
+        }
+        Ok(names.into_iter().collect())
+    }
+
+    async fn quota(&self, _: Instant) -> Result<crate::hub_recovery::Quota, HandlerError> {
+        Ok(crate::hub_recovery::Quota {
+            remaining: 60 * 1024 * 1024,
+            sequence: self.0.head() as u64,
+        })
+    }
+
+    fn write_bytes(&self, _: &str, size: usize, _: crate::hub_recovery::Quota) -> u64 {
+        size as u64
+    }
+
+    async fn create(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        quota: crate::hub_recovery::Quota,
+        _: Instant,
+    ) -> Result<bool, HandlerError> {
+        let mut bucket = self.0.bucket.lock().unwrap();
+        if quota.sequence != bucket.len() as u64 || bucket.iter().any(|(name, _)| name == key) {
+            return Ok(false);
+        }
+        bucket.push((key.into(), bytes));
+        self.0.changed.send_replace(bucket.len());
+        Ok(true)
+    }
+
+    async fn delete(&self, key: &str, expected: u64, _: Instant) -> Result<(), HandlerError> {
+        self.0.write(key, expected, Vec::new()).map(|_| ())
     }
 }

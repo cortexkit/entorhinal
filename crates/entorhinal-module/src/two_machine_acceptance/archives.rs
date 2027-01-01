@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 mod broker;
 mod machine;
+mod recovery;
 mod samples;
 mod vectors;
 pub(crate) use samples::{
