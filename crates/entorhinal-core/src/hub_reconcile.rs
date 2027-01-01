@@ -207,7 +207,9 @@ pub(crate) fn incident(conn: &Connection) -> rusqlite::Result<Option<Incident>> 
 }
 
 pub(crate) fn clear_local_reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tx.execute_batch("DELETE FROM pending_reconcile; DELETE FROM hub_reconcile_incident; DELETE FROM hub_reconcile_status;")
+    crate::hub_recovery::clear(tx)?;
+    tx.execute_batch("DELETE FROM pending_reconcile; DELETE FROM hub_reconcile_incident; DELETE FROM hub_reconcile_status;
+                      UPDATE identity_log_state SET recovery_revision=0 WHERE id=1;")
 }
 
 pub(crate) fn require_no_pending_reconcile(conn: &Connection) -> rusqlite::Result<()> {
@@ -318,6 +320,16 @@ impl RegistryStore {
         recovery_id: &str,
         witnesses: &[String],
     ) -> Result<(), RegistryError> {
+        self.record_start_plan_with_intents(incident_id, recovery_id, witnesses, &[])
+    }
+
+    pub fn record_start_plan_with_intents(
+        &self,
+        incident_id: &str,
+        recovery_id: &str,
+        witnesses: &[String],
+        intents: &[crate::hub_recovery::RecoveryIntent],
+    ) -> Result<(), RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
                 let Some(open) =
@@ -332,7 +344,7 @@ impl RegistryStore {
                     )));
                 }
                 let witnesses = json!(witnesses);
-                Ok(match (open.recovery_id, open.witnesses_json) {
+                let result = match (open.recovery_id, open.witnesses_json) {
                     (Some(id), Some(prior)) if id == recovery_id && prior == witnesses => Ok(()),
                     (None, None) if !open.start_acknowledged => {
                         tx.execute(
@@ -346,7 +358,11 @@ impl RegistryStore {
                         "recovery_conflict",
                         "A different permission recovery start plan is already recorded",
                     )),
-                })
+                };
+                if result.is_ok() {
+                    crate::hub_recovery::save_intents(tx, intents)?;
+                }
+                Ok(result)
             })
             .map_err(RegistryError::Store)?
     }

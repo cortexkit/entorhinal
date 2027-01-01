@@ -3,6 +3,7 @@
 
 pub(super) mod peers;
 mod read;
+mod recovery;
 mod vouch;
 pub(super) use read::{admit, METHOD};
 #[cfg(test)]

@@ -18,6 +18,7 @@ pub(crate) struct Review {
     pub(crate) local_session_agents: Vec<String>,
     pub(crate) entries: Vec<(String, Value)>,
     pub(crate) machine_name: String,
+    pub(crate) surviving_episodes: std::collections::BTreeMap<String, u64>,
 }
 
 pub(super) fn require_no_incident(
@@ -354,6 +355,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             crate::hub_membership::reconcile_members(&local.entries, &local.anchors)?;
         let (target_active, target_removed) =
             crate::hub_membership::reconcile_members(&target, &anchors)?;
+        let surviving_episodes = target_active
+            .iter()
+            .filter_map(|id| {
+                isolated
+                    .membership
+                    .open_episode(id, head)
+                    .map(|ep| (id.clone(), ep))
+            })
+            .collect();
         classified.set_witnesses(local_active, target_active, &target_removed, &id.origin);
         if !open_moves.is_empty()
             || local.pending["agent_move"]
@@ -372,6 +382,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             local_session_agents,
             entries,
             machine_name,
+            surviving_episodes,
         })
     }
 }

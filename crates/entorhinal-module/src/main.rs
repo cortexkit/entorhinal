@@ -139,6 +139,7 @@ mod hub_membership;
 mod hub_move;
 mod hub_moves;
 mod hub_reconcile;
+mod hub_recovery;
 mod hub_residence;
 mod hub_setup_health;
 mod hub_switch;
@@ -911,6 +912,7 @@ impl SessionKey {
 
 struct ProjectsHandler {
     permission_recovery: Arc<dyn hub_reconcile::callosum::PermissionRecoveryClient>,
+    recovery_writer: Arc<tokio::sync::Mutex<()>>,
     store: Arc<Mutex<Option<RegistryStore>>>,
     hello_refusal: Arc<HelloRefusal>,
     health: Arc<HealthGauges>,
@@ -1244,6 +1246,7 @@ const MUTATING_METHODS: &[&str] = &[
     hub_move::COMMITTED,
     hub_join::APPLY,
     hub_reconcile::APPLY,
+    hub_recovery::PUBLISH,
     hub_join::CANCEL,
     hub_leave::PREPARE,
     hub_leave::FINALIZE,
@@ -1539,6 +1542,7 @@ impl ProjectsHandler {
             permission_recovery: hub_reconcile::callosum::default_client(
                 permission_connector.clone(),
             ),
+            recovery_writer: Arc::default(),
             hello_refusal: Arc::new(HelloRefusal::default()),
             health,
             liveness: Arc::new(Mutex::new(LivenessState::default())),
@@ -1702,7 +1706,10 @@ impl ProjectsHandler {
         if matches!(method, hub_reconcile::REPORT | hub_reconcile::APPLY) {
             hub_reconcile::admit(&admission)?;
         }
-        if hub_leave::METHODS.contains(&method) || method == hub_move::COMMITTED {
+        if hub_leave::METHODS.contains(&method)
+            || method == hub_move::COMMITTED
+            || hub_recovery::METHODS.contains(&method)
+        {
             hub_leave::admit(&admission)?;
             return Ok((admission, None));
         }
@@ -2536,6 +2543,19 @@ impl ProjectsHandler {
             return match self
                 .hub_reconcile_status(request.params, key, received)
                 .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if hub_recovery::METHODS.contains(&request.method.as_str()) {
+            return match Box::pin(self.serve_recovery(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
             {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
@@ -4221,6 +4241,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_reconcile::REPORT, ManagementOperationKind::Query, "Review the split in this computer's installed hub history; Direct only."),
                 management_operation(hub_reconcile::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed split-history reconciliation; Direct only, with operator presence and Connected Devices permission recovery."),
                 management_operation(hub_reconcile::STATUS, ManagementOperationKind::Query, "Read durable split-history reconciliation progress and Connected Devices permission recovery status."),
+                management_operation(hub_recovery::PUBLISH, ManagementOperationKind::Mutate, "Publish a signed permission recovery record; local reserved:callosum only."),
+                management_operation(hub_recovery::READ, ManagementOperationKind::Query, "Read a verified permission recovery page or receipt; local reserved:callosum only."),
+                management_operation(hub_recovery::WITNESS, ManagementOperationKind::Query, "Read verified permission recovery witness evidence; local reserved:callosum only."),
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, after Verify it's you."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and Fonso identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and Fonso identifier changes in join order."),
@@ -7946,6 +7969,9 @@ mod tests {
             (hub_reconcile::REPORT, "query"),
             (hub_reconcile::APPLY, "mutate"),
             (hub_reconcile::STATUS, "query"),
+            (hub_recovery::PUBLISH, "mutate"),
+            (hub_recovery::READ, "query"),
+            (hub_recovery::WITNESS, "query"),
             (hub_join::CANCEL, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),

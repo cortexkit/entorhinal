@@ -389,6 +389,7 @@ fn step(tx: &Transaction<'_>, from: i64, to: i64) -> rusqlite::Result<()> {
 
 pub(crate) fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     crate::hub_reconcile::require_no_pending_reconcile(tx)?;
+    crate::hub_recovery::clear(tx)?;
     crate::store_origin::clear_local_projections(tx, true)?;
     crate::mail_assignments::clear_local(tx)?;
     tx.execute_batch(

@@ -1142,6 +1142,11 @@ impl Residence {
         arrival_head: &mut Option<u64>,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        // Recovery has its own membership rules and machine-local evidence
+        // table. It must not enter the residence cache that moves can carry.
+        if entry.key.starts_with("recovery.") {
+            return Ok(());
+        }
         let _apply = timeout_at(deadline, self.health.hub.movement.residence_apply.lock())
             .await
             .map_err(|_| not_ready())?;

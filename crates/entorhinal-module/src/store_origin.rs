@@ -144,6 +144,7 @@ impl ProjectsHandler {
         }
         if method != ADOPT
             && (MUTATING_METHODS.contains(&method)
+                || crate::hub_recovery::METHODS.contains(&method)
                 || (cortexkit_role_agent_data::REQUIRED_OPS.contains(&method)
                     && !matches!(
                         method,
