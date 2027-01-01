@@ -7,7 +7,7 @@ use crate::{sql_integer::unsigned, RegistryError, RegistryStore};
 pub const ENVELOPE_LIMIT: usize = 15_872;
 pub const PAGE_LIMIT: u64 = 4_096;
 
-pub(crate) const V87_HUB_RECOVERY: &str = "
+pub(crate) const V86_HUB_RECOVERY: &str = "
 ALTER TABLE identity_log_state ADD COLUMN recovery_revision INTEGER NOT NULL DEFAULT 0
     CHECK(recovery_revision >= 0);
 CREATE TABLE hub_recovery_record (

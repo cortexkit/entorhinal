@@ -3,7 +3,7 @@ use crate::{hub_move, mutations::domain, RegistryError};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 
-pub(crate) const V85_HUB_LEAVE_REVIEW: &str = "
+pub(crate) const V84_HUB_LEAVE_REVIEW: &str = "
 ALTER TABLE hub_leave_reservation RENAME TO hub_leave_reservation_v80;
 CREATE TABLE hub_leave_reservation (
     id INTEGER PRIMARY KEY CHECK(id=1),

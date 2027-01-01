@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RegistryError, RegistryStore};
 
-pub(crate) const V86_MAIL_HISTORY_OUTBOX: &str = "
+pub(crate) const V85_MAIL_HISTORY_OUTBOX: &str = "
 CREATE TABLE mail_history_outbox (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL,

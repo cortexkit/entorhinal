@@ -1754,7 +1754,7 @@ pub(crate) fn mint(domain: &str, name: &str, roots: &[String]) -> String {
     format!("pj-{}", &h.finalize().to_hex()[..16])
 }
 
-fn project_id_was_removed(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+pub(crate) fn project_id_was_removed(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     // The origin records the remove request; other replicas record the
     // shared projection's project deletion instead.
     conn.query_row(

@@ -2490,9 +2490,6 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
-        if let Err(error) = self.admit_store_method(&request.method) {
-            return error.into_outcome();
-        }
         if request.method == restore_ops::HERE {
             return match Box::pin(self.serve_restore_here(request.params, key, received)).await {
                 Ok(body) => HandlerOutcome::Response(body),
