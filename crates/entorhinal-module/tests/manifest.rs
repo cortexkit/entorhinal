@@ -302,7 +302,7 @@ fn release_manifest_declares_the_store_version_this_build_writes() {
     assert_eq!(restore.how, cortexkit_restore::manifest::How::Command);
     assert_eq!(
         restore.how_joined,
-        Some(cortexkit_restore::manifest::How::Running)
+        Some(cortexkit_restore::manifest::How::Command)
     );
     assert!(restore.copies);
     assert!(restore.after.is_empty());

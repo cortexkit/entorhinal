@@ -37,7 +37,7 @@ MANIFEST_NAME = "release-manifest.json"
 # handed in) and while it is running for a joined-fleet restore.
 RESTORE_DECLARATION = {
     "how": "command",
-    "how_joined": "running",
+    "how_joined": "command",
     "copies": True,
 }
 # Every file `assemble` writes, and so every file a release publishes.

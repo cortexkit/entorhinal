@@ -300,7 +300,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
         restore = json.loads(
             subprocess.check_output([sys.executable, assets.__file__, "restore"], text=True)
         )
-        self.assertEqual(restore, {"how": "command", "how_joined": "running", "copies": True})
+        self.assertEqual(restore, {"how": "command", "how_joined": "command", "copies": True})
         manifest = {
             "binaries": {BINARY: {"reports": VERSION}},
             "stores": stores,

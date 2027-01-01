@@ -7,74 +7,47 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
 };
 
-use cortexkit_causes::{Cause, Group};
 use cortexkit_cli_output::{errln, Report};
 use cortexkit_restore::{
     answer::{codes, Answer, AnswerError, AnswerResult, CountRow, HereNow, Progress},
     call::{Call, CallKind, EXIT_WRONG_CALL},
     folder::{Destination, FolderError, Handoff},
     plan::Plan,
-    run::{HereReply, Phase, Step},
+    run::{Phase, Step},
     What,
 };
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use entorhinal_core::{
     store_restore::{
-        check_offline_restore_lease, inspect_offline_store_here, inspect_store_path_readonly,
+        check_offline_restore_lease, inspect_offline_store_here,
         stage_and_adopt_backup_store_guarded, undo_restore_swap, LocalOriginCheck,
         OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
         RestoreInventory,
     },
     SCHEMA_VERSION,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
-use subc_client_rs::{CallError, CallOptions, ConsumerOptions, SubcConsumer};
-use subc_protocol::{BindIdentity, RouteTarget};
+use subc_client_rs::{ConsumerOptions, SubcConsumer};
 
 use crate::{
     restore_ops::{
         comes_back_fonsos, decode_restore_run_reply, here_now_rows, identities, RestoreRunClient,
-        RestoreRunFetchError, HERE, RESTORE_RUN_TIMEOUT, TAKE_ALL, TAKE_CHECK,
+        RestoreRunFetchError, RESTORE_RUN_TIMEOUT,
     },
     DEFAULT_STORAGE_NAMESPACE, MODULE_ID,
 };
 
+mod first_start;
+mod fleet;
+pub(super) use first_start::start_takeover;
+
 const STORE_ENTRY: &str = "entorhinal/store";
 const ORIGIN_REFUSAL: &str = "fonso_not_made_here";
-const FONSOS_NOT_TAKEN_OVER: &str = "fonsos_not_taken_over";
-const UNKNOWN_SOURCE_CHECK_SENTENCE: &str =
-    "CortexKit doesn't know which computer this backup is from, so no Fonsos will be taken over automatically.";
-const UNKNOWN_SOURCE_PLACE_SENTENCE: &str =
-    "CortexKit doesn't know which computer this backup is from, so its Fonsos weren't taken over. Under Computers, choose the old computer and take them over here.";
 
 // Refusals travel with their structured values up to the single answer writer.
 type Decision<T> = Result<T, Box<Answer>>;
-
-#[derive(Deserialize)]
-struct JoinedTakeReply {
-    comes_back: Vec<CountRow>,
-    here_now: Vec<HereNow>,
-    skipped_archived: Vec<String>,
-    #[serde(default)]
-    retired: Vec<String>,
-    #[serde(default)]
-    taken: Vec<String>,
-    #[serde(default)]
-    already_here: Vec<String>,
-    #[serde(default)]
-    unknown_source: bool,
-}
-
-#[async_trait::async_trait]
-trait JoinedRestoreRpc: Sync {
-    async fn restore_here(&self) -> Decision<HereReply>;
-    async fn restore_take_check(&self, run: &str) -> Decision<JoinedTakeReply>;
-    async fn restore_take_all(&self, run: &str) -> Decision<JoinedTakeReply>;
-}
 
 /// Queries the local CortexKit service for the active restore run while the
 /// module itself may be stopped, using the local socket or pipe only (no TCP).
@@ -98,72 +71,6 @@ impl RestoreRunClient for LocalRestoreRunClient {
             run_id,
             consumer.restore_run(run_id, RESTORE_RUN_TIMEOUT).await,
         )
-    }
-}
-
-struct LiveJoinedRestoreRpc;
-
-impl LiveJoinedRestoreRpc {
-    async fn call(&self, method: &str, params: Value) -> Decision<Vec<u8>> {
-        let consumer = SubcConsumer::connect_default_local(ConsumerOptions::default())
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, method, "could not connect to request restore");
-                joined_refusal("hub_not_ready", None)
-            })?;
-        consumer
-            .call(
-                RouteTarget::ManagementSurface {
-                    module_id: MODULE_ID.into(),
-                },
-                BindIdentity::new("ck-entorhinal", "operator"),
-                json!({"method": method, "params": params})
-                    .to_string()
-                    .into_bytes(),
-                CallOptions {
-                    timeout: if method == TAKE_ALL {
-                        Duration::from_secs(150)
-                    } else {
-                        Duration::from_secs(15)
-                    },
-                    ..CallOptions::default()
-                },
-            )
-            .await
-            .map_err(|error| {
-                crate::log_client::warn_call_error(MODULE_ID, "management_surface", method, &error);
-                match error {
-                    CallError::Module(body) => joined_refusal(&body.code, body.detail),
-                    _ => joined_refusal("hub_not_ready", None),
-                }
-            })
-    }
-
-    async fn take(&self, method: &str, run: &str) -> Decision<JoinedTakeReply> {
-        #[derive(Deserialize)]
-        struct Envelope {
-            result: JoinedTakeReply,
-        }
-        let bytes = self.call(method, json!({"restore_run": run})).await?;
-        serde_json::from_slice::<Envelope>(&bytes)
-            .map(|reply| reply.result)
-            .map_err(|_| joined_refusal("hub_not_ready", None))
-    }
-}
-
-#[async_trait::async_trait]
-impl JoinedRestoreRpc for LiveJoinedRestoreRpc {
-    async fn restore_here(&self) -> Decision<HereReply> {
-        let bytes = self.call(HERE, json!({})).await?;
-        HereReply::read(&bytes).map_err(|_| joined_refusal("hub_not_ready", None))
-    }
-
-    async fn restore_take_check(&self, run: &str) -> Decision<JoinedTakeReply> {
-        self.take(TAKE_CHECK, run).await
-    }
-
-    async fn restore_take_all(&self, run: &str) -> Decision<JoinedTakeReply> {
-        self.take(TAKE_ALL, run).await
     }
 }
 
@@ -222,7 +129,6 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     match runtime.block_on(write_call(
         &call,
         &LocalRestoreRunClient,
-        &LiveJoinedRestoreRpc,
         default_data_dir,
         io::stdout().lock(),
     )) {
@@ -234,36 +140,29 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-async fn write_call<W: Write>(
+pub(crate) async fn write_call<W: Write>(
     call: &Call,
     client: &dyn RestoreRunClient,
-    joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
     writer: W,
 ) -> Result<i32, AnswerError> {
     if call.json {
         let mut progress = Progress::new(writer, What::FONSOS);
         let mut output_error = None;
-        let answer = execute(
-            call,
-            client,
-            joined,
-            default_data_dir,
-            &mut |done, total| {
-                // Finish the restore even if a progress line cannot be delivered.
-                // A later successful answer cannot repair that incomplete stream.
-                if output_error.is_none() {
-                    output_error = progress.worked(done, total).err();
-                }
-            },
-        )
+        let answer = execute(call, client, default_data_dir, &mut |done, total| {
+            // Finish the restore even if a progress line cannot be delivered.
+            // A later successful answer cannot repair that incomplete stream.
+            if output_error.is_none() {
+                output_error = progress.worked(done, total).err();
+            }
+        })
         .await;
         if let Some(error) = output_error {
             return Err(error);
         }
         progress.write_answer(&answer)
     } else {
-        let answer = execute(call, client, joined, default_data_dir, &mut |_, _| {}).await;
+        let answer = execute(call, client, default_data_dir, &mut |_, _| {}).await;
         answer.validate()?;
         let mut report = Report::new(writer);
         writeln!(report, "{}", answer.sentence)?;
@@ -275,18 +174,16 @@ async fn write_call<W: Write>(
 async fn execute(
     call: &Call,
     client: &dyn RestoreRunClient,
-    joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Answer {
-    let outcome = execute_call(call, client, joined, default_data_dir, progress).await;
+    let outcome = execute_call(call, client, default_data_dir, progress).await;
     outcome.unwrap_or_else(|answer| *answer)
 }
 
 async fn execute_call(
     call: &Call,
     client: &dyn RestoreRunClient,
-    joined: &dyn JoinedRestoreRpc,
     default_data_dir: Option<PathBuf>,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Decision<Answer> {
@@ -311,9 +208,6 @@ async fn execute_call(
         if step.phase != phase {
             return Err(joined_refusal(codes::RUN_UNKNOWN, None));
         }
-        if plan.joined {
-            return execute_joined(phase, run, plan, joined, progress).await;
-        }
         Some((plan, step))
     } else {
         None
@@ -325,12 +219,20 @@ async fn execute_call(
                 AnswerResult::Nothing,
                 "The local store was inspected without changing it.",
             );
-            answer.here_now = offline_rows(inspect_offline_store_here(&data_dir.join("store.db")))?;
+            answer.here_now = offline_rows(
+                inspect_offline_store_here(&data_dir.join("store.db")),
+                false,
+            )?;
             Ok(answer)
         }
         CallKind::Undo { folder } => {
             if let Some((_, step)) = verified {
                 require_same_folder(step.undo.as_deref(), folder)?;
+            }
+            if let Some(run) = call.run.as_deref() {
+                if let Some(answer) = first_start::undo(&data_dir, &descriptor, run)? {
+                    return Ok(answer);
+                }
             }
             undo_restore_swap(&data_dir, folder, &descriptor).map_err(restore_error)?;
             let mut answer = Answer::new(AnswerResult::Undone, "The local restore was taken back.");
@@ -347,80 +249,6 @@ async fn execute_call(
             };
             offline.take(folder, phase == Phase::Check, replace, progress)
         }
-    }
-}
-
-async fn execute_joined(
-    phase: Phase,
-    run: &str,
-    plan: &Plan,
-    joined: &dyn JoinedRestoreRpc,
-    progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Decision<Answer> {
-    match phase {
-        Phase::Here => {
-            let reply = joined.restore_here().await?;
-            if let Some(refusal) = reply.refused {
-                return Err(joined_refusal(&refusal.code, Some(json!(refusal.values))));
-            }
-            let mut answer = Answer::new(
-                AnswerResult::Nothing,
-                "The running store was inspected without changing it.",
-            );
-            answer.here_now = reply.here_now;
-            Ok(answer)
-        }
-        Phase::Undo => Ok(Answer::new(
-            AnswerResult::Nothing,
-            "No local files were replaced in a joined restore.",
-        )),
-        Phase::Check | Phase::Place => {
-            let unknown_source = plan.lost.is_none();
-            let (mut answer, reply) = if phase == Phase::Check {
-                let reply = joined.restore_take_check(run).await?;
-                let answer = if unknown_source || reply.unknown_source {
-                    Answer::new(AnswerResult::Nothing, UNKNOWN_SOURCE_CHECK_SENTENCE)
-                } else {
-                    Answer::new(
-                        AnswerResult::WouldPlace,
-                        "The Fonsos can be brought back from the fleet.",
-                    )
-                };
-                (answer, reply)
-            } else {
-                let reply = joined.restore_take_all(run).await?;
-                if unknown_source || reply.unknown_source {
-                    let answer = Answer::new(AnswerResult::Nothing, UNKNOWN_SOURCE_PLACE_SENTENCE)
-                        .with_todo(Cause::new(FONSOS_NOT_TAKEN_OVER, Group::OTHER))
-                        .map_err(|_| joined_refusal("hub_not_ready", None))?;
-                    (answer, reply)
-                } else {
-                    let done = (reply.taken.len() + reply.retired.len()) as u64;
-                    progress(done, Some(done));
-                    (
-                        Answer::new(
-                            AnswerResult::Placed,
-                            "The Fonsos were brought back from the fleet.",
-                        ),
-                        reply,
-                    )
-                }
-            };
-            answer.here_now = reply.here_now;
-            answer.comes_back = reply.comes_back;
-            answer
-                .extra
-                .insert("skipped_archived".into(), json!(reply.skipped_archived));
-            if phase == Phase::Place {
-                answer.extra.insert("retired".into(), json!(reply.retired));
-                answer.extra.insert("taken".into(), json!(reply.taken));
-                answer
-                    .extra
-                    .insert("already_here".into(), json!(reply.already_here));
-            }
-            Ok(answer)
-        }
-        _ => Err(joined_refusal(codes::RUN_UNKNOWN, None)),
     }
 }
 
@@ -529,33 +357,41 @@ fn restore_error(error: OfflineRestoreError) -> Box<Answer> {
     }
 }
 
-fn offline_rows(inspection: OfflineHereInspection) -> Decision<Vec<HereNow>> {
-    match inspection {
+fn offline_rows(inspection: OfflineHereInspection, replace_store: bool) -> Decision<Vec<HereNow>> {
+    let rows = |fonsos, inventory| {
+        here_now_rows(fonsos, inventory).map_err(|_| {
+            refused(
+                codes::HERE_UNREADABLE,
+                "The local store inventory could not be reported.",
+            )
+        })
+    };
+    match &inspection {
         OfflineHereInspection::Missing => Ok(vec![]),
         OfflineHereInspection::Unreadable(error) => {
             tracing::warn!(%error, "could not read local restore inventory");
             Ok(vec![HereNow::unreadable_store()])
         }
-        OfflineHereInspection::Joined => Err(refused(
-            codes::IN_USE,
-            "This store belongs to a fleet. Inspect it through the running module.",
-        )),
+        OfflineHereInspection::Joined {
+            inventory,
+            projected_here,
+            fleet,
+        } => {
+            if replace_store {
+                rows(&inventory.fonsos, Some(inventory))
+            } else {
+                let solo = !fleet::has_peers(fleet, fleet.origin.as_deref().unwrap_or_default());
+                rows(projected_here, solo.then_some(inventory))
+            }
+        }
         OfflineHereInspection::Local {
             origin: LocalOriginCheck::NotMadeHere(bad),
             ..
-        } => Err(joined_refusal(
-            ORIGIN_REFUSAL,
-            Some(json!(identities(&bad))),
-        )),
+        } => Err(joined_refusal(ORIGIN_REFUSAL, Some(json!(identities(bad))))),
         OfflineHereInspection::Local {
             inventory,
             origin: LocalOriginCheck::MadeHere(fonsos),
-        } => here_now_rows(&fonsos, Some(&inventory)).map_err(|_| {
-            refused(
-                codes::HERE_UNREADABLE,
-                "The local store inventory could not be reported.",
-            )
-        }),
+        } => rows(fonsos, Some(inventory)),
     }
 }
 
@@ -626,7 +462,7 @@ impl OfflineCall<'_> {
         check_only: bool,
         replace: bool,
     ) -> Decision<Vec<HereNow>> {
-        let here_now = offline_rows(inspection)?;
+        let here_now = offline_rows(inspection, true)?;
         if let Some((plan, _)) = self.verified {
             if let Err(not_in_plan) = plan.may_delete(MODULE_ID, &here_now) {
                 return Err(Box::new(not_in_plan.refusal()));
@@ -647,48 +483,31 @@ impl OfflineCall<'_> {
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Decision<Answer> {
         let step = self.verified.map(|(_, step)| step);
-        if let Some(step) = step {
-            require_same_folder(step.folder.as_deref(), folder)?;
-            if step.undo.is_none() || step.document_sha256.is_none() {
-                return Err(joined_refusal(codes::RUN_UNKNOWN, None));
-            }
-        }
-        let handoff = Handoff::open(folder, MODULE_ID).map_err(folder_error)?;
-        let document_sha256 = handoff.document_sha256().map_err(folder_error)?;
-        if let Some((plan, step)) = self.verified {
-            if step.document_sha256.as_deref() != Some(&document_sha256) {
-                return Err(refused(
-                    codes::FOLDER_UNREADABLE,
-                    "The backup document does not match the confirmed restore step.",
-                ));
-            }
-            let handoff_source = handoff
-                .computer
-                .as_ref()
-                .and_then(|computer| computer.machine_id.as_deref());
-            let plan_source = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
-            // Source IDs are compared only when restoring another computer's
-            // backup (`this_computer: false`): restoring this computer's own
-            // backup names this computer in `handoff.computer` while `plan.lost`
-            // is absent unless the account holds a second entry for it.
-            if handoff.this_computer != plan.this_computer
-                || (!plan.this_computer && handoff_source != plan_source)
-            {
-                return Err(refused(
-                    codes::FOLDER_UNREADABLE,
-                    "The backup source computer does not match the confirmed restore plan.",
-                ));
-            }
-        }
-        handoff.verify().map_err(folder_error)?;
-        let backup = backup_path(&handoff)?;
+        let prepared = fleet::PreparedBackup::read(folder, self.verified)?;
         let db_path = self.data_dir.join("store.db");
+        let here = inspect_offline_store_here(&db_path);
+        let decision = self.placement(&prepared.inspection.fleet, &here);
+        decision.refusal()?;
+        if matches!(decision, fleet::Placement::AlreadyCurrent) {
+            return Ok(Answer::new(AnswerResult::Nothing, fleet::ALREADY_CURRENT));
+        }
+        if matches!(decision, fleet::Placement::SameFleet) {
+            return self.same_fleet(&prepared, here, check_only);
+        }
+        let fleet::PreparedBackup {
+            handoff,
+            path: backup,
+            inspection,
+            digest: document_sha256,
+        } = prepared;
         if db_path.exists() {
             check_offline_restore_lease(&self.data_dir, &self.descriptor).map_err(restore_error)?;
         }
-        let here_now = self.authorize(inspect_offline_store_here(&db_path), check_only, replace)?;
-        let inspection = inspect_store_path_readonly(&backup).map_err(backup_error)?;
+        let here_now = self.authorize(here, check_only, replace)?;
         let undo = if let Some(step) = step {
+            if step.undo.is_none() {
+                return Err(joined_refusal(codes::RUN_UNKNOWN, None));
+            }
             if let Some(handoff_undo) = handoff.undo.as_deref() {
                 require_same_folder(step.undo.as_deref(), Path::new(handoff_undo))?;
             }
@@ -710,10 +529,18 @@ impl OfflineCall<'_> {
                 )
             })?;
             let adoption = RestoreAdoption {
-                source_machine_id: handoff
-                    .computer
-                    .as_ref()
-                    .and_then(|computer| computer.machine_id.as_deref())
+                preserve_fleet_for: self.verified.map(|(plan, _)| plan.here.machine_id.as_str()),
+                source_machine_id: self
+                    .verified
+                    .and_then(|(plan, _)| plan.lost.as_ref())
+                    .map(|lost| lost.machine_id.as_str())
+                    .or(inspection.fleet.origin.as_deref())
+                    .or_else(|| {
+                        handoff
+                            .computer
+                            .as_ref()
+                            .and_then(|computer| computer.machine_id.as_deref())
+                    })
                     .unwrap_or("unknown"),
                 restore_run: self
                     .run
@@ -730,8 +557,14 @@ impl OfflineCall<'_> {
                 &self.descriptor,
                 adoption,
                 Some(&mut |done, total| progress(done, Some(total))),
-                |inspection| {
-                    under_lease = self.authorize(inspection, false, replace);
+                |here| {
+                    under_lease = match self.placement(&inspection.fleet, &here) {
+                        fleet::Placement::ReplaceStore => self.authorize(here, false, replace),
+                        fleet::Placement::SameFleet | fleet::Placement::AlreadyCurrent => {
+                            Err(joined_refusal(codes::PLAN_CHANGED, None))
+                        }
+                        other => other.refusal().map(|()| Vec::new()),
+                    };
                     under_lease.is_ok()
                 },
             );
@@ -747,6 +580,8 @@ impl OfflineCall<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod fleet_fixtures;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -770,7 +605,6 @@ mod cli_output_tests {
                     let result = write_call(
                         &call,
                         &UnavailableRestoreRunClient,
-                        &LiveJoinedRestoreRpc,
                         Some(scratch.path().to_path_buf()),
                         fail(kind),
                     )
@@ -816,7 +650,6 @@ mod cli_output_tests {
         let result = write_call(
             &call,
             &UnavailableRestoreRunClient,
-            &LiveJoinedRestoreRpc,
             Some(data.clone()),
             &mut writer,
         )
