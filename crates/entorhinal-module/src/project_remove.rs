@@ -307,7 +307,19 @@ impl ProjectsHandler {
         struct Empty {}
         let _: Empty = serde_json::from_value(params).map_err(invalid_params)?;
         let rows = self.with_store(|store| store.removed_projects())?;
-        encode_result(json!({"projects": rows}))
+        let projects: Vec<_> = rows
+            .into_iter()
+            .map(|row| {
+                let mut item = json!({"project_id":row.project_id,"name":row.name});
+                // The registry did not exist before 2000. A timestamp that small
+                // (including old zero sentinels or seconds) is not a removal time.
+                if row.removed_at_ms >= 946_684_800_000 {
+                    item["removed_at_ms"] = json!(row.removed_at_ms);
+                }
+                item
+            })
+            .collect();
+        encode_result(json!({"projects": projects}))
     }
 
     pub(super) fn project_removal_receipts(
