@@ -221,6 +221,16 @@
           "type": "name"
         }
       ]
+    },
+    {
+      "code": "ask_move_project_to_workspace",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a project is moved into an existing workspace.",
+      "values": [
+        {"name": "name", "type": "name"},
+        {"name": "workspace", "type": "name"},
+        {"name": "computer", "type": "name"}
+      ]
     }
   ]
 }

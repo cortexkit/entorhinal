@@ -2219,7 +2219,7 @@ mod tests {
             "project.relocate_root",
             "project.folder_add",
             "project.folder_cancel",
-            "assign_workspace",
+            crate::record_creation::ASSIGN,
             "set_workspace_root",
             "approve_workspace_root",
             "approve_workspace_root_confirmed",

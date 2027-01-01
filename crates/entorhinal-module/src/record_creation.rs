@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(super) use entorhinal_core::record_creation::WORKSPACE;
+pub(super) const ASSIGN: &str = "assign_workspace";
 
 pub(super) fn phone(admission: &RouteAdmission) -> bool {
     admission
@@ -82,6 +83,18 @@ fn normalize_phone(method: &str, params: &mut Value) -> Result<(), HandlerError>
             params[field] = json!(value.trim());
         }
     }
+    if method == ASSIGN {
+        if params["requestKey"]
+            .as_str()
+            .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "requestKey must not be empty",
+            ));
+        }
+        return Ok(());
+    }
     trim(params, "name");
     if method == WORKSPACE {
         return Ok(());
@@ -114,6 +127,18 @@ fn normalize_phone(method: &str, params: &mut Value) -> Result<(), HandlerError>
         params["workspace"] = workspace;
     }
     Ok(())
+}
+
+pub(super) fn assignment_question(name: &str, workspace: &str, computer: &str) -> PhoneQuestion {
+    PhoneQuestion::new(
+        "ask_move_project_to_workspace",
+        "Move project {name} into the workspace {workspace} on {computer}?",
+        &[
+            ("name", name),
+            ("workspace", workspace),
+            ("computer", computer),
+        ],
+    )
 }
 
 pub(super) struct PhoneReplay {
@@ -306,5 +331,6 @@ pub(super) fn sample_questions(name: &str, workspace: &str, computer: &str) -> V
         question(&project(None), None, computer),
         question(&project(None), Some(workspace), computer),
         question(&project(Some(workspace)), None, computer),
+        assignment_question(name, workspace, computer),
     ]
 }

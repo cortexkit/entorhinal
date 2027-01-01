@@ -9,7 +9,11 @@ use crate::{
 pub const WORKSPACE: &str = "create_workspace";
 const MAX_NAME: usize = 80;
 
-fn check_phone_digest(conn: &Connection, key: &str, digest: &str) -> Result<(), RegistryError> {
+pub(crate) fn check_phone_digest(
+    conn: &Connection,
+    key: &str,
+    digest: &str,
+) -> Result<(), RegistryError> {
     let saved: Option<String> = conn.query_row(
         "SELECT json_extract(payload_json,'$.phone_creation_digest') FROM registry_journal WHERE request_key=?1",
         [key],

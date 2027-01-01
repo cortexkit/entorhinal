@@ -3,6 +3,132 @@ use crate::{record_creation::WORKSPACE as CREATE, RouteAdmission};
 use subc_protocol::scope::FederatedPeerClass;
 
 #[tokio::test]
+async fn phone_assignment_matches_published_file() {
+    use crate::record_creation::ASSIGN;
+    let mut f = Place::new("phone-assignment").await;
+    let store = f.store();
+    for (id, name) in [(WORKSPACE, "Studio"), (OTHER_WORKSPACE, "Annex")] {
+        store
+            .with_principal("test")
+            .create_workspace_at(
+                entorhinal_core::CreateWorkspaceRequest {
+                    workspace_id: id.into(),
+                    name: name.into(),
+                },
+                700,
+            )
+            .unwrap();
+    }
+    f.seed(UNPLACED, "Notes", None, &[]);
+    let place = json!({"projectId":UNPLACED,"workspaceId":WORKSPACE,"requestKey":"phone-place"});
+    let no_stamp = (83, 1);
+    f.fixture.handler.route_admissions().insert(
+        no_stamp,
+        RouteAdmission::from_bind(Some(crate::tests::reserved("callosum")), None),
+    );
+    assert_eq!(
+        refusal(f.fixture.outcome(no_stamp, ASSIGN, place.clone()).await)["code"],
+        "write_not_permitted"
+    );
+    f.bind_paired(PAIRED_PHONE, crate::tests::phone_stamp(None))
+        .await;
+    let unplace = json!({"projectId":UNPLACED,"workspaceId":null,"requestKey":"phone-unplace"});
+    assert_eq!(
+        refusal(f.fixture.outcome(PAIRED_PHONE, ASSIGN, unplace).await)["code"],
+        "write_not_permitted"
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 0);
+
+    let placed = f
+        .record("place", PAIRED_PHONE, ASSIGN, place.clone(), None)
+        .await;
+    assert_eq!(placed["result"]["workspaceId"], WORKSPACE);
+    assert_prompt(
+        &f,
+        1,
+        &["Move project \"Notes\" into the workspace \"Studio\" on \"this computer\"?"],
+    );
+    assert_eq!(
+        f.prompt.words.lock().unwrap().as_ref().unwrap()["code"],
+        "ask_move_project_to_workspace"
+    );
+    assert_eq!(
+        f.record("replay", PAIRED_PHONE, ASSIGN, place, None).await,
+        placed
+    );
+    let wrong =
+        json!({"projectId":UNPLACED,"workspaceId":OTHER_WORKSPACE,"requestKey":"phone-place"});
+    assert_eq!(
+        refusal(f.fixture.outcome(PAIRED_PHONE, ASSIGN, wrong).await)["code"],
+        "request_key_conflict"
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+
+    let move_to_annex =
+        json!({"projectId":UNPLACED,"workspaceId":OTHER_WORKSPACE,"requestKey":"phone-move"});
+    let moved = f
+        .record("move", PAIRED_PHONE, ASSIGN, move_to_annex, None)
+        .await;
+    assert_eq!(moved["result"]["workspaceId"], OTHER_WORKSPACE);
+    assert_prompt(
+        &f,
+        2,
+        &["Move project \"Notes\" into the workspace \"Annex\""],
+    );
+    f.publish("phone-assignment.json");
+}
+
+#[tokio::test]
+async fn phone_assignment_checks_conflicts_before_and_after_the_question() {
+    use crate::record_creation::ASSIGN;
+    let f = Place::new("phone-assignment-conflicts").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    f.seed("pj-annex", "Annex", Some(OTHER_WORKSPACE), &[]);
+    f.cutover().await;
+    f.agent(HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
+    f.agent(OTHER_HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":"pj-annex","request_key":"annex-head"}));
+    f.bind_paired(PAIRED_PHONE, crate::tests::phone_stamp(None))
+        .await;
+    let params =
+        json!({"projectId":PROJECT,"workspaceId":OTHER_WORKSPACE,"requestKey":"phone-move-atlas"});
+    let conflict = f
+        .fixture
+        .outcome(PAIRED_PHONE, ASSIGN, params.clone())
+        .await;
+    assert_eq!(refusal(conflict)["code"], "name_conflict");
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 0);
+
+    f.fixture
+        .success(
+            CORE,
+            "agent.rename",
+            rename(OTHER_HEAD, "Lena", "release-annex-name"),
+        )
+        .await;
+    let stale = f
+        .during_prompt_on(PAIRED_PHONE, ASSIGN, params.clone(), async {
+            f.fixture
+                .success(
+                    CORE,
+                    "agent.rename",
+                    rename(OTHER_HEAD, "Mira", "reclaim-annex-name"),
+                )
+                .await;
+            Some(Ok(()))
+        })
+        .await;
+    assert_eq!(refusal(stale)["code"], "operator_approval_stale");
+    let projects = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    let atlas = projects["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["projectId"] == PROJECT)
+        .unwrap();
+    assert_eq!(atlas["workspaceId"], WORKSPACE);
+}
+
+#[tokio::test]
 async fn phone_creation_matches_published_file() {
     let mut f = Place::new("phone-creation").await;
     f.bind_paired(PAIRED_PHONE, crate::tests::phone_stamp(None))
