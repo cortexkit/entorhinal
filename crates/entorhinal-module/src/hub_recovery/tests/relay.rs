@@ -45,7 +45,7 @@ fn changed_signature(bytes: &[u8]) -> Vec<u8> {
 
 #[tokio::test]
 async fn hub_recovery_replays_callosum_ingest_and_only_wakes_for_new_evidence() {
-    let f = with_peer("hub-recovery-ingest-vectors");
+    let mut f = with_peer("hub-recovery-ingest-vectors");
     let (hold, start) = f.start_bodies([Some(0), Some(0)]);
     let bytes = f.signed(&hold, B, 0, false).await;
     let signer = ClaustrumCredentialResolver::with_target(f.keys.clone(), 0);
@@ -57,7 +57,8 @@ async fn hub_recovery_replays_callosum_ingest_and_only_wakes_for_new_evidence() 
         prompt.as_mut().enable();
         let mut wire = bytes.clone();
         match name {
-            "accepted" | "duplicate" | "hub_not_ready" | "invalid_params" => (),
+            "accepted" | "hub_not_ready" | "invalid_params" => (),
+            "duplicate" => f.member.episodes.get_mut(&(B.into(), 0)).unwrap().1 = Some(12),
             "writer_unknown" => p["peer_machine_id"] = E.into(),
             "not_ready" => {
                 f.with_db(|db| {
@@ -143,6 +144,9 @@ async fn hub_recovery_replays_callosum_ingest_and_only_wakes_for_new_evidence() 
         assert_eq!(f.revision(), revision + u64::from(name == "accepted"));
         if matches!(name, "accepted" | "duplicate" | "signature_invalid") {
             assert_eq!(prompt.as_mut().now_or_never().is_some(), name == "accepted");
+        }
+        if name == "duplicate" {
+            f.member.episodes.get_mut(&(B.into(), 0)).unwrap().1 = None;
         }
     }
 }
