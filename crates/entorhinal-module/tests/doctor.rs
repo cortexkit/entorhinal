@@ -425,7 +425,7 @@ fn doctor_full_reports_old_root_key_independently_of_replay() {
         assert!(output.status.success(), "{output:?}");
     };
     git(&["init", "--quiet"]);
-    let canonical = fs::canonicalize(&root).unwrap();
+    let registered = RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
     let store = RegistryStore::open(&descriptor(&f.store)).unwrap();
     store
         .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
@@ -437,7 +437,7 @@ fn doctor_full_reports_old_root_key_independently_of_replay() {
         .register(RegisterRequest {
             name: "My Project".into(),
             label: Some("my-project".into()),
-            roots: vec![canonical.to_str().unwrap().into()],
+            roots: vec![registered],
             ..Default::default()
         })
         .unwrap();
@@ -459,7 +459,7 @@ fn doctor_full_reports_old_root_key_independently_of_replay() {
         &EvidenceValue::Ref("My Project".into())
     );
     assert!(
-        matches!(evidence(warning, "root_path"), EvidenceValue::Path { path, .. } if fs::canonicalize(path).unwrap() == canonical)
+        matches!(evidence(warning, "root_path"), EvidenceValue::Path { path, .. } if fs::canonicalize(path).unwrap() == fs::canonicalize(&root).unwrap())
     );
     assert!(f.check(Mode::Quick).findings().is_empty());
     f.connection()

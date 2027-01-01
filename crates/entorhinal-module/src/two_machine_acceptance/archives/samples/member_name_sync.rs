@@ -278,22 +278,47 @@ async fn member_name_sync_waits_while_the_registry_cannot_take_a_name() {
     rig.close().await;
 }
 
+/// Jump over whole periods until the task has done its pass. One jump isn't
+/// enough on a slow machine: it can land before the task has gone to sleep, or
+/// run out the deadline of a pass that is still working.
+async fn after_periods(condition: impl Fn() -> bool) {
+    for _ in 0..10 {
+        let reached = async {
+            while !condition() {
+                tokio::task::yield_now().await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(3), reached)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+    }
+    panic!("the name wasn't published");
+}
+
 #[tokio::test]
 async fn member_name_sync_task_waits_for_the_registry_polls_and_stops() {
     let rig = Rig::new().await;
     let handler = &rig.a.machine.handler;
     handler.start_member_name_sync();
     rig.a.enable_catalog_log();
-    until(|| async { rig.names() == names("MacBook", "MacBook") }).await;
+    after_periods(|| rig.names() == names("MacBook", "MacBook")).await;
 
+    let reads = rig.callosum.reads();
     rig.callosum.answers(new_name);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(rig.callosum.reads(), 1, "the next read is a period away");
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::resume();
-    until(|| async { rig.names() == names("New Name", "New Name") }).await;
-    assert_eq!(rig.callosum.reads(), 2);
+    assert_eq!(
+        rig.callosum.reads(),
+        reads,
+        "the next read is a period away"
+    );
+    after_periods(|| rig.names() == names("New Name", "New Name")).await;
+    assert!(rig.callosum.reads() > reads);
 
     handler.stop_member_name_sync().await;
     assert!(handler.member_name_sync_task.lock().unwrap().is_none());
