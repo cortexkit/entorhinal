@@ -632,6 +632,9 @@ fn validate(request: &Request) -> Result<(), TransportError> {
         ));
     }
     if let Request::Seal(seal) = request {
+        if seal.agent_id.is_some() != seal.claim_epoch.is_some() {
+            return Err(refuse("invalid_request", None));
+        }
         // Stream labels identify modules, refs are 16-byte hex and digests are
         // SHA-256 hex (AGENT_SYNC.md, move step 3; cut_ops::parse_items).
         if seal.items.len() > ITEM_CAP {
@@ -1609,6 +1612,8 @@ mod tests {
     }
     fn seal(id: &str, items: Vec<CutItem>) -> SealRequest {
         SealRequest {
+            agent_id: None,
+            claim_epoch: None,
             receiver: None,
             archive: None,
             cut_id: id.into(),
@@ -2189,6 +2194,8 @@ mod release_tests {
         door.script("cut.seal", Effect::Seal(SealState::Published, None));
         door.client()
             .seal(&SealRequest {
+                agent_id: None,
+                claim_epoch: None,
                 receiver: None,
                 archive: None,
                 cut_id: request.cut_id.clone(),
