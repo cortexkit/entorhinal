@@ -302,12 +302,15 @@ async fn recovery_origin_deletes_removed_witness_pages_only_after_finish() {
 }
 
 #[derive(Default)]
-struct StatusScript(Mutex<Vec<String>>);
+struct StatusScript {
+    calls: Mutex<Vec<String>>,
+    unsupported: bool,
+}
 
 #[async_trait::async_trait]
 impl PermissionRecoveryClient for StatusScript {
     async fn advertises_permission_recovery(&self, _: Instant) -> Result<bool, HandlerError> {
-        Ok(true)
+        Ok(!self.unsupported)
     }
     async fn hold(&self, _: &IncidentIdentity, _: Instant) -> Result<HoldOutcome, HandlerError> {
         unreachable!()
@@ -326,7 +329,7 @@ impl PermissionRecoveryClient for StatusScript {
         id: &str,
         _: Instant,
     ) -> Result<Option<PermissionRecoveryStatus>, HandlerError> {
-        let mut calls = self.0.lock().unwrap();
+        let mut calls = self.calls.lock().unwrap();
         calls.push(id.into());
         match calls.len() {
             1 => Err(crate::hub_reconcile::callosum::unavailable()),
@@ -364,14 +367,14 @@ async fn recovery_status_unavailable_stays_open_until_terminal_and_new_facts_ski
         poll.run(&f.sql, &script, &health, A, deadline)
             .await
             .unwrap();
-        assert_eq!(script.0.lock().unwrap().len(), 1);
+        assert_eq!(script.calls.lock().unwrap().len(), 1);
         observe(&f, &page(&f, A)).await;
         assert!(poll
             .run(&f.sql, &script, &health, A, deadline)
             .await
             .unwrap()
             .is_some());
-        assert_eq!(script.0.lock().unwrap().len(), 2);
+        assert_eq!(script.calls.lock().unwrap().len(), 2);
         assert!(!f
             .sql
             .test_store()
@@ -391,6 +394,34 @@ async fn recovery_status_unavailable_stays_open_until_terminal_and_new_facts_ski
             .is_none());
         assert!(health.summary().is_none());
         assert!(f
+            .sql
+            .test_store()
+            .hub_recovery_finished(&f.identity.incident_id)
+            .unwrap());
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_health_claims_no_pause_when_connected_devices_cannot_pause() {
+    use crate::two_machine_acceptance::drive;
+    drive(Box::pin(async {
+        let f = Fixture::new("recovery-old-devices", &sample(), A, B);
+        start(&f).await;
+        let script = StatusScript {
+            unsupported: true,
+            ..Default::default()
+        };
+        let health = Health::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let next = RecoveryPoll::default()
+            .run(&f.sql, &script, &health, A, deadline)
+            .await
+            .unwrap();
+        assert!(next.is_some(), "an update may bring the capability");
+        assert!(health.summary().is_none());
+        assert!(script.calls.lock().unwrap().is_empty());
+        assert!(!f
             .sql
             .test_store()
             .hub_recovery_finished(&f.identity.incident_id)

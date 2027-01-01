@@ -72,7 +72,7 @@ impl ProjectsHandler {
                         reply["permission_recovery"] = json!(permission);
                         finished
                     }
-                    StatusLookup::Current(None) => false,
+                    StatusLookup::Current(None) | StatusLookup::Unsupported => false,
                 };
             if finished && reply["state"] == "waiting_permissions" {
                 reply["state"] = json!("done");
