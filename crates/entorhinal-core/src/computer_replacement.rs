@@ -336,6 +336,8 @@ impl RegistryStore {
         | ReplacementTransition::NeedsKeptRejoin(row) = &transition
         {
             *cached = Some(row.clone());
+            drop(cached);
+            self.notify_current_sessions();
         }
         Ok(transition)
     }
@@ -366,6 +368,8 @@ impl RegistryStore {
             return Ok(KeptReleaseReport::default());
         };
         *cached = Some(row);
+        drop(cached);
+        self.notify_current_sessions();
         Ok(KeptReleaseReport { applied: true })
     }
 
@@ -416,6 +420,8 @@ impl RegistryStore {
             return Ok(KeptReleaseReport::default());
         };
         *cached = Some(row);
+        drop(cached);
+        self.notify_current_sessions();
         Ok(KeptReleaseReport { applied: true })
     }
 }

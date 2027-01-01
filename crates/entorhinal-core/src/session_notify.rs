@@ -23,7 +23,10 @@ pub struct SessionChanges {
 type Listener = Arc<dyn Fn(SessionChanges) + Send + Sync>;
 
 #[derive(Clone, Default)]
-pub(crate) struct SessionNotifications(Arc<Mutex<Option<Listener>>>);
+pub(crate) struct SessionNotifications {
+    bindings: Arc<Mutex<Option<Listener>>>,
+    pub(crate) current: crate::current_sessions::Notifications,
+}
 
 pub(crate) fn key_for_host(
     conn: &Connection,
@@ -105,7 +108,7 @@ impl RegistryStore {
     /// Install a nonblocking listener shared by store clones. Calls happen only
     /// after a successful commit, outside the writer lock. Do not retain the store.
     pub fn set_session_change_listener(&self, listener: Listener) {
-        *self.session_notifications.0.lock().unwrap() = Some(listener);
+        *self.session_notifications.bindings.lock().unwrap() = Some(listener);
     }
 
     pub(crate) fn notify_session_changes(&self, keys: Vec<SessionChangeKey>) {
@@ -120,7 +123,8 @@ impl RegistryStore {
         keys.sort();
         keys.dedup();
         if !keys.is_empty() || resync_agent.is_some() {
-            let listener = self.session_notifications.0.lock().unwrap().clone();
+            self.notify_current_sessions();
+            let listener = self.session_notifications.bindings.lock().unwrap().clone();
             if let Some(listener) = listener {
                 listener(SessionChanges { keys, resync_agent });
             }

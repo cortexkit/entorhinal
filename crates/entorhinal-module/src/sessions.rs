@@ -68,6 +68,7 @@ pub(super) const READ_METHODS: &[&str] = &[
     SESSION_FOR_REF,
     SESSION_LIVENESS,
     SESSIONS,
+    crate::current_sessions::QUERY,
     SESSION_FOR_RUNNER,
     SESSION_RESIDENCE,
     SESSION_FOR_HARNESS,
@@ -86,6 +87,7 @@ const RESOLVE_DEADLINE: Duration = Duration::from_secs(5);
 pub(crate) const SESSION_ROLE_CAPABILITY: &str = "agent-session-role/v1";
 pub(crate) use registration_revision::CAPABILITY as SESSION_REGISTRATION_REVISION_CAPABILITY;
 mod registration_revision;
+pub(super) use registration_revision::row_liveness;
 
 const REF_KIND_MAX: usize = 64;
 const REF_MAX: usize = 512;

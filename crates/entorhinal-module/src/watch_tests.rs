@@ -11,6 +11,9 @@ mod derived;
 #[path = "sessions_watch_tests.rs"]
 mod sessions;
 
+#[path = "current_sessions_tests.rs"]
+mod current_sessions;
+
 #[path = "role_lease_vectors.rs"]
 mod role_lease_vectors;
 

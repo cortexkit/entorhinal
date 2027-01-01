@@ -897,7 +897,7 @@ impl RegistryStore {
         now: i64,
         race: Option<&crate::hub_move::HubEpochReseedRace>,
     ) -> Result<bool, RegistryError> {
-        self.with_where_hub_changes(|tx| {
+        self.with_where_hub_changes(key, |tx| {
             if let Some((value, body)) = accepted {
                 if let Some(race) = race {
                     if !crate::hub_move::seed_mint_matches(tx, race.base, &race.mint_id)? {
@@ -964,7 +964,7 @@ impl RegistryStore {
         if revision >= expected_old_revision {
             return Ok(false);
         }
-        self.with_where_hub_changes(|tx| {
+        self.with_where_hub_changes(key, |tx| {
             let expected_old = to_i64(expected_old_revision)?;
             let next_rev = to_i64(revision)?;
             let updated = tx.execute(
@@ -993,7 +993,7 @@ impl RegistryStore {
     /// A held revision is neither accepted nor refused. Keep the last accepted
     /// value for judgement when replay or a roster change makes this one verifiable.
     pub fn hold_hub_kv(&self, key: &str, revision: u64) -> Result<(), RegistryError> {
-        self.with_where_hub_changes(|tx| {
+        self.with_where_hub_changes(key, |tx| {
             tx.execute(
                 "INSERT INTO hub_kv_cache(key,revision,integrity_failed) VALUES(?1,?2,0)
                  ON CONFLICT(key) DO UPDATE SET revision=?2,integrity_failed=0

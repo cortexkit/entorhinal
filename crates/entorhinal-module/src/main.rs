@@ -167,6 +167,7 @@ mod register_many;
 mod relocate_root;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
+mod current_sessions;
 #[allow(dead_code)]
 mod participant_client;
 #[cfg(test)]
@@ -3106,6 +3107,7 @@ impl ProjectsHandler {
             sessions::SET_DATA_REFS => self.set_data_refs(request.params),
             sessions::FOR_SESSION => self.for_session(request.params),
             sessions::SESSIONS => self.agent_sessions(request.params),
+            current_sessions::QUERY => self.agent_current_sessions(request.params),
             sessions::SESSION_FOR_RUNNER => self.session_for_runner(request.params),
             sessions::SESSION_RESIDENCE => self.session_residence(request.params),
             sessions::SESSION_FOR_HARNESS => self.session_for_harness(request.params),
@@ -3817,6 +3819,8 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     ("agent.session_for_harness", PhoneOperationDetails { audience: &["app", "phone"], title: "Find a Fonso by session id", description: "Find the Fonso, project folder, and network access history for a session." }),
     ("agent.sessions", PhoneOperationDetails { audience: &["app", "phone"], title: "List a Fonso's sessions", description: "List a Fonso's recent sessions with their activity status and network access." }),
     ("agent.sessions_watch", PhoneOperationDetails { audience: &["app"], title: "Follow a Fonso's session changes", description: "Follow session binding changes and moves live." }),
+    (current_sessions::QUERY, PhoneOperationDetails { audience: &["app", "phone"], title: "List current Fonso chats", description: "List the current chats held on this computer." }),
+    (current_sessions::WATCH, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow current Fonso chats", description: "Follow changes to this computer's list of current chats." }),
     ("agent.where", PhoneOperationDetails { audience: &["phone"], title: "Find where a Fonso is running", description: "See which computer is holding a Fonso and whether that location is known." }),
     ("agent.where_many", PhoneOperationDetails { audience: &["phone"], title: "Find where several Fonsos are", description: "See which computers are holding up to 64 Fonsos, in the order you ask." }),
     ("agent.where_watch", PhoneOperationDetails { audience: &["phone"], title: "Follow Fonso locations", description: "Follow changes to which computers hold your Fonsos." }),
@@ -4272,6 +4276,7 @@ fn manifest() -> ModuleManifest {
                 (watches::CATALOG_INSTALLED, "Watch for changes to the installed catalog inventory on this computer."),
                 (watches::PROJECT_COMPUTERS, "Watch for changes that may affect the computers listed for projects and workspaces, until cancelled or drained."),
                 (watches::SESSIONS, "Watch a Fonso's session binding changes, including runner moves, until cancelled or drained."),
+                (current_sessions::WATCH, "Watch for changes to this computer's list of current Fonso chats."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
             ].into_iter().map(|(method, description)| {
                 management_operation(method, ManagementOperationKind::Query, description)
@@ -4346,6 +4351,7 @@ fn manifest() -> ModuleManifest {
             // live provider declares this.
             sessions::SESSION_ROLE_CAPABILITY.to_owned(),
             sessions::SESSION_REGISTRATION_REVISION_CAPABILITY.to_owned(),
+            current_sessions::CAPABILITY.to_owned(),
             // `catalog.review_prepare` and `catalog.review_get` accept `accepts: ["picks.packages"]`.
             "catalog-review-picks-packages/v1".to_owned(),
             // They also accept `picks.grant`, `catalog.review_picked_grants` is
@@ -4398,6 +4404,7 @@ fn manifest() -> ModuleManifest {
         (watches::PROJECT_COMPUTERS.to_owned(), OperationDelivery::WATCH),
         (project_folder::WATCH.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
+        (current_sessions::WATCH.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
         (mail_assignments::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
@@ -4560,6 +4567,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.set_data_refs" => "Replace the references to a Fonso's data that no session runs, such as sealed parts of older messages; the same set again writes nothing. Moves and archives carry them. Refused unless this computer holds the Fonso. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.end_session" => "Mark a host session's binding ended, idempotently; an unknown session answers found: false. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.sessions" => "List a Fonso's session bindings newest first, with runner, end time, liveness and current network access, paged by an opaque cursor.",
+        current_sessions::QUERY => "List the newest registered head chat for each Fonso on this computer, paged by Fonso id.",
         retired_chats::METHOD => "List this computer's chats of Fonsos retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only.",
         "agent.session_for_runner" => "Resolve a runner and session id to its Fonso binding, harness, project root and network access history. Sessions registered without a runner are not found; look those up with agent.for_session.",
         "agent.session_residence" => "Read whether this machine holds a runner's session Fonso from one local cache snapshot.",
@@ -7522,6 +7530,8 @@ mod tests {
                 "agent.archive_targets",
                 "agent.archive_watch",
                 "agent.archives",
+                "agent.current_sessions",
+                "agent.current_sessions_watch",
                 "agent.for_session",
                 "agent.move",
                 "agent.move_abort",
@@ -7595,6 +7605,8 @@ mod tests {
             [
                 "agent.archive_targets",
                 "agent.avatar_read",
+                "agent.current_sessions",
+                "agent.current_sessions_watch",
                 "agent.fleet_identity",
                 "agent.fleet_identity_watch",
                 "agent.move",
@@ -7924,6 +7936,7 @@ mod tests {
                 "call-modes/v1",
                 "agent-session-role/v1",
                 "agent-session-registration-revision/v1",
+                "agent-current-sessions/v1",
                 "catalog-review-picks-packages/v1",
                 "catalog-review-picks-grant/v1",
                 "catalog-review-flow-template-text/v1",
@@ -7980,6 +7993,7 @@ mod tests {
             (hub_leave::FINALIZE, "mutate"),
             (hub_leave::ABORT, "mutate"),
             (retired_chats::METHOD, "query"),
+            (current_sessions::QUERY, "query"),
             ("catalog.install_generation", "query"),
             ("catalog.install_status", "query"),
             ("catalog.ack_activation", "mutate"),

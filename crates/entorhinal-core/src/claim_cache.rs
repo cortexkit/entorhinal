@@ -259,6 +259,7 @@ pub struct HubClaimContext<'a> {
 
 /// How to interpret the local whereabouts snapshot. The hub context supplies
 /// watch and membership facts, while the claim body is read from SQLite.
+#[derive(Clone, Copy)]
 pub enum AgentWhereSource<'a> {
     Local,
     HubStarting,

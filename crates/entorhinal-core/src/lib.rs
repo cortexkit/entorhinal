@@ -52,6 +52,7 @@ pub mod catalog_use;
 pub mod claim_cache;
 pub mod computer_replacement;
 pub mod context;
+pub mod current_sessions;
 mod derived_tables;
 pub mod folder_approval;
 pub mod grant_revoke;

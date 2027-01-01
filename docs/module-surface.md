@@ -72,7 +72,7 @@ while the module runs.
 
 ## Capabilities
 
-entorhinal provides `project-identity/v1`, `agent-identity/v1`,
+entorhinal provides `project-identity/v1`, `agent-identity/v1`, `agent-current-sessions/v1`,
 `permissions/v1`, `grant-revoke/v1` and `tool-provider/v1` (with the call-modes capability of the
 tool-provider role). It requires none. Shared registry state lives on the hub;
 reads use the local store and watches. Fonso moves use engram's session door
@@ -1256,6 +1256,8 @@ stay on the computer that launched them and do not block a move.
 | `agent.sessions {agent_id, cursor?, limit?, open?}` | query | any | One Fonso's session bindings, newest registration first, ties by `(ref_kind, ref)`: `{sessions: [{runner, session, harness, ref_kind, ref, project_root, registered_at_ms, ended_at_ms, liveness, network}], next_cursor}`. `limit` defaults to 100, at most 500; `next_cursor` is opaque and null on the last page. `liveness` is `active`, `gone` or `unknown` as `agent.session_liveness` answers it, and `gone` when the mirror cannot vouch for a session whose binding has ended. `network` is the binding's current network value, `unknown` with no history. A retired Fonso still lists; an unknown id refuses `unknown_agent`. |
 | `agent.retired_chats {cursor?, limit?}` | query | `reserved:magic-context` only (`caller_forbidden` otherwise, `Direct` included) | This computer's chats of Fonsos retired with reason `deleted`, directly or at the end of a merge chain: `{chats: [{retired_agent_id, agent_id, opened_here, harness, session, ref_kind, ref, role?, also_held_by: [{agent_id, harness}]}], next_cursor, caught_up, incarnation}`. Bindings carried in by a move and never opened here are listed with `opened_here: false` and null `harness` and `session`. `also_held_by` names other bindings holding the same session id under another harness whose Fonso is outside the chat's retired chain. Ordered and keyset-paged by `(retired_agent_id, ref_kind, ref)`; `limit` as `agent.sessions`. `caught_up` is true when the hub log tail has applied up to the hub head it read at its last connection, and always true off a hub. Samples and reader rules: `test-vectors/agent-retired-chats-v1/`. |
 | `agent.sessions_watch {agent_id, open?}` | watch | any | Session binding changes for one Fonso, with the same rows and ordering as `agent.sessions`. Opens with `{kind:"resync", sessions:[...]}` when all rows fit its default page; otherwise `{kind:"resync", truncated:true}` tells the client to read `agent.sessions`. Subsequent `{kind:"changes", sessions:[...], removed:[{harness,session}]}` notices report committed registrations, rekeys, runner/harness changes, ends, reopenings, network changes, move imports and pruning. `open:true` excludes ended bindings and reports an end as removed. Unknown fields refuse `invalid_request`; unknown Fonsos refuse `unknown_agent`. Buffer lag or an oversized notice forces resync rather than losing changes. Legacy bindings without host keys appear only in resyncs. Shares the 16-watch cap, 192 KiB notice limit and 200 ms quiet / 1 s ceiling debounce; ends on cancellation or drain. |
+| `agent.current_sessions {cursor?, limit?}` | query | any | The current chats on this computer, one per eligible Fonso, in `agent_id` order. Replies `{sessions, next_cursor, revision, incarnation}`. Default `limit` is 100; allowed range 1–200. Continue with the opaque `next_cursor`, null on the last page. `invalid_cursor` means restart from the first page. |
+| `agent.current_sessions_watch {}` | watch | any | Opens with a cursor-only `{kind:"resync", cursor:{incarnation, seq}}`, then sends the same shape when current chats may have changed. Re-read `agent.current_sessions` from the first page; `seq` is local to the stream, not the list revision. Reconnect with `{}`. Uses the shared per-route and global limits and 200 ms quiet / 1 s ceiling debounce. |
 | `agent.session_for_runner {runner, session}` | query | any | The Fonso, harness, reference, project root and end time bound to a runner's session id, with `network` (the current value, `unknown` with no history) and `network_history: [{network, since_ms}]`, oldest first and empty with no history. Sessions registered without a runner are `not_found` here; look those up with `agent.session_for_harness {harness, session}`. |
 | `agent.session_residence {runner, session}` | query | any | Whether this machine holds a session's Fonso, from one local read snapshot of its binding, open move, cached claim and self identity. Replies `{state, agent_id?, held_on?, holder?, holder_name?, epoch?, cut_id?, read_at_ms?}` with absent fields omitted, never null. Unknown fields, an empty or over-64-byte runner, control characters in the runner, or an empty or over-256-byte session refuse `invalid_request`. |
 | `agent.session_for_harness {harness, session}` | query | any | Resolve a host session regardless of its runner, with exactly the same reply as `agent.session_for_runner`: `agent_id`, `runner` (null when unrecorded), `session`, `harness`, `ref_kind`, `ref`, `project_root`, `ended_at_ms`, `network`, `network_history` and `incarnation`, plus `heldOn` when data is on another machine. Requires a 1–32-byte harness and 1–256-byte session; unknown fields or malformed requests refuse `invalid_request`, and unknown sessions refuse `not_found`. |
@@ -1299,6 +1301,25 @@ stay on the computer that launched them and do not block a move.
 | `role.fence` | query | any | Fence for curation; the version is the hub KV revision of `role.<name>` or, without a hub, the local generation. |
 | `role.take` | mutate | Direct, after Verify it's you | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
 | `agent.take` | mutate | Direct, after Verify it's you | On a ready hub, take a Fonso whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims Fonsos carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
+
+Each `agent.current_sessions` row is `{agent_id, harness, runner, session,
+ref_kind, ref, project_root, registered_at_ms, ended_at_ms, liveness,
+registration_revision}`. The session fields use `agent.sessions` encoding:
+`runner`, `project_root` and `ended_at_ms` are null when unrecorded; liveness
+is `active`, `gone` or `unknown`. A Fonso's current chat is its newest head
+binding by registration revision, with the same tie-break as registration
+itself. An ended head still counts. If that binding is held on another
+computer or has no harness or host session, no older chat takes its place.
+Delegated bindings, retired or merged Fonsos, Fonsos with an open move, and
+archive or other-computer holders do not appear. Sharing off and known
+epoch-zero `unclaimed` count as here. Stale but known residence can count;
+unknown residence and integrity failures do not.
+
+Pages with the same `(incarnation, revision)` come from the same list, except
+for liveness. A changed list advances the revision and invalidates earlier
+page cursors. The watch can send a notice without a revision change, but a
+liveness-only update never sends one. Open the watch before reading the first
+page to avoid missing a change. See the [served samples](../test-vectors/agent-current-sessions-v1/README.md).
 
 For `catalog.review_prepare`, `update: {name, version}` accepts an exact
 version of an installed catalog dependency without selecting it as a root.
