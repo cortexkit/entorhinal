@@ -53,6 +53,7 @@ pub(super) struct MoveState {
     changed: tokio::sync::Notify,
     installs: AtomicU64,
     join_target: Mutex<Option<(crate::hub_join::Target, String)>>,
+    pub join_wait: crate::hub_join::wait::JoinWait,
     pub join_keys: crate::hub_join::KeySource,
     pub join_fetch: tokio::sync::Mutex<crate::hub_join::fetch::Slot>,
     pub join_changes: AtomicU64,
@@ -118,6 +119,7 @@ impl MoveState {
             Some(hub) => Some((hub, entorhinal_core::hub_leave::new_id()?)),
             None => None,
         };
+        self.join_wait.reset(target.is_some());
         self.join_changes.fetch_add(1, Ordering::Release);
         self.changed.notify_waiters();
         Ok(true)
@@ -133,6 +135,16 @@ impl MoveState {
             .unwrap()
             .as_ref()
             .map(|(target, _)| target.clone())
+    }
+
+    pub fn for_current_join(&self, selected: &crate::hub_join::Target, f: impl FnOnce()) {
+        let current = self.join_target.lock().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|(target, _)| target == selected)
+        {
+            f();
+        }
     }
 
     fn with_join_target<R>(&self, f: impl FnOnce(Option<&str>) -> R) -> R {

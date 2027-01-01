@@ -116,6 +116,7 @@ impl Slot {
                     let keys = health.hub.movement.join_keys.get();
                     drop(health);
                     let deadline = Instant::now() + FETCH_BUDGET;
+                    let mut diagnosis = None;
                     let result = async {
                         if first {
                             let bytes = connection
@@ -134,12 +135,23 @@ impl Slot {
                             &mut request,
                             &cancelled,
                             deadline,
+                            &mut diagnosis,
                         )
                         .await
                     }
                     .await;
                     if let Err(error) = &result {
                         tracing::debug!(code = %error.code, "target fleet keys not ready");
+                    }
+                    if let Some(health) = connection.health.upgrade() {
+                        let movement = &health.hub.movement;
+                        movement.for_current_join(&connection.target, || {
+                            if let Some(error) = diagnosis {
+                                movement.join_wait.fetch_result(&Err(error));
+                            } else {
+                                movement.join_wait.fetch_result(&result);
+                            }
+                        });
                     }
                     let _ = publish.send_replace(result);
                     tokio::select! {
@@ -151,6 +163,12 @@ impl Slot {
             }
             .await;
             if let Err(error) = result {
+                if let Some(health) = connection.health.upgrade() {
+                    let movement = &health.hub.movement;
+                    movement.for_current_join(&connection.target, || {
+                        movement.join_wait.fetch_result(&Err(error.clone()));
+                    });
+                }
                 let _ = publish.send_replace(Err(error));
             }
         });
@@ -263,6 +281,7 @@ async fn fetch<T: LogTransport>(
     request: &mut Option<Request>,
     cancelled: &watch::Receiver<bool>,
     deadline: Instant,
+    diagnosis: &mut Option<HandlerError>,
 ) -> Readiness {
     let connection = &reader.transport;
     let membership = &reader.membership;
@@ -279,6 +298,7 @@ async fn fetch<T: LogTransport>(
         Ok(_) => return Err(keys_pending()),
         Err(error) => {
             tracing::debug!(code = %error.code, "target epoch register not verified");
+            *diagnosis = Some(error);
             return Err(keys_pending());
         }
     };
@@ -304,6 +324,7 @@ async fn fetch<T: LogTransport>(
                 // Use a fresh request id to give a fleet member another chance.
                 *request = None;
                 tracing::debug!(code = %error.code, "target fleet wrap refused");
+                *diagnosis = Some(error);
                 return Err(keys_pending());
             }
         };
@@ -315,9 +336,10 @@ async fn fetch<T: LogTransport>(
             return Err(keys_pending());
         }
         connection.check()?;
-        keys.import(fleet, assembly.wrap())
-            .await
-            .map_err(scoped_refusal)?;
+        keys.import(fleet, assembly.wrap()).await.map_err(|error| {
+            *diagnosis = Some(error.clone());
+            scoped_refusal(error)
+        })?;
         *request = None;
         return if has_keys(keys, fleet, epoch).await? {
             Ok(())

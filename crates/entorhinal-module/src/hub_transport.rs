@@ -183,6 +183,11 @@ impl Gauges {
                 metrics["hubLogHold"] = hold.clone();
             }
         }
+        if self.movement.join_waiting_confirmation() {
+            if let Some(reason) = self.movement.join_wait.current() {
+                metrics["hubJoinWait"] = json!(reason);
+            }
+        }
         if let Ok(computers) = self.vouch_blocked_by.try_read() {
             if !computers.is_empty() {
                 metrics["hubVouchBlockedBy"] = json!(*computers);
