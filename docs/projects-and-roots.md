@@ -272,8 +272,9 @@ the folder and tries again for up to 30 minutes. It waits 2 seconds, then 5,
 then 15, and then one minute between further attempts. If you cancel while the
 job is waiting to try again, or if it gives up, the app shows where it kept the
 folder. You can use **Add folder** to register it without downloading it again.
-Other refusals stop the job right away. If the project or workspace was removed,
-the app keeps the folder and shows its location.
+Other refusals stop the job right away. The folder is then removed, unless the
+job had already waited with it or the project or workspace was removed; in those
+cases the app keeps the folder and shows its location.
 
 If registration may already have gone through, the job keeps running and can't
 be cancelled until the main computer confirms the result, even after a restart.

@@ -1626,7 +1626,6 @@ impl Work {
         let mut deadline = None;
         let mut last_transient = None;
         let mut delays = REGISTRATION_DELAYS.into_iter().chain(std::iter::repeat(60));
-        let mut open = false;
         loop {
             let result = self
                 .registration_attempt(handler, plan, status, &registration, deadline)
@@ -1638,7 +1637,7 @@ impl Work {
             // A reply deadline does not cancel a blocking registration.
             // Look up this request's outcome before retrying or cleaning up.
             self.folders.sql.wait().await;
-            match self
+            let open = match self
                 .registration_outcome(
                     &status.job_id,
                     &paths.final_path,
@@ -1647,17 +1646,14 @@ impl Work {
                 .await
             {
                 Ok(RegistrationOutcome::Done(project)) => return Ok(Some(project)),
-                Ok(RegistrationOutcome::Refused(error)) => {
-                    paths.keep |= open;
-                    return Err(error);
-                }
-                Ok(RegistrationOutcome::Pending) => open = true,
-                Ok(RegistrationOutcome::Missing) => open = false,
+                Ok(RegistrationOutcome::Refused(error)) => return Err(error),
+                Ok(RegistrationOutcome::Pending) => true,
+                Ok(RegistrationOutcome::Missing) => false,
                 Err(_) => {
                     self.hand_off_registration(status).await;
                     return Ok(None);
                 }
-            }
+            };
             let transient = transient_registration(&error);
             if transient {
                 last_transient = Some(error.code.clone());
@@ -1666,9 +1662,8 @@ impl Work {
                 && error.code == "catalog_timeout"
                 && deadline.is_some_and(|end| Instant::now() >= end)
             {
-                // The retry window can shorten an attempt's usual deadline.
-                // Keep the checkout when that deadline, not a refusal, ends the wait.
-                paths.keep = true;
+                // The retry window can shorten an attempt's usual deadline. Name
+                // what the job waited for, not that deadline.
                 return Err(registration_timed_out(
                     last_transient.as_deref().unwrap_or("hub_unavailable"),
                 ));
@@ -1687,6 +1682,10 @@ impl Work {
             if !open {
                 control.allow_cancel_between_attempts();
             }
+            // From here on the person can see and use the folder for minutes, and
+            // may even add it by hand. Whatever ends the job later, a refusal
+            // included, must leave it in place.
+            paths.keep = true;
             status.waiting_for = Some(WaitingFor::MainComputer);
             if let Err(error) = self.checkpoint(status, None).await {
                 if open {
@@ -1700,10 +1699,7 @@ impl Work {
             tokio::select! {
                 biased;
                 _ = self.folders.stop.cancelled() => return Ok(None),
-                _ = control.cancel.cancelled(), if !open => {
-                    paths.keep = true;
-                    return Err(cancelled());
-                }
+                _ = control.cancel.cancelled(), if !open => return Err(cancelled()),
                 _ = tokio::time::sleep_until(next.min(end)) => {}
             }
             if Instant::now() >= end {
@@ -1711,11 +1707,9 @@ impl Work {
                     self.hand_off_registration(status).await;
                     return Ok(None);
                 }
-                paths.keep = true;
                 return Err(registration_timed_out(&error.code));
             }
             if !open && !control.register() {
-                paths.keep = true;
                 return Err(cancelled());
             }
         }

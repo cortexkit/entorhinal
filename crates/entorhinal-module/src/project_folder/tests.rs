@@ -2011,7 +2011,9 @@ async fn project_folder_checks_repository_ownership_again_after_waiting_vectors(
     assert_eq!(failed["result"]["state"], "failed", "{failed}");
     assert_eq!(failed["result"]["reason"], "root_key_exists");
     assert!(failed["result"].get("project_id").is_none());
-    assert!(!f.root.join("Contended").exists());
+    // The folder was visible while the job waited, so it isn't deleted.
+    assert_eq!(failed["result"]["path"], json!(f.root.join("Contended")));
+    assert!(f.root.join("Contended/hello.txt").is_file());
     let mut again = request;
     again["request_key"] = json!("another-request");
     let refused = call(&f.handler, ADD, again.clone()).await;
