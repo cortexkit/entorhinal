@@ -11,7 +11,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     fleet_record::SealedBody,
-    hub_join::{self, JoinKeys, Sealed, Target},
+    hub_join::{self, timing::Steps, JoinKeys, Sealed, Target},
 };
 
 struct PreviewVault {
@@ -232,6 +232,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         runtime: &crate::hub_switch::Runtime,
         pending: PendingJoin,
         deadline: Instant,
+        timings: &mut Steps,
     ) -> Result<Value, HandlerError> {
         let movement = &runtime.health.hub.movement;
         let _join = timeout_at(deadline, movement.join_worker.lock())
@@ -308,8 +309,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             // current fleet; the saved plan knows it, so adoption can name it
             // if the vault answers `fleet_unnamed`.
             keys.remember_current(&saved.old_fleet_id);
-            Box::pin(self.ensure_join_keys(&target, deadline)).await?;
-            keys.adopt(&saved.fleet_id)
+            Steps::measure(
+                &mut timings.keys,
+                Box::pin(self.ensure_join_keys(&target, deadline)),
+            )
+            .await?;
+            Steps::measure(&mut timings.adoption, keys.adopt(&saved.fleet_id))
                 .await
                 .map_err(hub_join::scoped_refusal)?;
             advance(sql, deadline, &mut step).await?;
@@ -326,7 +331,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
         if step == 2 {
             movement.set_join_target(Some(target.clone()))?;
-            Box::pin(self.replay_join(sql.clone(), &target, deadline, false)).await?;
+            Steps::measure(
+                &mut timings.replay,
+                Box::pin(self.replay_join(sql.clone(), &target, deadline, false)),
+            )
+            .await?;
             let health = runtime.health.clone();
             sql.run(deadline, "refresh default install failures", move |store| {
                 health.catalog.refresh_default_install_failures(store);
@@ -357,19 +366,26 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 peers: self.link.peers.clone(),
             },
         ));
-        let tail = log.start_installed_tail(deadline).await?;
-        *runtime.tail.lock().unwrap() = Some(tail);
-        *runtime.shared.lock().unwrap() = Some(log.clone());
-        log.wait_join_barrier(deadline).await?;
-        for (index, original) in plan.writes.iter().enumerate() {
-            let index = index as i64 + 3;
-            if step != index {
-                continue;
+        Steps::measure(&mut timings.first_tail, async {
+            let tail = log.start_installed_tail(deadline).await?;
+            *runtime.tail.lock().unwrap() = Some(tail);
+            *runtime.shared.lock().unwrap() = Some(log.clone());
+            log.wait_join_barrier(deadline).await
+        })
+        .await?;
+        Steps::measure(&mut timings.own_entries, async {
+            for (index, original) in plan.writes.iter().enumerate() {
+                let index = index as i64 + 3;
+                if step != index {
+                    continue;
+                }
+                log.require_join_hub(&saved.hub_id)?;
+                Box::pin(log.append_join_record(original.clone(), digest, index, deadline)).await?;
+                advance(sql, deadline, &mut step).await?;
             }
-            log.require_join_hub(&saved.hub_id)?;
-            Box::pin(log.append_join_record(original.clone(), digest, index, deadline)).await?;
-            advance(sql, deadline, &mut step).await?;
-        }
+            Ok::<_, HandlerError>(())
+        })
+        .await?;
         let roots_step = plan.writes.len() as i64 + 3;
         if step == roots_step {
             let now = (runtime.clock)();
@@ -381,14 +397,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
             step += 1;
         }
-        for (index, agent) in plan.claims.iter().enumerate() {
-            if step != roots_step + index as i64 + 1 {
-                continue;
+        Steps::measure(&mut timings.residence, async {
+            for (index, agent) in plan.claims.iter().enumerate() {
+                if step != roots_step + index as i64 + 1 {
+                    continue;
+                }
+                log.require_join_hub(&saved.hub_id)?;
+                Box::pin(log.claim_joined(&plan, agent, digest, deadline)).await?;
+                advance(sql, deadline, &mut step).await?;
             }
-            log.require_join_hub(&saved.hub_id)?;
-            Box::pin(log.claim_joined(&plan, agent, digest, deadline)).await?;
-            advance(sql, deadline, &mut step).await?;
-        }
+            Ok::<_, HandlerError>(())
+        })
+        .await?;
         if step == roots_step + plan.claims.len() as i64 + 1 {
             JoinKeys::drop(keys.as_ref(), &saved.old_fleet_id)
                 .await

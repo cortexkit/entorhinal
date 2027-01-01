@@ -19,6 +19,7 @@ use crate::{fleet_record::SealedBody, hub_move::HubRef, HandlerError, ProjectsHa
 
 pub(super) mod fetch;
 pub(super) mod log_cache;
+pub(super) mod timing;
 pub(super) mod wait;
 
 pub(super) const REPORT: &str = "hub.join_report";
@@ -354,7 +355,9 @@ impl ProjectsHandler {
                 .ok_or_else(no_join)?;
             return crate::encode_result(done.report);
         }
+        let review_started = Instant::now();
         let (target, mut plan) = self.build_join_report(deadline, attempt).await?;
+        let reviews = review_started.elapsed();
         attempt.step = "report";
         // Auto-complete without a review only for a genuinely empty Direct
         // registry: no agents, projects, workspaces, profile difference, or
@@ -373,7 +376,13 @@ impl ProjectsHandler {
             attempt.step = "save";
             let pending = self.save_hub_join(&target, plan, deadline).await?;
             attempt.step = "apply";
-            Box::pin(self.run_hub_join(pending)).await?;
+            let mut timings = timing::Steps {
+                reviews,
+                ..Default::default()
+            };
+            let result = Box::pin(self.run_hub_join(pending, &mut timings)).await;
+            timings.log(REPORT, received, &result);
+            result?;
             let done = self
                 .with_store(|s| s.hub_join_result())?
                 .ok_or_else(no_join)?;
@@ -433,9 +442,11 @@ impl ProjectsHandler {
             wait::Operation::Apply,
             received,
         );
+        let mut timings = timing::Steps::default();
         let result = self
-            .apply_join_report(params, key, received, &mut attempt)
+            .apply_join_report(params, key, received, &mut attempt, &mut timings)
             .await;
+        timings.log(APPLY, received, &result);
         attempt.finish(&result);
         result
     }
@@ -446,6 +457,7 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
         attempt: &mut wait::Attempt<'_>,
+        timings: &mut timing::Steps,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(APPLY, key)?;
         self.require_no_hub_leave()?;
@@ -456,18 +468,25 @@ impl ProjectsHandler {
                 return Err(changed());
             }
             attempt.step = "apply";
-            return Box::pin(self.run_hub_join(pending)).await;
+            return Box::pin(self.run_hub_join(pending, timings)).await;
         }
-        let (target, plan) = self
-            .build_join_report(received + crate::catch_up::READ_DEADLINE, attempt)
-            .await?;
+        let (target, plan) = timing::Steps::measure(
+            &mut timings.reviews,
+            self.build_join_report(received + crate::catch_up::READ_DEADLINE, attempt),
+        )
+        .await?;
         attempt.step = "verify_report";
         if plan.report["report_digest"] != request.report_digest {
             return Err(changed());
         }
         let summary = plan.report["summary"][0].as_str().ok_or_else(changed)?;
         attempt.step = "confirmation";
-        let confirmation = match self.confirm_move_control(summary, key, received).await {
+        let confirmed = timing::Steps::measure(
+            &mut timings.confirmation,
+            self.confirm_move_control(summary, key, received),
+        )
+        .await;
+        let confirmation = match confirmed {
             Ok(confirmation) => confirmation,
             Err(error) => {
                 if error.code == "operator_declined" {
@@ -477,7 +496,11 @@ impl ProjectsHandler {
             }
         };
         let recheck = Instant::now() + crate::catch_up::READ_DEADLINE;
-        let (same_target, plan) = self.build_join_report(recheck, attempt).await?;
+        let (same_target, plan) = timing::Steps::measure(
+            &mut timings.reviews,
+            self.build_join_report(recheck, attempt),
+        )
+        .await?;
         attempt.step = "verify_report";
         if same_target != target || plan.report["report_digest"] != request.report_digest {
             return Err(changed());
@@ -493,7 +516,7 @@ impl ProjectsHandler {
             return Err(changed());
         }
         attempt.step = "apply";
-        Box::pin(self.run_hub_join(pending)).await
+        Box::pin(self.run_hub_join(pending, timings)).await
     }
 
     /// Withdraw a confirmed join that has not changed anything yet: it is at
@@ -610,13 +633,19 @@ impl ProjectsHandler {
         Ok(pending)
     }
 
-    async fn run_hub_join(&self, pending: PendingJoin) -> Result<Vec<u8>, HandlerError> {
+    async fn run_hub_join(
+        &self,
+        pending: PendingJoin,
+        timings: &mut timing::Steps,
+    ) -> Result<Vec<u8>, HandlerError> {
         let runtime = crate::hub_switch::Runtime::new(self);
         let deadline = Instant::now() + Duration::from_secs(60);
         let active = self.hub_shared_log.lock().unwrap().clone();
         let result = match (&self.hub_switch, active) {
-            (Some(switch), _) => Box::pin(switch.resume_join(&runtime, pending, deadline)).await,
-            (None, Some(log)) => log.resume_join(&runtime, pending, deadline).await,
+            (Some(switch), _) => {
+                Box::pin(switch.resume_join(&runtime, pending, deadline, timings)).await
+            }
+            (None, Some(log)) => log.resume_join(&runtime, pending, deadline, timings).await,
             (None, None) => Err(unavailable()),
         };
         if result.is_err() {

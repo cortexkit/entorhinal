@@ -615,6 +615,8 @@ impl Hub {
                 js,
                 health: self.health.clone(),
                 hub,
+                #[cfg(test)]
+                round_trips: None,
             },
             changes: Some(changes),
         })
@@ -888,6 +890,8 @@ impl Binding {
 
     async fn tail(self, applied: u64) -> Result<Subscription<LogDelivery>, Failure> {
         let stream = self.session.log().await?;
+        #[cfg(test)]
+        self.session.delay("tail_subscribe", 0).await;
         let consumer = stream
             .create_consumer(push::OrderedConfig {
                 deliver_subject: self.session.client.new_inbox(),
@@ -1018,6 +1022,17 @@ pub(super) struct Session {
     js: jetstream::Context,
     health: Arc<HealthGauges>,
     pub(super) hub: Option<crate::hub_move::HubRef>,
+    #[cfg(test)]
+    round_trips: Option<Arc<RoundTrips>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RoundTrips(std::sync::Mutex<Vec<(Instant, &'static str, u64)>>);
+
+#[cfg(test)]
+impl RoundTrips {
+    const DELAY: Duration = Duration::from_millis(20);
 }
 
 impl Session {
@@ -1031,10 +1046,25 @@ impl Session {
             js,
             health,
             hub,
+            round_trips: None,
+        }
+    }
+
+    #[cfg(test)]
+    async fn delay(&self, call: &'static str, sequence: u64) {
+        if let Some(probe) = &self.round_trips {
+            probe
+                .0
+                .lock()
+                .unwrap()
+                .push((Instant::now(), call, sequence));
+            tokio::time::sleep(RoundTrips::DELAY).await;
         }
     }
 
     async fn kv(&self) -> Result<kv::Store, Failure> {
+        #[cfg(test)]
+        self.delay("kv_info", 0).await;
         self.js.get_key_value(BUCKET).await.map_err(|error| {
             Failure::kind(
                 "kv_bucket",
@@ -1047,6 +1077,8 @@ impl Session {
     }
 
     async fn log(&self) -> Result<jetstream::stream::Stream, Failure> {
+        #[cfg(test)]
+        self.delay("head", 0).await;
         self.js
             .get_stream(LOG_STREAM)
             .await
@@ -1059,6 +1091,8 @@ impl Session {
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
         self.confirm_hub(deadline, async {
+            #[cfg(test)]
+            self.delay("entry", sequence).await;
             // A direct get only needs the stream name, not a fresh STREAM.INFO.
             let stream = self
                 .js
@@ -1135,9 +1169,10 @@ impl Session {
         deadline: Instant,
     ) -> Result<Option<kv::Entry>, HandlerError> {
         self.confirm_hub(deadline, async {
-            self.kv()
-                .await?
-                .entry(key)
+            let kv = self.kv().await?;
+            #[cfg(test)]
+            self.delay("kv_entry", 0).await;
+            kv.entry(key)
                 .await
                 .map_err(|error| Failure::kind("kv_entry", error.kind()))
         })
@@ -1161,6 +1196,8 @@ impl Session {
             // Stream MSG.GET goes to the leader. A replica serving DIRECT.GET
             // might still see the predecessor of a write that already landed.
             let subject = format!("$KV.{BUCKET}.{key}");
+            #[cfg(test)]
+            self.delay("kv_fence_entry", 0).await;
             match stream.get_last_raw_message_by_subject(&subject).await {
                 Ok(message) => {
                     let deleted = match message.headers.get("KV-Operation") {
@@ -1198,6 +1235,8 @@ impl Session {
                 .map_err(|error| Failure::kind("kv_stream", error.kind()))?;
             // The watch does not expose publish time. Read the exact revision
             // so a later PUT cannot supply the reaper's clock for this record.
+            #[cfg(test)]
+            self.delay("kv_published_at", 0).await;
             match stream.get_raw_message(revision).await {
                 Ok(message)
                     if message.sequence == revision
@@ -1305,6 +1344,8 @@ impl Session {
         }
         // The Store API combines submission and acknowledgment. After the
         // preflight we can't tell whether a timeout preceded submission.
+        #[cfg(test)]
+        self.delay("delete", 0).await;
         match timeout_at(deadline, kv.delete_expect_revision(key, Some(expected))).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) if error.kind() == kv::DeleteErrorKind::InvalidKey => {
@@ -1415,6 +1456,8 @@ impl Session {
         };
         // Once async-nats accepted the send, an absent or unreadable reply
         // cannot establish that nothing landed. Do not resend on this path.
+        #[cfg(test)]
+        self.delay("publish", 0).await;
         match timeout_at(deadline, ack).await {
             Ok(Ok(ack)) => Ok(ack.sequence),
             Ok(Err(error)) if error.kind() == PublishErrorKind::WrongLastSequence => Err(

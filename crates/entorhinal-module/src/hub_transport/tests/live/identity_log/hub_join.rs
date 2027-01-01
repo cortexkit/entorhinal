@@ -129,6 +129,7 @@ struct Scope {
     pause_adopt: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     drops: Vec<String>,
     imports: Vec<String>,
+    calls: std::collections::BTreeMap<&'static str, usize>,
     /// The target fleet's epochs the held scope has keys for.
     held: Vec<u64>,
     /// `held` when the target fleet was adopted.
@@ -161,6 +162,7 @@ impl ScopedKeys {
 #[async_trait::async_trait]
 impl VaultCall for ScopedKeys {
     async fn send(&self, method: &'static str, request: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+        *self.state.lock().unwrap().calls.entry(method).or_default() += 1;
         let request: Value = serde_json::from_slice(&request).unwrap();
         assert_eq!(request["method"], method);
         let params = &request["params"];
@@ -1679,6 +1681,9 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
     let report = result(Box::pin(ready_report(&node.handler, &server)).await);
     let request = json!({"report_digest":report["report_digest"]});
 
+    let movement = &node.handler.health.hub.movement;
+    let target = movement.join_target().unwrap();
+    let previous_cache = movement.join_log(&target);
     keys.state.lock().unwrap().interrupt_adopt = true;
     let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
     assert_eq!(code(interrupted), "vault_unavailable");
@@ -1744,6 +1749,7 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
         std::slice::from_ref(&keys.new)
     );
     assert_eq!(move_status(node)["state"], "join_pending");
+    assert!(!Arc::ptr_eq(&previous_cache, &movement.join_log(&target)));
     let mut statuses = vec![];
     assert_eq!(
         sample(
@@ -1774,10 +1780,7 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
         .log_head(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
-    assert_eq!(
-        *selected.join.reads.lock().unwrap(),
-        (1..=head).collect::<Vec<_>>()
-    );
+    assert_eq!(*selected.join.reads.lock().unwrap(), vec![head]);
     let request = json!({"report_digest":report["report_digest"]});
     keys.state.lock().unwrap().interrupt_adopt = true;
     let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
