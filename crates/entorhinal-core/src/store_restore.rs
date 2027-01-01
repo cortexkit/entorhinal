@@ -29,7 +29,7 @@ mod fleet;
 mod floors;
 mod project_folders;
 pub use fleet::RestoreFleet;
-pub use project_folders::missing_restore_project_folders;
+pub use project_folders::{missing_restore_project_folders, ProjectFolders};
 
 /// A non-retired, non-merged Fonso (agent) as reported to restore callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

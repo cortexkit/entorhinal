@@ -95,6 +95,13 @@ pub fn missing_restore_project_folders(
     Ok(projects)
 }
 
+/// The live Fonsos of one project, and the folders registered for it here.
+#[derive(Debug)]
+pub struct ProjectFolders {
+    pub agents: Vec<String>,
+    pub folders: Vec<String>,
+}
+
 const ROOTS: &str = "SELECT canonical_root FROM project_root WHERE project_id = ?1";
 
 fn has_folder(roots: &mut Statement<'_>, id: &str) -> rusqlite::Result<bool> {
@@ -135,27 +142,31 @@ impl RegistryStore {
         })
     }
 
-    /// Live Fonsos of watched projects that still lack a folder, wherever those
-    /// Fonsos live. The caller checks verified residence before deciding the to-do.
-    pub fn restore_fonsos_without_project_folders(
+    /// Each watched project that still has live Fonsos. The caller looks at the folders itself: a slow disk or
+    /// a privacy prompt must not hold this read, which every other query shares.
+    pub fn restore_project_fonsos_and_folders(
         &self,
         projects: &BTreeSet<String>,
-    ) -> Result<Vec<String>, RegistryError> {
+    ) -> Result<Vec<ProjectFolders>, RegistryError> {
         self.read(|conn| {
             let mut fonsos = conn.prepare(
                 "SELECT a.agent_id FROM agent a JOIN project p ON p.project_id = a.project_id
                  WHERE p.project_id = ?1 AND p.rootless = 0 AND a.terminal_reason IS NULL",
             )?;
             let mut roots = conn.prepare(ROOTS)?;
-            let mut agents = Vec::new();
+            let mut found = Vec::new();
             for id in projects {
-                if !has_folder(&mut roots, id)? {
-                    for row in fonsos.query_map([id], |row| row.get(0))? {
-                        agents.push(row?);
-                    }
+                let agents = fonsos
+                    .query_map([id], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()?;
+                if !agents.is_empty() {
+                    let folders = roots
+                        .query_map([id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    found.push(ProjectFolders { agents, folders });
                 }
             }
-            Ok(agents)
+            Ok(found)
         })
     }
 }
