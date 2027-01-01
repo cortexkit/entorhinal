@@ -98,6 +98,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "hub-admit-target/v1",
             "hub-admit-member/v1",
             "hub-leave/v1",
+            "permission-recovery/v1",
             "mail-assignments/v1",
             "mail-assignments-phone/v1",
             "operator-app/v1",

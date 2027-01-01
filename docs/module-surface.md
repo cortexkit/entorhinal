@@ -1079,7 +1079,8 @@ The `hub-move-callosum/v1` capability advertises local Callosum writes and
 request-key cancellation. The `entorhinal/hub-move` share still exposes only
 `hub.move_status` to paired computers; federated routes cannot admit or cancel holds.
 
-The recovery routes are internal to the live local Connected Devices
+The module declares `permission-recovery/v1` so Connected Devices can enable
+recovery across computers. The recovery routes are internal to its live local
 registration, not shared with paired devices. Publication checks request shape (`invalid_params`),
 the recorded hold and start (`recovery_unknown`), witness and record scope
 (`recovery_scope_mismatch`), the create-only key (`recovery_conflict`), the
