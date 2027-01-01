@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "flow_asks/flow_template.rs"]
+mod flow_template;
+
 const NAME: &str = "@example/flow-watch";
 const VERSION: &str = "2.0.0";
 const SCRIPT: &[u8] = b"return 'unchanged-update-source';";

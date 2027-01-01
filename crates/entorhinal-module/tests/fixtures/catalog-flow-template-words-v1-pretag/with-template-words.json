@@ -1,0 +1,372 @@
+{
+  "card_facts": {
+    "@example/both-limits": {
+      "basal_id": "example--both-limits",
+      "code_hash": "51c3d5c42b21d51c8da8370d874a72b33132310f7e78cc452c02260f283eaa0f",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "params",
+            "kind": "template_changed",
+            "text": "The setting \"Count\" allows more than before.",
+            "words": [
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Count"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "item": "template",
+            "kind": "template_changed",
+            "text": "A Fonso can have up to 5 copies, before 2.",
+            "words": [
+              {
+                "code": "template_copies_per_fonso",
+                "module": "basal",
+                "values": {
+                  "after": 5,
+                  "before": 2
+                }
+              }
+            ]
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/copy-limit": {
+      "basal_id": "example--copy-limit",
+      "code_hash": "a2b4d7a45e9f26d600b96ced182d2c9f6c4448aa3e6020cd54665aa6fb3ed26e",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "template",
+            "kind": "template_changed",
+            "text": "A Fonso can have up to 5 copies, before 2.",
+            "words": [
+              {
+                "code": "template_copies_per_fonso",
+                "module": "basal",
+                "values": {
+                  "after": 5,
+                  "before": 2
+                }
+              }
+            ]
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/due-date": {
+      "basal_id": "example--due-date",
+      "code_hash": "70560448e03c31435feec8f821ae28fd31f18f25a800c85299f41529995803aa",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "template",
+            "kind": "template_changed",
+            "text": "Board items that wait for it now show its time as their due date.",
+            "words": [
+              {
+                "code": "template_due_date_shown",
+                "module": "basal"
+              }
+            ]
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/many-settings": {
+      "basal_id": "example--many-settings",
+      "code_hash": "7f540f7f82e1f44ef47d2cc6461805161fc15f96cdaf1ffbe62b5a38a9026705",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "params",
+            "kind": "template_changed",
+            "text": "The setting \"First limit\" allows more than before. The setting \"Second limit\" allows more than before. The setting \"Third limit\" allows more than before. Other template rules also changed.",
+            "words": [
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "First limit"
+                  }
+                }
+              },
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Second limit"
+                  }
+                }
+              },
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Third limit"
+                  }
+                }
+              },
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Fourth limit"
+                  }
+                }
+              },
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Fifth limit"
+                  }
+                }
+              },
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Sixth limit"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/setting-limit": {
+      "basal_id": "example--setting-limit",
+      "code_hash": "31f1fb6c9a60a2117e2baeec5ca2b0a99d72e1c443642b950ececcdd6e525d04",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "params",
+            "kind": "template_changed",
+            "text": "The setting \"Count\" allows more than before.",
+            "words": [
+              {
+                "code": "template_setting_wider",
+                "module": "basal",
+                "values": {
+                  "setting": {
+                    "text": "Count"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    }
+  },
+  "card_section": "Template update\nUpdate “Copy limit” to version 2?\nPackage: example--copy-limit\nVersion: 2\nSetting: count: A whole number from 1 to 5\nCopies per Fonso: At most 5\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Setting limit” to version 2?\nPackage: example--setting-limit\nVersion: 2\nSetting: count: A whole number from 1 to 10\nCopies per Fonso: At most 2\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Both limits” to version 2?\nPackage: example--both-limits\nVersion: 2\nSetting: count: A whole number from 1 to 10\nCopies per Fonso: At most 5\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Due date” to version 2?\nPackage: example--due-date\nVersion: 2\nSetting: at: A time at most 7 days ahead\nCopies per Fonso: At most 2\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Many settings” to version 2?\nPackage: example--many-settings\nVersion: 2\nSetting: a: A whole number from 1 to 10\nSetting: b: A whole number from 1 to 10\nSetting: c: A whole number from 1 to 10\nSetting: d: A whole number from 1 to 10\nSetting: e: A whole number from 1 to 10\nSetting: f: A whole number from 1 to 10\nCopies per Fonso: At most 2\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 5"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Copy limit",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/copy-limit",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 10"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Setting limit",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/setting-limit",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 10"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Both limits",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/both-limits",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "at: A time at most 7 days ahead"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "once, at a time each Fonso sets",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Due date",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/due-date",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "First limit: A whole number from 1 to 10"
+          },
+          {
+            "label": "Settings",
+            "value": "Second limit: A whole number from 1 to 10"
+          },
+          {
+            "label": "Settings",
+            "value": "Third limit: A whole number from 1 to 10"
+          },
+          {
+            "label": "Settings",
+            "value": "Fourth limit: A whole number from 1 to 10"
+          },
+          {
+            "label": "Settings",
+            "value": "Fifth limit: A whole number from 1 to 10"
+          },
+          {
+            "label": "Settings",
+            "value": "Sixth limit: A whole number from 1 to 10"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Many settings",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/many-settings",
+      "status": "added",
+      "version": "2.0.0"
+    }
+  ],
+  "ok": true
+}

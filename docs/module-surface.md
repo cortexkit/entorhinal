@@ -1211,7 +1211,11 @@ An incompatible range refuses `pin_conflict` with `detail.requested_by`
 naming the dependent; a name outside the install set refuses `not_a_root`.
 The review lists the dependency as `status: "updated"` with `from_version`.
 For a flow update, `accepts: ["flow.growth_text"]` opts into optional `text`
-on `flow.update.access.growth[]`. Apply rechecks use that same opt-in.
+on `flow.update.access.growth[]`. Add `flow.template_text` for `text` on
+`template_changed` entries, and add `flow.template_words` for their `words`
+phrases. The template names work only in that order of prerequisites. Apply
+rechecks use the original opt-in. `catalog.review_get` omits any wording the
+reading app didn't opt into without changing the stored digest.
 
 `accepts: ["package.changelog"]` on `catalog.review_prepare` opts into publisher
 notes on added and updated `packages[].changelog` rows. The notes do not affect

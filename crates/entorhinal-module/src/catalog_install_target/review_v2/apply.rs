@@ -1,7 +1,7 @@
 //! Applying v2 install reviews, including approvals on this computer.
 use super::grants::{self, GrantContainerInput, SignedGrant};
 use super::{
-    asked_changelog, asked_growth_text, asked_picks, change_digest, check_review_route, Binding,
+    asked_changelog, asked_flow_wording, asked_picks, change_digest, check_review_route, Binding,
     Built, CheckOptions, ReviewChange, UpdateReview, APPLY, BUDGET_AFTER_CONFIRMATION,
 };
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
@@ -430,7 +430,7 @@ impl ProjectsHandler {
             connect_ref,
             require_known_kinds: false,
             picks: asked_picks(&review.internal),
-            growth_text: asked_growth_text(&review.internal),
+            wording: asked_flow_wording(&review.internal),
             changelog: asked_changelog(&review.internal),
         };
         let now = (self.clock)();

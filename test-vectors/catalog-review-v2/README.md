@@ -14,7 +14,8 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `agent-plugin-present-dependency.json`, `approve-here.json`, `phone-checked.json`,
-`cto-pair.json`, `compare.json`, `flow-growth-text.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
+`cto-pair.json`, `compare.json`, `flow-growth-text.json`, `flow-template-text.json`,
+`flow-template-words.json`, `in-use.json`, `incomplete.json`, `multi-update-direct.json`,
 `multi-update-flows.json`, `phone.json`, `removal.json`,
 `plugin-picks-packages.json`,
 `plugin-update-action-rows.json`, `plugin-update-action-rows-keeps-access.json`,
@@ -38,6 +39,13 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `@example/flow-watch` with `accepts: ["flow.growth_text"]`. The review includes
   `text` on the `op_added` growth entry. A `catalog.review_get` for the same
   review without `accepts` keeps the growth entry and digest, but omits `text`.
+- `flow-template-text.json` and `flow-template-words.json`: local batch reviews
+  replay Automations' recorded [template text](../../crates/entorhinal-module/tests/fixtures/catalog-flow-template-text-v1-pretag2/)
+  and [template words](../../crates/entorhinal-module/tests/fixtures/catalog-flow-template-words-v1-pretag/)
+  replies. The cases show `template_changed` access growth without wording,
+  with English text, and with an ordered list of module-owned phrases beside
+  the English fallback. Regenerate just these two files using the test filter
+  `catalog_flow_asks_template_recorded_reviews`.
 - `review-changelog.json`: local prepare with `accepts: ["package.changelog"]`
   shows publisher notes for an update from 1.0.0 to 1.0.3 and its updated
   dependency. Get without the opt-in strips notes but keeps the review id and

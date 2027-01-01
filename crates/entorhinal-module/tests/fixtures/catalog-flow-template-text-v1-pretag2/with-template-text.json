@@ -1,0 +1,196 @@
+{
+  "card_facts": {
+    "@example/both-limits": {
+      "basal_id": "example--both-limits",
+      "code_hash": "51c3d5c42b21d51c8da8370d874a72b33132310f7e78cc452c02260f283eaa0f",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "params",
+            "kind": "template_changed",
+            "text": "The setting \"Count\" allows more than before."
+          },
+          {
+            "item": "template",
+            "kind": "template_changed",
+            "text": "A Fonso can have up to 5 copies, before 2."
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/copy-limit": {
+      "basal_id": "example--copy-limit",
+      "code_hash": "a2b4d7a45e9f26d600b96ced182d2c9f6c4448aa3e6020cd54665aa6fb3ed26e",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "template",
+            "kind": "template_changed",
+            "text": "A Fonso can have up to 5 copies, before 2."
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    },
+    "@example/longer-running": {
+      "basal_id": "example--longer-running",
+      "code_hash": "3c9f9807394a26ebe0c433744dc396f2b685934e65185034cecd500207803321",
+      "update": {
+        "clears_values": false,
+        "growth": [],
+        "wider": false
+      },
+      "version": 2
+    },
+    "@example/setting-limit": {
+      "basal_id": "example--setting-limit",
+      "code_hash": "31f1fb6c9a60a2117e2baeec5ca2b0a99d72e1c443642b950ececcdd6e525d04",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "params",
+            "kind": "template_changed",
+            "text": "The setting \"Count\" allows more than before."
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    }
+  },
+  "card_section": "Template update\nUpdate “Copy limit” to version 2?\nPackage: example--copy-limit\nVersion: 2\nSetting: count: A whole number from 1 to 5\nCopies per Fonso: At most 5\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Setting limit” to version 2?\nPackage: example--setting-limit\nVersion: 2\nSetting: count: A whole number from 1 to 10\nCopies per Fonso: At most 2\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Both limits” to version 2?\nPackage: example--both-limits\nVersion: 2\nSetting: count: A whole number from 1 to 10\nCopies per Fonso: At most 5\nHow long a copy lives: Up to 7 days\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.\n\nTemplate update\nUpdate “Longer running” to version 2?\nPackage: example--longer-running\nVersion: 2\nSetting: count: A whole number from 1 to 5\nCopies per Fonso: At most 2\nHow long a copy lives: Until stopped\nRuns as: Fonsos can start copies of this template for themselves.\nWhat it does: Run the example automation.",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 5"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Copy limit",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/copy-limit",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 10"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Setting limit",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/setting-limit",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 10"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Both limits",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/both-limits",
+      "status": "added",
+      "version": "2.0.0"
+    },
+    {
+      "asks": false,
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "Run the example automation.",
+        "extra": [
+          {
+            "label": "Settings",
+            "value": "Count: A whole number from 1 to 5"
+          }
+        ],
+        "purpose": "Run the example automation.",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 12,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4ad2292cb6c5c2d31325739acfa4452421493ab7819e55fbaef0c55ac99bab33"
+        },
+        "title": "Longer running",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/longer-running",
+      "status": "added",
+      "version": "2.0.0"
+    }
+  ],
+  "ok": true
+}
