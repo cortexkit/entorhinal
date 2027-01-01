@@ -319,6 +319,10 @@ impl PeerKeysRead for Callosum {
         Ok(self.person_paired.mark(&self.connector, peers).await)
     }
 
+    async fn computer_display_name(&self, box_id: &str) -> Option<String> {
+        PersonPaired::computer_display_name(&self.connector, box_id).await
+    }
+
     fn peer_key_updates(self: Arc<Self>) -> BoxStream<'static, PeerRoster> {
         stream::unfold((self, PeerUpdates::Starting), |(source, mut state)| async {
             let roster = state.next(&source).await;

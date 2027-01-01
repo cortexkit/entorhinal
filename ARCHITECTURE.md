@@ -172,6 +172,7 @@ The module reports `Ok`; `Degraded` while it waits for a predecessor's lease, wh
 
 A degraded or failing report uses `summary` to name the cause in one plain-language sentence; an `Ok` report has no summary.
 While a hub join waits for review, the `hubJoinWait` health metric names the blocking step and its code. The module logs each change of that reason once.
+When the hub log cannot verify a writer (`writer_unknown`), the degraded summary names the computer if its name is known, without substituting a machine ID.
 
 The first explicit local-bus connection failure sets `busUnreachableSinceMs` (Unix milliseconds). Any successful local-bus connection clears it. Deliberate closes and failures internal to the bus SDK's automatic reconnect loop do not count. The federated hub link has separate health fields.
 

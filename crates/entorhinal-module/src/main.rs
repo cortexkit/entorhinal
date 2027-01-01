@@ -2173,6 +2173,7 @@ impl ModuleHandler for ProjectsHandler {
         let default_install_failures = self.health.catalog.default_install_failures();
         let health_default_install_failures =
             catalog_poll::health_default_install_failures(&default_install_failures);
+        let writer_wait = self.health.hub.writer_wait_summary();
         let degraded = |summary: &str| (HealthStatus::Degraded, Some(summary.to_owned()));
         let (status, summary) = if opening {
             degraded("Waiting for the previous run to release the Fonsos and Projects store.")
@@ -2186,7 +2187,11 @@ impl ModuleHandler for ProjectsHandler {
         } else if self.health.log_state.load(Ordering::Relaxed) != 0
             || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
         {
-            degraded("Shared Fonso and project records aren't syncing with the hub.")
+            degraded(
+                writer_wait
+                    .as_deref()
+                    .unwrap_or("Shared Fonso and project records aren't syncing with the hub."),
+            )
         } else if self.health.move_errors.load(Ordering::Relaxed) != 0
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
             || self.health.move_task_panics.load(Ordering::Relaxed) != 0
@@ -2222,6 +2227,8 @@ impl ModuleHandler for ProjectsHandler {
             Some("bus_unreachable".to_string())
         } else if self.health.hub.movement.breach.load(Ordering::Acquire) {
             Some("hub_invariant_breach".to_string())
+        } else if writer_wait.is_some() {
+            Some("writer_unknown".into())
         } else if self.health.hub.movement.join_waiting_confirmation()
             && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
         {

@@ -3,6 +3,7 @@
 
 pub(super) mod configured;
 mod feed;
+mod log_hold;
 
 use std::{
     error::Error as _,
@@ -152,7 +153,7 @@ pub(super) struct Gauges {
     installed_notified: Notify,
     pub(super) kv_records_refused: AtomicU64,
     pub(super) epoch_held: AtomicU64,
-    log_hold: std::sync::RwLock<Option<Value>>,
+    log_hold: std::sync::RwLock<Option<log_hold::LogHold>>,
     vouch_blocked_by: std::sync::RwLock<Vec<String>>,
     /// Monotonic start and wall-clock timestamp while `hub_membership == 1`
     /// (waiting for the hub membership barrier to catch up). Cleared when ready.
@@ -180,7 +181,7 @@ impl Gauges {
         metrics["epochHeld"] = json!((epoch != 0).then_some(epoch));
         if let Ok(hold) = self.log_hold.try_read() {
             if let Some(hold) = hold.as_ref() {
-                metrics["hubLogHold"] = hold.clone();
+                metrics["hubLogHold"] = hold.metric.clone();
             }
         }
         if self.movement.join_waiting_confirmation() {
@@ -231,23 +232,6 @@ impl Gauges {
             })
         });
         *self.tail_retry_error.write().unwrap() = value;
-    }
-
-    /// Report why the log tail is held, or clear it. Pairing directly with
-    /// `writer` ends either kind of hold.
-    pub(super) fn set_log_hold(&self, error: Option<&HandlerError>) {
-        let hold = error.and_then(|error| {
-            let detail = error.detail.as_ref()?;
-            Some(match error.code.as_str() {
-                "vouch_conflict" => json!({
-                    "code": error.code,
-                    "writer": detail["subject_box_id"],
-                    "vouchers": detail["vouchers"],
-                }),
-                _ => json!({"code": error.code, "writer": detail["writer"]}),
-            })
-        });
-        *self.log_hold.write().unwrap() = hold;
     }
 
     /// Computers that keep this one from vouching for its peers in the log.
