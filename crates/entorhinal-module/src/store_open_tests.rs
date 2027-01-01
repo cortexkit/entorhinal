@@ -161,7 +161,7 @@ fn oldway_refusal_module_startup_and_served_requests() {
             .with_ansi(false)
             .with_writer(move || output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_logs::with_default(subscriber, || {
             let (dir, descriptor) = tests::scratch_descriptor("oldway-refusal-module");
             let predecessor = RegistryStore::open(&descriptor).unwrap();
             predecessor

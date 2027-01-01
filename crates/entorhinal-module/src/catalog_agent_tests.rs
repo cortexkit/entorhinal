@@ -1212,7 +1212,7 @@ fn catalog_daemon_capabilities_use_only_ready_valid_tokens_and_warn_once() {
     .catalog;
     let source = DaemonCapabilities::default();
     let warnings = Arc::new(Mutex::new(Vec::new()));
-    let _subscriber = tracing::subscriber::set_default(Warnings(warnings.clone()));
+    let _subscriber = crate::test_logs::set_default(Warnings(warnings.clone()));
     for _ in 0..2 {
         assert_eq!(
             source.tokens(&catalog),

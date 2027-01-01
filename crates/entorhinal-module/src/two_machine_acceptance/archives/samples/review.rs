@@ -451,7 +451,7 @@ async fn archive_review_redacts_takeover_refusal_but_keeps_known_reason() {
         .with_ansi(false)
         .with_writer(move || Trace(log.clone()))
         .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let _capture = crate::test_logs::set_default(subscriber);
     tracing::info!("archive restore refusal capture started");
     drive(Box::pin(async {
         let world = World::new().await;
