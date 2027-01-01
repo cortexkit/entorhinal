@@ -57,7 +57,7 @@ impl Header {
             return Err(invalid("fleet KV kind does not match its key"));
         }
         match self.kind.as_str() {
-            "epoch" | "wrap" | "wrapreq" | "wrapjoin" => Ok(false),
+            "epoch" | "wrap" | "wrapreq" | "wrapjoin" | "recovery" => Ok(false),
             "residence" | "role" | "roleprefer" | "rolehandback" | "move" | "node" | "nodehold" => {
                 Ok(true)
             }
@@ -118,6 +118,16 @@ pub(super) fn sealed_node_size(
     let framing = canonical(&Value::Object(fields))?.len();
     let sealed = canonical(body)?.len() + 16;
     Ok(framing + (sealed * 4).div_ceil(3))
+}
+
+/// Key IDs and Ed25519 signatures have fixed hex widths, so a valid unsealed
+/// envelope has this size before asking the vault to sign it.
+pub(super) fn unsealed_size(header: &Header, body: &Value) -> Result<usize, HandlerError> {
+    let mut fields = header.aad_fields();
+    fields.insert("key_version".into(), "0".repeat(16).into());
+    fields.insert("sig".into(), "0".repeat(128).into());
+    fields.insert("body".into(), body.clone());
+    Ok(canonical(&Value::Object(fields))?.len())
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]

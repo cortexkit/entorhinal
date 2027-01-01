@@ -132,6 +132,7 @@ impl ProjectsHandler {
     pub(super) fn admit_store_method(&self, method: &str) -> Result<(), HandlerError> {
         if method != ADOPT
             && (MUTATING_METHODS.contains(&method)
+                || crate::hub_recovery::METHODS.contains(&method)
                 || (cortexkit_role_agent_data::REQUIRED_OPS.contains(&method)
                     && !matches!(
                         method,

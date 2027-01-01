@@ -131,14 +131,35 @@ impl ProjectsHandler {
             recovery_plan(&current, &reviewed.report, &request.report_digest)?;
         let id = current.identity.incident_id.clone();
         {
+            let position = reviewed.report["hub_head"].as_u64().ok_or_else(stale)?;
+            let episodes: Vec<_> = witnesses
+                .iter()
+                .map(|id| reviewed.surviving_episodes.get(id).copied())
+                .collect();
+            let intents = crate::hub_recovery::origin_intents(
+                &current.identity,
+                &recovery_id,
+                position,
+                &witnesses,
+                &episodes,
+            )?;
             let (id, recovery_id, witnesses) = (id.clone(), recovery_id.clone(), witnesses.clone());
             sql.apply(
                 deadline,
                 "record_permission_recovery_start_plan",
-                move |store| Ok(store.record_start_plan(&id, &recovery_id, &witnesses)?),
+                move |store| {
+                    Ok(store.record_start_plan_with_intents(
+                        &id,
+                        &recovery_id,
+                        &witnesses,
+                        &intents,
+                    )?)
+                },
             )
             .await?;
         }
+        log.finish_recovery_origin(&recovery_id, deadline.min(Instant::now() + CALL_BUDGET))
+            .await;
         let start = client
             .start(
                 &current.identity,

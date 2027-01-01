@@ -49,6 +49,49 @@ It remains `waiting_permissions` unless Callosum reports `complete` or
 `overridden` for the incident's started recovery. Callosum being unreachable
 or not advertising permission recovery does not count as completion.
 
+### Permission recovery evidence
+
+Permission recovery uses unsealed, signed fleet records in `KV_residence`.
+Only the origin signs `recovery.hold.<incident>.<origin>` and
+`recovery.start.<incident>.<recovery>.<origin>`. The start pins the surviving
+hub sequence, sorted witness IDs and one episode per witness. A null episode
+requires the witness's first verified admission after that sequence. A witness
+can still prove records from an episode removed after the start, but cannot
+replace it with a signature from a later episode. Its evidence is stored under
+`recovery.page.<recovery>.<signer>.<index>`,
+`recovery.receipt.<recovery>.<signer>` and `recovery.done.<recovery>.<signer>`.
+The body, key, signer, signature, membership episode, fleet and hub must all
+agree. Unknown keys or an unapplied start position are not evidence.
+
+Migration 83 adds the local evidence table and its revision. Confirming a
+reconciliation saves the hold and start intents with the plan. The origin
+signs them using its surviving episode when known, or after a verified
+admission if it had no surviving episode at the start. Confirming and replaying
+the registry do not wait for signing. This build does not publish hold and
+start records or advertise permission recovery. Witness requests can retrieve
+and verify records from the bucket on demand, without a new background watch.
+
+The table is not journaled or carried in a shared image, move or join. A
+same-fleet reconciliation keeps it locally, including unsigned intents; a new
+fleet join, store adoption and replacement restore discard it. Returning from
+an unapplied hub join keeps the original store's records. An existing record
+never becomes evidence for a different fleet or hub.
+
+An envelope is at most 15,872 bytes. The hub's 16,384-byte message limit
+includes the JetStream create headers; reserving 512 bytes for that framing
+keeps the existing bucket configuration compatible with older computers.
+Recovery leaves 4 MiB of the bucket unused by new evidence so moves, residence
+and role renewals can still write. Publication saves verified bytes locally
+before it creates a key at revision zero. A retry sends those bytes again if
+the key is absent; it never replaces an existing record. The hub write checks
+the stream sequence as well as the key's revision, so concurrent writes cannot
+invalidate the space check unnoticed.
+
+A receipt checks the pair count and the ordered, gap-free page sequence. Its
+`pages_sha256` hashes the concatenated raw 32-byte digests of the pages' RFC
+8785 `pairs` arrays. Each key occurs once, strictly ascending across pages. A
+verified `done` record does not depend on pages remaining in the bucket.
+
 ## What is shared
 
 - Workspace identity: `workspace`.

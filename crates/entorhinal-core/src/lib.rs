@@ -71,6 +71,7 @@ pub mod hub_join;
 pub mod hub_leave;
 pub mod hub_move;
 pub mod hub_reconcile;
+pub mod hub_recovery;
 pub mod hub_store;
 mod legacy_sharing;
 pub use legacy_sharing::{open_immutable_store, recorded_schema_version};
@@ -331,7 +332,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 82] = [
+const MIGRATIONS: [Migration; 83] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -659,6 +660,10 @@ const MIGRATIONS: [Migration; 82] = [
     Migration {
         version: 82,
         statements: hub_reconcile::V82_HUB_RECONCILE_STATUS,
+    },
+    Migration {
+        version: 83,
+        statements: hub_recovery::V83_HUB_RECOVERY,
     },
 ];
 

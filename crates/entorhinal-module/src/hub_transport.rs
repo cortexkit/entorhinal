@@ -2,6 +2,7 @@
 //! The backend owns verification, settlement, and the durable read cursors.
 
 mod feed;
+mod recovery;
 
 use std::{
     error::Error as _,
@@ -1404,7 +1405,7 @@ impl Session {
     }
 }
 
-fn valid_kv_key(key: &str) -> bool {
+pub(super) fn valid_kv_key(key: &str) -> bool {
     key.split('.').all(|token| {
         !token.is_empty()
             && token

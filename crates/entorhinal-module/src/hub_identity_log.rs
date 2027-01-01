@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::{
+    future::Future,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
@@ -54,9 +55,10 @@ const KEY_READ_RETRYING: u64 = 7;
 /// A computer that needs an upgrade can hold it back for days.
 const VOUCH_GATE_RETRY: Duration = Duration::from_secs(30);
 
-mod install_hub;
+pub(super) mod install_hub;
 mod join;
 pub(super) mod reconcile;
+mod recovery;
 pub(super) use self::{
     install_hub::fleet_id,
     join::{remove_leftover_scratch, Scratch},
@@ -67,6 +69,16 @@ pub(super) trait LogTransport: Transport + Send + Sync + 'static {
 
     fn for_reconcile(self: &Arc<Self>, _hub: &str, _health: Arc<HealthGauges>) -> Arc<Self> {
         self.clone()
+    }
+
+    fn recovery_bucket(
+        &self,
+        _hub: &str,
+        _fleet: &str,
+        _deadline: Instant,
+    ) -> impl Future<Output = Result<Box<dyn crate::hub_recovery::Bucket>, HandlerError>> + Send
+    {
+        async { Err(crate::hub_recovery::hub_not_ready()) }
     }
 
     fn seed_session(
@@ -110,6 +122,15 @@ impl LogTransport for Hub {
 
     fn for_reconcile(self: &Arc<Self>, hub: &str, health: Arc<HealthGauges>) -> Arc<Self> {
         Hub::for_reconcile(self, hub, health)
+    }
+
+    async fn recovery_bucket(
+        &self,
+        hub: &str,
+        fleet: &str,
+        deadline: Instant,
+    ) -> Result<Box<dyn crate::hub_recovery::Bucket>, HandlerError> {
+        self.bound_recovery_bucket(hub, fleet, deadline).await
     }
 
     async fn seed_session(&self, deadline: Instant) -> Result<Option<Session>, HandlerError> {
@@ -516,6 +537,17 @@ pub(super) struct TargetAppend<'a> {
 
 #[async_trait::async_trait]
 pub(super) trait SharedLog: Send + Sync {
+    async fn recovery(
+        &self,
+        _request: crate::hub_recovery::Request,
+        _sql: HubSql,
+        _deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Err(crate::hub_recovery::hub_not_ready())
+    }
+
+    async fn finish_recovery_origin(&self, _recovery_id: &str, _deadline: Instant) {}
+
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
         None
     }
@@ -614,6 +646,20 @@ pub(super) trait SharedLog: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
+    async fn recovery(
+        &self,
+        request: crate::hub_recovery::Request,
+        sql: HubSql,
+        deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Box::pin(self.run_recovery(request, sql, deadline)).await
+    }
+
+    async fn finish_recovery_origin(&self, recovery_id: &str, deadline: Instant) {
+        self.finish_origin_intents(Some(recovery_id), deadline)
+            .await;
+    }
+
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
         Some((self.base, self.membership.cached_roster()?))
     }
@@ -2694,6 +2740,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> KeyPublisher<T, U> {
                             .map(|wait| Instant::now() + wait);
                     }
                     retry_at = gate_until;
+                }
+                if self
+                    .0
+                    .finish_origin_intents(None, Instant::now() + Duration::from_secs(2))
+                    .await
+                {
+                    let origin_retry = Instant::now() + KEY_RETRY_MAX;
+                    retry_at = Some(retry_at.map_or(origin_retry, |at| at.min(origin_retry)));
                 }
             }
             let changed = match retry_at {

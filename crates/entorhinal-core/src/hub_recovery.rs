@@ -1,0 +1,273 @@
+//! Durable, machine-local permission recovery evidence and publication bytes.
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use crate::{sql_integer::unsigned, RegistryError, RegistryStore};
+
+pub const ENVELOPE_LIMIT: usize = 15_872;
+pub const PAGE_LIMIT: u64 = 4_096;
+
+pub(crate) const V83_HUB_RECOVERY: &str = "
+ALTER TABLE identity_log_state ADD COLUMN recovery_revision INTEGER NOT NULL DEFAULT 0
+    CHECK(recovery_revision >= 0);
+CREATE TABLE hub_recovery_record (
+    key TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('hold','start','page','receipt','done')),
+    incident_id TEXT NOT NULL,
+    recovery_id TEXT,
+    signer TEXT NOT NULL,
+    page_index INTEGER CHECK(page_index >= 0 AND page_index < 4096),
+    envelope BLOB CHECK(length(envelope) BETWEEN 1 AND 15872),
+    intent BLOB,
+    body_sha256 TEXT NOT NULL CHECK(length(body_sha256) = 64),
+    state TEXT NOT NULL CHECK(state IN ('waiting','verified','conflict')),
+    CHECK((kind = 'hold') = (recovery_id IS NULL)),
+    CHECK((kind = 'page') = (page_index IS NOT NULL)),
+    CHECK((envelope IS NULL) = (intent IS NOT NULL)),
+    CHECK(intent IS NULL OR (state='waiting' AND kind IN ('hold','start')))
+);
+CREATE INDEX hub_recovery_incident ON hub_recovery_record(incident_id,kind);
+CREATE INDEX hub_recovery_intent_origin ON hub_recovery_record(signer) WHERE intent IS NOT NULL;";
+
+#[derive(Debug, Clone)]
+pub struct VerifiedRecoveryRecord {
+    pub key: String,
+    pub kind: &'static str,
+    pub incident_id: String,
+    pub recovery_id: Option<String>,
+    pub signer: String,
+    pub page_index: Option<u32>,
+    pub envelope: Vec<u8>,
+    pub body_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredRecoveryRecord {
+    Verified {
+        envelope: Vec<u8>,
+        body_sha256: String,
+    },
+    Conflict,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordOutcome {
+    Stored(Vec<u8>),
+    Conflict,
+    Capacity,
+    ScopeChanged,
+}
+
+pub struct RecoverySnapshot {
+    pub hub_id: Option<String>,
+    pub fleet_id: Option<String>,
+    pub applied_log_position: u64,
+    pub revision: u64,
+}
+
+pub struct RecoveryIntent {
+    pub row: VerifiedRecoveryRecord,
+    pub body: Vec<u8>,
+}
+
+pub(crate) fn clear(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM hub_recovery_record", [])?;
+    Ok(())
+}
+
+fn has_room(tx: &Transaction<'_>, incident: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE incident_id=?1)
+             OR (SELECT COUNT(DISTINCT incident_id) FROM hub_recovery_record) < 8",
+        [incident],
+        |r| r.get(0),
+    )
+}
+
+pub(super) fn save_intents(
+    tx: &Transaction<'_>,
+    intents: &[RecoveryIntent],
+) -> rusqlite::Result<()> {
+    for RecoveryIntent { row, body } in intents {
+        if !has_room(tx, &row.incident_id)? {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                crate::mutations::domain(
+                    "recovery_capacity",
+                    "Too many permission recovery incidents are retained",
+                ),
+            )));
+        }
+        tx.execute(
+            "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,intent,body_sha256,state)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'waiting') ON CONFLICT(key) DO NOTHING",
+            params![row.key,row.kind,row.incident_id,row.recovery_id,row.signer,body,row.body_sha256],
+        )?;
+    }
+    Ok(())
+}
+
+fn snapshot(conn: &Connection) -> rusqlite::Result<RecoverySnapshot> {
+    let (hub_id, applied_log_position, revision) = conn.query_row(
+        "SELECT CASE WHEN state != 'disabled' THEN installed_hub_id END,
+                COALESCE(last_applied_position - hub_log_base, 0), recovery_revision
+           FROM identity_log_state WHERE id=1",
+        [],
+        |r| Ok((r.get(0)?, unsigned(r, 1)?, unsigned(r, 2)?)),
+    )?;
+    let fleet_id = match crate::hub_store::fleet_identity(conn) {
+        Ok(fleet_id) => fleet_id,
+        // The first log entry isn't available until snapshot installation.
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(RecoverySnapshot {
+        hub_id,
+        fleet_id,
+        applied_log_position,
+        revision,
+    })
+}
+
+fn stored(conn: &Connection, key: &str) -> rusqlite::Result<Option<StoredRecoveryRecord>> {
+    conn.query_row(
+        "SELECT envelope,body_sha256,state FROM hub_recovery_record
+          WHERE key=?1 AND state!='waiting'",
+        [key],
+        |r| match r.get::<_, String>(2)?.as_str() {
+            "verified" => Ok(StoredRecoveryRecord::Verified {
+                envelope: r.get(0)?,
+                body_sha256: r.get(1)?,
+            }),
+            "conflict" => Ok(StoredRecoveryRecord::Conflict),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        },
+    )
+    .optional()
+}
+
+pub(crate) fn scope_matches(
+    tx: &Transaction<'_>,
+    hub: &str,
+    fleet: &str,
+) -> rusqlite::Result<bool> {
+    let current = snapshot(tx)?;
+    Ok(current.hub_id.as_deref() == Some(hub) && current.fleet_id.as_deref() == Some(fleet))
+}
+
+pub(crate) fn save(
+    tx: &Transaction<'_>,
+    row: &VerifiedRecoveryRecord,
+    observed_in_bucket: bool,
+) -> rusqlite::Result<RecordOutcome> {
+    match stored(tx, &row.key)? {
+        Some(StoredRecoveryRecord::Verified {
+            envelope,
+            body_sha256,
+        }) if body_sha256 == row.body_sha256 => return Ok(RecordOutcome::Stored(envelope)),
+        Some(_) => {
+            if observed_in_bucket {
+                // Only two verified bodies can make a conflict. An untrusted
+                // delivery or a conflicting publish request cannot erase evidence.
+                tx.execute(
+                    "UPDATE hub_recovery_record SET state='conflict' WHERE key=?1",
+                    [&row.key],
+                )?;
+            }
+            return Ok(RecordOutcome::Conflict);
+        }
+        None => {}
+    }
+    if !has_room(tx, &row.incident_id)? {
+        return Ok(RecordOutcome::Capacity);
+    }
+    let updated = tx.execute(
+        "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,page_index,envelope,body_sha256,state)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'verified') ON CONFLICT(key) DO UPDATE
+         SET envelope=excluded.envelope,intent=NULL,body_sha256=excluded.body_sha256,state='verified'
+         WHERE hub_recovery_record.state='waiting' AND hub_recovery_record.body_sha256=excluded.body_sha256",
+        params![row.key, row.kind, row.incident_id, row.recovery_id, row.signer, row.page_index,
+                row.envelope, row.body_sha256],
+    )?;
+    if updated == 0 {
+        return Ok(RecordOutcome::Conflict);
+    }
+    tx.execute(
+        "UPDATE identity_log_state SET recovery_revision=recovery_revision+1 WHERE id=1",
+        [],
+    )?;
+    Ok(RecordOutcome::Stored(row.envelope.clone()))
+}
+
+impl RegistryStore {
+    pub fn hub_recovery_snapshot(&self) -> Result<RecoverySnapshot, RegistryError> {
+        self.read(snapshot)
+    }
+
+    pub fn hub_recovery_record(
+        &self,
+        key: &str,
+    ) -> Result<Option<StoredRecoveryRecord>, RegistryError> {
+        self.read(|conn| stored(conn, key))
+    }
+
+    pub fn hub_recovery_intents(
+        &self,
+        origin: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare(
+                "SELECT key,intent FROM hub_recovery_record
+                          WHERE signer=?1 AND intent IS NOT NULL ORDER BY key",
+            )?
+            .query_map([origin], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+    }
+
+    pub fn hub_recovery_keys(
+        &self,
+        prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare(
+                "SELECT key FROM hub_recovery_record WHERE key GLOB ?1
+                          AND state!='waiting' ORDER BY key LIMIT ?2",
+            )?
+            .query_map(params![format!("{prefix}*"), limit], |r| r.get(0))?
+            .collect()
+        })
+    }
+
+    pub fn hub_recovery_removal_entry(
+        &self,
+        sequence: u64,
+    ) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row("SELECT entry_id FROM hub_log_writer w JOIN hub_membership m USING(position), identity_log_state s
+                             WHERE m.kind='member.removed' AND w.position=s.hub_log_base+?1
+                               AND s.id=1 AND w.position <= s.last_applied_position",
+                [crate::sql_integer::to_i64(sequence)?], |r| r.get(0)).optional()
+        })
+    }
+
+    pub fn save_hub_recovery_record(
+        &self,
+        hub: &str,
+        fleet: &str,
+        row: &VerifiedRecoveryRecord,
+        observed_in_bucket: bool,
+    ) -> Result<RecordOutcome, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                if !scope_matches(tx, hub, fleet)? {
+                    return Ok(RecordOutcome::ScopeChanged);
+                }
+                save(tx, row, observed_in_bucket)
+            })
+            .map_err(RegistryError::Store)
+    }
+}
+
+#[cfg(test)]
+mod tests;
