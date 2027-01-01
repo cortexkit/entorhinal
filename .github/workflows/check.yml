@@ -1,0 +1,24 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env: {TMPDIR: /dev/shm}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: {components: 'clippy, rustfmt'}
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the message server for the live hub tests
+        run: |
+          curl -fsSL -o /tmp/n.tgz https://github.com/nats-io/nats-server/releases/download/v2.15.0/nats-server-v2.15.0-linux-amd64.tar.gz
+          tar -xzf /tmp/n.tgz -C /tmp && sudo install /tmp/nats-server-v2.15.0-linux-amd64/nats-server /usr/local/bin/ && nats-server -v
+      - run: scripts/check-cortexkit-layout.sh && scripts/check-file-sizes.sh
+      - run: cargo fmt --all -- --check
+      - run: cargo nextest run --workspace --locked --no-fail-fast
+      - if: always()
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
