@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, future::Future, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    sync::{Arc, Mutex as StdMutex, Weak},
+};
 
 use futures_util::{stream, StreamExt};
 use tokio::{
-    sync::{Mutex, OwnedMutexGuard},
+    sync::Mutex,
     time::{timeout_at, Instant},
 };
 
@@ -13,10 +17,11 @@ use super::{changed, unavailable};
 const IN_FLIGHT: usize = 16;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 type Entry = Result<Option<Vec<u8>>, HandlerError>;
+type Window = StdMutex<BTreeMap<u64, Entry>>;
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    prefix: Arc<Mutex<Prefix>>,
+    reads: Arc<Mutex<Reads>>,
 }
 
 #[derive(Default)]
@@ -56,19 +61,33 @@ impl Prefix {
     }
 }
 
-/// A checked view for one replay. Hold the prefix lock until the replay drops
-/// this reader so another report cannot replace its bytes under verification.
+/// A checked view of one head. Key discovery can open its own view while replay
+/// waits for a new key. Readers of a replaced prefix cannot continue on the new
+/// history, and overlapping readers share the same memory budget.
 pub(crate) struct Reader {
     head: u64,
     fleet: String,
     deadline: Instant,
-    reads: Mutex<Reads>,
+    reads: Arc<Mutex<Reads>>,
+    generation: u64,
+    window: Arc<Window>,
 }
 
+#[derive(Default)]
 struct Reads {
-    prefix: OwnedMutexGuard<Prefix>,
-    // Entries past the memory limit are shared only within the current batch.
-    window: BTreeMap<u64, Entry>,
+    prefix: Prefix,
+    generation: u64,
+    // At most one reader keeps an overflow batch. Drop its bytes with that
+    // reader instead of retaining them in the longer-lived cache.
+    window: Weak<Window>,
+}
+
+impl Reads {
+    fn clear_window(&mut self) {
+        if let Some(window) = std::mem::take(&mut self.window).upgrade() {
+            window.lock().unwrap().clear();
+        }
+    }
 }
 
 impl Reader {
@@ -78,32 +97,50 @@ impl Reader {
         transport: &(impl Transport + Sync),
         deadline: Instant,
     ) -> Result<Self, HandlerError> {
-        let mut prefix = timeout_at(deadline, cache.prefix.clone().lock_owned())
+        Self::open_with(
+            cache,
+            fleet,
+            deadline,
+            transport.log_head(deadline),
+            |end| transport.log_entry(end, deadline),
+        )
+        .await
+    }
+
+    pub(crate) async fn open_with<F: Future<Output = Entry>>(
+        cache: &Cache,
+        fleet: &str,
+        deadline: Instant,
+        head: impl Future<Output = Result<u64, HandlerError>>,
+        fetch: impl FnOnce(u64) -> F,
+    ) -> Result<Self, HandlerError> {
+        let mut reads = timeout_at(deadline, cache.reads.lock())
             .await
             .map_err(|_| unavailable())?;
-        let head = timeout_at(deadline, transport.log_head(deadline))
+        let head = timeout_at(deadline, head)
             .await
             .map_err(|_| unavailable())??;
-        if let Some(tip) = prefix.entries.last() {
-            let end = prefix.entries.len() as u64;
+        if let Some(tip) = reads.prefix.entries.last() {
+            let end = reads.prefix.entries.len() as u64;
             if head < end
-                || timeout_at(deadline, transport.log_entry(end, deadline))
+                || timeout_at(deadline, fetch(end))
                     .await
                     .map_err(|_| unavailable())??
                     .as_deref()
                     != Some(tip)
             {
-                *prefix = Prefix::default();
+                reads.prefix = Prefix::default();
+                reads.generation = reads.generation.wrapping_add(1);
+                reads.clear_window();
             }
         }
         Ok(Self {
             head,
             fleet: fleet.to_owned(),
             deadline,
-            reads: Mutex::new(Reads {
-                prefix,
-                window: BTreeMap::new(),
-            }),
+            reads: cache.reads.clone(),
+            generation: reads.generation,
+            window: Arc::default(),
         })
     }
 
@@ -127,13 +164,24 @@ impl Reader {
         let mut reads = timeout_at(deadline, self.reads.lock())
             .await
             .map_err(|_| unavailable())?;
+        if self.generation != reads.generation {
+            return Err(changed());
+        }
         if let Some(bytes) = reads.prefix.get(sequence) {
             return Ok(Some(bytes.to_vec()));
         }
-        if let Some(entry) = reads.window.get(&sequence) {
-            return entry.clone();
+        let window = Arc::downgrade(&self.window);
+        if !reads.window.ptr_eq(&window) {
+            reads.clear_window();
+            reads.window = window;
         }
-        reads.window.clear();
+        {
+            let mut window = self.window.lock().unwrap();
+            if let Some(entry) = window.get(&sequence) {
+                return entry.clone();
+            }
+            window.clear();
+        }
         let end = self.head.min(sequence.saturating_add(IN_FLIGHT as u64 - 1));
         let mut batch = stream::iter(sequence..=end)
             .map(|position| {
@@ -155,11 +203,14 @@ impl Reader {
                     // Store each ordered reply as it arrives, before waiting for
                     // the others. Cancellation or an error leaves a usable prefix.
                     if let Err(bytes) = reads.prefix.retain(position, bytes) {
-                        reads.window.insert(position, Ok(Some(bytes)));
+                        self.window
+                            .lock()
+                            .unwrap()
+                            .insert(position, Ok(Some(bytes)));
                     }
                 }
                 absent => {
-                    reads.window.insert(position, absent);
+                    self.window.lock().unwrap().insert(position, absent);
                     break;
                 }
             }
@@ -167,8 +218,9 @@ impl Reader {
         if let Some(bytes) = reads.prefix.get(sequence) {
             return Ok(Some(bytes.to_vec()));
         }
-        reads
-            .window
+        self.window
+            .lock()
+            .unwrap()
             .get(&sequence)
             .cloned()
             .unwrap_or_else(|| Err(unavailable()))

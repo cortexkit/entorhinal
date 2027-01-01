@@ -86,6 +86,7 @@ struct JoinProbe {
     barrier: StdMutex<Option<Arc<Barrier>>>,
     stall: StdMutex<Option<(u64, Arc<tokio::sync::Notify>)>>,
     history: StdMutex<Option<Vec<Vec<u8>>>>,
+    round_trips: StdMutex<Option<Arc<super::super::super::RoundTrips>>>,
 }
 
 struct LeafState {
@@ -115,7 +116,9 @@ enum Gate {
 
 impl Leaf {
     fn session(&self) -> Session {
-        Session::new(self.client.clone(), self.health.clone())
+        let mut session = Session::new(self.client.clone(), self.health.clone());
+        session.round_trips = self.join.round_trips.lock().unwrap().clone();
+        session
     }
 
     async fn read_log_entry(

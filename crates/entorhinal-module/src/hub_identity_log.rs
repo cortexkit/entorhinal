@@ -581,6 +581,7 @@ pub(super) trait SharedLog: Send + Sync {
         _runtime: &crate::hub_switch::Runtime,
         _pending: entorhinal_core::hub_join::PendingJoin,
         _deadline: Instant,
+        _timings: &mut crate::hub_join::timing::Steps,
     ) -> Result<Value, HandlerError> {
         Err(crate::hub_join::unavailable())
     }
@@ -720,8 +721,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         runtime: &crate::hub_switch::Runtime,
         pending: entorhinal_core::hub_join::PendingJoin,
         deadline: Instant,
+        timings: &mut crate::hub_join::timing::Steps,
     ) -> Result<Value, HandlerError> {
-        Box::pin(self.continue_join(runtime, pending, deadline)).await
+        Box::pin(self.continue_join(runtime, pending, deadline, timings)).await
     }
 
     async fn join_plan(
@@ -2483,17 +2485,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             self.name_current_fleet(deadline).await?;
         }
         if self.highest_epoch.is_none() {
-            // Unsealed membership entries don't carry an epoch. Recover the
-            // highest applied epoch from the last sealed entry at the cursor.
+            // The first entry and applied tip were checked against this hub,
+            // and backfill verified any missing wire. Find the epoch in that
+            // retained log instead of fetching an unsealed suffix again.
             for sequence in (1..=self.sequence()).rev() {
-                let bytes = self
-                    .link
-                    .transport
-                    .log_entry(sequence, deadline)
-                    .await?
-                    .ok_or_else(|| {
-                        HandlerError::new("hub_log_gap", "missing applied hub log entry")
-                    })?;
+                let bytes = self.seed_bytes(sequence, deadline).await?;
                 if let Some(epoch) = UnverifiedRecord::parse(LOG_KEY, &bytes)?.epoch() {
                     self.highest_epoch = Some(epoch);
                     break;

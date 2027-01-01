@@ -213,10 +213,11 @@ impl Switch {
         runtime: &Runtime,
         pending: entorhinal_core::hub_join::PendingJoin,
         deadline: Instant,
+        timings: &mut crate::hub_join::timing::Steps,
     ) -> Result<serde_json::Value, HandlerError> {
         self.probe.activate();
         let log = self.identity_log(runtime, 0, deadline).await?;
-        let changes = Box::pin(log.continue_join(runtime, pending, deadline)).await?;
+        let changes = Box::pin(log.continue_join(runtime, pending, deadline, timings)).await?;
         // The join tail intentionally runs without the ordinary residence and
         // epoch watchers until replay and fresh claims have both completed.
         runtime.stop_for_join().await;
@@ -226,7 +227,11 @@ impl Switch {
             .run(deadline, "hub_join_base", |store| Ok(store.hub_log_base()?))
             .await?
         {
-            self.start_installed(runtime, base, deadline).await?;
+            crate::hub_join::timing::Steps::measure(
+                &mut timings.consumers,
+                self.start_installed(runtime, base, deadline),
+            )
+            .await?;
         }
         Ok(changes)
     }

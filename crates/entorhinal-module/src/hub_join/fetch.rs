@@ -10,7 +10,7 @@ use tokio::{
     time::{sleep, timeout_at, Duration, Instant},
 };
 
-use super::{keys_pending, removed, scoped_refusal, unavailable, JoinKeys, Target};
+use super::{keys_pending, log_cache, removed, scoped_refusal, unavailable, JoinKeys, Target};
 use crate::{
     fleet_record::{self, Header},
     hub_epoch::{
@@ -71,6 +71,8 @@ impl Slot {
             own_box: own_box.into(),
             health: Arc::downgrade(health),
             transport: Arc::downgrade(&link.transport),
+            cache: health.hub.movement.join_log(target),
+            log: tokio::sync::Mutex::new(None),
         });
         let signer = link.signer.clone();
         let source = AnchorSource {
@@ -187,6 +189,8 @@ struct Connection<T> {
     own_box: String,
     health: Weak<HealthGauges>,
     transport: Weak<T>,
+    cache: Arc<log_cache::Cache>,
+    log: tokio::sync::Mutex<Option<Arc<log_cache::Reader>>>,
 }
 
 impl<T: LogTransport> Connection<T> {
@@ -211,6 +215,21 @@ impl<T: LogTransport> Connection<T> {
         Ok(session)
     }
 
+    async fn remote_head(&self, deadline: Instant) -> Result<u64, HandlerError> {
+        self.session(deadline).await?.log_head(deadline).await
+    }
+
+    async fn remote_entry(
+        &self,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        self.session(deadline)
+            .await?
+            .log_entry(sequence, deadline)
+            .await
+    }
+
     async fn write_request(
         &self,
         header: &Header,
@@ -231,7 +250,19 @@ impl<T: LogTransport> Connection<T> {
 
 impl<T: LogTransport> Transport for Connection<T> {
     async fn log_head(&self, deadline: Instant) -> Result<u64, HandlerError> {
-        self.session(deadline).await?.log_head(deadline).await
+        // Key discovery needs the live head even while replay is checking an
+        // older one. Only the matching prefix is shared between those views.
+        let reader = log_cache::Reader::open_with(
+            &self.cache,
+            &self.target.fleet,
+            deadline,
+            self.remote_head(deadline),
+            |end| self.remote_entry(end, deadline),
+        )
+        .await?;
+        let head = reader.head();
+        *self.log.lock().await = Some(Arc::new(reader));
+        Ok(head)
     }
 
     async fn log_entry(
@@ -239,10 +270,16 @@ impl<T: LogTransport> Transport for Connection<T> {
         sequence: u64,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, HandlerError> {
-        self.session(deadline)
-            .await?
-            .log_entry(sequence, deadline)
-            .await
+        self.check()?;
+        let reader = self.log.lock().await.clone();
+        match reader {
+            Some(reader) => {
+                reader
+                    .entry(sequence, deadline, |p, d| self.remote_entry(p, d))
+                    .await
+            }
+            None => self.remote_entry(sequence, deadline).await,
+        }
     }
 
     async fn kv_entry(
@@ -332,7 +369,7 @@ async fn fetch<T: LogTransport>(
             *request = None;
             return Err(keys_pending());
         }
-        if connection.log_head(deadline).await? != head || *cancelled.borrow() {
+        if connection.remote_head(deadline).await? != head || *cancelled.borrow() {
             return Err(keys_pending());
         }
         connection.check()?;
