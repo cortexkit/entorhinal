@@ -6542,7 +6542,9 @@ mod cli_transport_tests {
                     "agent.dispose",
                     json!({"agent_id":"agent_01234567","request_key":"key"}),
                     subc_client_rs::CallOptions {
-                        timeout: Duration::from_millis(100),
+                        // After a closed route the client still waits briefly for
+                        // proof that the request was not sent.
+                        timeout: Duration::from_millis(if close_route { 5_000 } else { 100 }),
                         ..subc_client_rs::CallOptions::default()
                     },
                 ),
