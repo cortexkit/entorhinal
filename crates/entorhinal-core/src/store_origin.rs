@@ -113,6 +113,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "agent_waiting",
     "agent_waiting_discard",
     "project_folder_job",
+    "unmanaged_project",
     "register_many_receipt",
     "relocate_root_receipt",
     "move_setting",

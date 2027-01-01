@@ -110,11 +110,20 @@ fn stamp(store: &RegistryStore, conn: &Connection, incarnation: &str) -> rusqlit
 }
 impl RegistryStore {
     pub fn context_project(&self, folder: &str, incarnation: &str) -> Result<Value, RegistryError> {
+        self.context_project_with_options(folder, incarnation, false)
+    }
+
+    pub fn context_project_with_options(
+        &self,
+        folder: &str,
+        incarnation: &str,
+        include_unmanaged: bool,
+    ) -> Result<Value, RegistryError> {
         // Read the folder's checkout facts from disk before the snapshot, as
         // `resolve` does, so no reader waits on the filesystem.
         let (path, mut checkouts) = self.resolve_path(folder, None)?;
         let (mut reply, pack) = self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
-            self.context_project_in(conn, &path, checkouts, incarnation)
+            self.context_project_in(conn, &path, checkouts, incarnation, include_unmanaged)
         })?;
         self.add_pack_locality(&mut reply, pack);
         Ok(reply)
@@ -125,10 +134,18 @@ impl RegistryStore {
         path: &crate::ResolvePath,
         checkouts: &crate::binding::Checkouts,
         incarnation: &str,
+        include_unmanaged: bool,
     ) -> Result<(Value, Option<LocalPack>), RegistryError> {
-        let resolved = self.resolve_in(conn, path, None, checkouts)?;
+        let resolved =
+            self.resolve_with_options_in(conn, path, None, checkouts, include_unmanaged)?;
         #[cfg(test)]
         checkpoint();
+        if resolved.unmanaged == Some(true) {
+            return Ok((
+                json!({"project_id":resolved.project_id,"workspace_id":null,"domain":null,"via":resolved.via,"members_digest":null,"unmanaged":true,"stamp":stamp(self,conn,incarnation)?}),
+                None,
+            ));
+        }
         let domain: Option<Option<String>> = conn
             .query_row(
                 "SELECT domain FROM project WHERE project_id=?1",

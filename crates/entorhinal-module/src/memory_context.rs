@@ -10,6 +10,8 @@ pub(super) const DOMAIN_WRITE: &str = "project.set_domain";
 #[serde(deny_unknown_fields)]
 struct ProjectRequest {
     folder: String,
+    #[serde(default)]
+    include_unmanaged: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +24,11 @@ impl ProjectsHandler {
         match op {
             "context.project" => {
                 let req: ProjectRequest = serde_json::from_value(params).map_err(invalid_params)?;
-                encode_result(store.context_project(&req.folder, &self.incarnation)?)
+                encode_result(store.context_project_with_options(
+                    &req.folder,
+                    &self.incarnation,
+                    req.include_unmanaged,
+                )?)
             }
             "context.session" => {
                 let req: SessionRequest = serde_json::from_value(params).map_err(invalid_params)?;

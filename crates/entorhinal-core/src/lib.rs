@@ -111,6 +111,7 @@ pub mod store_origin;
 pub mod store_restore;
 #[cfg(test)]
 mod store_restore_tests;
+pub mod unmanaged;
 pub mod user_profile;
 mod volume_uuid;
 mod where_notify;
@@ -338,7 +339,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 86] = [
+const MIGRATIONS: [Migration; 87] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -683,6 +684,10 @@ const MIGRATIONS: [Migration; 86] = [
         version: 86,
         statements: hub_recovery::V86_HUB_RECOVERY,
     },
+    Migration {
+        version: 87,
+        statements: unmanaged::V87_UNMANAGED_PROJECT,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -1006,9 +1011,19 @@ impl RegistryStore {
         raw_path: &str,
         binding: Option<&ExecutionBinding>,
     ) -> Result<ResolveReply, RegistryError> {
+        self.resolve_with_options(raw_path, binding, false)
+    }
+
+    /// Resolve managed roots first, optionally including machine-local projects.
+    pub fn resolve_with_options(
+        &self,
+        raw_path: &str,
+        binding: Option<&ExecutionBinding>,
+        include_unmanaged: bool,
+    ) -> Result<ResolveReply, RegistryError> {
         let (path, mut checkouts) = self.resolve_path(raw_path, binding)?;
         self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
-            self.resolve_in(conn, &path, binding, checkouts)
+            self.resolve_with_options_in(conn, &path, binding, checkouts, include_unmanaged)
         })
     }
 
@@ -1037,7 +1052,19 @@ impl RegistryStore {
         &self,
         project_id: &str,
     ) -> Result<ResolveProjectIdReply, RegistryError> {
+        self.resolve_project_id_with_options(project_id, false)
+    }
+
+    /// Resolve a persisted project id, optionally distinguishing live local
+    /// unmanaged projects, explicitly removed managed projects, and never-seen
+    /// IDs so cleanup callers never treat unmanaged or remote IDs as removed.
+    pub fn resolve_project_id_with_options(
+        &self,
+        project_id: &str,
+        include_unmanaged: bool,
+    ) -> Result<ResolveProjectIdReply, RegistryError> {
         self.read(|conn| {
+            let generation = self.generation_from_connection(conn)?;
             if conn
                 .query_row(
                     "SELECT 1 FROM project WHERE project_id = ?1",
@@ -1051,30 +1078,79 @@ impl RegistryStore {
                     project_id: project_id.to_string(),
                     via: "current".to_string(),
                     gone: false,
-                    generation: self.generation_from_connection(conn)?,
+                    generation,
+                    unmanaged: None,
+                    root: None,
                 });
             }
 
-            let target = conn
+            if let Some(target) = conn
                 .query_row(
                     "SELECT project_id FROM project_alias WHERE old_id = ?1",
                     params![project_id],
                     |row| row.get::<_, String>(0),
                 )
-                .optional()?;
-            Ok(match target {
-                Some(target) => ResolveProjectIdReply {
+                .optional()?
+            {
+                return Ok(ResolveProjectIdReply {
                     project_id: target,
                     via: "alias".to_string(),
                     gone: false,
-                    generation: self.generation_from_connection(conn)?,
-                },
-                None => ResolveProjectIdReply {
+                    generation,
+                    unmanaged: None,
+                    root: None,
+                });
+            }
+
+            if !include_unmanaged {
+                return Ok(ResolveProjectIdReply {
                     project_id: project_id.to_string(),
                     via: "gone".to_string(),
                     gone: true,
-                    generation: self.generation_from_connection(conn)?,
-                },
+                    generation,
+                    unmanaged: None,
+                    root: None,
+                });
+            }
+
+            if let Some(root) = crate::unmanaged::root_for_id(conn, project_id)? {
+                return Ok(ResolveProjectIdReply {
+                    project_id: project_id.to_string(),
+                    via: "unmanaged".to_string(),
+                    gone: false,
+                    generation,
+                    unmanaged: Some(true),
+                    root: Some(root),
+                });
+            }
+
+            let removed = crate::project_removed::table_exists(conn)?
+                && conn
+                    .query_row(
+                        "SELECT 1 FROM removed_project WHERE project_id = ?1",
+                        params![project_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .is_some();
+            if removed {
+                return Ok(ResolveProjectIdReply {
+                    project_id: project_id.to_string(),
+                    via: "gone".to_string(),
+                    gone: true,
+                    generation,
+                    unmanaged: None,
+                    root: None,
+                });
+            }
+
+            Ok(ResolveProjectIdReply {
+                project_id: project_id.to_string(),
+                via: "unknown".to_string(),
+                gone: false,
+                generation,
+                unmanaged: None,
+                root: None,
             })
         })
     }
@@ -1345,6 +1421,7 @@ impl RegistryStore {
             canonical_root: None,
             worktree_of: None,
             root_fields: None,
+            unmanaged: None,
         })
     }
 
@@ -2069,6 +2146,8 @@ pub struct ResolveReply {
     /// see [`RootFields`]. A main checkout's approval does not approve its worktrees.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub root_fields: Option<RootFields>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmanaged: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2078,6 +2157,10 @@ pub struct ResolveProjectIdReply {
     pub via: String,
     pub gone: bool,
     pub generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmanaged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

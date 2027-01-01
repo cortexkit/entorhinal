@@ -4550,6 +4550,7 @@ mod tests {
             canonical_root: Some("/tmp/x".to_string()),
             worktree_of: None,
             root_fields: None,
+            unmanaged: None,
         })
         .unwrap();
 
@@ -4587,6 +4588,7 @@ mod tests {
             canonical_root: Some("/tmp/x".to_string()),
             worktree_of: None,
             root_fields: None,
+            unmanaged: None,
         })
         .unwrap();
         assert_eq!(implicit["via"], "implicit");

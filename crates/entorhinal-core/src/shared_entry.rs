@@ -1169,6 +1169,7 @@ mod tests {
                     "agent_waiting_marker",
                     "move_setting",
                     "project_folder_job",
+                    "unmanaged_project",
                     // Saved replies of batches registered and roots relocated on this computer.
                     "register_many_receipt",
                     "relocate_root_receipt",

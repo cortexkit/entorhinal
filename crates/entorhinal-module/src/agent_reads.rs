@@ -2179,6 +2179,7 @@ mod tests {
             "mail.active",
             "mail.restrictions",
             "mail.access",
+            "project.unmanaged_root",
         ];
         let expected_mutations = [
             crate::record_creation::WORKSPACE,
@@ -2217,6 +2218,8 @@ mod tests {
             "register",
             "project.register_many",
             "project.relocate_root",
+            "project.ensure_unmanaged",
+            "project.remove_unmanaged",
             "project.folder_add",
             "project.folder_cancel",
             crate::record_creation::ASSIGN,

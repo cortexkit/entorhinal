@@ -223,6 +223,7 @@ mod store_open;
 mod store_open_tests;
 mod store_origin;
 mod tool_provider;
+mod unmanaged_project;
 mod watches;
 mod write_admission;
 use phone_operations::PHONE_OPERATIONS;
@@ -1165,6 +1166,8 @@ const MUTATING_METHODS: &[&str] = &[
     mail_assignments::PREPARE,
     mail_assignments::COMMIT,
     mail_assignments::ACK,
+    unmanaged_project::ENSURE,
+    unmanaged_project::REMOVE,
     restore_ops::TAKE_ALL,
     project_folder::ADD,
     project_folder::CANCEL,
@@ -1773,6 +1776,9 @@ impl ProjectsHandler {
             ));
         }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
+        if unmanaged_project::write(method) {
+            unmanaged_project::admit(method, &admission)?;
+        }
         if paired_app::is_write(method) && admission.paired_app_device().is_some() {
             return Err(HandlerError::new(
                 "operator_presence_unavailable",
@@ -2492,6 +2498,19 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if unmanaged_project::write(&request.method) {
+            return match Box::pin(self.serve_unmanaged_write(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == restore_ops::HERE {
             return match Box::pin(self.serve_restore_here(request.params, key, received)).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -2985,6 +3004,10 @@ impl ProjectsHandler {
             }
             "resolve" => self.resolve(request.params),
             "resolve_project_id" => self.resolve_project_id(request.params),
+            unmanaged_project::ROOT => self.unmanaged_root(request.params),
+            unmanaged_project::ENSURE | unmanaged_project::REMOVE => Err(HandlerError::new(
+                "served_path_required", "unmanaged project writes require the asynchronous served path",
+            )),
             "resolve_remote" => self.resolve_remote(request.params),
             "resolve_root_key" => self.resolve_root_key(request.params),
             "preview_attach_root" => self.preview_attach_root(request.params),
@@ -3226,10 +3249,22 @@ impl ProjectsHandler {
     }
 
     fn resolve(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let include_unmanaged = params
+            .get("include_unmanaged")
+            .map(|value| {
+                value.as_bool().ok_or_else(|| {
+                    HandlerError::new("invalid_params", "include_unmanaged must be a boolean")
+                })
+            })
+            .transpose()?
+            .unwrap_or(false);
         let params = serde_json::from_value::<ResolveParams>(params).map_err(invalid_params)?;
         let reply = self.with_store(|store| {
-            let reply = store
-                .resolve_with_binding(&params.canonical_root, params.execution_binding.as_ref())?;
+            let reply = store.resolve_with_options(
+                &params.canonical_root,
+                params.execution_binding.as_ref(),
+                include_unmanaged,
+            )?;
             if reply.root_fields.as_ref().is_some_and(|fields| {
                 fields
                     .root_records
@@ -3247,7 +3282,9 @@ impl ProjectsHandler {
     fn resolve_project_id(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let params =
             serde_json::from_value::<ResolveProjectIdParams>(params).map_err(invalid_params)?;
-        let reply = self.with_store(|store| store.resolve_project_id(&params.project_id))?;
+        let reply = self.with_store(|store| {
+            store.resolve_project_id_with_options(&params.project_id, params.include_unmanaged)
+        })?;
         self.record_query(reply.generation, &self.health.resolve_count);
         self.encode_read_result(reply)
     }
@@ -3750,6 +3787,8 @@ struct RebindRootParams {
 struct ResolveProjectIdParams {
     #[serde(rename = "projectId", alias = "project_id")]
     project_id: String,
+    #[serde(default, alias = "includeUnmanaged")]
+    include_unmanaged: bool,
 }
 
 #[derive(Deserialize)]
@@ -3859,7 +3898,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(project_pack::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with a domain and an unset pack, with each eligible default or skip reason and the plan digest."),
                 management_operation(project_pack::SEED, ManagementOperationKind::Mutate, "Record defaults from an unchanged preview after one Verify it's you (Direct)."),
                 management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after Verify it's you on the computer or paired phone."),
-                management_operation("context.project", ManagementOperationKind::Query, "Read the resolved project, its memory policy and workspace membership digest in one snapshot."),
+                management_operation("context.project", ManagementOperationKind::Query, "Read the resolved project, its memory policy and workspace membership digest in one snapshot. Opt in with include_unmanaged to read local unmanaged identities."),
                 management_operation("context.session", ManagementOperationKind::Query, "Read Fonso identity, active install pins, catalog generations and cached whereabouts in one snapshot."),
                 management_operation(fleet_epoch_current::METHOD, ManagementOperationKind::Query, "Read the locally cached committed hub epoch and highest committed fleet key in this computer's vault."),
                 management_operation(catalog_ops::ADD, ManagementOperationKind::Mutate, "Add a machine-local HTTPS registry and pinned key (Direct only, after Verify it's you)."),
@@ -3904,8 +3943,11 @@ fn manifest() -> ModuleManifest {
                 management_operation(
                     "resolve",
                     ManagementOperationKind::Query,
-                    "Resolve a filesystem path to its registered or implicit project identity.",
+                    "Resolve a filesystem path to its registered or implicit project identity. Opt in with include_unmanaged to also check machine-local unmanaged identities.",
                 ),
+                management_operation(unmanaged_project::ENSURE, ManagementOperationKind::Mutate, "Find or create a machine-local unmanaged project for a folder; Direct, reserved:magic-context, or reserved:thalamus-harness."),
+                management_operation(unmanaged_project::REMOVE, ManagementOperationKind::Mutate, "Remove unopened machine-local unmanaged projects; Direct or reserved:magic-context."),
+                management_operation(unmanaged_project::ROOT, ManagementOperationKind::Query, "Read the local folder for an unmanaged project ID, if present."),
                 management_operation(permissions::LIST, ManagementOperationKind::Query,
                     "List live local standing grants (Direct or reserved:cingulate only)."),
                 management_operation(permissions::REVOKE, ManagementOperationKind::Mutate,
@@ -5583,6 +5625,8 @@ mod tests {
                 "mail.prepare",
                 "mail.commit",
                 "mail.restriction_ack",
+                "project.ensure_unmanaged",
+                "project.remove_unmanaged",
             ]
         );
         for method in SELF_ADMITTED_METHODS {

@@ -85,6 +85,7 @@ mod project_remove;
 mod project_removed;
 mod register_many;
 mod relocate_root;
+mod unmanaged_projects;
 
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
