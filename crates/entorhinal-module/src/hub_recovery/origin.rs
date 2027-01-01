@@ -130,9 +130,7 @@ impl Service<'_> {
             HandlerError::new("vault_unavailable", "Permission recovery signing timed out")
         })??
         .into_bytes();
-        if body.kind == Kind::Start {
-            self.verify(None, &body.key(), &bytes)?;
-        }
+        self.verify(None, &body.key(), &bytes)?;
         match self.save(&body, bytes, false).await? {
             RecordOutcome::Stored(_) => Ok(()),
             _ => Err(hub_not_ready()),

@@ -1,0 +1,127 @@
+{
+  "cases": [
+    {
+      "name": "first_page",
+      "reply": {
+        "result": {
+          "envelopes_b64url": [],
+          "fleet_id": "0102030405060708090a0b0c0d0e0f10",
+          "hub_id": "abcdef0102030405abcdef0102030405abcdef0102030405abcdef0102030405",
+          "next_cursor": "opaque"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "later_page",
+      "reply": {
+        "result": {
+          "envelopes_b64url": [
+            "-_8",
+            "AQ"
+          ],
+          "fleet_id": "0102030405060708090a0b0c0d0e0f10",
+          "hub_id": "abcdef0102030405abcdef0102030405abcdef0102030405abcdef0102030405"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "cursor": "opaque",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "verify_while_offline",
+      "reply": {
+        "result": {
+          "envelopes_b64url": [
+            "-_8",
+            "AQ"
+          ],
+          "fleet_id": "0102030405060708090a0b0c0d0e0f10",
+          "hub_id": "abcdef0102030405abcdef0102030405abcdef0102030405abcdef0102030405"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "cursor": "opaque",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "removal_now_applied",
+      "reply": {
+        "code": "writer_unknown",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "cursor": "opaque",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "relist_from_start",
+      "reply": {
+        "result": {
+          "envelopes_b64url": [],
+          "fleet_id": "0102030405060708090a0b0c0d0e0f10",
+          "hub_id": "abcdef0102030405abcdef0102030405abcdef0102030405abcdef0102030405",
+          "next_cursor": "fresh"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "relisted_page",
+      "reply": {
+        "result": {
+          "envelopes_b64url": [
+            "-_8",
+            "AQ"
+          ],
+          "fleet_id": "0102030405060708090a0b0c0d0e0f10",
+          "hub_id": "abcdef0102030405abcdef0102030405abcdef0102030405abcdef0102030405"
+        }
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "cursor": "fresh",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "cursor_refused",
+      "reply": {
+        "code": "cursor_expired",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_outgoing",
+        "params": {
+          "cursor": "fresh",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    }
+  ],
+  "v": 1
+}

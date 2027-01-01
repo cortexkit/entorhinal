@@ -1,0 +1,157 @@
+{
+  "cases": [
+    {
+      "name": "accepted",
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "duplicate",
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "writer_unknown",
+      "reply": {
+        "code": "writer_unknown",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "not_ready",
+      "reply": {
+        "code": "not_ready",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "hub_not_ready",
+      "reply": {
+        "code": "hub_not_ready",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "recovery_capacity",
+      "reply": {
+        "code": "recovery_capacity",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "invalid_params",
+      "reply": {
+        "code": "invalid_params",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "signature_invalid",
+      "reply": {
+        "code": "signature_invalid",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "recovery_scope_mismatch",
+      "reply": {
+        "code": "recovery_scope_mismatch",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "recovery_envelope_too_large",
+      "reply": {
+        "code": "recovery_envelope_too_large",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    },
+    {
+      "name": "recovery_conflict",
+      "reply": {
+        "code": "recovery_conflict",
+        "message": "local detail"
+      },
+      "request": {
+        "method": "hub.recovery_ingest_envelope",
+        "params": {
+          "envelope_b64url": "-_8",
+          "peer_machine_id": "11223344556677889900aabbccddeeff"
+        }
+      }
+    }
+  ],
+  "v": 1
+}
