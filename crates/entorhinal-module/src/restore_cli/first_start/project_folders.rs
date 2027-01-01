@@ -19,7 +19,8 @@ use crate::{restore_ops::JoinedRestoreTakeResult, HandlerError, ProjectsHandler}
 
 const FOLDERS_TODO: &str = "projects_need_folder";
 
-pub(super) fn todo(projects: BTreeMap<String, String>) -> Option<Cause> {
+/// The to-do row, and the same in words for a terminal.
+pub(super) fn todo(projects: BTreeMap<String, String>) -> Option<(Cause, String)> {
     let count = projects.len() as u64;
     if count == 0 {
         return None;
@@ -29,17 +30,52 @@ pub(super) fn todo(projects: BTreeMap<String, String>) -> Option<Cause> {
     names.truncate(10);
     // Older registrations can contain text that cause values cannot carry.
     // Keep those projects in the to-do without letting a display name block restore.
-    let names = names.iter().map(|name| {
-        name.replace(char::is_control, " ")
-            .chars()
-            .take(MAX_VALUE_TEXT_CHARS)
-            .collect::<String>()
-    });
-    Some(
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| {
+            name.replace(char::is_control, " ")
+                .chars()
+                .take(MAX_VALUE_TEXT_CHARS)
+                .collect()
+        })
+        .collect();
+    let sentence = sentence(&names, count as usize);
+    Some((
         Cause::new(FOLDERS_TODO, Group::SETTINGS)
             .with_value("projects", Value::names(names, count))
             .with_value("count", Value::count(count)),
-    )
+        sentence,
+    ))
+}
+
+/// At most 600 characters, the contract's limit for a terminal sentence: as many
+/// whole names as fit, then how many more there are.
+fn sentence(names: &[String], total: usize) -> String {
+    let mut listed = Vec::new();
+    let mut room = 480;
+    for name in names {
+        let length = name.chars().count() + 4;
+        if length > room {
+            break;
+        }
+        room -= length;
+        listed.push(format!("‹{name}›"));
+    }
+    let more = total - listed.len();
+    if listed.is_empty() {
+        return format!("Choose a folder on this computer for {more} of your projects.");
+    }
+    if more > 0 {
+        listed.push(format!("{more} more"));
+    }
+    let last = listed.pop().expect("at least one name was listed");
+    let projects = if listed.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", listed.join(", "))
+    };
+    let verb = if total == 1 { "needs" } else { "need" };
+    format!("{projects} {verb} a folder on this computer: the old one was on the lost computer.")
 }
 
 pub(super) async fn after_take(
