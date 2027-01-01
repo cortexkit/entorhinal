@@ -44,10 +44,15 @@ impl Origin {
             "this_machine"
         }
     }
-    pub(super) fn check(&self, store: &RegistryStore) -> Result<(), String> {
+    pub(super) fn check(
+        &self,
+        store: &RegistryStore,
+    ) -> Result<(), crate::store_open::OpenFailure> {
         let id = store
             .check_store_origin(self.daemon_id(), unix_millis())
-            .map_err(|e| format!("checking store origin: {e}"))?;
+            .map_err(|error| {
+                crate::store_open::OpenFailure::from_open("checking store origin", error)
+            })?;
         let _ = self.store.set(id);
         self.foreign.store(store.is_foreign(), Ordering::Release);
         if self.daemon_id().is_none() {
@@ -119,6 +124,9 @@ impl ProjectsHandler {
     /// One refusal for every persistent mutation, including consent-backed tool
     /// writes that intentionally bypass principal-based write authorization.
     pub(super) fn admit_store_write(&self) -> Result<(), HandlerError> {
+        if self.health.store_refusal.damaged() {
+            return Err(crate::store_damage::refusal());
+        }
         if self.health.origin.is_foreign() {
             return Err(HandlerError {
                 code: "store_from_another_machine".into(),
@@ -131,6 +139,9 @@ impl ProjectsHandler {
         Ok(())
     }
     pub(super) fn admit_store_method(&self, method: &str) -> Result<(), HandlerError> {
+        if self.health.store_refusal.damaged() && crate::store_damage::needs_store(method) {
+            return Err(crate::store_damage::refusal());
+        }
         if method != ADOPT
             && (MUTATING_METHODS.contains(&method)
                 || (cortexkit_role_agent_data::REQUIRED_OPS.contains(&method)

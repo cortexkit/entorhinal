@@ -2962,6 +2962,7 @@ impl Write {
 
 fn storage_error(error: entorhinal_core::RegistryError) -> HandlerError {
     match error {
+        error if error.is_damaged() => super::store_damage::refusal(),
         RegistryError::Domain {
             code,
             message,

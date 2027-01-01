@@ -104,6 +104,7 @@ mod session_registration_revision;
 pub mod session_residence;
 pub mod shared_entry;
 mod sql_integer;
+pub mod store_damage;
 pub mod store_origin;
 pub mod store_restore;
 #[cfg(test)]
@@ -698,7 +699,7 @@ pub struct RegistryStore {
     // Close read-only SQLite handles before the last writer checkpoints and
     // releases its lease so a clean shutdown removes the WAL sidecars.
     reader: Arc<read_connection::ReadConnection>,
-    db: Arc<SqliteStore>,
+    db: Arc<store_damage::Database>,
     descriptor: Arc<StorageDescriptor>,
     store_folder: std::path::PathBuf,
     /// Whether replies carry the root-record fields and walk ancestors. Off,
@@ -945,11 +946,15 @@ impl RegistryStore {
             .parent()
             .ok_or_else(|| RegistryError::Database("store has no parent directory".into()))?
             .to_path_buf();
+        let damage = store_damage::Damage::default();
         Ok(Self {
             descriptor: Arc::new(descriptor.clone()),
             store_folder,
-            reader: Arc::new(read_connection::ReadConnection::open(descriptor)?),
-            db: Arc::new(db),
+            reader: Arc::new(read_connection::ReadConnection::open(
+                descriptor,
+                damage.clone(),
+            )?),
+            db: Arc::new(store_damage::Database::new(db, damage)),
             ids: Arc::new(binding::IdSource::Random),
             where_notifications: where_notify::WhereNotifications::default(),
             waiting_notifications: agent_waiting::Notifications::default(),
@@ -2021,7 +2026,11 @@ impl std::error::Error for RegistryError {}
 
 impl From<rusqlite::Error> for RegistryError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Database(error.to_string())
+        if cortexkit_store::sqlite_error_is_damaged(&error) {
+            Self::Store(StoreError::Damaged(error.to_string()))
+        } else {
+            Self::Database(error.to_string())
+        }
     }
 }
 

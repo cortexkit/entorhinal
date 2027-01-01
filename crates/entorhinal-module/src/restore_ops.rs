@@ -215,6 +215,21 @@ impl ProjectsHandler {
                 "restore.here expects an empty object",
             ));
         }
+        if self.health.store_refusal.damaged() {
+            return crate::store_damage::unreadable_here();
+        }
+        match self.restore_here_inventory(received).await {
+            Err(error)
+                if error.code == crate::store_damage::CODE
+                    || self.health.store_refusal.damaged() =>
+            {
+                crate::store_damage::unreadable_here()
+            }
+            result => result,
+        }
+    }
+
+    async fn restore_here_inventory(&self, received: Instant) -> Result<Vec<u8>, HandlerError> {
         let deadline = received + Duration::from_secs(5);
         let local = self
             .served_hub_sql()
