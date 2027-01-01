@@ -488,6 +488,24 @@ async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_h
     handler.health.origin.set_daemon(Some(A.into()));
     install_observed_claim(&handler, AGENT, A);
     handler.hub_residence.lock().unwrap().take();
+    let fence = f
+        .residence
+        .sql
+        .test_store()
+        .record_hub_reconcile_incident(
+            &entorhinal_core::hub_reconcile::IncidentIdentity {
+                incident_id: "5".repeat(32),
+                fleet_id: fleet.clone(),
+                hub_id: hub.clone(),
+                origin: A.into(),
+            },
+            entorhinal_core::hub_reconcile::Cause::HubLogGap,
+            1,
+            Some(0),
+        )
+        .unwrap()
+        .unwrap();
+    crate::hub_move::restore_reconcile_fence(&handler.health, &fence);
     let deadline = Instant::now() + BUDGET;
     let reply = |value: Result<Vec<u8>, HandlerError>| {
         value.map_err(|error| (error.code, error.message, error.detail))
