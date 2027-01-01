@@ -1,0 +1,5 @@
+[
+  {"case":"place","request":{"method":"assign_workspace","params":{"projectId":"pj-notes","requestKey":"phone-place","workspaceId":"wk-studio"}},"principal":{"kind":"reserved","moduleId":"callosum","peerClass":"phone"},"reply":{"result":{"generation":4,"noop":false,"projectId":"pj-notes","workspaceId":"wk-studio"}}},
+  {"case":"replay","request":{"method":"assign_workspace","params":{"projectId":"pj-notes","requestKey":"phone-place","workspaceId":"wk-studio"}},"principal":{"kind":"reserved","moduleId":"callosum","peerClass":"phone"},"reply":{"result":{"generation":4,"noop":false,"projectId":"pj-notes","workspaceId":"wk-studio"}}},
+  {"case":"move","request":{"method":"assign_workspace","params":{"projectId":"pj-notes","requestKey":"phone-move","workspaceId":"wk-annex"}},"principal":{"kind":"reserved","moduleId":"callosum","peerClass":"phone"},"reply":{"result":{"generation":5,"noop":false,"projectId":"pj-notes","workspaceId":"wk-annex"}}}
+]

@@ -7540,6 +7540,7 @@ mod tests {
                 "approve_root_confirmed",
                 "approve_workspace_root",
                 "approve_workspace_root_confirmed",
+                record_creation::ASSIGN,
                 "attach_root",
                 "catalog.check_updates",
                 catalog_auto_updates::SET,
@@ -7591,7 +7592,6 @@ mod tests {
         for name in [
             register_many::METHOD,
             relocate_root::METHOD,
-            "assign_workspace",
             "set_workspace_root",
             project_folder::ADD,
             project_folder::CANCEL,

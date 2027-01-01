@@ -1250,8 +1250,13 @@ impl super::JournalWriter<'_> {
         req.workspace_id = validate_workspace_id(&req.workspace_id)?;
         let key = req.request_key.clone();
         let actor = req.actor.clone().unwrap_or_else(|| "module".into());
-        let payload =
+        let mut payload =
             serde_json::to_value(&req).map_err(|e| domain("encode_failed", e.to_string()))?;
+        let digest = check.phone_digest().map(str::to_owned);
+        if let Some(digest) = &digest {
+            payload["phone_creation_digest"] = json!(digest);
+        }
+        let proof = digest.and_then(|digest| key.clone().map(|key| (key, digest)));
         // A PROJECT CAN BE MOVED BETWEEN WORKSPACES.
         //
         // This used to refuse a second assignment with `workspace_conflict`,
@@ -1264,9 +1269,15 @@ impl super::JournalWriter<'_> {
         // next time anything calls `rebuild()`. Nothing fails in that case --
         // the move simply disappears -- so the replay test is the one that
         // matters.
-        self.mutation(
+        self.mutation_checked(
             "assign_workspace",
             key.clone().as_deref(),
+            |tx| {
+                if let Some((key, digest)) = proof {
+                    crate::record_creation::check_phone_digest(tx, &key, &digest)?;
+                }
+                Ok(())
+            },
             move |tx| {
                 if tx
                     .query_row(

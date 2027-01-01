@@ -31,11 +31,11 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         },
     ),
     (
-        "assign_workspace",
+        record_creation::ASSIGN,
         PhoneOperationDetails {
-            audience: &["app"],
+            audience: &["app", "phone"],
             title: "Assign a project to a workspace",
-            description: "Place or unplace a project after Verify it's you.",
+            description: "Place a project after Verify it's you.",
         },
     ),
     (

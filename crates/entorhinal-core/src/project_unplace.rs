@@ -23,6 +23,8 @@ pub struct WorkspaceAssignmentRequest {
     workspace_name: Option<String>,
     pub request_key: Option<String>,
     actor: Option<String>,
+    #[serde(skip)]
+    phone_digest: Option<String>,
 }
 
 fn required_workspace<'de, D: serde::Deserializer<'de>>(
@@ -32,6 +34,29 @@ fn required_workspace<'de, D: serde::Deserializer<'de>>(
 }
 
 impl WorkspaceAssignmentRequest {
+    pub fn with_phone_digest(mut self, digest: String) -> Result<Self, RegistryError> {
+        if self.workspace_id.is_none() || self.workspace_name.is_some() {
+            return Err(domain(
+                "write_not_permitted",
+                "a phone can only move a project into an existing workspace",
+            ));
+        }
+        self.phone_digest = Some(digest);
+        Ok(self)
+    }
+
+    pub fn cached(&self, store: &RegistryStore) -> Result<Option<Vec<u8>>, RegistryError> {
+        if let Some((key, digest)) = self
+            .request_key
+            .as_deref()
+            .zip(self.phone_digest.as_deref())
+        {
+            store.phone_creation_cache(self.journal_op(), key, digest)
+        } else {
+            store.shared_request_cache(self.journal_op(), self.request_key.as_deref())
+        }
+    }
+
     pub fn journal_op(&self) -> &'static str {
         if self.workspace_id.is_some() {
             "assign_workspace"
@@ -46,9 +71,7 @@ impl WorkspaceAssignmentRequest {
         now: i64,
         suffix: &str,
     ) -> Result<WorkspaceAssignmentPrecheck, RegistryError> {
-        if let Some(body) =
-            store.shared_request_cache(self.journal_op(), self.request_key.as_deref())?
-        {
+        if let Some(body) = self.cached(store)? {
             return Ok(WorkspaceAssignmentPrecheck::Cached(body));
         }
         let placement = RefCell::new(None);
@@ -60,6 +83,19 @@ impl WorkspaceAssignmentRequest {
             .into_inner()
             .expect("assignment probe captures the reviewed state");
         let placement = placement.into_inner();
+        if self.phone_digest.is_some() {
+            let destination = state
+                .destination
+                .as_ref()
+                .filter(|workspace| workspace.created_at.is_some())
+                .ok_or_else(|| domain("unknown_workspace", "workspace must already exist"))?;
+            if state.source.as_ref() == Some(destination) {
+                return Err(domain(
+                    "already_placed",
+                    "the project is already in this workspace",
+                ));
+            }
+        }
         let mut summary = state.summary();
         if let Some(placement) = &placement {
             if state.destination.is_some() {
@@ -68,7 +104,7 @@ impl WorkspaceAssignmentRequest {
             }
         }
         summary.push_str(suffix);
-        if summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
+        if self.phone_digest.is_none() && summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
             return Err(domain(
                 "operator_summary_too_long",
                 "project and workspace do not fit in one presence prompt",
@@ -94,9 +130,14 @@ impl WorkspaceAssignmentRequest {
             .map_or(PlacementConfirmation::NoPrompt, |placement| {
                 PlacementConfirmation::Approved(OperatorApproval::for_placement(placement))
             });
+        let digest = self.phone_digest.clone();
         writer
             .with_confirmation(confirmation)
-            .assign_workspace_checked(self, now, AssignmentCheck::Approved(&plan.state))
+            .assign_workspace_checked(
+                self,
+                now,
+                AssignmentCheck::Approved(&plan.state, digest.as_deref()),
+            )
     }
 }
 
@@ -113,6 +154,13 @@ pub struct WorkspaceAssignmentPlan {
 }
 
 impl WorkspaceAssignmentPlan {
+    pub fn named_destination(&self) -> Option<(&str, &str)> {
+        self.state
+            .destination
+            .as_ref()
+            .map(|workspace| (self.state.project_name.as_str(), workspace.name.as_str()))
+    }
+
     pub fn summary(&self) -> &str {
         &self.summary
     }
@@ -209,10 +257,17 @@ fn prompt_text_assignment_escapes_project_and_workspace() {
 pub(crate) enum AssignmentCheck<'a> {
     None,
     Probe(&'a RefCell<Option<AssignmentState>>),
-    Approved(&'a AssignmentState),
+    Approved(&'a AssignmentState, Option<&'a str>),
 }
 
 impl AssignmentCheck<'_> {
+    pub(crate) fn phone_digest(&self) -> Option<&str> {
+        match self {
+            Self::Approved(_, digest) => *digest,
+            _ => None,
+        }
+    }
+
     pub(crate) fn review(
         &self,
         conn: &Connection,
@@ -241,7 +296,7 @@ impl AssignmentCheck<'_> {
         };
         match self {
             Self::Probe(probe) => *probe.borrow_mut() = Some(state),
-            Self::Approved(plan) if **plan != state => return Err(stale()),
+            Self::Approved(plan, _) if **plan != state => return Err(stale()),
             _ => {}
         }
         Ok(())
@@ -249,7 +304,7 @@ impl AssignmentCheck<'_> {
 
     pub(crate) fn verify<T>(&self, result: Result<T, RegistryError>) -> Result<T, RegistryError> {
         result.map_err(|error| {
-            if matches!(self, Self::Approved(_)) && matches!(error, RegistryError::Domain { .. }) {
+            if matches!(self, Self::Approved(..)) && matches!(error, RegistryError::Domain { .. }) {
                 stale()
             } else {
                 error

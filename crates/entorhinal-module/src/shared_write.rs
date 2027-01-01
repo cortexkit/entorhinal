@@ -2809,11 +2809,7 @@ impl Write {
             Self::Pack(..) => return Ok(None),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
-            Self::Assign(r, _) => {
-                return store
-                    .shared_request_cache(r.journal_op(), r.request_key.as_deref())
-                    .map_err(storage_error);
-            }
+            Self::Assign(r, _) => return Ok(r.cached(store)?),
             Self::CreateWorkspace(_, key) => Some(key.as_str()),
             Self::Creation(creation, _, digest) => {
                 return Ok(creation.cached(store, digest.as_deref())?)
@@ -3782,9 +3778,11 @@ impl ProjectsHandler {
             super::record_creation::admit_workspace(&admission)?;
         }
         let phone_register = paired_phone && request.method == "register";
+        let phone_assign = paired_phone && request.method == super::record_creation::ASSIGN;
         let phone_project = paired_phone
             && (removal
                 || phone_register
+                || phone_assign
                 || matches!(
                     request.method.as_str(),
                     "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
@@ -3837,7 +3835,7 @@ impl ProjectsHandler {
             admission.admit_unpaired_assignment(&request.method)?;
         }
         let (_creation_guard, creation_digest) =
-            if paired_phone && (create_workspace || phone_register) {
+            if paired_phone && (create_workspace || phone_register || phone_assign) {
                 if let Some(replay) = self
                     .prepare_phone_creation(
                         &request.method,
@@ -4058,6 +4056,13 @@ impl ProjectsHandler {
                 paired_phone,
             )?;
             Some(Write::Creation(Box::new(creation), None, creation_digest))
+        } else if phone_assign {
+            let assign: WorkspaceAssignmentRequest =
+                serde_json::from_value(request.params.clone()).map_err(invalid_params)?;
+            Some(Write::Assign(
+                assign.with_phone_digest(creation_digest.expect("phone assignment has a key"))?,
+                None,
+            ))
         } else if removal {
             let removal = super::project_remove::decode(&request.method, request.params.clone())?;
             let computers = self.removal_computers(removal.owners.is_some(), &admission);
@@ -4218,6 +4223,7 @@ impl ProjectsHandler {
                 None
             };
         if direct {
+            let assignment_computer = phone_assign.then(|| self.paired_prompt_target());
             if let Some((write, paths)) = prepared
                 .as_ref()
                 .and_then(|write| write.folder_access_paths().map(|paths| (write, paths)))
@@ -4290,6 +4296,7 @@ impl ProjectsHandler {
                 let clock = self.clock;
                 let computer =
                     (create_workspace || phone_register).then(|| self.paired_prompt_target());
+                let assign_computer = assignment_computer.clone();
                 let summary_suffix = if phone_folder {
                     admission
                         .paired_peer()
@@ -4351,18 +4358,39 @@ impl ProjectsHandler {
                                 ),
                             });
                         }
-                        if let (Some(Write::Assign(write, _)), Some(suffix)) =
-                            (&check, &summary_suffix)
+                        if let Some(Write::Assign(write, _)) = check
+                            .as_ref()
+                            .filter(|_| summary_suffix.is_some() || assign_computer.is_some())
                         {
-                            return Ok(match write.precheck(store, clock(), suffix)? {
-                                WorkspaceAssignmentPrecheck::Cached(body) => {
-                                    (AgentPrecheck::Cached(body), None)
-                                }
-                                WorkspaceAssignmentPrecheck::Ready(plan) => (
-                                    AgentPrecheck::Ready(plan.summary().to_owned()),
-                                    Some(Write::Assign(write.clone(), Some(plan))),
-                                ),
-                            });
+                            return Ok(
+                                match write.precheck(
+                                    store,
+                                    clock(),
+                                    summary_suffix.as_deref().unwrap_or(""),
+                                )? {
+                                    WorkspaceAssignmentPrecheck::Cached(body) => {
+                                        (AgentPrecheck::Cached(body), None)
+                                    }
+                                    WorkspaceAssignmentPrecheck::Ready(plan) => {
+                                        let summary = if let Some(computer) = &assign_computer {
+                                            let (name, workspace) =
+                                                plan.named_destination().expect(
+                                                    "phone placement names an existing workspace",
+                                                );
+                                            super::record_creation::assignment_question(
+                                                name, workspace, computer,
+                                            )
+                                            .summary()
+                                        } else {
+                                            plan.summary().to_owned()
+                                        };
+                                        (
+                                            AgentPrecheck::Ready(summary),
+                                            Some(Write::Assign(write.clone(), Some(plan))),
+                                        )
+                                    }
+                                },
+                            );
                         }
                         let precheck = if let Some(Write::PlacementBackfill(req)) = &check {
                             if let Some(body) = store.shared_request_cache(
@@ -4475,11 +4503,24 @@ impl ProjectsHandler {
                         );
                         (question.summary() == checked.summary()).then(|| question.words())
                     }
+                    Some(Write::Assign(_, Some(plan))) if phone_assign => {
+                        let (name, workspace) = plan
+                            .named_destination()
+                            .expect("phone placement names an existing workspace");
+                        let computer = assignment_computer
+                            .as_deref()
+                            .expect("phone placement names the computer");
+                        Some(
+                            super::record_creation::assignment_question(name, workspace, computer)
+                                .words(),
+                        )
+                    }
                     _ => None,
                 };
                 let confirm = if !paired_project
                     && !phone_folder
                     && !phone_register
+                    && !phone_assign
                     && !create_workspace
                     && !ALWAYS_PROMPT_FOLDER_WRITES.contains(&request.method.as_str())
                     && (phone_project
