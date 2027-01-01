@@ -6,7 +6,11 @@ use entorhinal_core::{
 };
 
 fn name(index: usize) -> String {
-    let scope = if index % 2 == 0 { "example" } else { "orchard" };
+    let scope = if index.is_multiple_of(2) {
+        "example"
+    } else {
+        "orchard"
+    };
     format!("@{scope}/package-{index:03}")
 }
 
@@ -36,12 +40,12 @@ fn package(index: usize, blobs: &BlobStore) -> CatalogPin {
             json!([])
         };
         let mut manifest = json!({"schema":"ck-package/v1", "name":result.name,
-            "version":"1.0.0", "kind":kind, "summary":if index % 3 == 0 {
+            "version":"1.0.0", "kind":kind, "summary":if index.is_multiple_of(3) {
                 "A thoughtful, longer description of how this package supports a team working across projects and languages."
             } else { "Notes café" }, "license":"MIT", "source":"https://example.test/",
             "requires":{"capabilities":[],"packages":{}}, "files":files, "body":body});
         if index % 3 != 1 {
-            manifest["title"] = json!(if index % 3 == 0 {
+            manifest["title"] = json!(if index.is_multiple_of(3) {
                 "A carefully named companion for long-running work"
             } else {
                 "Jardin 🌿"
