@@ -380,7 +380,7 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     );
     assert_eq!(
         plan.report["summary"][0],
-        "Add this computer's 0 Fonsos and 0 projects to the other fleet? 1 Fonso stays in the old fleet."
+        "Let this computer share your Fonsos and projects with your other computers? 1 Fonso stays in the old group."
     );
 }
 
