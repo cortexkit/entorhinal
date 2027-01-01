@@ -290,7 +290,6 @@ fn project_removed_v74_backfill_from_v73_journal() {
     let f = crate::mutations::tests::Fixture::new("project-removed-v73-backfill");
     let desc = descriptor(&f.root, "v73.db");
     let local_removed_ms = 1_700_000_000_000;
-    let replicated_created_at: i64;
     {
         let store = RegistryStore::open_with_migrations(&desc, &MIGRATIONS[..73]).unwrap();
         register_at(&store, "pj-old-local", "Old Name", vec![], 10);
@@ -313,13 +312,16 @@ fn project_removed_v74_backfill_from_v73_journal() {
         let seq = store
             .apply_remote_entry(&project_entry(2, &delete), None)
             .unwrap();
-        replicated_created_at = store
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT created_at FROM registry_journal WHERE seq=?1",
+        // The current apply code records wall time even on this old schema.
+        // Recreate the zero timestamp written by a historical remote apply.
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE registry_journal SET created_at=0 WHERE seq=?1",
                     [seq],
-                    |row| row.get(0),
-                )
+                )?;
+                Ok(())
             })
             .unwrap();
         // The V73 database has no removed_project table until migration 74 runs.
@@ -346,7 +348,7 @@ fn project_removed_v74_backfill_from_v73_journal() {
         RemovedProject {
             project_id: "pj-old-shared".to_owned(),
             name: "Shared Historical".to_owned(),
-            removed_at_ms: replicated_created_at,
+            removed_at_ms: 0,
         },
     ];
     assert_eq!(store.removed_projects().unwrap(), expected);

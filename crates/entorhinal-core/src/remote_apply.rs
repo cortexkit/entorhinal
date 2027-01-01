@@ -1158,7 +1158,15 @@ fn apply(
                 if project.op == "project.shared" && !project.agents.is_empty() {
                     apply_carried(tx, &project, entry)?
                 } else {
-                    let seq = append(tx, &project.op, &json!({}), "log", None, 0, "entorhinal")?;
+                    let seq = append(
+                        tx,
+                        &project.op,
+                        &json!({}),
+                        "log",
+                        None,
+                        project_apply_time(&project),
+                        "entorhinal",
+                    )?;
                     // Root-key releases arrive in this shared delta. Applying
                     // it also clears obsolete local key mappings, without
                     // removing the receiving machine's checkout registrations.
@@ -1351,7 +1359,15 @@ fn apply_carried(
         .first()
         .is_some_and(|agent| agent.op == "agent.create");
     if !project.tables.is_empty() {
-        let seq = append(tx, &project.op, &json!({}), "log", None, 0, "entorhinal")?;
+        let seq = append(
+            tx,
+            &project.op,
+            &json!({}),
+            "log",
+            None,
+            project_apply_time(project),
+            "entorhinal",
+        )?;
         project.apply(tx, seq)?;
         tagged = Some((seq, json!({"signer":entry.signer,"key_id":entry.key_id})));
     }
@@ -1370,6 +1386,22 @@ fn apply_carried(
     let (seq, payload) = tagged.expect("a carrying entry has tables or agents");
     tag(tx, seq, entry, &payload)?;
     Ok(seq)
+}
+
+fn project_apply_time(project: &ProjectEntry) -> i64 {
+    // A project deletion in a shared update has no event time of its
+    // own. Record when it lands on this computer so removal reads and replay
+    // use the same local wall clock, including on the computer that sent it.
+    if project.op == "project.shared"
+        && project
+            .tables
+            .get("project")
+            .is_some_and(|changes| !changes.delete.is_empty())
+    {
+        crate::now_unix_millis()
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]

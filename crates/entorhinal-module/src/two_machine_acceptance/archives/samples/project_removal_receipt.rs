@@ -302,6 +302,7 @@ async fn project_removal_owners_hub_receipt_vectors() {
     let initial = published.take(KEYS).await;
     published.idle().await;
     assert_eq!(initial[SHARED_OP]["generation"], 0);
+    let before_remove = crate::unix_millis();
     let (reply, bytes) = record(
         &mut records,
         &a,
@@ -342,6 +343,29 @@ async fn project_removal_owners_hub_receipt_vectors() {
     records.push(format!("  {{\"case\":\"marker\",\"topic\":\"entorhinal.changes\",\"key\":\"{SHARED_OP}\",\"value\":{marker}}}"));
 
     b.catch_up_catalog_log().await;
+    let after_remove = crate::unix_millis();
+    for machine in [&a, &b] {
+        let body = response_body(
+            machine
+                .call(DIRECT, crate::project_remove::REMOVED, json!({}))
+                .await,
+        );
+        let listed: Value = serde_json::from_slice(&body).unwrap();
+        let removed = listed["result"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["project_id"] == ID)
+            .unwrap();
+        let time = removed["removed_at_ms"]
+            .as_i64()
+            .expect("shared removal has a timestamp");
+        assert!(
+            (before_remove..=after_remove).contains(&time),
+            "{} served {time}",
+            machine.box_id
+        );
+    }
     for (machine, caller, expected) in [(&a, APP, owners.clone()), (&b, MC, json!([owners[0]]))] {
         let (get, _) = record(
             &mut records,

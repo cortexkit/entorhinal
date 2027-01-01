@@ -14,12 +14,13 @@ A Fonso is your long-lived AI partner.
 
 These files record real module handler replies for `project.removed {}`:
 
-- `removed-list.json` returns `{result: {projects: [...]}}` with three removed
+- `removed-list.json` returns `{result: {projects: [...]}}` with four removed
   projects and omits one still-live project. `pj-alpha` was renamed before
   removal, so its entry carries the last known name (`Alpha Renamed`) and the
   latest `removed_at_ms`. `pj-beta` and `pj-gamma` share the same `removed_at_ms`
   and appear in `project_id` ascending order: the list is ordered by
-  `removed_at_ms` descending, then `project_id` ascending.
+  `removed_at_ms` descending, then `project_id` ascending. `pj-legacy` has a
+  historical invalid timestamp, so its reply omits `removed_at_ms`.
 - `removed-empty.json` returns `{result: {projects: []}}` when no project has
   been removed on this computer.
 - `removed-caller-forbidden.json` records the `caller_forbidden` refusal for a
@@ -180,8 +181,8 @@ async fn project_removed_served_vectors() {
     let (empty_bytes, empty_value) = reply_bytes(&empty, DIRECT, json!({})).await;
     assert_eq!(empty_value, json!({"result": {"projects": []}}));
 
-    // Three removals: one renamed before removal, and a timestamp tie broken
-    // by project_id ascending; one live project stays out of the list.
+    // Four removals: one renamed before removal, a timestamp tie broken by
+    // project ID, and a historical sentinel. The live project stays out.
     let populated = empty_fixture("project-removed-vector-list").await;
     let store = populated
         .handler
@@ -192,9 +193,11 @@ async fn project_removed_served_vectors() {
     register(&store, "pj-beta", "Beta Removed", 200);
     register(&store, "pj-gamma", "Gamma Removed", 300);
     register(&store, "pj-live", "Still Live", 400);
-    remove(&store, "pj-beta", 2_000);
-    remove(&store, "pj-gamma", 2_000);
-    remove(&store, "pj-alpha", 3_000);
+    register(&store, "pj-legacy", "Legacy timestamp", 500);
+    remove(&store, "pj-legacy", 0);
+    remove(&store, "pj-beta", 1_700_000_002_000);
+    remove(&store, "pj-gamma", 1_700_000_002_000);
+    remove(&store, "pj-alpha", 1_700_000_003_000);
     let verified = store.verify().unwrap();
     assert!(verified.ok, "{verified:?}");
 
@@ -202,9 +205,10 @@ async fn project_removed_served_vectors() {
     assert_eq!(
         list_value,
         json!({"result": {"projects": [
-            {"project_id": "pj-alpha", "name": "Alpha Renamed", "removed_at_ms": 3_000},
-            {"project_id": "pj-beta", "name": "Beta Removed", "removed_at_ms": 2_000},
-            {"project_id": "pj-gamma", "name": "Gamma Removed", "removed_at_ms": 2_000}
+            {"project_id": "pj-alpha", "name": "Alpha Renamed", "removed_at_ms": 1_700_000_003_000_i64},
+            {"project_id": "pj-beta", "name": "Beta Removed", "removed_at_ms": 1_700_000_002_000_i64},
+            {"project_id": "pj-gamma", "name": "Gamma Removed", "removed_at_ms": 1_700_000_002_000_i64},
+            {"project_id": "pj-legacy", "name": "Legacy timestamp"}
         ]}})
     );
 
@@ -220,6 +224,99 @@ async fn project_removed_served_vectors() {
         ("removed-empty.json", empty_bytes),
         ("removed-list.json", list_bytes),
     ]));
+}
+
+#[tokio::test]
+async fn project_removed_live_local_write_uses_wall_clock_milliseconds() {
+    let mut fixture = empty_fixture("project-removed-local-wall-clock").await;
+    fixture.handler.clock = crate::unix_millis;
+    let store = fixture
+        .handler
+        .with_store(|store| Ok(store.clone()))
+        .unwrap();
+    register(&store, "pj-local", "Local project", 700);
+    let plan = fixture
+        .success(
+            DIRECT,
+            crate::project_remove::PROJECT_PREVIEW,
+            json!({"project_id":"pj-local"}),
+        )
+        .await;
+    let before = crate::unix_millis();
+    fixture.success(DIRECT, crate::project_remove::PROJECT, json!({
+        "project_id":"pj-local","request_key":"remove-local","plan_digest":plan["plan_digest"]
+    })).await;
+    let after = crate::unix_millis();
+    let (_, reply) = reply_bytes(&fixture, DIRECT, json!({})).await;
+    let removed = &reply["result"]["projects"][0];
+    assert_eq!(removed["project_id"], "pj-local");
+    let time = removed["removed_at_ms"].as_i64().unwrap();
+    assert!(
+        (before..=after).contains(&time),
+        "expected a wall-clock removal time, got {time}"
+    );
+}
+
+#[tokio::test]
+async fn project_removed_remote_apply_records_wall_clock_milliseconds() {
+    use entorhinal_core::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
+
+    let fixture = empty_fixture("project-removed-remote-wall-clock").await;
+    let store = fixture
+        .handler
+        .with_store(|store| Ok(store.clone()))
+        .unwrap();
+    store
+        .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled', hub_log_base=0",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let apply = |position, project: Value| {
+        store
+            .apply_remote_entry(
+                &RemoteEntry {
+                    position,
+                    entry_id: format!("{position:032x}"),
+                    author: "11".repeat(16),
+                    signer: "test-signer".into(),
+                    key_id: "test-key".into(),
+                    envelope_version: ENVELOPE_VERSION,
+                    kind: "change".into(),
+                    entry: serde_json::to_vec(&json!({
+                        "op":"project.shared", "tables":{"project":project}
+                    }))
+                    .unwrap(),
+                },
+                None,
+            )
+            .unwrap();
+    };
+    apply(
+        1,
+        json!({"upsert":[{
+        "project_id":"pj-remote", "name":"Remote project", "implicit":0,
+        "seed_identity":null, "created_at":700, "updated_at":700, "domain":null
+    }], "delete":[]}),
+    );
+    let before = crate::unix_millis();
+    apply(
+        2,
+        json!({"upsert":[], "delete":[{"project_id":"pj-remote"}]}),
+    );
+    let after = crate::unix_millis();
+
+    let (_, reply) = reply_bytes(&fixture, DIRECT, json!({})).await;
+    let removed = &reply["result"]["projects"][0];
+    assert_eq!(removed["project_id"], "pj-remote");
+    let time = removed["removed_at_ms"].as_i64().unwrap();
+    assert!(
+        (before..=after).contains(&time),
+        "expected a wall-clock removal time, got {time}"
+    );
 }
 
 #[tokio::test]
