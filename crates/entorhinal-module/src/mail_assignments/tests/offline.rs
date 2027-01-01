@@ -125,6 +125,83 @@ async fn a_refused_page_read_wakes_its_watch_again() {
     assert!(matches!(outcome, HandlerOutcome::Streamed));
 }
 
+/// Opens one watch of the page and returns the notices up to the one after a change.
+async fn page_watch(f: &Fixture, params: Value, change: impl FnOnce()) -> Vec<Value> {
+    let (notices, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    let sink = MailWatchSink {
+        notices,
+        closed: Notify::new(),
+    };
+    let request = serde_json::to_vec(&json!({"method":WATCH,"params":params})).unwrap();
+    let watch = f.handler.serve_watch(&sink, &request, OPERATOR_APP);
+    let drive = async {
+        let first = incoming.recv().await.unwrap();
+        change();
+        let second = incoming.recv().await.unwrap();
+        sink.closed.notify_one();
+        [first, second]
+            .iter()
+            .map(|notice| serde_json::from_slice(notice).unwrap())
+            .collect()
+    };
+    let (outcome, notices) = timeout(Duration::from_secs(30), async {
+        tokio::join!(watch, drive)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+    notices
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_watch_without_a_fonso_hears_of_every_change() {
+    let f = Fixture::new("mail-watch-all");
+    let notices = page_watch(&f, json!({}), || f.handler.commits.notify_waiters()).await;
+    for notice in &notices {
+        assert_eq!(notice.as_object().unwrap().len(), 1, "{notice}");
+        assert_eq!(notice["result"]["kind"], "resync");
+        assert!(notice["result"].get("agent_id").is_none(), "{notice}");
+    }
+    assert_eq!(notices[1]["result"]["cursor"]["seq"], 1);
+}
+
+#[tokio::test]
+async fn the_page_reads_every_fonsos_assignments_at_once() {
+    let f = Fixture::new("mail-read-all");
+    let empty = f.ok(OPERATOR_APP, READ, json!({})).await;
+    assert_eq!(empty["assignments"], json!([]));
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "one")).await;
+    let mut all = f.ok(OPERATOR_APP, READ, json!({})).await;
+    let normalized = all["assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("normalized_address");
+    assert_eq!(normalized, Some(json!("billing@example.com")));
+    let one = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(all["assignments"], one["assignments"]);
+    assert_eq!(all["assignments"][0]["state"], "pending");
+    assert!(!all["assignments"][0]["waiting"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(all["sync_state"], one["sync_state"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_malformed_page_read_wakes_no_watch() {
+    let f = Fixture::new("mail-malformed-read");
+    let reread = f.handler.mail.reread.notified();
+    tokio::pin!(reread);
+    reread.as_mut().enable();
+    let refused = f
+        .request(OPERATOR_APP, READ, json!({"agent_id":AGENT,"extra":1}))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_params");
+    // Paused time jumps over the delay after which another refusal would wake.
+    assert!(timeout(Duration::from_secs(60), reread).await.is_err());
+}
+
 pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'static str, Value>) {
     let f = Fixture::new("mail-offline-vectors");
     let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
@@ -155,6 +232,19 @@ pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'stati
         assert_eq!(reply["error"]["detail"]["cause"], cause);
     }
     f.ok(OPERATOR_APP, COMMIT, commit(&review, "assign")).await;
+    for (name, params) in [
+        ("assignments-watch.json", json!({"agent_id":AGENT})),
+        ("assignments-watch-all.json", json!({})),
+    ] {
+        let notices = page_watch(&f, params.clone(), || f.handler.commits.notify_waiters()).await;
+        records.insert(
+            name,
+            json!({
+                "caller":"direct","operator_app":crate::mail_assignments::OPERATOR_APP_ID,
+                "request":{"method":WATCH,"params":params},"notices":notices,
+            }),
+        );
+    }
     let head = shared(&f, true);
     record(
         &f,

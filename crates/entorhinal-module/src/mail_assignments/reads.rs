@@ -186,6 +186,55 @@ fn page(
     encode_result(value)
 }
 
+/// One Fonso's rows for the person's page, and how far its mail limit is confirmed.
+fn assignments_and_limit(
+    store: &RegistryStore,
+    agent: &str,
+    local: &str,
+    members: Option<&[(String, u64)]>,
+) -> Result<(Vec<Value>, Value), HandlerError> {
+    let rows = store.mail_assignments_for_agent(agent)?;
+    let rev = rows
+        .restriction
+        .as_ref()
+        .map_or("0", |r| r.restriction_revision.as_str());
+    let mut active = Vec::new();
+    let mut waiting = Vec::new();
+    if rows.restriction.is_some() {
+        for (computer, episode) in members.into_iter().flatten() {
+            if super::sync::all_computers_confirmed(
+                &[(computer.clone(), *episode)],
+                &rows.computer_acks,
+                rev,
+            ) {
+                active.push(json!({"computer_id":computer}));
+                continue;
+            }
+            waiting.push(super::prepare::waiting(computer, rev, &rows.computer_acks));
+        }
+        if members.is_none() {
+            waiting.push(json!({"computer_id":local,"reason":"not_confirmed"}));
+        }
+    }
+    let assignments = rows
+        .assignments
+        .iter()
+        .map(|row| {
+            let mut value = access_row(row);
+            value.as_object_mut().unwrap().remove("history");
+            if row.state == entorhinal_core::mail_assignments::AssignmentState::Pending {
+                value["waiting"] = json!(waiting);
+            }
+            value
+        })
+        .collect();
+    let limit = json!({
+        "restricted":rows.restriction.as_ref().is_some_and(|r| r.broad_access_restricted),
+        "restriction_revision":rev,"active":active,"waiting":waiting
+    });
+    Ok((assignments, limit))
+}
+
 impl ProjectsHandler {
     async fn fresh_mail_head(
         &self,
@@ -416,41 +465,29 @@ impl ProjectsHandler {
         let local = self.mail_box()?;
         let log = self.hub_shared_log.lock().unwrap().clone();
         let link = self.mail_link(false);
-        self.mail_sql().run(deadline, super::READ, move |store| {
-            page(store, link, |_| {
-                let rows = store.mail_assignments_for_agent(&agent)?;
-                let members = super::sync::members_at(store, log.as_deref(), &local).ok();
-                let rev = rows.restriction.as_ref().map_or("0", |r| r.restriction_revision.as_str());
-                let mut active = Vec::new();
-                let mut waiting = Vec::new();
-                if rows.restriction.is_some() {
-                    for (computer, episode) in members.iter().flatten() {
-                        if super::sync::all_computers_confirmed(
-                            &[(computer.clone(), *episode)], &rows.computer_acks, rev,
-                        ) {
-                            active.push(json!({"computer_id":computer}));
-                            continue;
+        self.mail_sql()
+            .run(deadline, super::READ, move |store| {
+                page(store, link, |_| {
+                    let members = super::sync::members_at(store, log.as_deref(), &local).ok();
+                    let members = members.as_deref();
+                    let Some(agent) = &agent else {
+                        let mut rows = Vec::new();
+                        for agent in store.mail_assigned_agents()? {
+                            rows.extend(assignments_and_limit(store, &agent, &local, members)?.0);
                         }
-                        waiting.push(super::prepare::waiting(computer, rev, &rows.computer_acks));
-                    }
-                    if members.is_none() {
-                        waiting.push(json!({"computer_id":local,"reason":"not_confirmed"}));
-                    }
-                }
-                let assignments = rows.assignments.iter().map(|row| {
-                    let mut value = access_row(row);
-                    value.as_object_mut().unwrap().remove("history");
-                    if row.state == entorhinal_core::mail_assignments::AssignmentState::Pending {
-                        value["waiting"] = json!(waiting);
-                    }
-                    value
-                }).collect::<Vec<_>>();
-                Ok(json!({"agent_id":agent,"assignments":assignments,"limit":{
-                    "restricted":rows.restriction.as_ref().is_some_and(|r| r.broad_access_restricted),
-                    "restriction_revision":rev,"active":active,"waiting":waiting
-                }}))
+                        // A picker finds an address's owner by this spelling. An
+                        // address is ASCII, and two that differ only in case are one.
+                        for row in &mut rows {
+                            let address = row["address"].as_str().unwrap_or_default();
+                            row["normalized_address"] = json!(address.to_ascii_lowercase());
+                        }
+                        return Ok(json!({"assignments":rows}));
+                    };
+                    let (rows, limit) = assignments_and_limit(store, agent, &local, members)?;
+                    Ok(json!({"agent_id":agent,"assignments":rows,"limit":limit}))
+                })
             })
-        }).await
+            .await
     }
 
     pub(super) async fn mail_restrictions(

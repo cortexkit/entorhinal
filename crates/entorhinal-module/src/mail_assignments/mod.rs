@@ -58,12 +58,12 @@ pub(super) const OPERATIONS: &[(&str, bool, &str)] = &[
     (
         READ,
         false,
-        "Read a Fonso's mail assignments and restriction confirmation.",
+        "Read one Fonso's mail assignments and restriction confirmation, or every Fonso's assignments.",
     ),
     (
         WATCH,
         false,
-        "Watch for changes to a Fonso's mail assignments and restriction confirmation.",
+        "Watch for changes to one Fonso's or every Fonso's mail assignments and restriction confirmation.",
     ),
     (
         ACTIVE,
@@ -129,12 +129,15 @@ impl Default for Mail {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AgentRequest {
-    agent_id: String,
+    agent_id: Option<String>,
 }
 
-pub(super) fn watch_agent(params: Value) -> Result<String, HandlerError> {
+/// The Fonso that a page asks about. Without one, it asks about all of them.
+pub(super) fn watch_agent(params: Value) -> Result<Option<String>, HandlerError> {
     let request: AgentRequest = decode(params)?;
-    validate_id(&request.agent_id)?;
+    if let Some(agent) = &request.agent_id {
+        validate_id(agent)?;
+    }
     Ok(request.agent_id)
 }
 
@@ -313,7 +316,8 @@ impl ProjectsHandler {
             READ => {
                 admit_operator(&admission)?;
                 let reply = self.mail_assignments_read(params, deadline).await;
-                if let Err(error) = &reply {
+                // A malformed request stays refused, so reading again can't help.
+                if let Some(error) = reply.as_ref().err().filter(|e| e.code != "invalid_params") {
                     self.mail_reread_later(&error.code);
                 }
                 reply

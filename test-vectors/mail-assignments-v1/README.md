@@ -27,6 +27,8 @@ Caller admission rules reflected by these recordings:
 - `result-not-done.json`: `mail.result` returning `{status: "not_done", code: "changed_since_review"}` after a mid-commit mismatch.
 - `result-unknown.json`: `mail.result` returning `{status: "unknown"}` for an unseen `request_id`.
 - `assignments-read.json`: `mail.assignments_read` returning current assignments and restriction progress.
+- `assignments-read-all.json`: the same read without `agent_id`: every Fonso's rows on all computers of the group. `agent_id` and `limit` are absent, because they belong to one Fonso. Each row also has `normalized_address`, the address in small letters.
+- `assignments-watch.json`, `assignments-watch-all.json`: the notices of a watch for one Fonso and of one watch for all of them. The latter carries no `agent_id`, and its notices come in the envelope of a reply, `{"result": …}`, because Alfonso 0.6.0 reads only those. The first notice comes when the watch opens. Read again at each one.
 - `assignments-read-plexus-too-old.json`: `mail.assignments_read` showing an Apple Mail assignment held `pending` while installed `plexus` lacks `mail-source/v1` (`limit.waiting: [{reason: "too_old", module_id: "plexus"}]`).
 
 ### Providers (`reserved:plexus`, `reserved:cerebellum`)

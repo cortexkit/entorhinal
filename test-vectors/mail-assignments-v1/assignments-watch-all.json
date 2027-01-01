@@ -1,0 +1,28 @@
+{
+  "caller": "direct",
+  "notices": [
+    {
+      "result": {
+        "cursor": {
+          "incarnation": "mail-fixture",
+          "seq": 0
+        },
+        "kind": "resync"
+      }
+    },
+    {
+      "result": {
+        "cursor": {
+          "incarnation": "mail-fixture",
+          "seq": 1
+        },
+        "kind": "resync"
+      }
+    }
+  ],
+  "operator_app": "alfonso-desktop",
+  "request": {
+    "method": "mail.assignments_watch",
+    "params": {}
+  }
+}

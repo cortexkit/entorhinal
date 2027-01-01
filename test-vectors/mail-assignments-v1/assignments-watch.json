@@ -1,0 +1,28 @@
+{
+  "caller": "direct",
+  "notices": [
+    {
+      "agent_id": "agent_0123456789abcdef",
+      "cursor": {
+        "incarnation": "mail-fixture",
+        "seq": 0
+      },
+      "kind": "resync"
+    },
+    {
+      "agent_id": "agent_0123456789abcdef",
+      "cursor": {
+        "incarnation": "mail-fixture",
+        "seq": 1
+      },
+      "kind": "resync"
+    }
+  ],
+  "operator_app": "alfonso-desktop",
+  "request": {
+    "method": "mail.assignments_watch",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  }
+}
