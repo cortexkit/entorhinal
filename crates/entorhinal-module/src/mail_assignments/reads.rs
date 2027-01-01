@@ -71,11 +71,21 @@ fn access_row(row: &MailAssignment) -> Value {
     value
 }
 
-fn sync_state(log: &IdentityLogStatus, connected: bool, checked: bool) -> &'static str {
-    if log.state == "disabled" && !checked && !connected {
+#[derive(Clone, Copy, PartialEq)]
+enum Link {
+    /// No hub log is installed.
+    None,
+    /// The hub cannot be reached, or its log has not caught up since the last
+    /// connection.
+    Down,
+    Up,
+}
+
+fn sync_state(log: &IdentityLogStatus, link: Link, checked: bool) -> &'static str {
+    if log.state == "disabled" && !checked && link == Link::None {
         // In local-only mode the local store is authoritative.
         "current"
-    } else if log.state != "enabled" || !connected {
+    } else if log.state != "enabled" || link != Link::Up {
         "offline"
     } else if checked || log.last_applied_position >= log.last_seen_head {
         "current"
@@ -118,7 +128,7 @@ fn residence_state(
 
 fn snapshot(
     store: &RegistryStore,
-    connected: bool,
+    link: Link,
     checked: bool,
     watches: Option<&crate::watches::Watches>,
     mut query: impl FnMut(&IdentityLogStatus) -> Result<Value, HandlerError>,
@@ -132,7 +142,7 @@ fn snapshot(
         let mut value = query(&log)?;
         let residence_same = watches.map(|watches| watches.where_seq()) == residence_before;
         if cursor == store.generation()? && log == store.identity_log_status()? && residence_same {
-            let state = sync_state(&log, connected, checked);
+            let state = sync_state(&log, link, checked);
             if checked && state != "current" {
                 return Err(hub_not_ready());
             }
@@ -207,9 +217,20 @@ impl ProjectsHandler {
         }
     }
 
-    fn mail_connected(&self) -> bool {
-        self.hub_shared_log.lock().unwrap().is_some()
-            && !matches!(self.health.log_state.load(Ordering::Acquire), 4..=6)
+    /// `checked` says that this request just read the live head and waited for
+    /// it to be applied. That proves the hub even while the subscription is
+    /// still reconnecting, but not once the tail has stopped for good.
+    fn mail_link(&self, checked: bool) -> Link {
+        match self.hub_shared_log.lock().unwrap().as_ref() {
+            None => Link::None,
+            Some(log)
+                if (checked || log.linked())
+                    && !matches!(self.health.log_state.load(Ordering::Acquire), 4..=6) =>
+            {
+                Link::Up
+            }
+            Some(_) => Link::Down,
+        }
     }
 
     pub(super) async fn mail_access(
@@ -245,10 +266,10 @@ impl ProjectsHandler {
         } else {
             None
         };
-        let connected = self.mail_connected();
+        let link = self.mail_link(checked);
         let reply = sql
             .run(deadline, super::ACCESS, move |store| {
-                snapshot(store, connected, checked, Some(&watches), |log| {
+                snapshot(store, link, checked, Some(&watches), |log| {
                     if request.fresh && !checked && log.state != "disabled" {
                         return Err(hub_not_ready());
                     }
@@ -370,9 +391,9 @@ impl ProjectsHandler {
         let agent = watch_agent(params)?;
         let local = self.mail_box()?;
         let log = self.hub_shared_log.lock().unwrap().clone();
-        let connected = self.mail_connected();
+        let link = self.mail_link(false);
         self.mail_sql().run(deadline, super::READ, move |store| {
-            snapshot(store, connected, false, None, |_| {
+            snapshot(store, link, false, None, |_| {
                 let rows = store.mail_assignments_for_agent(&agent)?;
                 let members = super::sync::members_at(store, log.as_deref(), &local).ok();
                 let rev = rows.restriction.as_ref().map_or("0", |r| r.restriction_revision.as_str());
@@ -415,13 +436,18 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         let page: Page<String> = decode(params)?;
         let limit = page.limit()?;
-        let connected = self.mail_connected();
+        let link = self.mail_link(false);
         self.mail_sql().run(deadline, super::RESTRICTIONS, move |store| {
-            snapshot(store, connected, false, None, |_| {
+            snapshot(store, link, false, None, |_| {
                 let rows = store.mail_restrictions_page(page.cursor.as_deref(), limit)?;
                 let mut value = json!({"restrictions":rows.restrictions.iter().map(|row| json!({
                     "agent_id":row.agent_id,"restriction_revision":row.restriction_revision,"broad_access_restricted":row.broad_access_restricted
                 })).collect::<Vec<_>>()});
+                // A provider remembers that it read the limits of this group,
+                // so it must be able to tell them from a former group's.
+                if let Some(fleet) = store.mail_fleet_id()? {
+                    value["fleet_id"] = json!(fleet);
+                }
                 if let Some(next) = rows.next {
                     value["next_cursor"] = json!(next);
                 }
@@ -440,10 +466,10 @@ impl ProjectsHandler {
         let local = self.mail_box()?;
         let residence = self.residence();
         let watches = self.watches.clone();
-        let connected = self.mail_connected();
+        let link = self.mail_link(false);
         let shared = self.hub_backend_selected();
         self.mail_sql().run(deadline, super::ACTIVE, move |store| {
-            snapshot(store, connected, false, Some(&watches), |log| {
+            snapshot(store, link, false, Some(&watches), |log| {
                 let mut held = Vec::new();
                 for id in store.mail_active_agents(&local)? {
                     if residence_state(store, residence.as_deref(), shared, log, &id)? == "here" {

@@ -1,0 +1,131 @@
+use super::*;
+
+const FLEET: &str = "0123456789abcdef0123456789abcdef";
+
+fn shared(f: &Fixture, linked: bool) -> Arc<Head> {
+    f.store()
+        .apply_entry("fixture", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=7,last_seen_head=7",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO registry_journal(op,payload_json,actor,created_at,origin,log_position,entry_id) VALUES('fixture','{}','fixture',700,'log',1,?1)",
+                [FLEET],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let head = Arc::new(Head {
+        checks: AtomicUsize::new(0),
+        unreachable: AtomicBool::new(!linked),
+        linked: AtomicBool::new(linked),
+        started: Notify::new(),
+        release: Semaphore::new(8),
+    });
+    *f.handler.hub_shared_log.lock().unwrap() = Some(head.clone());
+    head
+}
+
+#[tokio::test]
+async fn cached_mail_reads_are_offline_from_hub_loss_until_the_log_caught_up_again() {
+    let f = Fixture::new("mail-offline");
+    let head = shared(&f, true);
+    let reads = [
+        (PLEXUS, RESTRICTIONS, json!({})),
+        (PREFRONTAL, ACTIVE, json!({})),
+        (OPERATOR_APP, READ, json!({"agent_id":AGENT})),
+        (CEREB, ACCESS, json!({"agent_id":AGENT})),
+    ];
+    for (linked, state) in [(true, "current"), (false, "offline"), (true, "current")] {
+        head.linked.store(linked, Ordering::Release);
+        for (route, method, params) in &reads {
+            let reply = f.ok(*route, method, params.clone()).await;
+            assert_eq!(reply["sync_state"], state, "{method} linked={linked}");
+        }
+    }
+    let rows = f.ok(CEREB, RESTRICTIONS, json!({})).await;
+    assert_eq!(rows["fleet_id"], FLEET);
+}
+
+#[tokio::test]
+async fn a_start_without_the_known_hub_is_offline_and_fresh_access_is_refused() {
+    let f = Fixture::new("mail-offline-start");
+    shared(&f, false);
+    let rows = f.ok(CEREB, RESTRICTIONS, json!({})).await;
+    assert_eq!(rows["sync_state"], "offline");
+    let fresh = f
+        .request(CEREB, ACCESS, json!({"agent_id":AGENT,"fresh":true}))
+        .await;
+    assert_eq!(fresh["error"]["code"], "hub_not_ready");
+}
+
+#[tokio::test]
+async fn a_live_head_check_answers_current_while_the_subscription_reconnects() {
+    let f = Fixture::new("mail-offline-checked");
+    let head = shared(&f, true);
+    head.linked.store(false, Ordering::Release);
+    let request = json!({"agent_id":AGENT,"fresh":true});
+    assert_eq!(
+        f.ok(CEREB, ACCESS, request.clone()).await["sync_state"],
+        "current"
+    );
+    // A tail that stopped for good must not be excused by the live check.
+    f.handler.health.log_state.store(6, Ordering::Release);
+    assert_eq!(
+        f.request(CEREB, ACCESS, request).await["error"]["code"],
+        "hub_not_ready"
+    );
+}
+
+pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'static str, Value>) {
+    let f = Fixture::new("mail-offline-vectors");
+    let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    for (name, flag, cause) in [
+        (
+            "commit-not-verified-declined.json",
+            &f.prompt.decline,
+            "operator_declined",
+        ),
+        (
+            "commit-not-verified-not-shown.json",
+            &f.prompt.unavailable,
+            "operator_presence_unavailable",
+        ),
+    ] {
+        flag.store(true, Ordering::Release);
+        let reply = record(
+            &f,
+            records,
+            name,
+            OPERATOR_APP,
+            COMMIT,
+            commit(&review, "unverified"),
+        )
+        .await;
+        flag.store(false, Ordering::Release);
+        assert_eq!(reply["error"]["code"], "not_verified");
+        assert_eq!(reply["error"]["detail"]["cause"], cause);
+    }
+    f.ok(OPERATOR_APP, COMMIT, commit(&review, "assign")).await;
+    let head = shared(&f, true);
+    record(
+        &f,
+        records,
+        "restrictions-shared.json",
+        CEREB,
+        RESTRICTIONS,
+        json!({}),
+    )
+    .await;
+    head.linked.store(false, Ordering::Release);
+    record(
+        &f,
+        records,
+        "restrictions-offline.json",
+        CEREB,
+        RESTRICTIONS,
+        json!({}),
+    )
+    .await;
+}

@@ -330,6 +330,14 @@ impl RegistryStore {
         })
     }
 
+    /// The group whose limits this store holds, once its first entry is here.
+    pub fn mail_fleet_id(&self) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| match crate::hub_store::fleet_identity(conn) {
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            result => result,
+        })
+    }
+
     pub fn mail_restrictions_page(
         &self,
         cursor: Option<&str>,

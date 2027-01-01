@@ -16,6 +16,7 @@ use super::{
     revision, validate_id, BOUND,
 };
 use crate::{
+    agent_ops::OperatorConfirmError,
     encode_result,
     shared_write::{hub_reply, MailPlan, MailWrite, OPERATOR_BOUND},
     HandlerError, ProjectsHandler, RouteKey,
@@ -76,6 +77,25 @@ impl Commit {
     }
 }
 
+/// The CortexKit service refuses a longer question without showing it.
+const SUMMARY_LIMIT: usize = 200;
+
+/// Fit a name into `limit` characters, keeping both ends: the end of an
+/// address is the domain it belongs to.
+fn shorten(text: &str, limit: usize) -> String {
+    let chars = text.chars().collect::<Vec<_>>();
+    if chars.len() <= limit {
+        return text.to_owned();
+    }
+    let tail = (limit - 1) / 2;
+    let head = limit - 1 - tail;
+    chars[..head]
+        .iter()
+        .chain(['…'].iter())
+        .chain(&chars[chars.len() - tail..])
+        .collect()
+}
+
 fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
     use entorhinal_core::prompt_text::escape_untrusted as escape;
     let address = snapshot["live"]["address"]["address"]
@@ -87,17 +107,42 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
             .as_str()
             .unwrap_or(&review.agent_id),
     );
-    let scope = "Wider access through managed Gmail and Apple Mail tools will be blocked for this Fonso across your joined computers, including other mail accounts.";
-    match change {
-        Change::Assign(_) => format!("Assign mail from {address} to Fonso {agent}? {scope}"),
+    let agent = shorten(&agent, 32);
+    // Name the limit only where this change begins it.
+    let limited = snapshot["store"]["agent"]["restriction"]["broad_access_restricted"] == true;
+    let limit = if limited {
+        ""
+    } else {
+        " It loses wider access to your mail on all your computers."
+    };
+    let question = |address: &str| {
+        match change {
+        Change::Assign(_) => format!("Let Fonso {agent} read mail from {address}?{limit}"),
         Change::Move { .. } => format!(
-            "Move mail from {address} to Fonso {agent} and remove the previous assignment? {scope}"
+            "Move mail from {address} to Fonso {agent}? The Fonso that has it now loses it.{limit}"
         ),
         Change::Edit { .. } => {
-            format!("Change which messages at {address} Fonso {agent} can read? {scope}")
+            format!("Change which messages from {address} Fonso {agent} can read?")
         }
-        Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}? {scope}"),
+        Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}?"),
         Change::LiftLimit => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
+    }
+    };
+    let room = SUMMARY_LIMIT.saturating_sub(question("").chars().count());
+    question(&shorten(&address, room))
+}
+
+/// Say why the person's check failed, so that an app blames the person only
+/// when a question was shown.
+fn not_verified(cause: &str, reason: Option<&str>) -> HandlerError {
+    let mut detail = json!({"cause":cause});
+    if let Some(reason) = reason {
+        detail["reason"] = json!(reason);
+    }
+    HandlerError {
+        code: "not_verified".into(),
+        message: "The mail change was not verified".into(),
+        detail: Some(detail),
     }
 }
 
@@ -215,16 +260,24 @@ impl ProjectsHandler {
         }
         if review.needs_presence || lifting {
             let summary = summary(&review, &change, &snapshot);
-            let confirmed = tokio::select! {
+            tokio::select! {
                 biased;
-                _ = disconnected.cancelled() => false,
-                result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, route)) => matches!(result, Ok(Ok(()))),
-            };
-            if !confirmed {
-                return Err(HandlerError::new(
-                    "not_verified",
-                    "The mail change was not verified",
-                ));
+                _ = disconnected.cancelled() => return Err(not_verified("route_closed", None)),
+                result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, route)) => match result {
+                    Ok(Ok(())) => (),
+                    Ok(Err(OperatorConfirmError::Declined)) => {
+                        return Err(not_verified("operator_declined", None));
+                    }
+                    Ok(Err(OperatorConfirmError::PresenceUnavailableWithReason(reason))) => {
+                        return Err(not_verified("operator_presence_unavailable", Some(reason)));
+                    }
+                    Ok(Err(_)) => {
+                        return Err(not_verified("operator_presence_unavailable", None));
+                    }
+                    Err(_) => {
+                        return Err(not_verified("operator_presence_unavailable", Some("timeout")));
+                    }
+                },
             }
         }
         let deadline = Instant::now() + BOUND;
@@ -277,10 +330,7 @@ impl ProjectsHandler {
             Err(error) => return Err(error),
         };
         if disconnected.is_cancelled() {
-            return Err(HandlerError::new(
-                "not_verified",
-                "The mail review route closed",
-            ));
+            return Err(not_verified("route_closed", None));
         }
         let assignment_id = if lifting {
             String::new()
@@ -513,4 +563,64 @@ fn plan_mutation(
         reply["effective_ms"] = json!(ms);
     }
     Ok((mutation, reply))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_question_fits_the_prompt_with_the_longest_address_and_name() {
+        let target = json!({"source":"gmail","module_id":"plexus","computer_id":"c","address_id":"a","rule":{"all_new":true}});
+        let mut moved = target.clone();
+        moved["kind"] = json!("move");
+        moved["assignment_id"] = json!("a");
+        moved["expected_revision"] = json!("1");
+        moved["expected_owner"] = json!("b");
+        let mut assign = target;
+        assign["kind"] = json!("assign");
+        let changes = [
+            assign,
+            moved,
+            json!({"kind":"edit","assignment_id":"a","expected_revision":"1","rule":{"all_new":true}}),
+            json!({"kind":"unassign","assignment_id":"a","expected_revision":"1"}),
+            json!({"kind":"lift_limit"}),
+        ];
+        let name = "W".repeat(entorhinal_core::agent::limits::MAX_NAME_SCALARS);
+        let address = format!("first{}@{}.last.example", "a".repeat(59), "b".repeat(176));
+        assert_eq!(address.len(), 254);
+        for change in changes {
+            let change: Change = serde_json::from_value(change).unwrap();
+            let review = MailReview {
+                review_id: "r".into(),
+                digest: "d".into(),
+                caller_app: "app".into(),
+                agent_id: "agent".into(),
+                change_kind: change.kind(),
+                change_json: String::new(),
+                snapshot_json: String::new(),
+                needs_presence: true,
+                rule_change: entorhinal_core::mail_assignments::RuleChange::None,
+                created_at_ms: 0,
+                expires_at_ms: 1,
+                consumed_request_id: None,
+            };
+            let snapshot =
+                json!({"live":{"address":{"address":address}},"store":{"agent_name":name}});
+            let text = summary(&review, &change, &snapshot);
+            assert!(text.chars().count() <= SUMMARY_LIMIT, "{text}");
+            assert!(text.contains(&name), "{text}");
+            if change.target().is_some() || matches!(change, Change::Edit { .. }) {
+                assert!(
+                    text.contains("first") && text.contains(".last.example"),
+                    "{text}"
+                );
+            }
+            assert_eq!(
+                change.target().is_some(),
+                text.contains("loses wider access"),
+                "{text}"
+            );
+        }
+    }
 }

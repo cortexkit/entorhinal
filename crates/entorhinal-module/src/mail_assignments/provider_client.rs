@@ -141,7 +141,16 @@ impl MailSourceClient for SubcConnector {
     }
 
     async fn source_addresses(&self, module: &str) -> Result<Addresses, HandlerError> {
-        let consumer = self.consumer().await.map_err(|_| source_unavailable())?;
+        // The person reads one sentence for every failure, so the log must name
+        // the cause. Never log the reply: it lists mail addresses.
+        let failed = |code: &str| {
+            tracing::warn!(target: "mail_assignments", module, code, "mail source addresses unavailable");
+            source_unavailable()
+        };
+        let consumer = self
+            .consumer()
+            .await
+            .map_err(|error| failed(&error.to_string()))?;
         let reply = consumer
             .call(
                 RouteTarget::ManagementSurface {
@@ -152,8 +161,13 @@ impl MailSourceClient for SubcConnector {
                 CallOptions::default(),
             )
             .await
-            .map_err(|_| source_unavailable())?;
-        decode_addresses(&reply)
+            .map_err(|error| failed(&error.to_string()))?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&reply) {
+            if let Some(code) = value["error"]["code"].as_str() {
+                return Err(failed(code));
+            }
+        }
+        decode_addresses(&reply).map_err(|_| failed("reply_invalid"))
     }
 }
 

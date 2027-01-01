@@ -237,6 +237,7 @@ fn tail_with(
             observed_head: None,
             epoch: None,
             highest_epoch: None,
+            linked: Arc::default(),
         },
     )
 }
@@ -942,16 +943,20 @@ async fn hub_membership_reconnect_resets_the_barrier_until_the_observed_head_is_
     tail.reconnect().await.unwrap();
     tail.update_barrier();
     assert_eq!(tail.health.hub_membership.load(Ordering::Acquire), 2);
+    assert!(tail.linked.load(Ordering::Acquire));
     let delivery = signed(&tail, 1, 1, A, member(A)).await;
     put(&tail, &delivery);
     tail.connected_head = None;
     tail.update_barrier();
+    assert!(!tail.linked.load(Ordering::Acquire));
     assert_eq!(tail.health.hub_membership.load(Ordering::Acquire), 1);
     tail.reconnect().await.unwrap();
     tail.update_barrier();
     assert_eq!(tail.health.hub_membership.load(Ordering::Acquire), 1);
+    assert!(!tail.linked.load(Ordering::Acquire));
     assert!(tail.apply(delivery).await.unwrap());
     tail.update_barrier();
+    assert!(tail.linked.load(Ordering::Acquire));
     assert_eq!(tail.health.hub_membership.load(Ordering::Acquire), 2);
 }
 

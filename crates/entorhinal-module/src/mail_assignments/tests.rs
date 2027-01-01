@@ -11,6 +11,7 @@ use std::{
 use async_trait::async_trait;
 
 mod lift_limit;
+mod offline;
 use entorhinal_core::{
     mail_assignments::{
         AssignmentInput, AssignmentState, MailAckStatus, MailComputerAck, MailMutation, MailSource,
@@ -84,6 +85,7 @@ impl crate::watches::WatchTransport for NoopWatchTransport {
 struct Prompt {
     calls: Mutex<Vec<(RouteKey, String)>>,
     decline: AtomicBool,
+    unavailable: AtomicBool,
     on_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -98,7 +100,9 @@ impl OperatorConfirmer for Prompt {
         if let Some(action) = self.on_confirm.lock().unwrap().take() {
             action();
         }
-        if self.decline.load(Ordering::Acquire) {
+        if self.unavailable.load(Ordering::Acquire) {
+            Err(OperatorConfirmError::PresenceUnavailable)
+        } else if self.decline.load(Ordering::Acquire) {
             Err(OperatorConfirmError::Declined)
         } else {
             Ok(())
@@ -476,7 +480,15 @@ async fn commit_presence_cannot_be_bypassed_but_narrowing_and_unassign_do_not_pr
     assert_eq!(prompts.len(), 3);
     assert!(prompts.iter().all(|(route, _)| *route == OPERATOR_APP));
     assert!(prompts[0].1.contains("billing@example.com"));
-    assert!(prompts[0].1.contains("Wider access"));
+    assert_eq!(
+        prompts[0].1,
+        "Let Fonso Mail owner read mail from billing@example.com? It loses wider access to your mail on all your computers."
+    );
+    // The limit already holds, so a wider rule doesn't announce it again.
+    assert_eq!(
+        prompts[2].1,
+        "Change which messages from billing@example.com Fonso Mail owner can read?"
+    );
     assert!(f
         .store()
         .mail_assignments_for_agent(AGENT)
@@ -527,6 +539,7 @@ async fn commit_rechecks_source_and_replays_changed_since_review_without_prompti
 struct Head {
     checks: AtomicUsize,
     unreachable: AtomicBool,
+    linked: AtomicBool,
     started: Notify,
     release: Semaphore,
 }
@@ -535,6 +548,10 @@ struct Head {
 impl SharedLog for Head {
     fn mail_members(&self, _: u64) -> Option<Vec<(String, u64)>> {
         Some(vec![(BOX.into(), 0), (REMOTE_BOX.into(), 0)])
+    }
+
+    fn linked(&self) -> bool {
+        self.linked.load(Ordering::Acquire)
     }
 
     async fn catch_up(&self, _: Instant) -> Result<(), HandlerError> {
@@ -582,6 +599,7 @@ async fn fresh_access_coalesces_one_live_head_and_fails_closed_after_hub_loss() 
     let head = Arc::new(Head {
         checks: AtomicUsize::new(0),
         unreachable: AtomicBool::new(false),
+        linked: AtomicBool::new(true),
         started: Notify::new(),
         release: Semaphore::new(0),
     });
@@ -725,6 +743,7 @@ async fn reconciler_does_not_activate_after_only_local_computer_confirms() {
     let hub = Arc::new(Head {
         checks: AtomicUsize::new(0),
         unreachable: AtomicBool::new(false),
+        linked: AtomicBool::new(true),
         started: Notify::new(),
         release: Semaphore::new(2),
     });
@@ -1536,7 +1555,21 @@ async fn served_vectors() {
         pending_old_plexus["limit"]["waiting"][0]["reason"],
         "too_old"
     );
+    let pending_access = record(
+        &f2,
+        &mut records,
+        "access-pending-apple-mail.json",
+        CEREB,
+        ACCESS,
+        json!({"agent_id":UNRESTRICTED}),
+    )
+    .await;
+    assert_eq!(pending_access["assignments"][0]["state"], "pending");
+    assert!(pending_access["assignments"][0]
+        .get("effective_ms")
+        .is_none());
     lift_limit::record_lift_limit(&mut records).await;
+    offline::record_offline_and_unverified(&mut records).await;
     publish_vectors(records);
 }
 

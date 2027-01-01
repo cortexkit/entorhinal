@@ -215,6 +215,7 @@ pub(super) struct IdentityLog<T, U> {
     pub(super) base: i64,
     membership: Arc<Membership<T>>,
     pub(super) epoch: Option<Arc<EpochReader<T>>>,
+    linked: Arc<AtomicBool>,
 }
 
 impl ProjectsHandler {
@@ -339,6 +340,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             base,
             membership,
             epoch,
+            linked: Arc::default(),
         }
     }
 
@@ -367,7 +369,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             observed_head: None,
             epoch: self.epoch.clone(),
             highest_epoch: None,
+            linked: self.linked.clone(),
         };
+        self.linked.store(false, Ordering::Release);
         self.health.hub_membership.store(1, Ordering::Release);
         self.health.hub.movement.clear_fence_cause();
         self.health.log_state.store(0, Ordering::Release);
@@ -572,6 +576,12 @@ pub(super) trait SharedLog: Send + Sync {
     fn mail_membership_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// Whether the log subscription is up and the tail has applied everything
+    /// the hub held when it last connected. Implementations that cannot tell
+    /// must not claim to be connected.
+    fn linked(&self) -> bool {
+        false
+    }
     async fn require_capability_for_write(
         &self,
         _op: &str,
@@ -626,6 +636,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
 
     fn mail_membership_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.membership.changes())
+    }
+
+    fn linked(&self) -> bool {
+        self.linked.load(Ordering::Acquire)
     }
 
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
@@ -1935,6 +1949,7 @@ struct Tail<T, U> {
     observed_head: Option<u64>,
     epoch: Option<Arc<EpochReader<T>>>,
     highest_epoch: Option<u64>,
+    linked: Arc<AtomicBool>,
 }
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
@@ -1961,6 +1976,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 base: self.base,
                 membership: self.membership.clone(),
                 epoch: self.epoch.clone(),
+                linked: self.linked.clone(),
             })
             .run(publications),
         );
@@ -2223,6 +2239,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     }
 
     async fn stop(&self, sequence: u64, error: HandlerError) {
+        self.linked.store(false, Ordering::Release);
         self.set_barrier(false);
         self.health.hub.set_log_hold(None);
         self.health.hub.set_tail_retry_error(None);
@@ -2589,7 +2606,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     }
 
     fn update_barrier(&self) {
-        let ready = self.caught_up() && self.membership.can_write(self.sequence()).is_some();
+        let linked = self.caught_up();
+        if self.linked.swap(linked, Ordering::AcqRel) != linked {
+            self.commits.notify_waiters();
+        }
+        let ready = linked && self.membership.can_write(self.sequence()).is_some();
         self.set_barrier(ready);
     }
 
