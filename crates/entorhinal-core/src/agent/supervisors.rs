@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use cortexkit_causes::Value as CauseValue;
 use rusqlite::{params, Connection, Transaction};
 use serde_json::json;
 
@@ -8,10 +9,15 @@ use super::{
     store::{require_cutover, write_row},
     AgentChangeEntry, AgentMutationError,
 };
-use crate::{mutations::Action, JournalWriter, RegistryError, RegistryStore};
+use crate::{
+    causes::{fit_name, settings},
+    mutations::Action,
+    JournalWriter, RegistryError, RegistryStore,
+};
 
 pub const SET_OP: &str = "agent.set_supervisor";
 pub const HEAD_HANDOVER_OP: &str = "agent.head_handover";
+pub(crate) const CROSSING_WORKSPACE_LINK: &str = "supervisor_link_crosses_workspace";
 
 const REPORTS_FROM: &str = "\
     FROM agent report
@@ -149,20 +155,44 @@ pub(crate) fn ensure_project_links_stay_in_workspace(
     project_id: &str,
     workspace_id: &str,
 ) -> Result<(), RegistryError> {
-    let links = conn
-        .prepare(
-            "SELECT report.agent_id FROM agent report
-             JOIN agent supervisor ON supervisor.agent_id=report.supervisor_agent_id
-             WHERE report.project_id=?1 AND report.role='head' AND report.terminal_reason IS NULL
-             AND supervisor.workspace_id IS NOT ?2 ORDER BY report.agent_id",
-        )?
-        .query_map([project_id, workspace_id], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut query = conn.prepare(
+        "SELECT report.agent_id, report.name, supervisor.name, workspace.name FROM agent report
+         JOIN agent supervisor ON supervisor.agent_id=report.supervisor_agent_id
+         LEFT JOIN workspace ON workspace.workspace_id=supervisor.workspace_id
+         WHERE report.project_id=?1 AND report.role='head' AND report.terminal_reason IS NULL
+         AND supervisor.workspace_id IS NOT ?2 ORDER BY report.agent_id",
+    )?;
+    let mut rows = query.query([project_id, workspace_id])?;
+    let mut links = Vec::<String>::new();
+    let mut causes = Vec::new();
+    const NAMED_LINKS: usize = 2;
+    while let Some(row) = rows.next()? {
+        links.push(row.get(0)?);
+        // Keep every link ID for callers, but bound the names shown to the user.
+        if links.len() <= NAMED_LINKS {
+            let report: String = row.get(1)?;
+            let supervisor: String = row.get(2)?;
+            let workspace: Option<String> = row.get(3)?;
+            let mut cause = settings("reports_across_workspaces")
+                .with_value("fonso", CauseValue::name(fit_name(&report)))
+                .with_value("supervisor", CauseValue::name(fit_name(&supervisor)));
+            if let Some(workspace) = workspace.filter(|name| !name.trim().is_empty()) {
+                cause = cause.with_value("workspace", CauseValue::name(fit_name(&workspace)));
+            }
+            causes.push(cause);
+        }
+    }
+    if links.len() > NAMED_LINKS {
+        causes.push(settings("more_reports_across_workspaces").with_value(
+            "count",
+            CauseValue::count((links.len() - NAMED_LINKS) as u64),
+        ));
+    }
     if !links.is_empty() {
         return Err(RegistryError::Domain {
             code: "invalid_supervisor".into(),
             message: "project move would leave a supervisor in another workspace".into(),
-            detail: Some(json!({"reason":"supervisor_link_crosses_workspace","links":links})),
+            detail: Some(json!({"reason":CROSSING_WORKSPACE_LINK,"links":links,"causes":causes})),
         });
     }
     Ok(())

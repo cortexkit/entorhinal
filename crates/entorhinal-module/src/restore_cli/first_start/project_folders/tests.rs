@@ -241,7 +241,7 @@ fn restore_project_folders_say_in_a_terminal_which_projects_need_one() {
         format!("‹Atlas›, ‹Base› and 3 more need {end}")
     );
 
-    let long = "ä".repeat(MAX_VALUE_TEXT_CHARS);
+    let long = "ä".repeat(cortexkit_causes::MAX_VALUE_TEXT_CHARS);
     let ten = vec![long.as_str(); 10];
     assert!(say(&ten, 13).chars().count() <= 600);
 }

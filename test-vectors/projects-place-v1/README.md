@@ -89,7 +89,7 @@ serves the request.
 | Approve one project folder with expected epoch | `approve_root_confirmed` | Same admission as `approve_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
 | Approve workspace root with expected file ID and optional path | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
 | Show the folder approval prompt | `approve_root_confirmed`, `approve_workspace_root_confirmed` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
-| Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
+| Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. Paired phones confirm moves into existing workspaces on the phone. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused. [Phone assignments and refusals](phone-assignment.json). |
 | Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
 | Set or clear a workspace folder | `set_workspace_root` | Direct confirms a set except on trusted local Desktop; Direct clears without a prompt. Paired Alfonso Desktop confirms both. | Set and clear (`root: null`); unauthorized caller, unknown workspace, relative/missing path, path naming a file, and stale approval |
 | Change domain | `project.set_domain` | Direct with presence, paired phone with confirmation on the phone, or reserved executive without presence | [Set, change, clear (`domain: null`), unknown project, invalid domain, stale approval, and cancellation](domain-writes.json). A non-null domain must be a canonical catalog package name (`@scope/name`). |
@@ -123,7 +123,11 @@ There is no standalone project rename method. `register` is an upsert, not an
 existence check: a new explicit project ID can register a new project rather
 than return an unknown-project refusal. There is no unique project-name
 constraint; the name conflict on `assign_workspace` is about a Fonso's
-name claim in the destination workspace.
+name claim in the destination workspace. The phone samples show
+`detail.causes` naming the holder's project for a taken name, naming a Fonso
+and its supervisor for one crossing link, and listing the first two links
+plus a count of the others for four crossing links. The workspace in a link
+cause is the supervisor's workspace, not the move destination.
 
 Clearing a placement keeps the project's folders, approvals, kind and pack.
 Omitting `workspaceId` is still `invalid_params`; an empty string is not a clear

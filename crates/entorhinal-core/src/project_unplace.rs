@@ -5,7 +5,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    agent::{OperatorApproval, PlacementConfirmation, PlacementPlan, OPERATOR_SUMMARY_LIMIT},
+    agent::{
+        supervisors::CROSSING_WORKSPACE_LINK, OperatorApproval, PlacementConfirmation,
+        PlacementPlan, OPERATOR_SUMMARY_LIMIT,
+    },
+    causes::causes_only,
     mutations::{append, domain, Action},
     AssignWorkspaceRequest, JournalWriter, RegistryError, RegistryStore,
 };
@@ -296,28 +300,40 @@ impl AssignmentCheck<'_> {
         };
         match self {
             Self::Probe(probe) => *probe.borrow_mut() = Some(state),
-            Self::Approved(plan, _) if **plan != state => return Err(stale()),
+            Self::Approved(plan, _) if **plan != state => return Err(stale(None)),
             _ => {}
         }
         Ok(())
     }
 
     pub(crate) fn verify<T>(&self, result: Result<T, RegistryError>) -> Result<T, RegistryError> {
-        result.map_err(|error| {
-            if matches!(self, Self::Approved(..)) && matches!(error, RegistryError::Domain { .. }) {
-                stale()
-            } else {
-                error
+        result.map_err(|error| match (self, error) {
+            (Self::Approved(..), RegistryError::Domain { code, detail, .. }) => {
+                let crossing_link = code == "invalid_supervisor"
+                    && detail.as_ref().and_then(|d| d["reason"].as_str())
+                        == Some(CROSSING_WORKSPACE_LINK);
+                // The name check may already have marked the approval stale.
+                // Keep the explanation without the original refusal's fields.
+                let detail = if crossing_link
+                    || matches!(code.as_str(), "name_conflict" | "operator_approval_stale")
+                {
+                    causes_only(detail)
+                } else {
+                    None
+                };
+                stale(detail)
             }
+            (_, error) => error,
         })
     }
 }
 
-fn stale() -> RegistryError {
-    domain(
-        "operator_approval_stale",
-        "the project or workspace placement changed after operator confirmation",
-    )
+fn stale(detail: Option<Value>) -> RegistryError {
+    RegistryError::Domain {
+        code: "operator_approval_stale".into(),
+        message: "the project or workspace placement changed after operator confirmation".into(),
+        detail,
+    }
 }
 
 impl JournalWriter<'_> {

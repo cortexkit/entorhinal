@@ -1329,7 +1329,11 @@ impl super::JournalWriter<'_> {
                         &req.project_id,
                         &req.workspace_id,
                     )?];
-                    self.admit_carry(tx, &carries)?;
+                    self.admit_assignment_carry(
+                        tx,
+                        &carries,
+                        req.workspace_name.as_deref().unwrap_or(&req.workspace_id),
+                    )?;
                     Ok(carries)
                 })())?;
                 let seq = append(

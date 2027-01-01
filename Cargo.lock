@@ -1086,6 +1086,7 @@ dependencies = [
  "blake3",
  "chrono-tz",
  "cingulate-grant",
+ "cortexkit-causes",
  "cortexkit-lease",
  "cortexkit-mail-source",
  "cortexkit-paths",

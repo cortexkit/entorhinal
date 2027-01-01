@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use cortexkit_causes::{Cause, Value as CauseValue};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,6 +29,7 @@ use super::{
     NormalizedAgentName, OperatorApproval, PlacementConfirmation, OPERATOR_SUMMARY_LIMIT,
 };
 use crate::{
+    causes::{causes_only, fit_name, settings},
     mutations::{append, Action},
     JournalWriter, RegistryStore,
 };
@@ -195,7 +197,11 @@ fn plan_repair(
 /// live claim in its target workspace, or when an earlier agent of the same
 /// batch moves the same name into the same workspace. The unique index would
 /// otherwise fail part-way through the writes. `moves` is in agent id order.
-fn check_names(conn: &Connection, moves: &[&NamespaceMove]) -> Result<(), AgentMutationError> {
+fn check_names(
+    conn: &Connection,
+    moves: &[&NamespaceMove],
+    new_workspace_name: Option<&str>,
+) -> Result<(), AgentMutationError> {
     let mut batch = BTreeMap::<(&str, i64, &str), &str>::new();
     for planned in moves {
         let (Some(target), Some(claim)) = (planned.target.as_deref(), planned.claim.as_ref())
@@ -216,6 +222,15 @@ fn check_names(conn: &Connection, moves: &[&NamespaceMove]) -> Result<(), AgentM
             )
             .optional()?;
         if let Some(holder) = stored.or_else(|| batch.get(&key).map(|id| id.to_string())) {
+            let mut detail = json!({
+                "agent_id": agent_id,
+                "holder_agent_id": holder,
+                "workspace_id": target,
+            });
+            if let Some(new_workspace_name) = new_workspace_name {
+                detail["causes"] =
+                    json!([name_taken_cause(conn, &holder, target, new_workspace_name)?]);
+            }
             return Err(AgentMutationError::new(
                 "name_conflict",
                 format!(
@@ -223,15 +238,50 @@ fn check_names(conn: &Connection, moves: &[&NamespaceMove]) -> Result<(), AgentM
                     claim.display_name
                 ),
             )
-            .with_detail(json!({
-                "agent_id": agent_id,
-                "holder_agent_id": holder,
-                "workspace_id": target,
-            })));
+            .with_detail(detail));
         }
         batch.insert(key, agent_id);
     }
     Ok(())
+}
+
+fn name_taken_cause(
+    conn: &Connection,
+    holder: &str,
+    target: &str,
+    new_workspace_name: &str,
+) -> rusqlite::Result<Cause> {
+    // Use the active claim's spelling and the names in this transaction. A
+    // batch can collide even before the destination workspace is created.
+    let (name, workspace, project) = conn.query_row(
+        "SELECT claim.display_name, workspace.name, project.name
+         FROM agent_name_claim claim
+         JOIN agent holder ON holder.agent_id=claim.agent_id
+         LEFT JOIN workspace ON workspace.workspace_id=?2
+         LEFT JOIN project ON project.project_id=holder.project_id
+         WHERE claim.agent_id=?1 AND claim.released_at_ms IS NULL",
+        [holder, target],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
+    let workspace = workspace.as_deref().unwrap_or(new_workspace_name);
+    let workspace = if workspace.is_empty() {
+        target
+    } else {
+        workspace
+    };
+    let mut cause = settings("name_taken_in_workspace")
+        .with_value("name", CauseValue::name(fit_name(&name)))
+        .with_value("workspace", CauseValue::name(fit_name(workspace)));
+    if let Some(project) = project.filter(|name| !name.trim().is_empty()) {
+        cause = cause.with_value("project", CauseValue::name(fit_name(&project)));
+    }
+    Ok(cause)
 }
 
 /// Write each change in `moves` (agent id order) and journal it as one
@@ -449,6 +499,25 @@ impl JournalWriter<'_> {
         carries: &[Carry],
         domain: Option<String>,
     ) -> Result<(), AgentMutationError> {
+        self.admit_carry_with_context(conn, carries, domain, None)
+    }
+
+    pub(crate) fn admit_assignment_carry(
+        &self,
+        conn: &Connection,
+        carries: &[Carry],
+        new_workspace_name: &str,
+    ) -> Result<(), AgentMutationError> {
+        self.admit_carry_with_context(conn, carries, None, Some(new_workspace_name))
+    }
+
+    fn admit_carry_with_context(
+        &self,
+        conn: &Connection,
+        carries: &[Carry],
+        domain: Option<String>,
+        new_workspace_name: Option<&str>,
+    ) -> Result<(), AgentMutationError> {
         let mut carrying = carries
             .iter()
             .filter(|carry| !carry.moves.is_empty())
@@ -478,9 +547,11 @@ impl JournalWriter<'_> {
             .flat_map(|carry| &carry.moves)
             .collect::<Vec<_>>();
         moves.sort_by(|a, b| a.row.agent_id.cmp(&b.row.agent_id));
-        check_names(conn, &moves).map_err(|error| {
+        check_names(conn, &moves, new_workspace_name).map_err(|error| {
             if approved_fingerprint.is_some() && error.code == "name_conflict" {
-                stale()
+                let mut stale = stale();
+                stale.detail = causes_only(error.detail);
+                stale
             } else {
                 error
             }
@@ -567,7 +638,7 @@ fn repair_refusal(
     if unresolved.is_some() {
         return Ok(unresolved);
     }
-    match check_names(conn, &moves.iter().collect::<Vec<_>>()) {
+    match check_names(conn, &moves.iter().collect::<Vec<_>>(), None) {
         Ok(()) => Ok(None),
         Err(refusal) if refusal.code == "name_conflict" => Ok(Some(refusal)),
         Err(error) => Err(error),
@@ -1164,10 +1235,14 @@ mod tests {
         let f = fixture(true);
         placed(&f, "pj-P", "W1");
         placed(&f, "pj-Q", "W2");
-        let mover = create(&f, "Ada", "head", Some("pj-P"), None);
-        let holder = create(&f, "ada", "head", Some("pj-Q"), None);
+        let mover = create(&f, "HARBOR", "head", Some("pj-P"), None);
+        let holder = create(&f, "Harbor", "head", Some("pj-Q"), None);
         let head = generation(&f);
-        let detail = json!({"agent_id":mover,"holder_agent_id":holder,"workspace_id":"W2"});
+        let detail = json!({
+            "agent_id":mover,"holder_agent_id":holder,"workspace_id":"W2",
+            "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                       "values":{"name":"Harbor","workspace":"W2","project":"pj-Q"}}],
+        });
         let error = f
             .store
             .with_principal("reserved:prefrontal-core")
@@ -1189,6 +1264,48 @@ mod tests {
     }
 
     #[test]
+    fn assign_workspace_name_held_by_workspace_head_omits_project_and_fits_legacy_name() {
+        let f = fixture(true);
+        placed(&f, "pj-moving", "wk-source");
+        let workspace_name = format!("\n{}", "界".repeat(511));
+        f.store
+            .with_principal("test")
+            .create_workspace_at(
+                crate::CreateWorkspaceRequest {
+                    workspace_id: "wk-target".into(),
+                    name: "Target".into(),
+                },
+                100,
+            )
+            .unwrap();
+        // Legacy registrations could store names outside the cause text limits.
+        f.store
+            .apply_entry("fixture.workspace_name", "{}", "test", None, |conn| {
+                conn.execute(
+                    "UPDATE workspace SET name=?1 WHERE workspace_id='wk-target'",
+                    [&workspace_name],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mover = create(&f, "HARBOR", "head", Some("pj-moving"), None);
+        let holder = create(&f, "Harbor", "workspace_head", None, Some("wk-target"));
+        let error = f
+            .store
+            .assign_workspace(assign("pj-moving", "wk-target", "move"))
+            .unwrap_err();
+        registry_refusal(
+            error,
+            "name_conflict",
+            json!({
+                "agent_id":mover,"holder_agent_id":holder,"workspace_id":"wk-target",
+                "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                           "values":{"name":"Harbor","workspace":format!(" {}", "界".repeat(cortexkit_causes::MAX_VALUE_TEXT_CHARS - 1))}}],
+            }),
+        );
+    }
+
+    #[test]
     fn a_carry_whose_moving_names_collide_with_each_other_refuses() {
         // Imported rows let a head and a hiree of one project hold the same
         // name in two different namespaces; moving the project would put both
@@ -1207,7 +1324,11 @@ mod tests {
         registry_refusal(
             error,
             "name_conflict",
-            json!({"agent_id":GRACE,"holder_agent_id":ADA,"workspace_id":"W2"}),
+            json!({
+                "agent_id":GRACE,"holder_agent_id":ADA,"workspace_id":"W2",
+                "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                           "values":{"name":"Ada","workspace":"W2","project":"pj-P"}}],
+            }),
         );
         assert_eq!(generation(&f), head);
     }
