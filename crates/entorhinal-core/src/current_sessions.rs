@@ -58,6 +58,9 @@ impl RegistryStore {
                    FROM agent a JOIN session_binding s ON s.rowid=({})
                   WHERE a.terminal_reason IS NULL AND s.held_on IS NULL
                     AND s.harness IS NOT NULL AND s.session_id IS NOT NULL
+                    -- Archives and restores are cuts, too; only moves show in `where`.
+                    AND NOT EXISTS(SELECT 1 FROM agent_move m WHERE m.agent_id=a.agent_id
+                        AND m.step NOT IN ('released','aborted','done','taken_over'))
                   ORDER BY a.agent_id",
                 newest_head_row("a.agent_id"),
             ))?;

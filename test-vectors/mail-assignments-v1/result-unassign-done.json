@@ -1,0 +1,21 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "assignment_id": "00000000000000000000000000000004",
+      "change_kind": "unassign",
+      "removed": true,
+      "restriction_revision": "1",
+      "revision": "2",
+      "state": "removed",
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "unassign"
+    }
+  }
+}

@@ -959,6 +959,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "hub_move_receipt",
         "hub_leave_reservation",
         "hub_leave_receipt",
+        "hub_recovery_record",
         "hub_committed_epoch",
         "hub_seed_epoch_marker",
         "hub_epoch_requeue",
@@ -966,8 +967,8 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     after_schema.retain(|item| !item[2].as_str().is_some_and(|table| local.contains(&table)));
     assert_eq!(
         count - after_schema.len(),
-        13,
-        "{name}: hub move and leave schema"
+        17,
+        "{name}: hub move, leave and recovery schema"
     );
     for table in local
         .into_iter()
@@ -1609,16 +1610,17 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     "installed_hub_id",
                     "hub_move_hold_until_ms",
                     "hub_move_hold_key",
-                    "hub_move_persistent"
+                    "hub_move_persistent",
+                    "recovery_revision"
                 ]
             );
             assert_eq!(
                 rows(
                     &conn,
-                    "SELECT installed_hub_id, hub_move_hold_until_ms, hub_move_hold_key, hub_move_persistent
-                     FROM identity_log_state"
+                    "SELECT installed_hub_id, hub_move_hold_until_ms, hub_move_hold_key, hub_move_persistent,
+                            recovery_revision FROM identity_log_state"
                 ),
-                vec![vec![Value::Null, Value::Null, Value::Null, json!(0)]]
+                vec![vec![Value::Null, Value::Null, Value::Null, json!(0), json!(0)]]
             );
             // V74 marks already-settled hub-enabled stores (with hub_log_base set
             // and no pending join) as hub_ready = 1 so catalog.install_generation

@@ -96,6 +96,7 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
             "agent-data-refs/v1",
             "hub-move-callosum/v1",
             "hub-admit-target/v1",
+            "hub-admit-member/v1",
             "hub-leave/v1",
             "mail-assignments/v1",
             "mail-assignments-phone/v1",

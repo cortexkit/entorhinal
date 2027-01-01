@@ -170,7 +170,7 @@ fn project_removed_manifest_declarations() {
     assert_eq!(phone["title"], "List removed projects");
     assert_eq!(
         phone["description"],
-        "List previously removed projects with their last known names and removal times."
+        "List removed projects with their last names and times."
     );
 }
 

@@ -83,7 +83,11 @@ async fn joined_restore_own_snapshot_starts_at_its_saved_prefix_and_respects_rem
         !target.join("restored.json").exists(),
         "this placement should use ordinary fleet startup"
     );
-    let restored = RegistryStore::open(&test_support::descriptor(&target)).unwrap();
+    let restored = RegistryStore::open(&test_support::descriptor_like(
+        &original.store_folder().join("store.db"),
+        &target,
+    ))
+    .unwrap();
     assert_eq!(
         restored.restore_fleet().unwrap().id,
         original.restore_fleet().unwrap().id

@@ -44,10 +44,28 @@ pub(crate) fn snapshot_step(
         phase,
         folder: Some(folder.to_owned()),
         undo: Some(undo.to_owned()),
-        storage: Some(serde_json::json!(descriptor(target))),
+        storage: Some(serde_json::json!(descriptor_like(source, target))),
         document_sha256: Some(handoff.document_sha256().unwrap()),
         ..Default::default()
     }
+}
+
+/// A descriptor of `target` with the owner that the store at `source` records.
+pub(crate) fn descriptor_like(
+    source: &Path,
+    target: &Path,
+) -> cortexkit_store_types::StorageDescriptor {
+    let mut descriptor = descriptor(target);
+    descriptor.storage_namespace =
+        rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT storage_namespace FROM cortexkit_owner WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    descriptor
 }
 
 pub(crate) fn fleet_fixture(

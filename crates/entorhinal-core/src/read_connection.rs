@@ -107,7 +107,11 @@ impl ReadConnection {
         if let Some(hook) = hook {
             hook();
         }
-        let result = query(&tx)?;
+        let result = query(&tx);
+        if crate::store_damage::reported_by(&tx) {
+            self.damage.mark();
+        }
+        let result = result?;
         tx.commit()?;
         Ok(result)
     }
