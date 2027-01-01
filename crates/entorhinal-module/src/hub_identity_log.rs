@@ -75,6 +75,15 @@ pub(super) trait LogTransport: Transport + Send + Sync + 'static {
         self.clone()
     }
 
+    fn for_join(
+        self: &Arc<Self>,
+        _target: &crate::hub_join::Target,
+        _cache: &crate::hub_join::log_cache::Cache,
+        _deadline: Instant,
+    ) -> impl Future<Output = Result<Arc<Self>, HandlerError>> + Send {
+        async { Ok(self.clone()) }
+    }
+
     fn recovery_bucket(
         &self,
         _hub: &str,
@@ -126,6 +135,15 @@ impl LogTransport for Hub {
 
     fn for_reconcile(self: &Arc<Self>, hub: &str, health: Arc<HealthGauges>) -> Arc<Self> {
         Hub::for_reconcile(self, hub, health)
+    }
+
+    async fn for_join(
+        self: &Arc<Self>,
+        target: &crate::hub_join::Target,
+        cache: &crate::hub_join::log_cache::Cache,
+        deadline: Instant,
+    ) -> Result<Arc<Self>, HandlerError> {
+        Hub::for_join(self, target, cache, deadline).await
     }
 
     async fn recovery_bucket(
