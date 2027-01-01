@@ -57,7 +57,7 @@ and bidirectional control characters are refused. Labels: at most 16, each
 ck agents create Ada --role head --tag "release work" --project <project-id>
 ```
 
-New Fonsos are seeded with a random `creature.wild` version 5 genome. Creating
+New Fonsos are seeded with a random `creature.wild` version 6 genome. Creating
 a Fonso does not change existing avatars.
 
 Verify: `ck agents show Ada` or `ck agents list --project <project-id>`.
@@ -103,7 +103,8 @@ each entry has exactly `agent_id`, `avatar_genome`, `avatar_type` and
 (2,048 hex characters) and the wild family, each a 16,384-byte genome
 (32,768 hex characters): `creature.wild` (every version shares this layout),
 `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`,
-`creature.knitted-toys`, `creature.small-robots` and `creature.drawn-heads`.
+`creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`,
+`creature.folded-paper` and `creature.abstract` (version 1).
 The type and version belong to each entry, not to the whole file. Fresh writes
 also require a version: `agent.set_avatar` and `agent.create` with an avatar
 refuse `invalid_request`, naming the `version` field, when it is missing or
