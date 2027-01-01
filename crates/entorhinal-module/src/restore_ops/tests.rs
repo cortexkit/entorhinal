@@ -11,6 +11,101 @@ const FLOW: RouteKey = (202, 3);
 const SCOPED: RouteKey = (202, 4);
 const LOCAL: &str = "agent_0123456789abcdef";
 
+#[tokio::test]
+async fn restore_take_fleet_refusals_precede_every_write() {
+    use crate::restore_cli::fleet_fixtures::{fleet_fixture, snapshot_step};
+    use cortexkit_restore::plan::LostComputer;
+
+    let (dir, _) = scratch_descriptor("restore-fleet-served");
+    let _cleanup = Cleanup(dir.clone());
+    let mut handler = ProjectsHandler::with_runtime("restore-fleet-test".into(), || 700);
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    for (i, own_peer, source_peer, expected) in [
+        (0, true, true, "connect_first"),
+        (1, true, false, "other_group"),
+        (2, false, false, "in_use"),
+    ] {
+        let data = dir.join(format!("data-{i}"));
+        let source = dir.join(format!("source-{i}"));
+        let folder = dir.join(format!("handoff-{i}"));
+        let undo = dir.join(format!("undo-{i}"));
+        *handler.store.lock().unwrap() = Some(fleet_fixture(
+            &data,
+            "synthetic-replacement",
+            "fleet-here",
+            &[
+                ("synthetic-replacement", None, false),
+                ("other-here", None, !own_peer),
+            ],
+        ));
+        drop(fleet_fixture(
+            &source,
+            "synthetic-lost",
+            "fleet-lost",
+            &[
+                ("synthetic-lost", None, false),
+                ("peer", Some("Kitchen table"), !source_peer),
+                ("removed", Some("Don't name me"), true),
+            ],
+        ));
+        let before = std::fs::read(data.join("store.db-wal")).unwrap();
+        let mut step = snapshot_step(
+            &folder,
+            &undo,
+            &data,
+            &source.join("store.db"),
+            Some("synthetic-lost"),
+            Phase::Check,
+        );
+        let client = Arc::new(fixtures::TestRun(std::sync::Mutex::new(fixtures::reply(
+            "rr_fleet",
+            step.clone(),
+            Some(LostComputer {
+                machine_id: "synthetic-lost".into(),
+                ..Default::default()
+            }),
+            true,
+            vec![],
+        ))));
+        handler.with_restore_run_client(client.clone());
+        for (method, phase) in [(TAKE_CHECK, Phase::Check), (TAKE_ALL, Phase::Place)] {
+            step.phase = phase;
+            client.0.lock().unwrap().step = Some(step.clone());
+            let outcome = handler
+                .handle_served_request(
+                    &serde_json::to_vec(
+                        &json!({"method":method,"params":{"restore_run":"rr_fleet"}}),
+                    )
+                    .unwrap(),
+                    DIRECT,
+                )
+                .await;
+            match outcome {
+                HandlerOutcome::ErrorWithDetail { code, detail, .. } => {
+                    assert_eq!(code, expected);
+                    if code == "connect_first" {
+                        assert_eq!(
+                            detail["values"],
+                            json!({"names":["Kitchen table"],"ids":["peer"]})
+                        );
+                        assert_eq!(
+                            detail["causes"],
+                            json!([{"code":"connect_first", "group":"other"}])
+                        );
+                    }
+                }
+                HandlerOutcome::Error { code, .. } => assert_eq!(code, expected),
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            assert_eq!(std::fs::read(data.join("store.db-wal")).unwrap(), before);
+            assert!(!data.join("restored.json").exists());
+        }
+    }
+}
+
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -315,7 +410,7 @@ async fn restore_take_rejects_unconfirmed_steps_and_payload_authority() {
 /// unreachable connection files.
 #[tokio::test]
 async fn subc_restore_run_client_queries_service_and_fails_closed() {
-    use cortexkit_restore::run::Step;
+    use crate::restore_cli::fleet_fixtures as test_support;
     use subc_protocol::{Flags, Frame, FrameType, Priority};
     use subc_transport::{
         authenticate_server, generate_daemon_id, generate_key, read_frame, write_atomic,
@@ -348,10 +443,17 @@ async fn subc_restore_run_client_queries_service_and_fails_closed() {
     };
     let valid_reply = fixtures::reply(
         "rr_wire_ok",
-        Step {
-            module: crate::MODULE_ID.into(),
-            phase: Phase::Check,
-            ..Default::default()
+        {
+            let source = dir.join("standalone");
+            drop(RegistryStore::open(&test_support::descriptor(&source)).unwrap());
+            test_support::snapshot_step(
+                &dir.join("handoff"),
+                &dir.join("undo"),
+                &dir,
+                &source.join("store.db"),
+                Some("synthetic-lost"),
+                Phase::Check,
+            )
         },
         Some(lost),
         true,
@@ -462,10 +564,9 @@ async fn subc_restore_run_client_queries_service_and_fails_closed() {
             DIRECT,
         )
         .await;
-    // Sharing is disabled on this scratch store, so once `restore.run` passes
-    // authorization the joined handler reaches its sharing check (`hub_not_ready`).
+    // Both stores are standalone, so the verified backup must use stopped placement.
     assert!(
-        matches!(outcome, HandlerOutcome::Error { ref code, .. } if code == "hub_not_ready"),
+        matches!(outcome, HandlerOutcome::Error { ref code, .. } if code == codes::IN_USE),
         "valid restore.run must pass run authorization instead of run_unknown: {outcome:?}"
     );
 

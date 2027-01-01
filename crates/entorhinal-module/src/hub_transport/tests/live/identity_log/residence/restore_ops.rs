@@ -206,7 +206,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     let confirmed = BTreeSet::from(retirement.clone());
     let deadline = Instant::now() + Duration::from_secs(30);
     let check = handler
-        .check_joined_restore_take(RUN, LOST_MACHINE, deadline)
+        .check_joined_restore_take(RUN, LOST_MACHINE, None, deadline)
         .await
         .unwrap();
     assert_eq!(check.target_agent_ids, [lost.clone(), unclaimed.clone()]);
@@ -221,7 +221,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     assert_eq!(check.skipped_archived, std::slice::from_ref(&archived));
     assert_eq!(
         handler
-            .execute_joined_restore_take(RUN, LOST_MACHINE, &BTreeSet::new(), deadline)
+            .execute_joined_restore_take(RUN, LOST_MACHINE, &BTreeSet::new(), false, deadline)
             .await
             .unwrap_err()
             .code,
@@ -230,7 +230,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     assert_eq!(rig.stream.info().await.unwrap().state.last_sequence, 6);
 
     let (result, ()) = tokio::join!(
-        handler.execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, deadline),
+        handler.execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, deadline),
         async {
             within(through(handler, 9)).await;
             // All retirements committed, but neither takeover can land until
@@ -273,7 +273,7 @@ async fn joined_restore_waits_for_removal_retires_leaves_first_and_retries_witho
     }
     let head_before_retry = rig.stream.info().await.unwrap().state.last_sequence;
     let retry = handler
-        .execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, deadline)
+        .execute_joined_restore_take(RUN, LOST_MACHINE, &confirmed, false, deadline)
         .await
         .unwrap();
     assert!(retry.retired.is_empty() && retry.taken.is_empty());

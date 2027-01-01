@@ -1,4 +1,8 @@
-use super::{test_support::*, *};
+use super::{
+    fleet_fixtures::{fleet_fixture, snapshot_step},
+    test_support::*,
+    *,
+};
 use crate::restore_ops::{
     fixtures::{reply, TestRun},
     UnavailableRestoreRunClient,
@@ -15,75 +19,228 @@ use std::sync::Mutex;
 const RUN: &str = "rr_synthetic_restore";
 const LOCAL: &str = "agent_0123456789abcdef";
 
-#[derive(Default)]
-struct Joined {
-    calls: Mutex<Vec<Phase>>,
-    refused: Option<&'static str>,
-    unknown_source: bool,
-}
-
-#[async_trait::async_trait]
-impl JoinedRestoreRpc for Joined {
-    async fn restore_here(&self) -> Decision<HereReply> {
-        self.calls.lock().unwrap().push(Phase::Here);
-        Ok(if let Some(code) = self.refused {
-            HereReply::refused(
-                code,
-                [
-                    ("ids".into(), json!([LOCAL])),
-                    ("names".into(), json!(["Local"])),
-                ]
-                .into(),
-            )
-        } else {
-            HereReply::rows(vec![HereNow::counted(What::FONSOS, 1)])
-        })
+#[tokio::test]
+async fn restore_cli_own_backup_in_the_same_fleet_is_a_no_op() {
+    let scratch = ScratchDir::new("restore-cli-own-current-fleet");
+    let root = scratch.path();
+    let data = root.join("destination");
+    let source = root.join("source");
+    let folder = root.join("handoff");
+    let undo = root.join("undo");
+    let members = [
+        ("synthetic-replacement", None, false),
+        ("peer", Some("Kitchen table"), false),
+    ];
+    for path in [&source, &data] {
+        drop(fleet_fixture(
+            path,
+            "synthetic-replacement",
+            "fleet-shared",
+            &members,
+        ));
     }
-
-    async fn restore_take_check(&self, run: &str) -> Decision<JoinedTakeReply> {
-        assert_eq!(run, RUN);
-        self.calls.lock().unwrap().push(Phase::Check);
-        if let Some(code) = self.refused {
-            return Err(joined_refusal(code, None));
-        }
-        Ok(take_reply(vec![], self.unknown_source))
-    }
-
-    async fn restore_take_all(&self, run: &str) -> Decision<JoinedTakeReply> {
-        assert_eq!(run, RUN);
-        self.calls.lock().unwrap().push(Phase::Place);
-        if let Some(code) = self.refused {
-            return Err(joined_refusal(code, None));
-        }
-        Ok(take_reply(
-            if self.unknown_source {
-                vec![]
-            } else {
-                vec![LOCAL.into()]
+    let before = fs::read(data.join("store.db")).unwrap();
+    let step = snapshot_step(
+        &folder,
+        &undo,
+        &data,
+        &source.join("store.db"),
+        None,
+        Phase::Check,
+    );
+    let client = TestRun(Mutex::new(reply(RUN, step, None, true, vec![])));
+    for (phase, kind) in [
+        (
+            Phase::Check,
+            CallKind::Check {
+                folder: folder.clone(),
             },
-            self.unknown_source,
-        ))
+        ),
+        (
+            Phase::Place,
+            CallKind::TakeOver {
+                folder,
+                replace: false,
+            },
+        ),
+    ] {
+        client.0.lock().unwrap().step.as_mut().unwrap().phase = phase;
+        let answer = run_json(&call(kind, true), &client, None).await.answer;
+        assert_eq!(
+            json!(answer),
+            json!({"result":"nothing", "code":"nothing",
+            "sentence":"The Fonsos and projects on this computer are already up to date with your other computers."})
+        );
+        assert_eq!(fs::read(data.join("store.db")).unwrap(), before);
+        assert!(!data.join("restored.json").exists());
+        assert!(!data.join("restore-takeover.json").exists());
     }
 }
 
-fn take_reply(taken: Vec<String>, unknown_source: bool) -> JoinedTakeReply {
-    JoinedTakeReply {
-        comes_back: if unknown_source {
-            vec![]
+#[tokio::test]
+async fn restore_cli_compares_fleets_before_writing_and_names_only_living_peers() {
+    let scratch = ScratchDir::new("restore-cli-fleet-refusals");
+    let root = scratch.path();
+    let data = root.join("destination");
+    let source = root.join("source");
+    let folder = root.join("handoff");
+    let undo = root.join("undo");
+    drop(fleet_fixture(
+        &data,
+        "synthetic-replacement",
+        "fleet-here",
+        &[
+            ("synthetic-replacement", None, false),
+            ("other-here", Some("Studio"), false),
+        ],
+    ));
+    let before = fs::read(data.join("store.db")).unwrap();
+
+    for (with_peers, expected) in [(true, "connect_first"), (false, "other_group")] {
+        if source.exists() {
+            fs::remove_dir_all(&source).unwrap();
+        }
+        if folder.exists() {
+            fs::remove_dir_all(&folder).unwrap();
+        }
+        drop(fleet_fixture(
+            &source,
+            "synthetic-lost",
+            "fleet-lost",
+            &[
+                ("synthetic-lost", Some("Lost laptop"), false),
+                ("peer", Some("Kitchen table"), !with_peers),
+                ("dead", Some("Removed computer"), true),
+            ],
+        ));
+        let step = snapshot_step(
+            &folder,
+            &undo,
+            &data,
+            &source.join("store.db"),
+            None,
+            Phase::Check,
+        );
+        let backup_before = fs::read(folder.join("store-entry/snapshot.sqlite")).unwrap();
+        let client = TestRun(Mutex::new(reply(RUN, step, None, false, vec![])));
+        let expected = if expected == "connect_first" {
+            json!({
+                "result":"refused", "code":"connect_first",
+                "sentence":"First connect this computer with ‹Kitchen table›. Then start the restore again.",
+                "causes":[{"code":"connect_first", "group":"other"}],
+                "values":{"names":["Kitchen table"], "ids":["peer"]},
+            })
         } else {
-            comes_back_fonsos(1)
-        },
-        here_now: vec![],
-        skipped_archived: if unknown_source {
-            vec![]
-        } else {
-            vec!["agent_0123456789abcde0".into()]
-        },
-        retired: vec![],
-        taken,
-        already_here: vec![],
-        unknown_source,
+            json!({
+                "result":"refused", "code":"other_group",
+                "sentence":"This computer shares with other computers, so this backup can't take its place here. Restore it on a computer that shares with no other.",
+                "causes":[{"code":"other_group", "group":"other"}],
+            })
+        };
+        for kind in [
+            CallKind::Check {
+                folder: folder.clone(),
+            },
+            CallKind::TakeOver {
+                folder: folder.clone(),
+                replace: false,
+            },
+        ] {
+            if matches!(kind, CallKind::TakeOver { .. }) {
+                client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Place;
+            }
+            let answer = run_json(&call(kind, true), &client, None).await.answer;
+            assert_eq!(json!(answer), expected);
+            assert_eq!(fs::read(data.join("store.db")).unwrap(), before);
+            assert_eq!(
+                fs::read(folder.join("store-entry/snapshot.sqlite")).unwrap(),
+                backup_before
+            );
+            assert!(!data.join("restored.json").exists());
+            assert!(!data.join("restore-takeover.json").exists());
+            assert_eq!(fs::read_dir(&undo).unwrap().count(), 0);
+        }
     }
+}
+
+#[tokio::test]
+async fn restore_cli_same_fleet_uses_origin_and_leaves_the_store_in_place() {
+    let scratch = ScratchDir::new("restore-cli-same-fleet");
+    let root = scratch.path();
+    let data = root.join("destination");
+    let source = root.join("source");
+    let folder = root.join("handoff");
+    let undo = root.join("undo");
+    let members = [
+        ("synthetic-replacement", None, false),
+        ("synthetic-lost", Some("Lost laptop"), false),
+        ("peer", Some("Kitchen table"), false),
+    ];
+    drop(fleet_fixture(
+        &data,
+        "synthetic-replacement",
+        "fleet-shared",
+        &members,
+    ));
+    drop(fleet_fixture(
+        &source,
+        "synthetic-lost",
+        "fleet-shared",
+        &members,
+    ));
+    let before = fs::read(data.join("store.db")).unwrap();
+    let step = snapshot_step(
+        &folder,
+        &undo,
+        &data,
+        &source.join("store.db"),
+        None,
+        Phase::Check,
+    );
+    let client = TestRun(Mutex::new(reply(RUN, step, None, false, vec![])));
+    let checked = run_json(
+        &call(
+            CallKind::Check {
+                folder: folder.clone(),
+            },
+            true,
+        ),
+        &client,
+        None,
+    )
+    .await
+    .answer;
+    assert_eq!(checked.result, AnswerResult::WouldPlace);
+    assert!(checked.sentence.contains("‹Lost laptop›"));
+    assert!(!data.join("restored.json").exists());
+    client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Place;
+    let place = call(
+        CallKind::TakeOver {
+            folder,
+            replace: false,
+        },
+        true,
+    );
+    let placed = run_json(&place, &client, None).await.answer;
+    assert_eq!(placed.result, AnswerResult::Placed);
+    assert!(placed.pending_start());
+    assert_eq!(placed.todo[0].code, "fonsos_waiting_for_fleet");
+    assert_eq!(
+        placed.sentence,
+        "Your Fonsos of ‹Lost laptop› come back when this computer reaches ‹Kitchen table›."
+    );
+    let marker = fs::read(data.join("restored.json")).unwrap();
+    assert_eq!(run_json(&place, &client, None).await.answer, placed);
+    assert_eq!(fs::read(data.join("restored.json")).unwrap(), marker);
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), before);
+
+    client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Undo;
+    let undo = run_json(&call(CallKind::Undo { folder: undo }, true), &client, None)
+        .await
+        .answer;
+    assert_eq!(undo.result, AnswerResult::Undone);
+    assert!(!data.join("restored.json").exists());
+    assert_eq!(fs::read(data.join("store.db")).unwrap(), before);
 }
 
 fn call(kind: CallKind, has_run: bool) -> Call {
@@ -97,117 +254,13 @@ fn call(kind: CallKind, has_run: bool) -> Call {
 async fn run_json(
     call: &Call,
     run_client: &dyn RestoreRunClient,
-    rpc: &Joined,
     data: Option<&Path>,
 ) -> ReadOutput {
     let mut output = Vec::new();
-    let code = write_call(call, run_client, rpc, data.map(Path::to_owned), &mut output)
+    let code = write_call(call, run_client, data.map(Path::to_owned), &mut output)
         .await
         .unwrap();
     read_lines(output.as_slice(), call, code).unwrap()
-}
-
-#[tokio::test]
-async fn restore_cli_routes_verified_joined_phases_and_preserves_refusal_codes() {
-    let dir = PathBuf::from("unused-folder");
-    let joined = Joined::default();
-    let kind = [
-        (CallKind::Here, Phase::Here, AnswerResult::Nothing),
-        (
-            CallKind::Check {
-                folder: dir.clone(),
-            },
-            Phase::Check,
-            AnswerResult::WouldPlace,
-        ),
-        (
-            CallKind::TakeOver {
-                folder: dir.clone(),
-                replace: false,
-            },
-            Phase::Place,
-            AnswerResult::Placed,
-        ),
-        (
-            CallKind::Undo {
-                folder: dir.clone(),
-            },
-            Phase::Undo,
-            AnswerResult::Nothing,
-        ),
-    ];
-    for (kind, phase, expected) in kind {
-        let client = TestRun(Mutex::new(reply(
-            RUN,
-            Step {
-                module: MODULE_ID.into(),
-                phase,
-                ..Default::default()
-            },
-            Some(LostComputer {
-                machine_id: "synthetic-lost".into(),
-                ..Default::default()
-            }),
-            true,
-            vec![],
-        )));
-        let output = run_json(&call(kind, true), &client, &joined, None).await;
-        assert_eq!(output.answer.result, expected);
-        assert_eq!(output.progress.len(), usize::from(phase == Phase::Place));
-    }
-    assert_eq!(
-        *joined.calls.lock().unwrap(),
-        [Phase::Here, Phase::Check, Phase::Place]
-    );
-
-    let client = TestRun(Mutex::new(reply(
-        RUN,
-        Step {
-            module: MODULE_ID.into(),
-            phase: Phase::Here,
-            ..Default::default()
-        },
-        None,
-        true,
-        vec![],
-    )));
-    let refused = Joined {
-        refused: Some(ORIGIN_REFUSAL),
-        ..Default::default()
-    };
-    let answer = run_json(&call(CallKind::Here, true), &client, &refused, None)
-        .await
-        .answer;
-    assert_eq!(answer.code, ORIGIN_REFUSAL);
-    assert_eq!(answer.extra["ids"], json!([LOCAL]));
-    assert_eq!(answer.extra["names"], json!(["Local"]));
-    client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Place;
-    for code in [
-        codes::PLAN_CHANGED,
-        "hub_not_ready",
-        codes::RUN_UNKNOWN,
-        "computer_replaced",
-    ] {
-        let refused = Joined {
-            refused: Some(code),
-            ..Default::default()
-        };
-        let output = run_json(
-            &call(
-                CallKind::TakeOver {
-                    folder: dir.clone(),
-                    replace: false,
-                },
-                true,
-            ),
-            &client,
-            &refused,
-            None,
-        )
-        .await;
-        assert_eq!(output.answer.code, code);
-        assert!(output.progress.is_empty());
-    }
 }
 
 #[tokio::test]
@@ -218,7 +271,6 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
     let undo = root.join("undo");
     let data = root.join("run-store");
     let original = handoff(&folder, &undo, &root.join("old-project"));
-    let joined = Joined::default();
     let storage = descriptor(&data);
     let valid = Step {
         module: MODULE_ID.into(),
@@ -245,7 +297,7 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
         },
         true,
     );
-    let check_answer = run_json(&check, &client, &joined, None).await.answer;
+    let check_answer = run_json(&check, &client, None).await.answer;
     assert_eq!(check_answer.result, AnswerResult::WouldPlace);
     assert_eq!(
         check_answer.needs_bytes,
@@ -304,42 +356,36 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
         ),
     ] {
         client.0.lock().unwrap().step = Some(step);
-        assert_eq!(
-            run_json(&check, &client, &joined, None).await.answer.code,
-            code
-        );
+        assert_eq!(run_json(&check, &client, None).await.answer.code, code);
     }
     client.0.lock().unwrap().step = Some(valid.clone());
     client.0.lock().unwrap().state = RunState::Expired;
     assert_eq!(
-        run_json(&check, &client, &joined, None).await.answer.code,
+        run_json(&check, &client, None).await.answer.code,
         codes::RUN_UNKNOWN
     );
     client.0.lock().unwrap().state = RunState::Running;
     let store = RegistryStore::open(&storage).unwrap();
     assert_eq!(
-        run_json(&check, &client, &joined, None).await.answer.code,
+        run_json(&check, &client, None).await.answer.code,
         codes::IN_USE
     );
 
     client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Here;
     let here = call(CallKind::Here, true);
     assert_eq!(
-        run_json(&here, &client, &joined, None).await.answer.result,
+        run_json(&here, &client, None).await.answer.result,
         AnswerResult::Nothing
     );
     drop(store);
     fs::write(data.join("store.db"), [0; 128]).unwrap();
     assert_eq!(
-        run_json(&here, &client, &joined, None)
-            .await
-            .answer
-            .here_now,
+        run_json(&here, &client, None).await.answer.here_now,
         [HereNow::unreadable_store()]
     );
     client.0.lock().unwrap().step = Some(valid.clone());
     assert_eq!(
-        run_json(&check, &client, &joined, None).await.answer.code,
+        run_json(&check, &client, None).await.answer.code,
         codes::PLAN_CHANGED
     );
     let mut newer = original.clone();
@@ -356,7 +402,7 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
         .unwrap()
         .document_sha256 = Some(newer.document_sha256().unwrap());
     assert_eq!(
-        run_json(&check, &client, &joined, None).await.answer.code,
+        run_json(&check, &client, None).await.answer.code,
         codes::UPDATE_REQUIRED
     );
     original.write(&folder).unwrap();
@@ -382,7 +428,7 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
         true,
     );
     assert_eq!(
-        run_json(&place, &client, &joined, None).await.answer.result,
+        run_json(&place, &client, None).await.answer.result,
         AnswerResult::Placed
     );
     assert!(RegistryStore::open(&storage).unwrap().verify().unwrap().ok);
@@ -392,14 +438,10 @@ async fn restore_cli_offline_run_binds_storage_step_folders_digest_and_inventory
     });
     let undo_call = call(CallKind::Undo { folder: undo }, true);
     assert_eq!(
-        run_json(&undo_call, &client, &joined, None)
-            .await
-            .answer
-            .result,
+        run_json(&undo_call, &client, None).await.answer.result,
         AnswerResult::Undone
     );
     assert_eq!(fs::read(data.join("store.db")).unwrap(), [0; 128]);
-    assert!(joined.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -411,9 +453,8 @@ async fn restore_cli_manual_replace_and_undo_preserve_newer_files_and_allow_retr
     let data = root.join("data");
     handoff(&folder, &undo, &root.join("old-project"));
     let client = UnavailableRestoreRunClient;
-    let joined = Joined::default();
     let invoke = |kind| async {
-        run_json(&call(kind, false), &client, &joined, Some(&data))
+        run_json(&call(kind, false), &client, Some(&data))
             .await
             .answer
     };
@@ -481,14 +522,12 @@ async fn restore_cli_manual_replace_and_undo_preserve_newer_files_and_allow_retr
         fs::read(data.join("engram-catalog.json")).unwrap(),
         b"unmoved"
     );
-    assert!(joined.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_unknown_source() {
     let scratch = ScratchDir::new("restore-cli-missing-id");
     let root = scratch.path();
-    let joined = Joined::default();
 
     // Source in handoff, none in plan -> folder_unreadable.
     let named_folder = root.join("handoff-named");
@@ -529,7 +568,7 @@ async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_u
             false,
             vec![],
         )));
-        let answer = run_json(&check_named, &client, &joined, None).await.answer;
+        let answer = run_json(&check_named, &client, None).await.answer;
         assert_eq!(answer.result, AnswerResult::Refused);
         assert_eq!(answer.code, codes::FOLDER_UNREADABLE);
     }
@@ -564,9 +603,7 @@ async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_u
         false,
         vec![],
     )));
-    let mismatch_answer = run_json(&check_anon, &client_mismatch, &joined, None)
-        .await
-        .answer;
+    let mismatch_answer = run_json(&check_anon, &client_mismatch, None).await.answer;
     assert_eq!(mismatch_answer.result, AnswerResult::Refused);
     assert_eq!(mismatch_answer.code, codes::FOLDER_UNREADABLE);
 
@@ -578,9 +615,7 @@ async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_u
         false,
         vec![],
     )));
-    let checked = run_json(&check_anon, &client_anon, &joined, None)
-        .await
-        .answer;
+    let checked = run_json(&check_anon, &client_anon, None).await.answer;
     assert_eq!(checked.result, AnswerResult::WouldPlace);
     client_anon.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Place;
     let placed = run_json(
@@ -592,7 +627,6 @@ async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_u
             true,
         ),
         &client_anon,
-        &joined,
         None,
     )
     .await
@@ -637,76 +671,11 @@ async fn restore_cli_offline_source_identity_matches_confirmed_plan_and_allows_u
     own_reply.plan_sha256 = Some(own_reply.plan.as_ref().unwrap().canonical_digest().unwrap());
     let client_own = TestRun(Mutex::new(own_reply));
     assert_eq!(
-        run_json(&check_own, &client_own, &joined, None)
-            .await
-            .answer
-            .result,
+        run_json(&check_own, &client_own, None).await.answer.result,
         AnswerResult::WouldPlace
     );
     let client_wrong_flag = TestRun(Mutex::new(reply(RUN, own_step, None, false, vec![])));
-    let wrong_flag = run_json(&check_own, &client_wrong_flag, &joined, None)
-        .await
-        .answer;
+    let wrong_flag = run_json(&check_own, &client_wrong_flag, None).await.answer;
     assert_eq!(wrong_flag.result, AnswerResult::Refused);
     assert_eq!(wrong_flag.code, codes::FOLDER_UNREADABLE);
-}
-
-#[tokio::test]
-async fn restore_cli_joined_without_lost_computer_succeeds_with_fonsos_not_taken_over_todo() {
-    let dir = PathBuf::from("unused-folder");
-    let joined = Joined {
-        unknown_source: true,
-        ..Default::default()
-    };
-    let client = TestRun(Mutex::new(reply(
-        RUN,
-        Step {
-            module: MODULE_ID.into(),
-            phase: Phase::Check,
-            ..Default::default()
-        },
-        None,
-        true,
-        vec![],
-    )));
-    let checked = run_json(
-        &call(
-            CallKind::Check {
-                folder: dir.clone(),
-            },
-            true,
-        ),
-        &client,
-        &joined,
-        None,
-    )
-    .await;
-    assert_eq!(checked.answer.result, AnswerResult::Nothing);
-    assert!(checked.answer.todo.is_empty());
-    assert!(checked.answer.comes_back.is_empty());
-    assert!(checked.answer.here_now.is_empty());
-
-    client.0.lock().unwrap().step.as_mut().unwrap().phase = Phase::Place;
-    let placed = run_json(
-        &call(
-            CallKind::TakeOver {
-                folder: dir,
-                replace: false,
-            },
-            true,
-        ),
-        &client,
-        &joined,
-        None,
-    )
-    .await;
-    assert_eq!(placed.answer.result, AnswerResult::Nothing);
-    assert_eq!(placed.answer.exit_code(), 0);
-    assert_eq!(placed.answer.todo.len(), 1);
-    assert_eq!(placed.answer.todo[0].code, FONSOS_NOT_TAKEN_OVER);
-    assert_eq!(placed.answer.todo[0].group.as_str(), Group::OTHER);
-    assert!(placed.answer.todo[0].module.is_none());
-    assert!(placed.answer.todo[0].started.is_none());
-    assert!(placed.answer.sentence.contains("Under Computers"));
-    assert!(placed.progress.is_empty());
 }
