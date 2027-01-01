@@ -39,12 +39,15 @@ pub(super) fn refresh_status(health: &HealthGauges, status: &entorhinal_core::Id
 }
 
 pub(super) fn status_state(health: &HealthGauges) -> &'static str {
+    let mode = health.log_mode.load(Ordering::Relaxed);
     match health.hub_switch_state.load(Ordering::Relaxed) {
-        1 => return "hub_switch_waiting",
+        // The background check found an empty hub and nobody had turned sharing
+        // on yet. An accepted enable outdates that answer before the next check
+        // runs, and Setup must not take it for a failed enable.
+        1 if mode == 0 => return "hub_switch_waiting",
         2 => return "hub_migration_mismatch",
         _ => (),
     }
-    let mode = health.log_mode.load(Ordering::Relaxed);
     if mode == 1 {
         return "enabling";
     }
@@ -278,6 +281,19 @@ mod tests {
 
     const BOX: &str = "abababababababababababababababab";
     const ROUTE: RouteKey = (73, 1);
+
+    #[test]
+    fn an_accepted_enable_outdates_the_empty_hub_answer() {
+        let health = HealthGauges::default();
+        health.hub_switch_state.store(1, Ordering::Relaxed);
+        for (mode, state) in [(0, "hub_switch_waiting"), (1, "enabling"), (3, "enabled")] {
+            health.log_mode.store(mode, Ordering::Relaxed);
+            assert_eq!(status_state(&health), state);
+        }
+        // A registry that can't be shared stays named, also once sharing is on.
+        health.hub_switch_state.store(2, Ordering::Relaxed);
+        assert_eq!(status_state(&health), "hub_migration_mismatch");
+    }
 
     #[derive(Default)]
     struct PromptSpy(AtomicUsize);
