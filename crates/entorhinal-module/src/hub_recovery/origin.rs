@@ -82,7 +82,8 @@ fn decode(key: &str, bytes: &[u8], kind: Kind) -> Option<Body> {
 }
 
 impl Service<'_> {
-    pub(crate) async fn sign_intents(&self, intents: &OriginIntents) -> Result<(), HandlerError> {
+    pub(crate) async fn sign_intents(&self, intents: &OriginIntents) -> Result<bool, HandlerError> {
+        let mut signed = false;
         for start in intents.starts() {
             if !self.scope(&start) {
                 continue;
@@ -112,8 +113,9 @@ impl Service<'_> {
                 self.sign_origin(hold, episode).await?;
             }
             self.sign_origin(start, episode).await?;
+            signed = true;
         }
-        Ok(())
+        Ok(signed)
     }
 
     pub(crate) async fn sign_origin(&self, body: Body, episode: u64) -> Result<(), HandlerError> {

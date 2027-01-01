@@ -1,7 +1,72 @@
+use crate::hub_membership::RecoveryHistory;
 use crate::hub_recovery::{self, OriginIntents, Proof, Request, Service};
 use entorhinal_core::hub_recovery::RecoverySnapshot;
 
 use super::*;
+
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Start,
+    Evidence,
+    Pending,
+    Registry,
+    Membership,
+    Retry,
+}
+
+impl Wake {
+    fn new_work(self) -> bool {
+        matches!(self, Self::Start | Self::Evidence | Self::Pending)
+    }
+}
+
+#[derive(Default)]
+struct Pass {
+    pending: bool,
+    advanced: bool,
+}
+
+struct Retry {
+    delay: Duration,
+    at: Option<Instant>,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            delay: FIRST_RETRY,
+            at: None,
+        }
+    }
+}
+
+impl Retry {
+    fn finish(&mut self, wake: Wake, pass: Pass) {
+        if !pass.pending {
+            *self = Self::default();
+        } else if wake.new_work() || pass.advanced || self.at.is_none() {
+            self.delay = FIRST_RETRY;
+            self.at = Some(Instant::now() + self.delay);
+        } else if wake == Wake::Retry {
+            self.delay = (self.delay * 2).min(MAX_RETRY);
+            self.at = Some(Instant::now() + self.delay);
+        }
+    }
+
+    async fn wait(&self, signals: impl Future<Output = Wake>) -> Wake {
+        if let Some(at) = self.at {
+            tokio::select! {
+                wake = signals => wake,
+                _ = tokio::time::sleep_until(at) => Wake::Retry,
+            }
+        } else {
+            signals.await
+        }
+    }
+}
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     pub(super) async fn run_recovery(
@@ -90,36 +155,76 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
 
     pub(crate) async fn drive_recovery(self: Arc<Self>) {
         let mut membership = self.membership.changes();
+        let mut history = RecoveryHistory::default();
+        let mut retry = Retry::default();
+        let mut wake = Wake::Start;
+        let mut previous = None;
         loop {
             if !self.sql.available() {
                 return;
             }
             let committed = self.commits.notified();
             let changed = self.sql.recovery_changed().notified();
-            tokio::pin!(committed, changed);
+            let pending = self.sql.recovery_pending().notified();
+            tokio::pin!(committed, changed, pending);
             committed.as_mut().enable();
             changed.as_mut().enable();
-            match self.recovery_pass().await {
-                Ok(()) => (),
-                Err(error) => {
-                    tracing::debug!(code = error.code, "permission recovery work deferred")
+            pending.as_mut().enable();
+            let snapshot = hub_recovery::snapshot(&self.sql, Instant::now() + READ_BUDGET).await;
+            let outcome = match snapshot {
+                // Ordinary registry writes can wake this task without advancing
+                // the membership proof or adding any recovery work.
+                Ok(snapshot) if wake == Wake::Registry && previous.as_ref() == Some(&snapshot) => {
+                    None
+                }
+                Ok(snapshot) => {
+                    previous = Some(snapshot.clone());
+                    let try_delivery = wake.new_work() || wake == Wake::Retry || retry.at.is_none();
+                    Some(
+                        self.recovery_pass(snapshot, &mut history, try_delivery)
+                            .await,
+                    )
+                }
+                Err(error) => Some(Err(error)),
+            };
+            match outcome {
+                None => (),
+                Some(Ok(pass)) => retry.finish(wake, pass),
+                Some(Err(error)) => {
+                    tracing::debug!(code = error.code, "permission recovery work deferred");
+                    retry.finish(
+                        wake,
+                        Pass {
+                            pending: true,
+                            advanced: false,
+                        },
+                    );
                 }
             }
-            tokio::select! {
-                _ = committed => (),
-                _ = changed => (),
-                _ = membership.changed() => (),
-                _ = tokio::time::sleep(Duration::from_secs(2)) => (),
-            }
+            wake = retry
+                .wait(async {
+                    tokio::select! {
+                        _ = changed => Wake::Evidence,
+                        _ = pending => Wake::Pending,
+                        _ = membership.changed() => Wake::Membership,
+                        _ = committed => Wake::Registry,
+                    }
+                })
+                .await;
         }
     }
 
-    async fn recovery_pass(&self) -> Result<(), HandlerError> {
+    async fn recovery_pass(
+        &self,
+        snapshot: RecoverySnapshot,
+        history: &mut RecoveryHistory<T>,
+        try_delivery: bool,
+    ) -> Result<Pass, HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
-        let snapshot = hub_recovery::snapshot(&self.sql, deadline).await?;
+        let mut pass = Pass::default();
         let (Some(hub), Some(fleet)) = (snapshot.hub_id.as_deref(), snapshot.fleet_id.as_deref())
         else {
-            return Ok(());
+            return Ok(pass);
         };
         let incident = self
             .sql
@@ -147,6 +252,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     code = error.code,
                     "could not retain local permission recovery hold yet"
                 );
+                pass.pending = true;
             }
         }
         let (own, own_id) = (own.clone(), own);
@@ -159,9 +265,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let private = incident
             .as_ref()
             .map(|_| self.link.transport.for_reconcile(hub, Arc::default()));
-        let mut fenced_view = None;
+        if private.is_some() {
+            history.select(hub, fleet);
+        } else {
+            *history = RecoveryHistory::default();
+        }
         let mut tried_fenced_view = false;
+        let mut checked_fenced_view = false;
         let mut after = String::new();
+        let mut saw_work = intents.holds().next().is_some() || intents.starts().next().is_some();
         loop {
             let (own, last) = (own_id.clone(), after.clone());
             let work = self
@@ -172,41 +284,48 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     move |store| Ok(store.hub_recovery_work(&own, &last)?),
                 )
                 .await?;
-            if !tried_fenced_view
+            saw_work |= !work.is_empty();
+            if try_delivery
+                && !tried_fenced_view
                 && (intents.holds().next().is_some() || work.iter().any(|w| w.waiting))
             {
                 if let Some(private) = &private {
                     tried_fenced_view = true;
-                    fenced_view = self
-                        .fenced_recovery_view(&snapshot, private.clone())
+                    let before = history.position();
+                    checked_fenced_view = self
+                        .fenced_recovery_view(&snapshot, private.clone(), history)
                         .await
-                        .ok();
+                        .is_ok();
+                    pass.advanced |= history.position() > before;
                 }
             }
             if after.is_empty() {
-                if let (Some(incident), Some((proof, head))) = (&incident, &fenced_view) {
+                if let (Some(incident), Some((proof, head))) =
+                    (&incident, history.proof().filter(|_| checked_fenced_view))
+                {
                     let mut surviving = snapshot.clone();
-                    surviving.applied_log_position = *head;
+                    surviving.applied_log_position = head;
                     let service =
                         self.recovery_service(surviving, proof, Instant::now() + READ_BUDGET);
                     if let Some(episode) = proof
-                        .episode_at(&own_id, *head)
-                        .filter(|ep| proof.own_signing_ep(*head) == Some(*ep))
+                        .episode_at(&own_id, head)
+                        .filter(|ep| proof.own_signing_ep(head) == Some(*ep))
                     {
                         for hold in intents.holds().filter(|hold| {
                             hold.str("incident_id") == incident.identity.incident_id
                                 && service.scope(hold)
                         }) {
-                            if let Err(error) = service.sign_origin(hold, episode).await {
-                                tracing::debug!(
+                            match service.sign_origin(hold, episode).await {
+                                Ok(()) => pass.advanced = true,
+                                Err(error) => tracing::debug!(
                                     code = error.code,
                                     "local permission recovery hold signing deferred"
-                                );
+                                ),
                             }
                         }
                     }
                 } else if incident.is_none() {
-                    if let Err(error) = self
+                    match self
                         .recovery_service(
                             snapshot.clone(),
                             self.membership.as_ref(),
@@ -215,10 +334,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                         .sign_intents(&intents)
                         .await
                     {
-                        tracing::debug!(
+                        Ok(signed) => pass.advanced |= signed,
+                        Err(error) => tracing::debug!(
                             code = error.code,
                             "local permission recovery start signing deferred"
-                        );
+                        ),
                     }
                 }
             }
@@ -226,7 +346,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 break;
             }
             let transport = private.as_deref().unwrap_or(self.link.transport.as_ref());
-            let bucket = if work.iter().any(|row| row.publish) {
+            let bucket = if try_delivery && work.iter().any(|row| row.publish) {
                 transport
                     .recovery_bucket(hub, fleet, Instant::now() + READ_BUDGET)
                     .await
@@ -236,36 +356,53 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             };
             for row in work {
                 after.clone_from(&row.key);
-                if row.waiting && private.is_some() && fenced_view.is_none() {
+                if (!try_delivery && !row.waiting)
+                    || (row.waiting
+                        && private.is_some()
+                        && (!checked_fenced_view || history.proof().is_none()))
+                {
                     continue;
                 }
                 let mut scope = snapshot.clone();
-                let proof = if let Some((proof, head)) = &fenced_view {
-                    scope.applied_log_position = scope.applied_log_position.min(*head);
-                    proof
-                } else {
-                    self.membership.as_ref()
-                };
+                let proof =
+                    if let Some((proof, head)) = history.proof().filter(|_| checked_fenced_view) {
+                        scope.applied_log_position = scope.applied_log_position.min(head);
+                        proof
+                    } else {
+                        self.membership.as_ref()
+                    };
                 let service = self.recovery_service(scope, proof, Instant::now() + READ_BUDGET);
-                if let Err(error) = service
+                match service
                     .drive_work(row, self.permission_recovery.as_ref(), bucket.as_deref())
                     .await
                 {
-                    tracing::debug!(
+                    Ok(advanced) => pass.advanced |= advanced,
+                    Err(error) => tracing::debug!(
                         code = error.code,
                         "permission recovery record remains pending"
-                    );
+                    ),
                 }
             }
         }
-        Ok(())
+        if saw_work {
+            pass.pending |= self
+                .sql
+                .run(
+                    Instant::now() + READ_BUDGET,
+                    "has_hub_recovery_work",
+                    move |store| Ok(store.has_hub_recovery_work(&own_id)?),
+                )
+                .await?;
+        }
+        Ok(pass)
     }
 
     async fn fenced_recovery_view(
         &self,
         snapshot: &RecoverySnapshot,
         private: Arc<T>,
-    ) -> Result<(Membership<T>, u64), HandlerError> {
+        history: &mut RecoveryHistory<T>,
+    ) -> Result<(), HandlerError> {
         let deadline = Instant::now() + Duration::from_secs(15);
         let fleet = snapshot
             .fleet_id
@@ -283,7 +420,75 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             })
             .await?;
         self.membership
-            .recovery_view(private, fleet, &first, deadline)
+            .recovery_view(history, private, fleet, &first, deadline)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn hub_recovery_idle_worker_runs_no_further_pass_until_signalled() {
+        let (scans, mut counted) = tokio::sync::mpsc::unbounded_channel();
+        let work = Arc::new(Notify::new());
+        let task = tokio::spawn({
+            let work = work.clone();
+            async move {
+                let mut retry = Retry::default();
+                let mut wake = Wake::Start;
+                loop {
+                    scans.send(wake).unwrap();
+                    retry.finish(wake, Pass::default());
+                    wake = retry
+                        .wait(async {
+                            work.notified().await;
+                            Wake::Pending
+                        })
+                        .await;
+                }
+            }
+        });
+        assert!(matches!(counted.recv().await, Some(Wake::Start)));
+        tokio::time::advance(MAX_RETRY * 3).await;
+        assert!(matches!(
+            counted.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        work.notify_one();
+        assert!(matches!(counted.recv().await, Some(Wake::Pending)));
+        task.abort();
+        let _ = task.await;
+    }
+
+    #[test]
+    fn hub_recovery_retry_doubles_only_after_unsuccessful_retries_and_ignores_registry_noise() {
+        let stalled = || Pass {
+            pending: true,
+            advanced: false,
+        };
+        let mut retry = Retry::default();
+        retry.finish(Wake::Start, stalled());
+        assert_eq!(retry.delay, FIRST_RETRY);
+        retry.finish(Wake::Retry, stalled());
+        assert_eq!(retry.delay, FIRST_RETRY * 2);
+        let next = retry.at;
+        retry.finish(Wake::Registry, stalled());
+        assert_eq!(retry.at, next);
+        for _ in 0..10 {
+            retry.finish(Wake::Retry, stalled());
+        }
+        assert_eq!(retry.delay, MAX_RETRY);
+        retry.finish(
+            Wake::Membership,
+            Pass {
+                pending: true,
+                advanced: true,
+            },
+        );
+        assert_eq!(retry.delay, FIRST_RETRY);
+        retry.finish(Wake::Registry, Pass::default());
+        assert!(retry.at.is_none());
     }
 }

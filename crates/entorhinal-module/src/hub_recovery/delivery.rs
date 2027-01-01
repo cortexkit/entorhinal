@@ -93,9 +93,13 @@ impl Service<'_> {
         let hub = body.str("hub_id").to_owned();
         let fleet = body.str("fleet_id").to_owned();
         let row = body.row(bytes);
+        let sql = self.sql.clone();
         self.sql
             .apply(self.deadline, "keep_hub_recovery_waiting", move |store| {
-                Ok(store.keep_hub_recovery_waiting(&hub, &fleet, &row)?)
+                if store.keep_hub_recovery_waiting(&hub, &fleet, &row)? {
+                    sql.recovery_pending().notify_one();
+                }
+                Ok(())
             })
             .await
     }
@@ -172,7 +176,7 @@ impl Service<'_> {
         work: RecoveryWork,
         client: &dyn PermissionRecoveryClient,
         bucket: Option<&dyn Bucket>,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<bool, HandlerError> {
         let RecoveryWork {
             key,
             envelope,
@@ -183,7 +187,10 @@ impl Service<'_> {
         if waiting {
             match self.verify_delivery(&key, &envelope).await {
                 Ok(body) => {
-                    self.save(&body, envelope, true).await?;
+                    return Ok(matches!(
+                        self.save(&body, envelope, true).await?,
+                        RecordOutcome::Stored(_) | RecordOutcome::Conflict
+                    ));
                 }
                 Err(error)
                     if matches!(
@@ -196,12 +203,14 @@ impl Service<'_> {
                 }
                 Err(error) => return Err(error),
             }
-            return Ok(());
+            return Ok(true);
         }
         let (_, body) = record::decode(&key, &envelope)?;
+        let mut advanced = false;
         if handoff && self.scope(&body) {
             if let Some(settlement) = self.handoff(&body, client).await? {
                 self.settle_work(&key, envelope.clone(), settlement).await?;
+                advanced = true;
             }
         }
         if publish {
@@ -209,8 +218,9 @@ impl Service<'_> {
             self.publish_saved(bucket, &key, &envelope).await?;
             self.settle_work(&key, envelope, RecoverySettlement::Published)
                 .await?;
+            advanced = true;
         }
-        Ok(())
+        Ok(advanced)
     }
 
     async fn handoff(

@@ -65,27 +65,44 @@ impl RegistryStore {
         hub: &str,
         fleet: &str,
         row: &VerifiedRecoveryRecord,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<bool, RegistryError> {
         self.db.with_conn_fenced(|tx| {
             if scope_matches(tx, hub, fleet)? {
                 // Waiting bodies carry no authority and do not consume the verified
                 // incident budget. The bucket itself bounds the source of these rows.
-                tx.execute(
+                let waiting = tx.execute(
                     "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,page_index,envelope,body_sha256,state)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'waiting') ON CONFLICT(key) DO UPDATE
                      SET envelope=excluded.envelope,body_sha256=excluded.body_sha256
-                     WHERE hub_recovery_record.state='waiting' AND hub_recovery_record.intent IS NULL",
+                     WHERE hub_recovery_record.state='waiting' AND hub_recovery_record.intent IS NULL
+                     AND hub_recovery_record.envelope != excluded.envelope",
                     params![row.key,row.kind,row.incident_id,row.recovery_id,row.signer,row.page_index,row.envelope,row.body_sha256],
                 )?;
                 // A waiting bucket value must not hide an already verified one.
-                tx.execute(
+                let candidate = tx.execute(
                     "UPDATE hub_recovery_record SET needs_publish=CASE WHEN envelope=?2 THEN 0 ELSE needs_publish END,
-                     waiting_candidate=CASE WHEN envelope!=?2 THEN ?2 END WHERE key=?1 AND state='verified'",
+                     waiting_candidate=CASE WHEN envelope!=?2 THEN ?2 END WHERE key=?1 AND state='verified'
+                     AND ((envelope!=?2 AND waiting_candidate IS NOT ?2) OR
+                          (envelope=?2 AND waiting_candidate IS NOT NULL))",
                     params![row.key, row.envelope],
                 )?;
+                return Ok(waiting != 0 || candidate != 0);
             }
-            Ok(())
+            Ok(false)
         }).map_err(RegistryError::Store)
+    }
+
+    pub fn has_hub_recovery_work(&self, own: &str) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE
+             (state='waiting' AND (envelope IS NOT NULL OR signer=?1)) OR
+             (state='verified' AND (waiting_candidate IS NOT NULL OR needs_publish=1 OR
+                 (kind IN ('hold','start') AND signer!=?1 AND handed_off=0))))",
+                [own],
+                |r| r.get(0),
+            )
+        })
     }
 
     pub fn hub_recovery_work(
