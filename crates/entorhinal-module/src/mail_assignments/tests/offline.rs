@@ -129,3 +129,70 @@ pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'stati
     )
     .await;
 }
+
+/// Every change of an assignment as it finishes. Apps read these replies
+/// strictly, and `mail.result` repeats them after a lost answer.
+pub(super) async fn record_finished_changes(records: &mut BTreeMap<&'static str, Value>) {
+    let f = Fixture::new("mail-finished-vectors");
+    let first = f.prepare(OPERATOR_APP, AGENT, assign()).await;
+    let first = f.ok(OPERATOR_APP, COMMIT, commit(&first, "assign")).await;
+
+    let mut take = assign();
+    take["kind"] = json!("move");
+    take["assignment_id"] = first["assignment_id"].clone();
+    take["expected_revision"] = json!("1");
+    take["expected_owner"] = json!(AGENT);
+    let review = f.prepare(OPERATOR_APP, OTHER, take).await;
+    let moved = record(
+        &f,
+        records,
+        "commit-move.json",
+        OPERATOR_APP,
+        COMMIT,
+        commit(&review, "move"),
+    )
+    .await;
+    let id = moved["assignment_id"].clone();
+
+    let narrow = json!({"kind":"edit","assignment_id":id,"expected_revision":"1","rule":{"from":["partner@example.org"]}});
+    let review = f.prepare(OPERATOR_APP, OTHER, narrow).await;
+    let edited = record(
+        &f,
+        records,
+        "commit-edit.json",
+        OPERATOR_APP,
+        COMMIT,
+        commit(&review, "edit"),
+    )
+    .await;
+    assert_eq!(edited["revision"], "2");
+
+    let removal = json!({"kind":"unassign","assignment_id":id,"expected_revision":"2"});
+    let review = f.prepare(OPERATOR_APP, OTHER, removal).await;
+    let removed = record(
+        &f,
+        records,
+        "commit-unassign.json",
+        OPERATOR_APP,
+        COMMIT,
+        commit(&review, "unassign"),
+    )
+    .await;
+    assert_eq!(
+        removed,
+        json!({"status":"done","change_kind":"unassign","assignment_id":id,"revision":"2",
+            "state":"removed","removed":true,"restriction_revision":edited["restriction_revision"]})
+    );
+    assert_eq!(
+        record(
+            &f,
+            records,
+            "result-unassign-done.json",
+            OPERATOR_APP,
+            RESULT,
+            json!({"request_id":"unassign"}),
+        )
+        .await,
+        removed
+    );
+}

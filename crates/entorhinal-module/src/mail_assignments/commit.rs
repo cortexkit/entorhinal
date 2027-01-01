@@ -545,7 +545,10 @@ fn plan_mutation(
                 )
             }
             Change::Unassign { .. } => {
-                let reply = json!({"status":"done","change_kind":kind,"assignment_id":old.assignment_id,"removed":true,"restriction_revision":restriction});
+                // Apps decode one shape for all changes of an assignment, so a
+                // removal also names the revision it ended and its state.
+                let reply = json!({"status":"done","change_kind":kind,"assignment_id":old.assignment_id,
+                    "revision":old.revision,"state":"removed","removed":true,"restriction_revision":restriction});
                 return Ok((
                     MailMutation::Unassign {
                         assignment_id: old.assignment_id.clone(),

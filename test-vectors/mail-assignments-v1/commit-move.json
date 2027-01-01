@@ -1,0 +1,22 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "assignment_id": "00000000000000000000000000000004",
+      "change_kind": "move",
+      "restriction_revision": "1",
+      "revision": "1",
+      "state": "pending",
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "0095021b1ef3f77992dfb297af110c17eacf4de53b5b06337188f26964cdaebb",
+      "request_id": "move",
+      "review_id": "00000000000000000000000000000003"
+    }
+  }
+}
