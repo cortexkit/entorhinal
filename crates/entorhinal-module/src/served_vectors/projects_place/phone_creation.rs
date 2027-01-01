@@ -75,7 +75,93 @@ async fn phone_assignment_matches_published_file() {
         2,
         &["Move project \"Notes\" into the workspace \"Annex\""],
     );
+    record_assignment_refusals(&mut f).await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 2);
     f.publish("phone-assignment.json");
+}
+
+async fn record_assignment_refusals(f: &mut Place) {
+    use crate::record_creation::ASSIGN;
+
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    f.seed("pj-sketches", "Sketches", Some(OTHER_WORKSPACE), &[]);
+    f.cutover().await;
+    f.agent(HEAD, json!({"role":"head","name":"CIRRUS","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
+    f.agent(OTHER_HEAD, json!({"role":"head","name":"Cirrus","tag":"Lead","project_id":"pj-sketches","request_key":"sketches-head"}));
+    f.agent(WORKSPACE_HEAD, json!({"role":"workspace_head","name":"Beacon","tag":"Lead","workspace_id":WORKSPACE,"request_key":"studio-head"}));
+
+    let move_atlas =
+        |key| json!({"projectId":PROJECT,"workspaceId":OTHER_WORKSPACE,"requestKey":key});
+    let taken = f
+        .record(
+            "name-taken",
+            PAIRED_PHONE,
+            ASSIGN,
+            move_atlas("phone-move-taken"),
+            Some("name_conflict"),
+        )
+        .await;
+    assert_eq!(
+        taken["detail"],
+        json!({
+            "agent_id":HEAD,"holder_agent_id":OTHER_HEAD,"workspace_id":OTHER_WORKSPACE,
+            "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                       "values":{"name":"Cirrus","workspace":"Annex","project":"Sketches"}}],
+        })
+    );
+
+    f.fixture.success(CORE, "agent.set_supervisor", json!({"agent_id":HEAD,"supervisor_agent_id":WORKSPACE_HEAD,"request_key":"link-atlas-head"})).await;
+    let linked = f
+        .record(
+            "one-crossing-link",
+            PAIRED_PHONE,
+            ASSIGN,
+            move_atlas("phone-move-one-link"),
+            Some("invalid_supervisor"),
+        )
+        .await;
+    let first = json!({"module":"entorhinal","code":"reports_across_workspaces","group":"settings",
+                       "values":{"fonso":"CIRRUS","supervisor":"Beacon","workspace":"Studio"}});
+    assert_eq!(
+        linked["detail"],
+        json!({"reason":"supervisor_link_crosses_workspace","links":[HEAD],"causes":[first]})
+    );
+
+    let second = "agent_0000000000000002";
+    let third = "agent_0000000000000003";
+    let fourth = "agent_0000000000000004";
+    // The normal creation path permits one live head. Seed additional legacy
+    // rows in this scratch store to record how a refusal summarizes many links.
+    f.store().apply_entry("fixture.multiple_heads", "{}", "fixture", None, |tx| {
+        tx.execute_batch("DROP INDEX uq_live_head")?;
+        for (id, name) in [(fourth, "Comet"), (third, "Ember"), (second, "Flint")] {
+            tx.execute(
+                "INSERT INTO agent(agent_id,name,tag,role,project_id,supervisor_agent_id,created_at_ms,updated_at_ms)
+                 VALUES(?1,?2,'Lead','head',?3,?4,700,700)",
+                [id, name, PROJECT, WORKSPACE_HEAD],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
+    let linked = f
+        .record(
+            "four-crossing-links",
+            PAIRED_PHONE,
+            ASSIGN,
+            move_atlas("phone-move-four-links"),
+            Some("invalid_supervisor"),
+        )
+        .await;
+    assert_eq!(
+        linked["detail"],
+        json!({
+            "reason":"supervisor_link_crosses_workspace","links":[HEAD,second,third,fourth],
+            "causes":[first,
+                      {"module":"entorhinal","code":"reports_across_workspaces","group":"settings",
+                       "values":{"fonso":"Flint","supervisor":"Beacon","workspace":"Studio"}},
+                      {"module":"entorhinal","code":"more_reports_across_workspaces","group":"settings","values":{"count":2}}],
+        })
+    );
 }
 
 #[tokio::test]
@@ -85,8 +171,9 @@ async fn phone_assignment_checks_conflicts_before_and_after_the_question() {
     f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
     f.seed("pj-annex", "Annex", Some(OTHER_WORKSPACE), &[]);
     f.cutover().await;
-    f.agent(HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
-    f.agent(OTHER_HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":"pj-annex","request_key":"annex-head"}));
+    f.agent(HEAD, json!({"role":"head","name":"CLOUD","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
+    f.agent(OTHER_HEAD, json!({"role":"head","name":"Cloud","tag":"Lead","project_id":"pj-annex","request_key":"annex-head"}));
+    f.agent(WORKSPACE_HEAD, json!({"role":"workspace_head","name":"Beacon","tag":"Lead","workspace_id":WORKSPACE,"request_key":"studio-head"}));
     f.bind_paired(PAIRED_PHONE, crate::tests::phone_stamp(None))
         .await;
     let params =
@@ -102,7 +189,7 @@ async fn phone_assignment_checks_conflicts_before_and_after_the_question() {
         .success(
             CORE,
             "agent.rename",
-            rename(OTHER_HEAD, "Lena", "release-annex-name"),
+            rename(OTHER_HEAD, "Mist", "release-annex-name"),
         )
         .await;
     let stale = f
@@ -111,13 +198,41 @@ async fn phone_assignment_checks_conflicts_before_and_after_the_question() {
                 .success(
                     CORE,
                     "agent.rename",
-                    rename(OTHER_HEAD, "Mira", "reclaim-annex-name"),
+                    rename(OTHER_HEAD, "Cloud", "reclaim-annex-name"),
                 )
                 .await;
             Some(Ok(()))
         })
         .await;
-    assert_eq!(refusal(stale)["code"], "operator_approval_stale");
+    let stale = refusal(stale);
+    assert_eq!(stale["code"], "operator_approval_stale");
+    assert_eq!(
+        stale["detail"],
+        json!({
+            "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                       "values":{"name":"Cloud","workspace":OTHER_WORKSPACE,"project":"Annex"}}],
+        })
+    );
+
+    f.fixture
+        .success(
+            CORE,
+            "agent.rename",
+            rename(OTHER_HEAD, "Mist", "release-again"),
+        )
+        .await;
+    let stale = refusal(f.during_prompt_on(PAIRED_PHONE, ASSIGN, params, async {
+        f.fixture.success(CORE, "agent.set_supervisor", json!({"agent_id":HEAD,"supervisor_agent_id":WORKSPACE_HEAD,"request_key":"link-atlas-head"})).await;
+        Some(Ok(()))
+    }).await);
+    assert_eq!(stale["code"], "operator_approval_stale");
+    assert_eq!(
+        stale["detail"],
+        json!({
+            "causes":[{"module":"entorhinal","code":"reports_across_workspaces","group":"settings",
+                       "values":{"fonso":"CLOUD","supervisor":"Beacon","workspace":WORKSPACE}}],
+        })
+    );
     let projects = f.fixture.success(DIRECT, "enumerate", json!({})).await;
     let atlas = projects["projects"]
         .as_array()

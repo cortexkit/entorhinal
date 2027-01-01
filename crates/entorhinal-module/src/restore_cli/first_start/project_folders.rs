@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 
-use cortexkit_causes::{Cause, Group, Value, MAX_VALUE_TEXT_CHARS};
+use cortexkit_causes::{Cause, Group, Value};
+use entorhinal_core::causes::fit_name;
 use tokio::time::{self, Instant};
 
 use super::{
@@ -28,17 +29,7 @@ pub(super) fn todo(projects: BTreeMap<String, String>) -> Option<(Cause, String)
     let mut names: Vec<_> = projects.into_values().collect();
     names.sort();
     names.truncate(10);
-    // Older registrations can contain text that cause values cannot carry.
-    // Keep those projects in the to-do without letting a display name block restore.
-    let names: Vec<String> = names
-        .iter()
-        .map(|name| {
-            name.replace(char::is_control, " ")
-                .chars()
-                .take(MAX_VALUE_TEXT_CHARS)
-                .collect()
-        })
-        .collect();
+    let names: Vec<String> = names.iter().map(|name| fit_name(name)).collect();
     let sentence = sentence(&names, count as usize);
     Some((
         Cause::new(FOLDERS_TODO, Group::SETTINGS)

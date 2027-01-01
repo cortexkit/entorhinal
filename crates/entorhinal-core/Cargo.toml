@@ -15,6 +15,7 @@ entorhinal-catalog = { path = "../entorhinal-catalog" }
 blake3 = { workspace = true }
 cingulate-grant = { workspace = true }
 chrono-tz = { version = "0.10", default-features = false }
+cortexkit-causes = "0.1.3"
 cortexkit-paths = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-mail-source = { workspace = true }

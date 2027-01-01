@@ -2198,10 +2198,47 @@ mod tests {
             )
         };
         place("W", "same-workspace").unwrap();
-        let error = place("Other", "move").unwrap_err();
-        assert!(
-            matches!(error, RegistryError::Domain { code, detail: Some(detail), .. }
-            if code == "invalid_supervisor" && detail == json!({"reason":"supervisor_link_crosses_workspace","links":[head]}))
+        let check_refusal = |key, values| {
+            let RegistryError::Domain {
+                code,
+                message,
+                detail,
+            } = place("Other", key).unwrap_err()
+            else {
+                panic!("expected a domain refusal");
+            };
+            assert_eq!(code, "invalid_supervisor");
+            assert_eq!(
+                message,
+                "project move would leave a supervisor in another workspace"
+            );
+            assert_eq!(
+                detail,
+                Some(json!({
+                    "reason":"supervisor_link_crosses_workspace","links":[head],
+                    "causes":[{"module":"entorhinal","code":"reports_across_workspaces","group":"settings","values":values}],
+                }))
+            );
+        };
+        check_refusal(
+            "move",
+            json!({"fonso":"Project head","supervisor":"Manager","workspace":"W"}),
+        );
+
+        // A legacy link can point at a supervisor that has no workspace.
+        let assistant = assistant(&f, "Floating", "no-workspace");
+        f.store
+            .apply_entry("fixture.supervisor", "{}", "test", None, |tx| {
+                tx.execute(
+                    "UPDATE agent SET supervisor_agent_id=?1 WHERE agent_id=?2",
+                    [&assistant, &head],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        check_refusal(
+            "move-legacy",
+            json!({"fonso":"Project head","supervisor":"Floating"}),
         );
         call(
             &f,

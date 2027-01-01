@@ -97,6 +97,7 @@ mod root_keys;
 mod root_revision;
 mod rootless;
 pub use rootless::PROJECT_ROOTLESS_OP;
+pub mod causes;
 pub mod folder_presence;
 pub mod session_carry;
 pub mod session_lifecycle;

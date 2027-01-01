@@ -1056,7 +1056,11 @@ mod tests {
             assert_eq!(error.code, "name_conflict");
             assert_eq!(
                 error.detail.unwrap(),
-                json!({"agent_id":moving,"holder_agent_id":holder,"workspace_id":"W2"})
+                json!({
+                    "agent_id":moving,"holder_agent_id":holder,"workspace_id":"W2",
+                    "causes":[{"module":"entorhinal","code":"name_taken_in_workspace","group":"settings",
+                               "values":{"name":"Head","workspace":"W2","project":"pj-Q"}}],
+                })
             );
             assert_eq!(prompt.count(), 0);
             assert_eq!(image(&f), before);

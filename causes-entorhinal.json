@@ -57,6 +57,32 @@
       ]
     },
     {
+      "code": "name_taken_in_workspace",
+      "group": "settings",
+      "about": "The project cannot move because this Fonso name is already taken in the destination workspace. If present, project is the project of the Fonso who holds that name.",
+      "values": [
+        {"name": "name", "type": "name"},
+        {"name": "workspace", "type": "name"},
+        {"name": "project", "type": "name", "optional": true}
+      ]
+    },
+    {
+      "code": "reports_across_workspaces",
+      "group": "settings",
+      "about": "The project cannot move because this Fonso would report to a supervisor outside the destination workspace. If present, workspace is the supervisor's workspace, not the destination.",
+      "values": [
+        {"name": "fonso", "type": "name"},
+        {"name": "supervisor", "type": "name"},
+        {"name": "workspace", "type": "name", "optional": true}
+      ]
+    },
+    {
+      "code": "more_reports_across_workspaces",
+      "group": "settings",
+      "about": "This many additional Fonsos would report to a supervisor outside the destination workspace, beyond the two already listed.",
+      "values": [{"name": "count", "type": "count"}]
+    },
+    {
       "code": "recovery_open",
       "group": "wait",
       "about": "Wait for the other computers to bring their shared permissions together before choosing a new main computer.",
