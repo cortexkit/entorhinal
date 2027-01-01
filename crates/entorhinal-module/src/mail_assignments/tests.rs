@@ -1570,6 +1570,7 @@ async fn served_vectors() {
         .is_none());
     lift_limit::record_lift_limit(&mut records).await;
     offline::record_offline_and_unverified(&mut records).await;
+    offline::record_finished_changes(&mut records).await;
     publish_vectors(records);
 }
 
