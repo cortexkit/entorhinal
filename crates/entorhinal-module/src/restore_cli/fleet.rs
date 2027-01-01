@@ -38,22 +38,12 @@ impl PreparedBackup {
                     "The backup document does not match the confirmed restore step.",
                 ));
             }
-            let handoff_source = handoff
-                .computer
-                .as_ref()
-                .and_then(|computer| computer.machine_id.as_deref());
-            if handoff.this_computer != plan.this_computer
-                || (!plan.this_computer
-                    && plan
-                        .lost
-                        .as_ref()
-                        .is_some_and(|lost| handoff_source != Some(&lost.machine_id)))
-            {
-                return Err(refused(
+            handoff.check_source(plan).map_err(|_| {
+                refused(
                     codes::FOLDER_UNREADABLE,
                     "The backup source computer does not match the confirmed restore plan.",
-                ));
-            }
+                )
+            })?;
         }
         handoff.verify().map_err(folder_error)?;
         let path = backup_path(&handoff)?;

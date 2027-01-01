@@ -17,7 +17,6 @@ use entorhinal_core::RegistryStore;
 use std::sync::Mutex;
 
 const RUN: &str = "rr_synthetic_restore";
-const LOCAL: &str = "agent_0123456789abcdef";
 
 #[tokio::test]
 async fn restore_cli_own_backup_in_the_same_fleet_is_a_no_op() {
