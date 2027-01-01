@@ -12,7 +12,7 @@ mod fake_mail_source;
 mod tests;
 
 use std::{
-    sync::{atomic::AtomicI64, Arc, Mutex},
+    sync::{atomic::AtomicI64, Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -93,6 +93,16 @@ pub(super) const OPERATIONS: &[(&str, bool, &str)] = &[
     ),
 ];
 
+/// What the last live check of the main computer found. While the connection
+/// comes and goes, as in the minute after the main computer starts, a check and
+/// the subscription can contradict each other. A provider that reads a list and
+/// then checks live must get one answer from both.
+struct Reached {
+    log: Weak<dyn SharedLog>,
+    ok: bool,
+    until: Instant,
+}
+
 const BOUND: Duration = Duration::from_secs(5);
 struct FreshFlight {
     log: Arc<dyn SharedLog>,
@@ -107,6 +117,7 @@ pub(super) struct Mail {
     task: Mutex<Option<JoinHandle<()>>>,
     history: history::History,
     fresh: Arc<Mutex<Option<FreshFlight>>>,
+    reached: Arc<Mutex<Option<Reached>>>,
     commit: tokio::sync::Mutex<()>,
     pub(super) ack_revision: Arc<AtomicI64>,
     #[cfg(test)]
@@ -124,6 +135,7 @@ impl Default for Mail {
             task: Mutex::default(),
             history: history::History::default(),
             fresh: Arc::default(),
+            reached: Arc::default(),
             commit: tokio::sync::Mutex::default(),
             ack_revision: Arc::default(),
             #[cfg(test)]

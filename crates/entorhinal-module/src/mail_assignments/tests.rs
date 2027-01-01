@@ -617,6 +617,7 @@ async fn fresh_access_coalesces_one_live_head_and_fails_closed_after_hub_loss() 
     });
     *f.handler.hub_shared_log.lock().unwrap() = Some(head.clone());
     let request = json!({"agent_id":AGENT,"fresh":true});
+    crate::hub_residence::install_observed_claim(&f.handler, AGENT, BOX);
     let first = f.request(PLEXUS, ACCESS, request.clone());
     let second = f.request(CEREB, ACCESS, request.clone());
     let drive = async {

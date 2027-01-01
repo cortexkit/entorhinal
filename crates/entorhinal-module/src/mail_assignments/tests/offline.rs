@@ -2,7 +2,16 @@ use super::*;
 
 const FLEET: &str = "0123456789abcdef0123456789abcdef";
 
+/// Sharing is on, this computer holds the Fonso, and `linked` says whether the
+/// log's subscription is up.
 pub(super) fn shared(f: &Fixture, linked: bool) -> Arc<Head> {
+    let head = shared_log(f, linked);
+    crate::hub_residence::install_observed_claim(&f.handler, AGENT, BOX);
+    head
+}
+
+/// As `shared`, before the locations have been read.
+fn shared_log(f: &Fixture, linked: bool) -> Arc<Head> {
     f.store()
         .apply_entry("fixture", "{}", "fixture", None, |tx| {
             tx.execute(
@@ -74,6 +83,64 @@ async fn a_live_head_check_answers_current_while_the_subscription_reconnects() {
     f.handler.health.log_state.store(6, Ordering::Release);
     assert_eq!(
         f.request(CEREB, ACCESS, request).await["error"]["code"],
+        "hub_not_ready"
+    );
+}
+
+#[tokio::test]
+async fn a_list_agrees_with_the_last_live_check_while_the_connection_comes_and_goes() {
+    let f = Fixture::new("mail-offline-flicker");
+    let head = shared(&f, true);
+    let fresh = json!({"agent_id":AGENT,"fresh":true});
+    let list = || async { f.ok(CEREB, RESTRICTIONS, json!({})).await["sync_state"].clone() };
+    assert_eq!(list().await, "current");
+
+    // The subscription still counts as connected, but the live check fails.
+    head.unreachable.store(true, Ordering::Release);
+    assert_eq!(
+        f.request(CEREB, ACCESS, fresh.clone()).await["error"]["code"],
+        "hub_not_ready"
+    );
+    assert_eq!(list().await, "offline");
+
+    // The check succeeds while the subscription is still reconnecting.
+    head.unreachable.store(false, Ordering::Release);
+    head.linked.store(false, Ordering::Release);
+    assert_eq!(
+        f.ok(CEREB, ACCESS, fresh.clone()).await["sync_state"],
+        "current"
+    );
+    assert_eq!(list().await, "current");
+
+    // A check of one connection says nothing about the next one.
+    shared_log(&f, false);
+    assert_eq!(list().await, "offline");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_check_counts_only_for_a_moment_and_then_wakes_the_page() {
+    let f = Fixture::new("mail-offline-check-ends");
+    let head = shared(&f, true);
+    head.unreachable.store(true, Ordering::Release);
+    f.request(CEREB, ACCESS, json!({"agent_id":AGENT,"fresh":true}))
+        .await;
+    let list = || async { f.ok(CEREB, RESTRICTIONS, json!({})).await["sync_state"].clone() };
+    assert_eq!(list().await, "offline");
+    f.handler.commits.notified().await;
+    assert_eq!(list().await, "current");
+}
+
+#[tokio::test]
+async fn a_fresh_answer_refuses_while_the_location_has_not_caught_up() {
+    let f = Fixture::new("mail-offline-location");
+    shared_log(&f, true);
+    let request = |fresh| json!({"agent_id":AGENT,"fresh":fresh});
+    assert_eq!(
+        f.ok(CEREB, ACCESS, request(false)).await["residence"],
+        "unknown"
+    );
+    assert_eq!(
+        f.request(CEREB, ACCESS, request(true)).await["error"]["code"],
         "hub_not_ready"
     );
 }

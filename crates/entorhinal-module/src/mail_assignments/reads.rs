@@ -1,4 +1,7 @@
-use std::sync::{atomic::Ordering, Arc};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 
 use entorhinal_core::{
     claim_cache::AgentWhereSource,
@@ -249,6 +252,8 @@ impl ProjectsHandler {
             {
                 let (send, receive) = watch::channel(None);
                 let flight = self.mail.fresh.clone();
+                let reached = self.mail.reached.clone();
+                let commits = self.commits.clone();
                 let expected = log.clone();
                 let ticket = receive.clone();
                 *slot = Some(super::FreshFlight {
@@ -262,14 +267,39 @@ impl ProjectsHandler {
                         timeout_at(deadline, expected.catch_up(deadline)).await,
                         Ok(Ok(()))
                     );
-                    let mut slot = flight.lock().unwrap();
-                    if slot
-                        .as_ref()
-                        .is_some_and(|flight| ticket.same_channel(&flight.ready))
-                    {
-                        *slot = None;
+                    // A failure counts longer: the list stays usable as the last
+                    // confirmed one, and the next check replaces it anyway.
+                    let counts = Duration::from_secs(if caught_up { 5 } else { 10 });
+                    let checked = Arc::downgrade(&expected);
+                    let changed = reached.lock().unwrap().replace(super::Reached {
+                        log: checked.clone(),
+                        ok: caught_up,
+                        until: Instant::now() + counts,
+                    });
+                    let differed = changed.is_none_or(|last| last.ok != caught_up);
+                    if differed && expected.linked() != caught_up {
+                        commits.notify_waiters();
                     }
-                    send.send_replace(Some(caught_up));
+                    drop(expected);
+                    {
+                        let mut slot = flight.lock().unwrap();
+                        if slot
+                            .as_ref()
+                            .is_some_and(|flight| ticket.same_channel(&flight.ready))
+                        {
+                            *slot = None;
+                        }
+                        send.send_replace(Some(caught_up));
+                    }
+                    // Without this an idle page would keep showing the check's
+                    // answer after it has stopped counting.
+                    tokio::time::sleep(counts).await;
+                    if checked
+                        .upgrade()
+                        .is_some_and(|log| log.linked() != caught_up)
+                    {
+                        commits.notify_waiters();
+                    }
                 });
             }
             slot.as_ref()
@@ -294,10 +324,25 @@ impl ProjectsHandler {
     /// it to be applied. That proves the hub even while the subscription is
     /// still reconnecting, but not once the tail has stopped for good.
     fn mail_link(&self, checked: bool) -> Link {
+        let linked = |log: &Arc<dyn SharedLog>| {
+            self.mail
+                .reached
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|last| {
+                    last.until > Instant::now()
+                        && last
+                            .log
+                            .upgrade()
+                            .is_some_and(|checked| Arc::ptr_eq(&checked, log))
+                })
+                .map_or_else(|| log.linked(), |last| last.ok)
+        };
         match self.hub_shared_log.lock().unwrap().as_ref() {
             None => Link::None,
             Some(log)
-                if (checked || log.linked())
+                if (checked || linked(log))
                     && !matches!(self.health.log_state.load(Ordering::Acquire), 4..=6) =>
             {
                 Link::Up
@@ -355,6 +400,15 @@ impl ProjectsHandler {
                         log,
                         &request.agent_id,
                     )?;
+                    // Locations catch up a moment after the log. A provider keeps
+                    // the last place it was told, so a fresh answer must not say
+                    // "unknown" only because of that moment.
+                    if checked
+                        && residence == "unknown"
+                        && store.agent_row(&request.agent_id)?.is_some()
+                    {
+                        return Err(hub_not_ready());
+                    }
                     Ok(json!({
                         "residence":residence,
                         "restriction_revision":result.restriction_revision,
