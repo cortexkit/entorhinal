@@ -1130,6 +1130,80 @@ async fn withdraw_held(f: &Setup, name: &str, mut entry: Value) {
 }
 
 #[tokio::test]
+async fn catalog_updates_withdrawn_offer_clears_automatic_time_before_refresh() {
+    use entorhinal_core::catalog_auto_updates::Verdict;
+
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = release(r, THIRD_PARTY, "1.0.0", None, false);
+    let fallback = release(r, THIRD_PARTY, "1.1.0", None, false);
+    let mut newest = release(r, THIRD_PARTY, "1.2.0", None, false);
+    listing(
+        r,
+        THIRD_PARTY,
+        &[old.clone(), fallback.clone(), newest.clone()],
+    );
+    let installed = f.verify(THIRD_PARTY, "1.0.0", true).await;
+    let store = f.store();
+    replace_pins(&store, vec![installed], "withdrawn-offer");
+    f.poll().await;
+    let offer = store
+        .catalog_auto_update_offer(THIRD_PARTY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.pin.version, "1.2.0");
+    let verdict = Verdict {
+        automatic_after_ms: Some(100_000),
+        ..Verdict::default()
+    };
+    store
+        .catalog_save_auto_update_verdict(&offer, verdict)
+        .unwrap();
+    let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+    let cached = || {
+        db.query_row(
+            "SELECT count(*) FROM catalog_auto_update_offer WHERE package=?1",
+            [THIRD_PARTY],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(cached(), 1);
+
+    let mut status = newest["status"]["record"].clone();
+    status["state"] = json!("withdrawn");
+    status["reason"] = json!("publisher withdrew this version");
+    status["sequence"] = json!(status["sequence"].as_u64().unwrap() + 1);
+    newest["status"] = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
+    listing(r, THIRD_PARTY, &[old, fallback, newest]);
+    let withdrawn = f.verify(THIRD_PARTY, "1.2.0", false).await;
+    assert_eq!(
+        store.catalog_pin_statuses(&[withdrawn]).unwrap()[0]["state"],
+        "withdrawn"
+    );
+    assert_eq!(
+        cached(),
+        0,
+        "withdrawal must clear the verdict before the next refresh"
+    );
+
+    store
+        .catalog_save_auto_update_verdict(&offer, verdict)
+        .unwrap();
+    assert_eq!(
+        cached(),
+        0,
+        "a check that started before withdrawal must not restore the verdict"
+    );
+    f.poll().await;
+    let refreshed = store
+        .catalog_auto_update_offer(THIRD_PARTY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.pin.version, "1.1.0");
+}
+
+#[tokio::test]
 async fn catalog_updates_withdrawn_root_blocks_no_other_offer() {
     let f = Setup::new().await;
     let r = &f.registry;

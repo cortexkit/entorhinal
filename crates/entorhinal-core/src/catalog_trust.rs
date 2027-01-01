@@ -298,6 +298,7 @@ fn write_statuses(
                 row.signature
             ],
         )?;
+        crate::catalog_auto_updates::clear_withdrawn_offer(tx, row)?;
         tx.execute(
             "DELETE FROM catalog_starter_proof WHERE name=?1 AND version=?2 AND proof IS NOT ?3",
             params![row.name, row.version, row.starter_proof],
