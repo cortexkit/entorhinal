@@ -441,19 +441,30 @@ fn prompt_label(value: &str) -> String {
 
 fn join_question(agents: usize, projects: usize, staying: usize, computers: &[String]) -> String {
     let names: Vec<_> = computers.iter().map(|name| prompt_label(name)).collect();
-    let fleet_label = match names.as_slice() {
-        [] => "the other fleet".into(),
-        [a] => format!("the fleet with {a}"),
-        [a, b] => format!("the fleet with {a} and {b}"),
-        [a, b, c] => format!("the fleet with {a}, {b} and {c}"),
-        [a, b, c, more @ ..] => format!("the fleet with {a}, {b}, {c} and {} more", more.len()),
+    let computers = match names.as_slice() {
+        [] => "your other computers".into(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, c, more @ ..] => format!("{a}, {b}, {c} and {} more", more.len()),
     };
-    let mut question =
-        format!("Add this computer's {agents} Fonsos and {projects} projects to {fleet_label}?");
+    let fonsos = if agents == 1 { "Fonso" } else { "Fonsos" };
+    let project_word = if projects == 1 { "project" } else { "projects" };
+    let list = if names.is_empty() {
+        "your other computers' list".into()
+    } else {
+        format!("your other computers' list, with {computers}")
+    };
+    let mut question = match (agents, projects) {
+        (0, 0) => format!("Let this computer share your Fonsos and projects with {computers}?"),
+        (0, _) => format!("Add this computer's {projects} {project_word} to {list}?"),
+        (_, 0) => format!("Add this computer's {agents} {fonsos} to {list}?"),
+        _ => format!("Add this computer's {agents} {fonsos} and {projects} {project_word} to the list it will share with {computers}?"),
+    };
     match staying {
         0 => {}
-        1 => question.push_str(" 1 Fonso stays in the old fleet."),
-        n => question.push_str(&format!(" {n} Fonsos stay in the old fleet.")),
+        1 => question.push_str(" 1 Fonso stays in the old group."),
+        n => question.push_str(&format!(" {n} Fonsos stay in the old group.")),
     }
     question
 }
@@ -461,8 +472,25 @@ fn join_question(agents: usize, projects: usize, staying: usize, computers: &[St
 #[test]
 fn prompt_text_join_apply_escapes_computer_name() {
     crate::prompt_text::fixtures::assert_prompt(
-        "Add this computer's 1 Fonsos and 1 projects to the fleet with Sample Name?",
+        "Add this computer's 1 Fonso and 1 project to the list it will share with Sample Name?",
         |name| join_question(1, 1, 0, &[name.into()]),
+    );
+}
+
+#[test]
+fn join_question_omits_empty_counts() {
+    let computers = ["Studio".into(), "Workshop".into()];
+    assert_eq!(
+        join_question(0, 0, 0, &computers),
+        "Let this computer share your Fonsos and projects with Studio and Workshop?"
+    );
+    assert_eq!(
+        join_question(0, 2, 0, &computers),
+        "Add this computer's 2 projects to your other computers' list, with Studio and Workshop?"
+    );
+    assert_eq!(
+        join_question(1, 0, 2, &computers),
+        "Add this computer's 1 Fonso to your other computers' list, with Studio and Workshop? 2 Fonsos stay in the old group."
     );
 }
 
