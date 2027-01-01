@@ -1531,6 +1531,22 @@ struct MoveStatusHandler {
     handler: ProjectsHandler,
 }
 
+#[test]
+fn hub_identity_log_stop_message_uses_fence_cause() {
+    let split = "This computer's shared list and the main computer's list went different ways; join again to bring them together.";
+    for cause in ["lists_parted", "bucket_reset", "log_gap"] {
+        assert_eq!(tail_stop_message(Some(cause)), split);
+    }
+    let unreadable = "This computer couldn't read or verify an entry in the shared list. A newer version may be needed.";
+    for cause in ["signature_invalid", "record_unreadable"] {
+        assert_eq!(tail_stop_message(Some(cause)), unreadable);
+    }
+    assert_eq!(
+        tail_stop_message(None),
+        "hub identity-log tail stopped and needs a module restart to resume syncing shared records"
+    );
+}
+
 impl MoveStatusHandler {
     fn new(health: Arc<HealthGauges>, label: &str) -> Self {
         let (dir, descriptor) = crate::tests::scratch_descriptor(label);

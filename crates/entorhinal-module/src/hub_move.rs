@@ -242,6 +242,21 @@ impl MoveState {
         }
     }
 
+    pub fn status_fence_cause(&self, log_state: u64, bucket_reset: bool) -> Option<&'static str> {
+        if self.breach.load(Ordering::Acquire) {
+            Some("lists_parted")
+        } else if bucket_reset {
+            Some("bucket_reset")
+        } else {
+            match log_state {
+                4 => Some("log_gap"),
+                5 => Some("signature_invalid"),
+                6 => self.fence_cause(),
+                _ => None,
+            }
+        }
+    }
+
     pub async fn wait_seeding(&self, seeding: bool) {
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
@@ -546,17 +561,8 @@ impl ProjectsHandler {
                     entorhinal_core::hub_reconcile::Cause::ListsParted => "lists_parted",
                     entorhinal_core::hub_reconcile::Cause::HubLogGap => "log_gap",
                 })
-            } else if hub.movement.breach.load(Ordering::Acquire) {
-                Some("lists_parted")
-            } else if bucket_reset {
-                Some("bucket_reset")
             } else {
-                match log_state {
-                    4 => Some("log_gap"),
-                    5 => Some("signature_invalid"),
-                    6 => hub.movement.fence_cause(),
-                    _ => None,
-                }
+                hub.movement.status_fence_cause(log_state, bucket_reset)
             };
             if let Some(cause) = cause {
                 result["cause"] = json!(cause);
