@@ -129,9 +129,15 @@ impl RegistryStore {
     /// For copies of hub records, which the catalog workers don't read either.
     pub(crate) fn with_where_hub_changes<T>(
         &self,
+        key: &str,
         action: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        self.where_write(Writes::HubRecords, action)
+        self.where_write(
+            Writes::HubRecords {
+                residence: key.starts_with("residence."),
+            },
+            action,
+        )
     }
 
     fn where_write<T>(
@@ -143,6 +149,7 @@ impl RegistryStore {
             writes != Writes::Moves && self.where_notifications.0.lock().unwrap().is_some();
         let mut changed = false;
         let mut catalog_changed = false;
+        let mut current_sessions_changed = false;
         let result = self.db.with_conn_fenced(|tx| {
             // Compare only the small dependency tables, not every whereabouts
             // entry. Reading before and after inside the transaction prevents a
@@ -150,11 +157,13 @@ impl RegistryStore {
             let before = observing.then(|| Dependencies::read(tx)).transpose()?;
             let head = match writes {
                 Writes::Registry => Some(crate::mutations::journal_generation(tx)?),
-                Writes::Moves | Writes::HubRecords => None,
+                Writes::Moves | Writes::HubRecords { .. } => None,
             };
             let before_writes = tx.total_changes();
             let value = action(tx)?;
             let wrote = tx.total_changes() != before_writes;
+            current_sessions_changed =
+                wrote && !matches!(writes, Writes::HubRecords { residence: false });
             changed = match before {
                 Some(before) => wrote && before != Dependencies::read(tx)?,
                 None if writes == Writes::Moves => wrote,
@@ -177,6 +186,9 @@ impl RegistryStore {
         if result.is_ok() && catalog_changed {
             self.notify_catalog_change();
         }
+        if result.is_ok() && current_sessions_changed {
+            self.notify_current_sessions();
+        }
         result
     }
 }
@@ -189,7 +201,7 @@ enum Writes {
     /// Only this computer's move checkpoints and the data moves carry.
     Moves,
     /// Only the copies of records read from the hub.
-    HubRecords,
+    HubRecords { residence: bool },
 }
 
 /// Whether a journal operation is known to leave alone everything the catalog

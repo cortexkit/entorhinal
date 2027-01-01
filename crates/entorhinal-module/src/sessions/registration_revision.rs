@@ -50,7 +50,7 @@ pub(super) fn with_current_liveness(
     error
 }
 
-pub(super) fn row_liveness(
+pub(crate) fn row_liveness(
     state: &LivenessState,
     harness: Option<&str>,
     session: Option<&str>,

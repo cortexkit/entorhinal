@@ -16,6 +16,15 @@ pub(crate) const SESSION_LIST_COLUMNS: &str = "runner, session_id, harness, ref_
               WHERE history.ref_kind=session_binding.ref_kind AND history.ref=session_binding.ref
               ORDER BY since_ms DESC LIMIT 1), 'unknown'), held_on, role, registration_revision";
 
+/// Select the newest head binding before applying any visibility filters. The
+/// column or parameter identifying the Fonso is supplied by the calling SQL.
+pub(crate) fn newest_head_row(agent_id: &str) -> String {
+    format!(
+        "SELECT rowid FROM session_binding WHERE agent_id={agent_id} AND role='head'
+         ORDER BY registration_revision DESC, registered_at_ms DESC, ref_kind, ref LIMIT 1"
+    )
+}
+
 /// Refuse a caller that hasn't seen the newest registration.
 ///
 /// Every chat of a Fonso has a reference of its own, so a caller whose
@@ -32,9 +41,8 @@ pub(crate) fn require_current(
     let found = if role == "head" {
         tx.query_row(
             &format!(
-                "SELECT {SESSION_LIST_COLUMNS} FROM session_binding WHERE agent_id=?1 AND role='head'
-                 ORDER BY session_binding.registration_revision DESC,
-                     session_binding.registered_at_ms DESC, ref_kind, ref LIMIT 1"
+                "SELECT {SESSION_LIST_COLUMNS} FROM session_binding WHERE rowid=({})",
+                newest_head_row("?1")
             ),
             params![request.agent_id],
             AgentSession::from_row,

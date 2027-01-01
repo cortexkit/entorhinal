@@ -56,6 +56,7 @@ pub(crate) struct Watches {
     catalog_changed: Notify,
     pub(crate) installed_changed: Notify,
     sessions_changed: broadcast::Sender<Arc<SessionChanges>>,
+    pub(crate) current_sessions: crate::current_sessions::State,
     /// The fleet at the newest journal generation any identity watch asked
     /// for, shared by every identity watch. The lock is held across a build,
     /// so watches woken by one commit wait for a single build.
@@ -97,6 +98,7 @@ impl Default for Watches {
             installed_changed: Notify::new(),
             catalog_install_revision: Default::default(),
             sessions_changed: broadcast::channel(HISTORY_LIMIT).0,
+            current_sessions: Default::default(),
             fleet: tokio::sync::Mutex::new(None),
             #[cfg(test)]
             fleet_builds: std::sync::atomic::AtomicUsize::new(0),
@@ -270,6 +272,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | PROJECT_COMPUTERS
             | crate::project_folder::WATCH
             | SESSIONS
+            | crate::current_sessions::WATCH
             | crate::role_leases::WATCH
             | crate::mail_assignments::WATCH
     )
@@ -325,10 +328,11 @@ impl ProjectsHandler {
             let installed = request.method == CATALOG_INSTALLED;
             let computers = request.method == PROJECT_COMPUTERS;
             let folders = request.method == crate::project_folder::WATCH;
+            let current_sessions = request.method == crate::current_sessions::WATCH;
             let mail = (request.method == crate::mail_assignments::WATCH)
                 .then(|| crate::mail_assignments::watch_agent(request.params.clone()))
                 .transpose()?;
-            if installed || computers || folders {
+            if installed || computers || folders || current_sessions {
                 crate::catalog_installed::expect_empty(&request.method, request.params.clone())?;
             }
             let identity = if request.method == IDENTITY || catalog {
@@ -427,6 +431,8 @@ impl ProjectsHandler {
                         self.mail_assignments_watch(transport, agent).await
                     } else if folders {
                         self.project_folder_watch(transport).await
+                    } else if current_sessions {
+                        self.current_sessions_watch(transport).await
                     } else if let Some((request, receiver, initial)) = sessions {
                         self.sessions_watch(transport, request, receiver, initial).await
                     } else if let Some((request, kind)) = cut {
@@ -483,7 +489,7 @@ impl ProjectsHandler {
         }
     }
 
-    async fn notice(
+    pub(super) async fn notice(
         &self,
         transport: &impl WatchTransport,
         changes: Value,
@@ -986,7 +992,7 @@ async fn debounce(wake: &Notify) {
 }
 
 /// Wait until none of `wakes` has fired for `QUIET`, or for at most `CEILING`.
-async fn debounce_any(wakes: &[&Notify]) {
+pub(super) async fn debounce_any(wakes: &[&Notify]) {
     let ceiling = tokio::time::sleep(CEILING);
     tokio::pin!(ceiling);
     loop {

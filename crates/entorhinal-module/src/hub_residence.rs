@@ -486,6 +486,9 @@ impl Runtime {
         }
         self.role_leases.attach(Some(service.clone()));
         self.move_wake.attach_hub(Some(&service));
+        if let Some(watches) = self.watches.upgrade() {
+            watches.current_sessions.invalidate();
+        }
         Ok(service)
     }
 
@@ -562,13 +565,7 @@ impl ProjectsHandler {
         &self,
         read: impl FnOnce(AgentWhereSource<'_>) -> R,
     ) -> R {
-        match self.residence() {
-            Some(residence) => {
-                residence.with_context(|context| read(AgentWhereSource::Hub(context)))
-            }
-            None if self.hub_backend_selected() => read(AgentWhereSource::HubStarting),
-            None => read(AgentWhereSource::Local),
-        }
+        with_agent_where_source(&self.hub_residence, &self.health, read)
     }
 
     pub(super) async fn stop_hub_residence(&self) {
@@ -583,6 +580,9 @@ impl Runtime {
         self.move_wake.attach_hub(None);
         let running = self.slot.lock().unwrap().take();
         if let Some(mut running) = running {
+            if let Some(watches) = self.watches.upgrade() {
+                watches.current_sessions.invalidate();
+            }
             running.watch.abort();
             running.recovery.abort();
             if let Some(seed) = &running.seed {
@@ -600,6 +600,18 @@ impl Runtime {
                 let _ = epoch.await;
             }
         }
+    }
+}
+
+pub(super) fn with_agent_where_source<R>(
+    slot: &Mutex<Option<Running>>,
+    health: &HealthGauges,
+    read: impl FnOnce(AgentWhereSource<'_>) -> R,
+) -> R {
+    match running_service(slot) {
+        Some(residence) => residence.with_context(|context| read(AgentWhereSource::Hub(context))),
+        None if hub_backend_selected(health) => read(AgentWhereSource::HubStarting),
+        None => read(AgentWhereSource::Local),
     }
 }
 
