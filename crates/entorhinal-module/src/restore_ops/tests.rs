@@ -132,6 +132,112 @@ fn reply(outcome: HandlerOutcome) -> Value {
     raw
 }
 
+const HERE_GROUP: &str = "00000000000000000000000000000010";
+const BACKUP_GROUP: &str = "00000000000000000000000000000011";
+const THIS_BOX: &str = "00000000000000000000000000000001";
+const PEER_BOX: &str = "00000000000000000000000000000002";
+const BACKUP_PEER: &str = "00000000000000000000000000000003";
+
+fn facts_handler(data: &std::path::Path, joined: bool) -> ProjectsHandler {
+    use crate::restore_cli::fleet_fixtures::{descriptor, fleet_fixture};
+
+    let handler = ProjectsHandler::with_runtime("restore-facts-test".into(), || 700);
+    let store = if joined {
+        fleet_fixture(
+            data,
+            THIS_BOX,
+            HERE_GROUP,
+            &[(THIS_BOX, None, false), (PEER_BOX, None, false)],
+        )
+    } else {
+        RegistryStore::open(&descriptor(data)).unwrap()
+    };
+    *handler.store.lock().unwrap() = Some(store);
+    handler.route_admissions().insert(
+        DIRECT,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    handler
+}
+
+#[tokio::test]
+async fn restore_here_plan_facts_same_group_keeps_normal_inventory_path() {
+    let (dir, _) = scratch_descriptor("restore-facts-same-group");
+    let _cleanup = Cleanup(dir.clone());
+    let handler = facts_handler(&dir, true);
+    // Nothing in the backup hint supplies the live residence view required by
+    // an ordinary joined inventory query.
+    for params in [
+        json!({}),
+        json!({"facts":{
+            "v":1,"group":HERE_GROUP,"computers":[{"id":BACKUP_PEER,"name":"Fixture remote"}],
+        }}),
+    ] {
+        let outcome = here(&handler, DIRECT, params).await;
+        assert!(
+            matches!(outcome, HandlerOutcome::Error { ref code, .. } if code == "hub_not_ready"),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_here_plan_facts_names_the_computer_to_connect_with() {
+    let (dir, _) = scratch_descriptor("restore-facts-connect-first");
+    let _cleanup = Cleanup(dir.clone());
+    let handler = facts_handler(&dir, false);
+    let answer = reply(here(&handler, DIRECT, json!({"facts":{
+        "v":1,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER,"name":"Fixture remote","future":true}],"future":"ignored",
+    }})).await);
+    assert_eq!(answer["here_now"], json!([]));
+    assert_eq!(
+        answer["refused"],
+        json!({"code":"connect_first","values":{
+            "ids":[BACKUP_PEER],"names":["Fixture remote"],
+        }})
+    );
+    assert_eq!(answer["causes"][0]["values"]["computer"], "Fixture remote");
+}
+
+#[tokio::test]
+async fn restore_here_plan_facts_refuses_to_replace_a_different_group_with_peers() {
+    let (dir, _) = scratch_descriptor("restore-facts-other-group");
+    let _cleanup = Cleanup(dir.clone());
+    let handler = facts_handler(&dir, true);
+    let answer = reply(
+        here(
+            &handler,
+            DIRECT,
+            json!({"facts":{
+                "v":1,"group":BACKUP_GROUP,"computers":[],
+            }}),
+        )
+        .await,
+    );
+    assert_eq!(answer["here_now"], json!([]));
+    assert_eq!(answer["refused"]["code"], "other_group");
+    assert_eq!(answer["causes"][0]["code"], "other_group");
+}
+
+#[tokio::test]
+async fn restore_here_plan_facts_bad_missing_oversized_and_newer_are_ignored() {
+    let (dir, _) = scratch_descriptor("restore-facts-unreadable");
+    let _cleanup = Cleanup(dir.clone());
+    let handler = facts_handler(&dir, false);
+    for facts in [
+        json!("not a facts object"),
+        json!({"v":1,"computers":[{"id":BACKUP_PEER}]}),
+        json!({"v":1,"group":"not a group","computers":[{"id":BACKUP_PEER}]}),
+        json!({"v":1,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}],"padding":"x".repeat(1024)}),
+        json!({"v":2,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}]}),
+    ] {
+        assert_eq!(
+            reply(here(&handler, DIRECT, json!({"facts":facts})).await),
+            json!({"here_now":[]})
+        );
+    }
+}
+
 #[tokio::test]
 async fn restore_here_is_direct_only_and_never_prompts() {
     let (dir, descriptor) = scratch_descriptor("restore-here-admission");

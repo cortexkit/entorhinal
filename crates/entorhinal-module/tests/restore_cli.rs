@@ -6,7 +6,7 @@ use std::{
 };
 
 use cortexkit_restore::{
-    answer::{codes, read_lines, AnswerResult, HereNow, ReadOutput},
+    answer::{codes, read_lines, Answer, AnswerResult, HereNow, ReadOutput},
     call::Call,
     What,
 };
@@ -80,6 +80,99 @@ fn restore_cli_binary_here_reads_empty_running_and_unreadable_stores() {
     drop(store);
     fs::write(data.join("store.db"), [0; 128]).unwrap();
     assert_eq!(read().here_now, [HereNow::unreadable_store()]);
+}
+
+const HERE_GROUP: &str = "00000000000000000000000000000010";
+const BACKUP_GROUP: &str = "00000000000000000000000000000011";
+const THIS_BOX: &str = "00000000000000000000000000000001";
+const PEER_BOX: &str = "00000000000000000000000000000002";
+const BACKUP_PEER: &str = "00000000000000000000000000000003";
+
+fn here_with_facts(xdg: &Path, facts: &str) -> Answer {
+    let output = child(xdg)
+        .args(["--here", "--facts", facts, "--json"])
+        .output()
+        .unwrap();
+    // The crate describes --facts but its argument parser does not accept it.
+    let call = Call::parse(["--here", "--json"]).unwrap();
+    read_lines(
+        output.stdout.as_slice(),
+        &call,
+        output.status.code().unwrap(),
+    )
+    .unwrap_or_else(|error| panic!("{error}: {output:?}"))
+    .answer
+}
+
+#[test]
+fn restore_cli_binary_here_plan_facts_same_group_keeps_normal_inventory() {
+    let scratch = ScratchDir::new("restore-facts-same");
+    let root = scratch.path();
+    let store = support::fleet_fixture(
+        &root.join("cortexkit/entorhinal"),
+        THIS_BOX,
+        HERE_GROUP,
+        &[(THIS_BOX, None, false), (PEER_BOX, None, false)],
+    );
+    let facts = serde_json::json!({"v":1,"group":HERE_GROUP,"computers":[{"id":BACKUP_PEER,"name":"Fixture remote"}]});
+    assert_eq!(
+        here_with_facts(root, &facts.to_string()),
+        invoke(root, ["--here".into(), "--json".into()]).1.answer
+    );
+    drop(store);
+}
+
+#[test]
+fn restore_cli_binary_here_plan_facts_names_the_computer_to_connect_with() {
+    let scratch = ScratchDir::new("restore-facts-connect");
+    let facts = serde_json::json!({"v":1,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER,"name":"Fixture remote"}]});
+    let answer = here_with_facts(scratch.path(), &facts.to_string());
+    assert_eq!(answer.result, AnswerResult::Refused);
+    assert_eq!(answer.code, "connect_first");
+    assert!(answer.sentence.contains("Fixture remote"));
+    assert_eq!(
+        answer.extra["causes"][0]["values"]["computer"],
+        "Fixture remote"
+    );
+}
+
+#[test]
+fn restore_cli_binary_here_plan_facts_refuses_to_replace_a_different_group_with_peers() {
+    let scratch = ScratchDir::new("restore-facts-other");
+    let root = scratch.path();
+    let store = support::fleet_fixture(
+        &root.join("cortexkit/entorhinal"),
+        THIS_BOX,
+        HERE_GROUP,
+        &[(THIS_BOX, None, false), (PEER_BOX, None, false)],
+    );
+    let facts = serde_json::json!({"v":1,"group":BACKUP_GROUP,"computers":[]});
+    let answer = here_with_facts(root, &facts.to_string());
+    assert_eq!(answer.result, AnswerResult::Refused);
+    assert_eq!(answer.code, "other_group");
+    drop(store);
+}
+
+#[test]
+fn restore_cli_binary_here_plan_facts_bad_missing_oversized_and_newer_are_ignored() {
+    let scratch = ScratchDir::new("restore-facts-unreadable");
+    let root = scratch.path();
+    let store =
+        RegistryStore::open(&support::descriptor(&root.join("cortexkit/entorhinal"))).unwrap();
+    support::register(&store, "pj-0123456789abcd02", &root.join("fixture-project"));
+    let newer = serde_json::json!({"v":2,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}]});
+    let oversized = serde_json::json!({"v":1,"group":BACKUP_GROUP,"computers":[{"id":BACKUP_PEER}],"padding":"x".repeat(1024)});
+    for facts in [
+        "{not json",
+        r#"{"v":1}"#,
+        &oversized.to_string(),
+        &newer.to_string(),
+    ] {
+        let answer = here_with_facts(root, facts);
+        assert_eq!(answer.result, AnswerResult::Nothing);
+        assert_eq!(answer.here_now, [HereNow::counted(What::PROJECTS, 1)]);
+    }
+    drop(store);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use crate::{
         inspect_store_path_readonly, stage_and_adopt_backup_store,
         stage_and_adopt_backup_store_guarded, undo_restore_swap, LiveFonso, LocalOriginCheck,
         OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
-        RestoreInventory, UndoOutcome,
+        RestoreInventory, UndoOutcome, PLAN_FACTS_FOLDER,
     },
     RegistryStore,
 };
@@ -1721,6 +1721,12 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
                 fs::create_dir(data.join(entry)).unwrap();
                 fs::write(data.join(entry).join("previous"), entry).unwrap();
             }
+            fs::create_dir(data.join(PLAN_FACTS_FOLDER)).unwrap();
+            fs::write(
+                data.join(PLAN_FACTS_FOLDER).join("plan-facts.json"),
+                br#"{"v":1}"#,
+            )
+            .unwrap();
             Some(fs::read(data.join("store.db")).unwrap())
         } else {
             None
@@ -1745,6 +1751,7 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         assert_eq!(inventory.folder_backed_projects, 3);
         assert!(fs::read_dir(data.join("catalog")).unwrap().next().is_none());
         assert!(!data.join("store.db.restore-staging").exists());
+        assert!(!data.join(PLAN_FACTS_FOLDER).exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1764,6 +1771,9 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         drop(store);
         let newer = fs::read(data.join("store.db")).unwrap();
         fs::write(data.join("engram-catalog.json"), b"new catalog").unwrap();
+        fs::create_dir(data.join(PLAN_FACTS_FOLDER)).unwrap();
+        let facts_path = Path::new(PLAN_FACTS_FOLDER).join("plan-facts.json");
+        fs::write(data.join(&facts_path), br#"{"v":1,"other":true}"#).unwrap();
         if let Some(old) = &old {
             assert_eq!(fs::read(undo.join("store.db")).unwrap(), *old);
         }
@@ -1773,6 +1783,7 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         );
         if let Some(old) = old {
             assert_eq!(fs::read(data.join("store.db")).unwrap(), old);
+            assert_eq!(fs::read(data.join(&facts_path)).unwrap(), br#"{"v":1}"#);
             for entry in ["catalog", "session-moves"] {
                 assert_eq!(
                     fs::read_to_string(data.join(entry).join("previous")).unwrap(),
@@ -1780,7 +1791,7 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
                 );
             }
         } else {
-            for entry in ["store.db", "catalog", "session-moves"] {
+            for entry in ["store.db", "catalog", "session-moves", PLAN_FACTS_FOLDER] {
                 assert!(!data.join(entry).exists());
             }
         }
@@ -1789,6 +1800,10 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
             UndoOutcome::Nothing
         );
         assert_eq!(fs::read(undo.join("taken-back/store.db")).unwrap(), newer);
+        assert_eq!(
+            fs::read(undo.join("taken-back").join(&facts_path)).unwrap(),
+            br#"{"v":1,"other":true}"#
+        );
         assert_eq!(
             fs::read(undo.join("taken-back/engram-catalog.json")).unwrap(),
             b"new catalog"

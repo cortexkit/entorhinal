@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::RegistryStore;
 
-type Listener = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type Listener = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct WhereNotifications(Arc<Mutex<Option<Listener>>>);
@@ -103,6 +103,19 @@ impl Dependencies {
 }
 
 impl RegistryStore {
+    /// Wake the restore facts publisher after a commit that may change the
+    /// fleet. The listener only signals; reads and file writes run elsewhere.
+    pub fn set_restore_fleet_listener(&self, listener: Listener) {
+        *self.restore_fleet_listener.lock().unwrap() = Some(listener);
+    }
+
+    pub(crate) fn notify_restore_fleet(&self) {
+        let listener = self.restore_fleet_listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+
     /// Install a process-local, nonblocking invalidator shared by store clones.
     /// It runs only after a successful commit and after the writer lock is
     /// released. The listener must not retain a strong reference to this store.
@@ -150,6 +163,7 @@ impl RegistryStore {
         let mut changed = false;
         let mut catalog_changed = false;
         let mut current_sessions_changed = false;
+        let mut registry_changed = false;
         let result = self.db.with_conn_fenced(|tx| {
             // Compare only the small dependency tables, not every whereabouts
             // entry. Reading before and after inside the transaction prevents a
@@ -162,6 +176,7 @@ impl RegistryStore {
             let before_writes = tx.total_changes();
             let value = action(tx)?;
             let wrote = tx.total_changes() != before_writes;
+            registry_changed = wrote && writes == Writes::Registry;
             current_sessions_changed =
                 wrote && !matches!(writes, Writes::HubRecords { residence: false });
             changed = match before {
@@ -188,6 +203,9 @@ impl RegistryStore {
         }
         if result.is_ok() && current_sessions_changed {
             self.notify_current_sessions();
+        }
+        if result.is_ok() && registry_changed {
+            self.notify_restore_fleet();
         }
         result
     }

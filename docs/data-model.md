@@ -31,6 +31,16 @@ Code: `crates/entorhinal-core/src/lib.rs` (opening, migrations 1, 2, 5 and 8),
   committed snapshot, including its journal generation, and never waits for a
   writer. The store must be on a local disk: WAL and its shared-memory file do
   not work on network shares.
+- **Backup.** The `engram-catalog.json` beside the database lists the portable
+  store and the `entorhinal/plan-facts` filetree. Its sole file,
+  `plan-facts/plan-facts.json`, is a versioned JSON object of at most 1,024 bytes.
+  A local store publishes it at startup and updates it after committed fleet
+  changes; a foreign store does not publish facts. It contains `v: 1` and, when
+  this computer belongs to a group, that group's ID and up to five other current
+  computers' IDs and display names. Named computers come first, then ID order;
+  if the object is too large, computers are dropped from the end without
+  shortening names. Backup and Restore captures it after the database and uses
+  it only for the preview. It never places the backed-up file in the live store.
 
 Tests: `open_retries_while_a_predecessor_still_holds_the_lease`,
 `open_gives_up_on_a_lease_held_past_the_budget`,

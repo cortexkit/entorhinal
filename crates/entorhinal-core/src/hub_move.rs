@@ -382,13 +382,16 @@ impl RegistryStore {
     }
 
     pub fn record_first_hub_id(&self, id: &str) -> Result<(), RegistryError> {
-        self.db.with_conn_fenced(|tx| {
+        let changed = self.db.with_conn_fenced(|tx| {
             tx.execute(
                 "UPDATE identity_log_state SET installed_hub_id=?1 WHERE id=1 AND installed_hub_id IS NULL",
                 [id],
-            )?;
-            Ok(())
-        }).map_err(RegistryError::Store)
+            )
+        }).map_err(RegistryError::Store)?;
+        if changed != 0 {
+            self.notify_restore_fleet();
+        }
+        Ok(())
     }
 
     pub fn hub_seed_values(&self) -> Result<Vec<HubSeedValue>, RegistryError> {

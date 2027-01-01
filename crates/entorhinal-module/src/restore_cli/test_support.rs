@@ -28,6 +28,34 @@ pub fn register(store: &RegistryStore, id: &str, root: &Path) {
         .unwrap();
 }
 
+pub fn fleet_fixture(
+    data: &Path,
+    origin: &str,
+    fleet: &str,
+    members: &[(&str, Option<&str>, bool)],
+) -> RegistryStore {
+    let store = RegistryStore::open(&descriptor(data)).unwrap();
+    store.apply_entry("fixture.fleet", "{}", "test", None, |tx| {
+        tx.execute("INSERT INTO store_origin VALUES(?1,10)", [origin])?;
+        tx.execute("UPDATE identity_log_state SET state='enabled',installed_hub_id='synthetic-hub',hub_log_base=0,last_applied_position=?1", [(2 * members.len()) as i64])?;
+        tx.execute("INSERT INTO registry_journal(op,payload_json,actor,created_at,origin,stream,entry_id,log_position)
+                    VALUES('test.log','{}','test',10,'log','shared',?1,1)", [fleet])?;
+        for (i, (id, name, removed)) in members.iter().enumerate() {
+            if let Some(name) = name {
+                tx.execute("INSERT INTO member_name VALUES(?1,?2)", [id, name])?;
+            }
+            let body = serde_json::json!({"box_id": id}).to_string();
+            let position = (i * 2 + 1) as i64;
+            tx.execute("INSERT INTO hub_membership VALUES(?1,'member.key',?2)", rusqlite::params![position, body])?;
+            if *removed {
+                tx.execute("INSERT INTO hub_membership VALUES(?1,'member.removed',?2)", rusqlite::params![position+1, body])?;
+            }
+        }
+        Ok(())
+    }).unwrap();
+    store
+}
+
 pub fn handoff(folder: &Path, undo: &Path, old_root: &Path) -> Handoff {
     handoff_with_source(folder, undo, old_root, Some("synthetic-lost"))
 }

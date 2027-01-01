@@ -72,7 +72,7 @@ async fn joined_restore_own_snapshot_starts_at_its_saved_prefix_and_respects_rem
         json: true,
     };
     let mut output = Vec::new();
-    let exit = crate::restore_cli::write_call(&place, &run, None, &mut output)
+    let exit = crate::restore_cli::write_call(&place, None, &run, None, &mut output)
         .await
         .unwrap();
     let placed = cortexkit_restore::answer::read_lines(output.as_slice(), &place, exit)

@@ -517,7 +517,7 @@ prints “nothing to seed” and does not prompt.
 | `journal_tail` | query | Read the newest registry journal entries. |
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
-| `restore.here {}` | query | Unscoped Direct only, without a presence prompt. Reports `here_now` with live Fonsos made on this computer and, when sharing is disabled, counts of projects, workspaces, and packages. Refuses with `fonso_not_made_here` and the affected Fonso IDs and names if their local origin cannot be proved. A joined computer must have a current view of which computer holds each Fonso, and reports only Fonsos it holds. Fonso IDs and matching names are sorted by ID; for more than 200 Fonsos the inventory returns the first 200 and `ids_sha256` of all sorted IDs, each followed by a newline. |
+| `restore.here {facts?}` | query | Unscoped Direct only, without a presence prompt. Reports `here_now` with live Fonsos made on this computer and, when sharing is disabled, counts of projects, workspaces, and packages. Refuses with `fonso_not_made_here` and the affected Fonso IDs and names if their local origin cannot be proved. A joined computer must have a current view of which computer holds each Fonso, and reports only Fonsos it holds. Fonso IDs and matching names are sorted by ID; for more than 200 Fonsos the inventory returns the first 200 and `ids_sha256` of all sorted IDs, each followed by a newline. |
 | `agent.restore_take_check {restore_run}` | query | Unscoped Direct only, without a presence prompt. Requires a verified running joined restore at its check step. Checks the local Fonsos against the confirmed plan and returns `comes_back`, `here_now`, and `skipped_archived` without writing. |
 | `agent.restore_take_all {restore_run}` | mutate | Same admission, at the place step. Retires only confirmed Fonsos made here and takes over Fonsos from the lost computer named by the plan. Returns the inventory and the `retired`, `taken`, `already_here`, and `skipped_archived` IDs. Both operations refuse with `run_unknown` when the service cannot verify the step, and `plan_changed` when the live Fonsos no longer match the plan. |
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
@@ -553,6 +553,14 @@ prints “nothing to seed” and does not prompt.
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
 
 New restores use the stopped `ck-entorhinal restore` command; these two legacy operations check the verified backup's fleet before taking over anything. They return `connect_first` with the backup's remaining fleet computers, `other_group` when placement would displace this computer's fleet, and `in_use` when the backup needs whole-store placement with the module stopped.
+
+Before confirmation, `restore.here` can take `{"facts": {...}}` from the
+backup's `entorhinal/plan-facts` entry; the offline equivalent is
+`ck-entorhinal restore --here --facts '<JSON object>' --json`. A group that
+requires a connection can return `connect_first` with its named computers; a
+placement that would displace this computer's group can return `other_group`.
+Missing, unreadable, oversized and newer facts are ignored. The facts are only a
+hint: `restore --check` decides again with the downloaded store.
 
 A same-fleet placement adds one `projects_need_folder` settings to-do if projects of the returning Fonsos had folders in the backup but have no existing folder on this computer. The row carries up to ten project names and the total count. After takeover, the module tracks only projects of Fonsos that actually returned. It marks the row done when none of those projects still needs a folder: each has an existing folder here, is gone, or no longer has a Fonso here. The watch follows registry changes across restarts and ends on Undo, a later placement, or when the service says the to-do list is gone.
 

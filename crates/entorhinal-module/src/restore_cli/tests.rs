@@ -258,9 +258,15 @@ async fn run_json(
     data: Option<&Path>,
 ) -> ReadOutput {
     let mut output = Vec::new();
-    let code = write_call(call, run_client, data.map(Path::to_owned), &mut output)
-        .await
-        .unwrap();
+    let code = write_call(
+        call,
+        None,
+        run_client,
+        data.map(Path::to_owned),
+        &mut output,
+    )
+    .await
+    .unwrap();
     read_lines(output.as_slice(), call, code).unwrap()
 }
 
