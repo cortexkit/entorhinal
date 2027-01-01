@@ -144,8 +144,14 @@ a backfill makes the data local.
 
 - **`registration-revision.json`**: a missing-reference conflict, guarded
   creation, opt-in list, guarded rebind, and stale registration refusal with
-  the current row. The recorder checks the live revisions before mapping the
-  two process-wide counter values to `100` and `101` in the capture.
+  the current row, all for a delegated session. The recorder checks the live
+  revisions before mapping the process-wide counter values to `100` and `101`
+  in the capture.
+
+- **`registration-revision-heads.json`**: head sessions with a reference of
+  their own each. A first chat, a second one, the first one again with the
+  revision of its time (refused, `current` is the second chat), and the first
+  one again with the newest revision. The first chat was ended in between.
 
 - **`sessions-watch.json`**: real served StreamData frames from one `open:true`
   subscription: opening resync, one registration change, then one end reported

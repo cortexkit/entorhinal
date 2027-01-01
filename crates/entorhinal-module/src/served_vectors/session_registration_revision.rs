@@ -36,7 +36,7 @@ fn request() -> Value {
         "harness":"broca", "session_id":"new-chat", "runner":"broca", "role":"delegated", "network":"yes"})
 }
 
-async fn exercise() -> (Vec<String>, [i64; 2]) {
+async fn exercise() -> (Vec<String>, Vec<i64>) {
     let fixture = setup().await;
     let mut params = request();
     params["expected_registration_revision"] = json!(i64::MAX);
@@ -101,8 +101,67 @@ async fn exercise() -> (Vec<String>, [i64; 2]) {
     assert!(reply["result"].get("registration_revision").is_none());
     (
         vec![missing, created, listed, rebound, stale],
-        [first, second],
+        vec![first, second],
     )
+}
+
+/// Each chat of a Fonso has a reference of its own. Going back to the first
+/// one with the revision of that time must not hide the newer chat.
+async fn exercise_heads() -> (Vec<String>, Vec<i64>) {
+    let fixture = setup().await;
+    let head = |kind: &str, chat: &str, expected: i64| {
+        json!({"agent_id":SESSION_AGENT, "ref_kind":format!("{kind}-session"), "ref":chat,
+            "harness":kind, "session_id":chat, "runner":kind, "role":"head",
+            "expected_registration_revision":expected})
+    };
+    // A delegated session is no head session, so it doesn't count here.
+    assert!(register(&fixture, request()).await.1["result"].is_object());
+    let (created, reply) = register(&fixture, head("broca", "first-chat", 0)).await;
+    let first = reply["result"]["registration_revision"].as_i64().unwrap();
+    let (moved, reply) = register(&fixture, head("antigravity", "second-chat", first)).await;
+    let second = reply["result"]["registration_revision"].as_i64().unwrap();
+    let (_, ended) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness":"broca","session":"first-chat","runner":"broca"}),
+        )
+        .await;
+    assert!(ended["result"].is_object(), "{ended}");
+
+    let (_, before) = list(&fixture, true).await;
+    let (refused, reply) = register(&fixture, head("broca", "first-chat", first)).await;
+    assert_eq!(reply["code"], "registration_changed");
+    assert_eq!(reply["detail"]["current"]["session"], "second-chat");
+    assert_eq!(reply["detail"]["current"]["registration_revision"], second);
+    assert_eq!(list(&fixture, true).await.1, before);
+
+    let (returned, reply) = register(&fixture, head("broca", "first-chat", second)).await;
+    let third = reply["result"]["registration_revision"].as_i64().unwrap();
+    assert!(first < second && second < third);
+
+    // An ended session is still the newest one.
+    fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness":"broca","session":"first-chat","runner":"broca"}),
+        )
+        .await;
+    let (_, reply) = register(&fixture, head("antigravity", "second-chat", second)).await;
+    assert_eq!(reply["detail"]["current"]["session"], "first-chat");
+    assert_ne!(reply["detail"]["current"]["ended_at_ms"], Value::Null);
+    (
+        vec![created, moved, refused, returned],
+        vec![first, second, third],
+    )
+}
+
+#[tokio::test]
+async fn session_registration_revision_protects_the_newest_chat_of_a_fonso() {
+    Box::pin(exercise_heads()).await;
 }
 
 #[tokio::test]
@@ -112,7 +171,18 @@ async fn session_registration_revision_refuses_a_stale_rebinding_without_writing
 
 #[tokio::test]
 async fn session_registration_revision_records_match_published_file() {
-    let (mut records, revisions) = Box::pin(exercise()).await;
+    for (file, (records, revisions)) in [
+        ("registration-revision.json", Box::pin(exercise()).await),
+        (
+            "registration-revision-heads.json",
+            Box::pin(exercise_heads()).await,
+        ),
+    ] {
+        publish(file, records, &revisions);
+    }
+}
+
+fn publish(file: &str, mut records: Vec<String>, revisions: &[i64]) {
     // The allocator is shared by all stores in this process. Replace only the
     // validated live tokens, not the shape or order of their wire fields.
     // Use temporary strings so the fixed numbers cannot alias live tokens.
@@ -127,11 +197,11 @@ async fn session_registration_revision_records_match_published_file() {
                 }
             }
         }
-        *record = record
-            .replace("@revision0@", "100")
-            .replace("@revision1@", "101");
+        for index in 0..revisions.len() {
+            *record = record.replace(&format!("@revision{index}@"), &(100 + index).to_string());
+        }
     }
-    published_file("agent-sessions-v1", "registration-revision.json", records);
+    published_file("agent-sessions-v1", file, records);
 }
 
 #[tokio::test]
