@@ -29,6 +29,18 @@ CREATE TABLE hub_recovery_record (
 CREATE INDEX hub_recovery_incident ON hub_recovery_record(incident_id,kind);
 CREATE INDEX hub_recovery_intent_origin ON hub_recovery_record(signer) WHERE intent IS NOT NULL;";
 
+pub(crate) const V88_HUB_RECOVERY_DELIVERY: &str = "
+ALTER TABLE hub_recovery_record ADD COLUMN changed_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_recovery_record ADD COLUMN needs_publish INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_recovery_record ADD COLUMN handed_off INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_recovery_record ADD COLUMN waiting_candidate BLOB CHECK(length(waiting_candidate) BETWEEN 1 AND 15872);
+UPDATE hub_recovery_record SET needs_publish=1 WHERE state='verified' AND kind IN ('hold','start');
+CREATE INDEX hub_recovery_work ON hub_recovery_record(key)
+    WHERE state='waiting' OR waiting_candidate IS NOT NULL OR needs_publish=1 OR (kind IN ('hold','start') AND handed_off=0);";
+
+mod delivery;
+pub use delivery::{OutgoingPage, RecoverySettlement, RecoveryWork};
+
 #[derive(Debug, Clone)]
 pub struct VerifiedRecoveryRecord {
     pub key: String,
@@ -58,6 +70,7 @@ pub enum RecordOutcome {
     ScopeChanged,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoverySnapshot {
     pub hub_id: Option<String>,
     pub fleet_id: Option<String>,
@@ -77,8 +90,8 @@ pub(crate) fn clear(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 
 fn has_room(tx: &Transaction<'_>, incident: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE incident_id=?1)
-             OR (SELECT COUNT(DISTINCT incident_id) FROM hub_recovery_record) < 8",
+        "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE incident_id=?1 AND (state!='waiting' OR intent IS NOT NULL))
+             OR (SELECT COUNT(DISTINCT incident_id) FROM hub_recovery_record WHERE state!='waiting' OR intent IS NOT NULL) < 8",
         [incident],
         |r| r.get(0),
     )
@@ -99,7 +112,9 @@ pub(super) fn save_intents(
         }
         tx.execute(
             "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,intent,body_sha256,state)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,'waiting') ON CONFLICT(key) DO NOTHING",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'waiting') ON CONFLICT(key) DO UPDATE
+             SET envelope=NULL,intent=excluded.intent,body_sha256=excluded.body_sha256
+             WHERE hub_recovery_record.state='waiting' AND hub_recovery_record.intent IS NULL",
             params![row.key,row.kind,row.incident_id,row.recovery_id,row.signer,body,row.body_sha256],
         )?;
     }
@@ -154,48 +169,72 @@ pub(crate) fn scope_matches(
     Ok(current.hub_id.as_deref() == Some(hub) && current.fleet_id.as_deref() == Some(fleet))
 }
 
-pub(crate) fn save(
+#[cfg(test)]
+fn save(
     tx: &Transaction<'_>,
     row: &VerifiedRecoveryRecord,
     observed_in_bucket: bool,
 ) -> rusqlite::Result<RecordOutcome> {
+    save_with_change(tx, row, observed_in_bucket).map(|(outcome, _)| outcome)
+}
+
+fn advance_revision(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "UPDATE identity_log_state SET recovery_revision=recovery_revision+1 WHERE id=1 RETURNING recovery_revision",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn save_with_change(
+    tx: &Transaction<'_>,
+    row: &VerifiedRecoveryRecord,
+    observed_in_bucket: bool,
+) -> rusqlite::Result<(RecordOutcome, bool)> {
     match stored(tx, &row.key)? {
         Some(StoredRecoveryRecord::Verified {
             envelope,
             body_sha256,
-        }) if body_sha256 == row.body_sha256 => return Ok(RecordOutcome::Stored(envelope)),
-        Some(_) => {
+        }) if body_sha256 == row.body_sha256 => {
+            if observed_in_bucket {
+                tx.execute("UPDATE hub_recovery_record SET needs_publish=0,
+                            waiting_candidate=CASE WHEN waiting_candidate=?2 THEN NULL ELSE waiting_candidate END
+                            WHERE key=?1 AND (needs_publish=1 OR waiting_candidate=?2)", params![row.key,row.envelope])?;
+            }
+            return Ok((RecordOutcome::Stored(envelope), false));
+        }
+        Some(StoredRecoveryRecord::Verified { .. }) => {
             if observed_in_bucket {
                 // Only two verified bodies can make a conflict. An untrusted
                 // delivery or a conflicting publish request cannot erase evidence.
-                tx.execute(
-                    "UPDATE hub_recovery_record SET state='conflict' WHERE key=?1",
-                    [&row.key],
-                )?;
+                let revision = advance_revision(tx)?;
+                tx.execute("UPDATE hub_recovery_record SET state='conflict', needs_publish=0, waiting_candidate=NULL, changed_revision=?2 WHERE key=?1", params![row.key, revision])?;
             }
-            return Ok(RecordOutcome::Conflict);
+            return Ok((RecordOutcome::Conflict, observed_in_bucket));
         }
+        Some(StoredRecoveryRecord::Conflict) => return Ok((RecordOutcome::Conflict, false)),
         None => {}
     }
     if !has_room(tx, &row.incident_id)? {
-        return Ok(RecordOutcome::Capacity);
+        return Ok((RecordOutcome::Capacity, false));
     }
     let updated = tx.execute(
-        "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,page_index,envelope,body_sha256,state)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'verified') ON CONFLICT(key) DO UPDATE
-         SET envelope=excluded.envelope,intent=NULL,body_sha256=excluded.body_sha256,state='verified'
-         WHERE hub_recovery_record.state='waiting' AND hub_recovery_record.body_sha256=excluded.body_sha256",
+        "INSERT INTO hub_recovery_record(key,kind,incident_id,recovery_id,signer,page_index,envelope,body_sha256,state,needs_publish)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'verified',?9) ON CONFLICT(key) DO UPDATE
+         SET envelope=excluded.envelope,intent=NULL,body_sha256=excluded.body_sha256,state='verified',needs_publish=excluded.needs_publish
+         WHERE hub_recovery_record.state='waiting' AND (hub_recovery_record.intent IS NULL OR hub_recovery_record.body_sha256=excluded.body_sha256)",
         params![row.key, row.kind, row.incident_id, row.recovery_id, row.signer, row.page_index,
-                row.envelope, row.body_sha256],
+                row.envelope, row.body_sha256, !observed_in_bucket],
     )?;
     if updated == 0 {
-        return Ok(RecordOutcome::Conflict);
+        return Ok((RecordOutcome::Conflict, false));
     }
+    let revision = advance_revision(tx)?;
     tx.execute(
-        "UPDATE identity_log_state SET recovery_revision=recovery_revision+1 WHERE id=1",
-        [],
+        "UPDATE hub_recovery_record SET changed_revision=?2 WHERE key=?1",
+        params![row.key, revision],
     )?;
-    Ok(RecordOutcome::Stored(row.envelope.clone()))
+    Ok((RecordOutcome::Stored(row.envelope.clone()), true))
 }
 
 impl RegistryStore {
@@ -258,12 +297,23 @@ impl RegistryStore {
         row: &VerifiedRecoveryRecord,
         observed_in_bucket: bool,
     ) -> Result<RecordOutcome, RegistryError> {
+        self.save_hub_recovery_record_with_change(hub, fleet, row, observed_in_bucket)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub fn save_hub_recovery_record_with_change(
+        &self,
+        hub: &str,
+        fleet: &str,
+        row: &VerifiedRecoveryRecord,
+        observed_in_bucket: bool,
+    ) -> Result<(RecordOutcome, bool), RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
                 if !scope_matches(tx, hub, fleet)? {
-                    return Ok(RecordOutcome::ScopeChanged);
+                    return Ok((RecordOutcome::ScopeChanged, false));
                 }
-                save(tx, row, observed_in_bucket)
+                save_with_change(tx, row, observed_in_bucket)
             })
             .map_err(RegistryError::Store)
     }
