@@ -25,7 +25,8 @@
     {
       "code": "connect_first",
       "group": "other",
-      "about": "Connect this computer with one of the computers that shared with the lost computer, then start the restore again."
+      "about": "Connect this computer with one of the computers that shared with the lost computer, then start the restore again.",
+      "values": [{"name": "computer", "type": "name"}]
     },
     {
       "code": "other_group",

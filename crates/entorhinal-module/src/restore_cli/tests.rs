@@ -126,7 +126,7 @@ async fn restore_cli_compares_fleets_before_writing_and_names_only_living_peers(
             json!({
                 "result":"refused", "code":"connect_first",
                 "sentence":"First connect this computer with ‹Kitchen table›. Then start the restore again.",
-                "causes":[{"code":"connect_first", "group":"other"}],
+                "causes":[{"code":"connect_first", "group":"other", "values":{"computer":"Kitchen table"}}],
                 "values":{"names":["Kitchen table"], "ids":["peer"]},
             })
         } else {

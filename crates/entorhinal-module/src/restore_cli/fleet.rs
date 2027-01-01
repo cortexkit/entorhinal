@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use cortexkit_causes::{Cause, Causes, Group};
+use cortexkit_causes::{Cause, Causes, Group, Value as CauseValue};
 use cortexkit_restore::{answer::codes, folder::Handoff, plan::Plan, run::Step};
 use entorhinal_core::store_restore::{
     inspect_store_path_readonly, OfflineStoreInspection, RestoreFleet,
@@ -146,8 +146,15 @@ impl Placement {
             Self::OtherGroup => (OTHER_GROUP, "This computer shares with other computers, so this backup can't take its place here. Restore it on a computer that shares with no other.".to_owned()),
             _ => return Ok(()),
         };
-        let causes =
-            Causes::new(vec![Cause::new(code, Group::OTHER)]).expect("fixed restore cause");
+        let mut cause = Cause::new(code, Group::OTHER);
+        if let Self::ConnectFirst(peers) = self {
+            // Readers build the sentence from the cause before they look at the
+            // outer values, so the computer to connect with has to be named here.
+            if let Some(name) = named(peers).next() {
+                cause = cause.with_value("computer", CauseValue::String(name.into()));
+            }
+        }
+        let causes = Causes::new(vec![cause]).expect("fixed restore cause");
         let mut answer = refused(code, &sentence).with_causes(&causes);
         if let Self::ConnectFirst(peers) = self {
             answer.extra.insert(
@@ -172,11 +179,14 @@ impl Placement {
     }
 }
 
-fn connect_sentence(peers: &[(String, Option<String>)]) -> String {
-    let names: Vec<_> = peers
+fn named(peers: &[(String, Option<String>)]) -> impl Iterator<Item = &str> {
+    peers
         .iter()
         .filter_map(|(_, name)| name.as_deref().filter(|name| !name.trim().is_empty()))
-        .collect();
+}
+
+fn connect_sentence(peers: &[(String, Option<String>)]) -> String {
+    let names: Vec<_> = named(peers).collect();
     match names.as_slice() {
         [] => "First connect this computer with one that shared with the lost computer. Then start the restore again.".into(),
         [name] => format!("First connect this computer with ‹{name}›. Then start the restore again."),
