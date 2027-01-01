@@ -77,11 +77,11 @@ serves the request.
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct or paired Alfonso Desktop; trusted local Desktop can skip the prompt | In a workspace and unplaced, including a plain folder that binds and is approved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, unauthorized caller, and prompt outcomes below |
-| New personal project | `register` with `roots: []` | Same admission and confirmation as rooted registration | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json) |
+| New personal project | `register` with `roots: []` | Same admission as rooted registration, plus paired phone with confirmation on the phone | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json); [phone creation and refusals](phone-creation.json) |
 | Add a folder to the selected project | `add_root` | Direct or paired Alfonso Desktop; prompts after preflight except on trusted local Desktop | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
 | Approve project folders or a workspace root on the target | `approve_root`, `approve_project`, `approve_projects`, `approve_workspace_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | [Paired approvals, stale registration and file identity, unpaired refusal, and checking approval after a lost reply](paired-folder-approval.json) |
 | Remove a folder from the selected project | `remove_root` | Direct or reserved executive without a prompt, or paired Alfonso Desktop with confirmation | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
-| Create a workspace | `register`, then `assign_workspace` | Direct or paired Alfonso Desktop. Paired Desktop confirms both writes; Direct follows the rules for each method. | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
+| Create a workspace | `create_workspace`, or phone `register` with `workspace: {name}` to create its first project with it | Direct or paired Alfonso Desktop or phone for `create_workspace`; the combined operation is for a paired phone. Each asks for one confirmation on the asking device. | [Phone workspace and project creation](phone-creation.json); [older Desktop flow: register, then assign to a new workspace](create-workspace.json) |
 | (note) | | | An unapproved folder's `folderApprovals[].reason` is display text and can include operating-system details. Do not match on it. |
 | Rename a project | `register` | Same admission and confirmation as registration, even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and unauthorized-caller refusals |
@@ -141,6 +141,14 @@ project ID, new `workspaceId`, and `workspaceName`. Passing a new ID to
 `register` would name the workspace after its ID. Assigning to an existing
 ID joins that workspace and ignores `workspaceName`. Workspace names need
 not be unique, and there is no workspace rename method.
+
+The phone samples name the existing workspace in `workspaceId`, request an
+atomic new workspace and project with `workspace: {name}`, or leave the
+project unplaced. The reply returns the selected IDs and a retry with the same
+request key replays the reply. An invalid name identifies `field: "name"` for
+a single name or `field: "workspace"` for the workspace in a combined request.
+The samples replace generated workspace IDs with fixed IDs to keep the files
+stable.
 
 For `register` and `agent.rename`, cancel and the handler's 270-second
 deadline both return `operator_declined` with the same message and no

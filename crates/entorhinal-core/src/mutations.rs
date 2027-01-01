@@ -579,15 +579,46 @@ impl super::JournalWriter<'_> {
         if name.is_empty() {
             return Err(domain("invalid_name", "workspace name must not be empty"));
         }
-        let payload = json!({"workspace_id":workspace_id,"name":name});
         self.mutation("create_workspace", request_key, |tx| {
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM workspace WHERE workspace_id=?1)", [&workspace_id], |r| r.get::<_,bool>(0))? {
-                return Err(domain("workspace_exists", &workspace_id));
-            }
-            let seq = append(tx, "create_workspace", &payload, "module", request_key, now, self.principal)?;
-            tx.execute("INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)", params![workspace_id,name,now])?;
-            revoke_workspace_grants(tx, &workspace_id, now)?;
-            Ok(Action { changed:true, seq:Some(seq), value:json!({"workspaceId":workspace_id,"name":name}), payload })
+            self.create_workspace_in(tx, &workspace_id, &name, request_key, now)
+        })
+    }
+
+    pub(crate) fn create_workspace_in(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        name: &str,
+        key: Option<&str>,
+        now: i64,
+    ) -> Result<Action, RegistryError> {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace WHERE workspace_id=?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(domain("workspace_exists", id));
+        }
+        let payload = json!({"workspace_id":id,"name":name});
+        let seq = append(
+            tx,
+            "create_workspace",
+            &payload,
+            "module",
+            key,
+            now,
+            self.principal,
+        )?;
+        tx.execute(
+            "INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)",
+            params![id, name, now],
+        )?;
+        revoke_workspace_grants(tx, id, now)?;
+        Ok(Action {
+            changed: true,
+            seq: Some(seq),
+            value: json!({"workspaceId":id,"name":name}),
+            payload,
         })
     }
     pub(crate) fn mutation<F>(

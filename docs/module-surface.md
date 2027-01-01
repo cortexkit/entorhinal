@@ -499,7 +499,8 @@ prints “nothing to seed” and does not prompt.
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?, domain?}` previews a verified target pack or, with no `name` or `version`, the fallback pack. Omit `domain` to use the current kind, pass a canonical kind name to preview a change, or pass `null` to preview no kind. Combining `domain` with `name` or `version` returns `invalid_params`. The reply keeps `current_pack` so callers can tell when an explicit pack still takes precedence. Magic Context reports how many memories nightly upkeep would skip when it can count them. Direct, app, and paired phone callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
-| `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. |
+| `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. An unclaimed paired phone can create a project without folders, after confirmation on that phone. |
+| `create_workspace {name, requestKey}` | mutate | Create an empty, named workspace and return its generated `workspaceId` and stored `name`. Local Direct, paired desktop, or paired phone, with one confirmation on the asking device. Replay the same request key to get the same reply without a second prompt. |
 | `project.register_many` | mutate | Create up to 200 workspaces and register up to 200 projects after one prompt, with an outcome for each. Same admission as `register`; trusted local Alfonso Desktop can skip the prompt. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without Verify it's you. Paired desktop confirms both set and clear. |
@@ -609,6 +610,25 @@ it otherwise. Registration returns empty `roots` and `folderApprovals`;
 local checkout does not get the marker, and historical projects are not
 reclassified. `resolve` and the folder-based `context.project` cannot find
 rootless projects, but reads by project ID can.
+
+A paired phone may send `register` with an existing `workspaceId`, a new
+`workspace: {name}`, or neither. Sending both is `invalid_params`. A missing
+existing workspace is `unknown_workspace`; any folder is `write_not_permitted`.
+The phone confirms once, naming the project, the workspace if any, and this
+computer. A new workspace and its first project commit together, and the reply
+includes `projectId` and, when placed, `workspaceId`. Phone `register` refuses
+`domain`; use `project.set_domain` after creation to choose a kind.
+
+For phone `register` and `create_workspace`, names are trimmed and must be 1–80
+characters without invisible formatting or control characters. `invalid_name`
+includes `detail.field` (`name` or `workspace`) and `detail.reason` (`empty`,
+`too_long` with `max: 80`, or `characters`).
+Names compare without case after trimming. `name_taken` includes
+`detail.project_id` (within the chosen workspace, or among unplaced projects)
+or `detail.workspace_id` (across all workspaces). These refusals do not prompt.
+Use the same `requestKey` and content on a retry to replay the first successful
+result without a second prompt. Changing the content returns
+`request_key_conflict`. A refusal does not reserve the key.
 
 Each project in `enumerate` includes `sharedRepositories`: a sorted,
 deduplicated list of lowercase GitHub `owner/repo` keys reported by another

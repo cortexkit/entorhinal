@@ -160,6 +160,7 @@ mod move_source;
 mod project_kind;
 mod project_pack;
 mod project_remove;
+mod record_creation;
 mod register_many;
 mod relocate_root;
 mod user_profile;
@@ -1004,6 +1005,7 @@ struct ProjectsHandler {
     operator_confirmer: Arc<dyn agent_ops::OperatorConfirmer>,
     folder_access_probe: shared_write::FolderAccessProbe,
     confirmation_slot: Arc<Mutex<Option<agent_ops::ConfirmationSlot>>>,
+    phone_creation_keys: record_creation::PhoneCreationKeys,
     #[cfg(test)]
     confirmation_admission_barrier: Option<Arc<tokio::sync::Barrier>>,
     #[cfg(test)]
@@ -1161,6 +1163,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.apply_avatar_manifest",
     "register",
     register_many::METHOD,
+    record_creation::WORKSPACE,
     relocate_root::METHOD,
     "assign_workspace",
     "set_workspace_root",
@@ -1299,6 +1302,12 @@ fn requires_folder_confirmation(method: &str, params: &Value) -> bool {
 /// the store file itself. A route with no recorded principal is refused rather
 /// than assumed to be the operator.
 fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), HandlerError> {
+    if method == record_creation::WORKSPACE {
+        return Err(HandlerError::new(
+            "write_not_permitted",
+            "creating a workspace requires the served confirmation path",
+        ));
+    }
     if method == catalog_hire::METHOD {
         return match principal {
             Some(Principal::Reserved { module_id }) if module_id == "prefrontal" => Ok(()),
@@ -1624,6 +1633,7 @@ impl ProjectsHandler {
             operator_confirmer,
             folder_access_probe: Arc::new(shared_write::probe_directory),
             confirmation_slot: Arc::new(Mutex::new(None)),
+            phone_creation_keys: record_creation::PhoneCreationKeys::default(),
             #[cfg(test)]
             confirmation_admission_barrier: None,
             #[cfg(test)]
@@ -3806,7 +3816,8 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     (project_remove::REMOVED, PhoneOperationDetails { audience: &["app", "phone"], title: "List removed projects", description: "List previously removed projects with their last known names and removal times." }),
     (project_remove::RECEIPT, PhoneOperationDetails { audience: &["app"], title: "Read a project removal receipt", description: "Read a past removal's result and choices by ID." }),
     (project_remove::RECEIPTS, PhoneOperationDetails { audience: &["app"], title: "List project removal receipts", description: "List removal outcomes, optionally for one project." }),
-    ("register", PhoneOperationDetails { audience: &["app"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
+    ("register", PhoneOperationDetails { audience: &["app", "phone"], title: "Register a project", description: "Register a project on this computer and approve its folders after Verify it's you." }),
+    (record_creation::WORKSPACE, PhoneOperationDetails { audience: &["app", "phone"], title: "Create a workspace", description: "Create a named workspace after Verify it's you." }),
     (register_many::METHOD, PhoneOperationDetails { audience: &["app"], title: "Register several projects", description: "Register up to 200 projects and create their new workspaces with one Verify it's you." }),
     (relocate_root::METHOD, PhoneOperationDetails { audience: &["app"], title: "Locate a moved project folder", description: "Replace and approve a project's folder on this computer after Verify it's you." }),
     ("remove_root", PhoneOperationDetails { audience: &["app"], title: "Remove a root folder", description: "Remove a root folder from a project, retiring its binding and worker containers." }),
@@ -3999,6 +4010,7 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Mutate,
                     "After Verify it's you, register a project and approve roots that can be bound.",
                 ),
+                management_operation(record_creation::WORKSPACE, ManagementOperationKind::Mutate, "Create a workspace after Verify it's you."),
                 management_operation(
                     register_many::METHOD,
                     ManagementOperationKind::Mutate,
@@ -7478,6 +7490,7 @@ mod tests {
                 "catalog.review_prepare",
                 "catalog.review_source",
                 "catalog.review_status",
+                record_creation::WORKSPACE,
                 "enumerate",
                 "project.computers",
                 "project.computers_watch",
@@ -7569,6 +7582,8 @@ mod tests {
                 project_remove::REMOVED,
                 "project.set_domain",
                 "project.set_pack",
+                record_creation::WORKSPACE,
+                "register",
                 "user.get",
                 "user.set",
                 "workspace.remove",
@@ -7578,7 +7593,6 @@ mod tests {
             .collect()
         );
         for name in [
-            "register",
             register_many::METHOD,
             relocate_root::METHOD,
             "assign_workspace",

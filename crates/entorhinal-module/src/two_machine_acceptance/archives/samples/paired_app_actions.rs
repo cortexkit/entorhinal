@@ -757,6 +757,88 @@ async fn paired_app_actions_rootless_registration_confirms_on_asking_route() {
 }
 
 #[tokio::test]
+async fn phone_creation_publishes_workspace_and_project_in_one_shared_entry() {
+    let world = World::new().await;
+    world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    a.machine.handler.health.origin.set_daemon(Some(A.into()));
+    bind_peer(
+        &a,
+        APP,
+        "fed-phone:test-fingerprint",
+        Some(device_scope(FederatedPeerClass::Phone)),
+    )
+    .await;
+    let confirm = Arc::new(Capture::default());
+    a.machine.handler.operator_confirmer = confirm.clone();
+    let store = a.machine.store();
+    let before = store.identity_log_status().unwrap().last_applied_position;
+    let mut params = json!({"projectId":"pj-phone-shared","name":"Shared project","roots":[],"workspace":{"name":"Shared workspace"},"requestKey":"phone-shared"});
+    let reply =
+        crate::tool_provider::tests::response_body(a.call(APP, "register", params.clone()).await);
+    let result: Value = serde_json::from_slice(&reply).unwrap();
+    let id = result["result"]["workspaceId"].as_str().unwrap();
+    assert_eq!(
+        store.identity_log_status().unwrap().last_applied_position,
+        before + 1
+    );
+    let rows =
+        crate::tool_provider::tests::response_body(a.call(DIRECT, "enumerate", json!({})).await);
+    let rows: Value = serde_json::from_slice(&rows).unwrap();
+    assert!(
+        rows["result"]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|workspace| workspace["workspaceId"] == id
+                && workspace["name"] == "Shared workspace")
+    );
+    assert!(rows["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|project| project["workspaceId"] == id && project["projectId"] == "pj-phone-shared"));
+    params["name"] = json!(" Shared project ");
+    params["workspace"]["name"] = json!(" Shared workspace ");
+    assert_eq!(
+        crate::tool_provider::tests::response_body(a.call(APP, "register", params.clone()).await),
+        reply
+    );
+    params["workspace"]["name"] = json!("  ");
+    let conflict = a.call(APP, "register", params).await;
+    assert_eq!(
+        crate::served_vectors::refusal(conflict)["code"],
+        "request_key_conflict"
+    );
+
+    let workspace_op = crate::record_creation::WORKSPACE;
+    let params = json!({"name":"An empty workspace","requestKey":"phone-shared-workspace"});
+    let reply =
+        crate::tool_provider::tests::response_body(a.call(APP, workspace_op, params.clone()).await);
+    let mut retry = params;
+    retry["name"] = json!("  An empty workspace  ");
+    assert_eq!(
+        crate::tool_provider::tests::response_body(a.call(APP, workspace_op, retry.clone()).await),
+        reply
+    );
+    retry["name"] = json!("A different workspace");
+    let conflict = a.call(APP, workspace_op, retry).await;
+    assert_eq!(
+        crate::served_vectors::refusal(conflict)["code"],
+        "request_key_conflict"
+    );
+    assert_eq!(confirm.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        store.identity_log_status().unwrap().last_applied_position,
+        before + 2
+    );
+    drop(store);
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
 async fn paired_app_actions_project_writes_refuse_unattested_routes_and_invalid_changes() {
     let world = World::new().await;
     let mut a = world.machine(A, &[]);

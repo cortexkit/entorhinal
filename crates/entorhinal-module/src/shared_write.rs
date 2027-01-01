@@ -2555,6 +2555,11 @@ enum Write {
     AutoUpdates(entorhinal_core::catalog_auto_updates::SetRequest, String),
     /// A new workspace from a confirmed batch, with its derived request key.
     CreateWorkspace(CreateWorkspaceRequest, String),
+    Creation(
+        Box<entorhinal_core::record_creation::Creation>,
+        Option<String>,
+        Option<String>,
+    ),
 }
 
 /// One write of a batch that the operator already confirmed as a whole.
@@ -2810,6 +2815,9 @@ impl Write {
                     .map_err(storage_error);
             }
             Self::CreateWorkspace(_, key) => Some(key.as_str()),
+            Self::Creation(creation, _, digest) => {
+                return Ok(creation.cached(store, digest.as_deref())?)
+            }
             Self::Upgrade(r) => r.request_key.as_deref(),
             Self::ConfirmedRemove(removal) => return Ok(store.confirmed_removal_cache(&removal.0)?),
             Self::Seed(r) => r.request_key.as_deref(),
@@ -2922,6 +2930,15 @@ impl Write {
             Self::RefreshKey(r) => writer.refresh_root_key_at(r, now),
             Self::MoveRoot(r) => writer.move_root_to_new_project_at(r, now),
             Self::CreateWorkspace(r, key) => writer.create_workspace_keyed_at(r, Some(&key), now),
+            Self::Creation(creation, workspace, digest) => {
+                if approval.is_none() {
+                    return Err(HandlerError::new(
+                        "operator_presence_unavailable",
+                        "creation requires operator confirmation",
+                    ));
+                }
+                creation.commit(&writer, workspace.as_deref(), digest.as_deref(), now)
+            }
             Self::Member(name, callosum_name) => {
                 return store
                     .set_member_name_seen(name, callosum_name.as_deref(), principal)
@@ -3759,8 +3776,14 @@ impl ProjectsHandler {
         let paired_phone = admission
             .paired_peer()
             .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone);
+        let create_workspace = request.method == super::record_creation::WORKSPACE;
+        if create_workspace {
+            super::record_creation::admit_workspace(&admission)?;
+        }
+        let phone_register = paired_phone && request.method == "register";
         let phone_project = paired_phone
             && (removal
+                || phone_register
                 || matches!(
                     request.method.as_str(),
                     "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
@@ -3774,6 +3797,7 @@ impl ProjectsHandler {
             && admission.paired_app_device().is_some();
         let direct = !agent_write
             && (removal
+                || create_workspace
                 || paired_project
                 || phone_project
                 || phone_folder
@@ -3811,6 +3835,31 @@ impl ProjectsHandler {
             authorize_write(&request.method, admission.principal.as_ref())?;
             admission.admit_unpaired_assignment(&request.method)?;
         }
+        let (_creation_guard, creation_digest) =
+            if paired_phone && (create_workspace || phone_register) {
+                if let Some(replay) = self
+                    .prepare_phone_creation(
+                        &request.method,
+                        &mut request.params,
+                        received + OPERATOR_BOUND,
+                    )
+                    .await?
+                {
+                    if let Some(reply) = replay.reply {
+                        return Ok(reply);
+                    }
+                    (Some(replay.guard), Some(replay.digest))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+        let precheck_started = if creation_digest.is_some() {
+            Instant::now()
+        } else {
+            received
+        };
         let principal = if matches!(&consent, Some(Write::SeedDomain(..))) {
             super::project_pack::admit_seed(super::project_kind::SEED, &admission)?;
             principal_label(admission.principal.as_ref())
@@ -3954,7 +4003,7 @@ impl ProjectsHandler {
         let candidate = agent_write || shared_candidate(&request.method);
         let hub_sql = self.served_hub_sql();
         let local_sql = LocalSql(self.this.get().map(|_| self.served_reads.clone()));
-        let mut early_deadline = received + DEADLINE;
+        let mut early_deadline = precheck_started + DEADLINE;
         let read_backend = |store: &RegistryStore| Ok(store.hub_log_base()?.is_some());
         let hub = if !candidate {
             false
@@ -4001,6 +4050,13 @@ impl ProjectsHandler {
         .await?;
         let mut prepared = if agent_write {
             consent
+        } else if create_workspace || phone_register {
+            let creation = super::record_creation::decode(
+                &request.method,
+                request.params.clone(),
+                paired_phone,
+            )?;
+            Some(Write::Creation(Box::new(creation), None, creation_digest))
         } else if removal {
             let removal = super::project_remove::decode(&request.method, request.params.clone())?;
             let computers = self.removal_computers(removal.owners.is_some(), &admission);
@@ -4143,7 +4199,7 @@ impl ProjectsHandler {
         };
         let mut confirmation = None;
         let mut approval = None;
-        let mut budget_start = received;
+        let mut budget_start = precheck_started;
         let mut install_review = None;
         use entorhinal_core::catalog_install_target::{
             InstallApprovalSource, InstallApprovalWrite,
@@ -4231,6 +4287,8 @@ impl ProjectsHandler {
                 let method = request.method.clone();
                 let params = request.params.clone();
                 let clock = self.clock;
+                let computer =
+                    (create_workspace || phone_register).then(|| self.creation_computer());
                 let summary_suffix = if phone_folder {
                     admission
                         .paired_peer()
@@ -4245,6 +4303,18 @@ impl ProjectsHandler {
                     early_deadline,
                     "precheck_operator_confirmation",
                     move |store| {
+                        if let Some(Write::Creation(creation, _, digest)) = check.as_ref() {
+                            let (precheck, workspace) = super::record_creation::precheck(
+                                creation,
+                                store,
+                                computer.as_deref().expect("creation names the computer"),
+                                digest.as_deref(),
+                            )?;
+                            return Ok((
+                                precheck,
+                                Some(Write::Creation(creation.clone(), workspace, digest.clone())),
+                            ));
+                        }
                         if let Some(Write::Folder(write, _)) = &check {
                             return Ok(
                                 match write.precheck_with_suffix(
@@ -4359,7 +4429,7 @@ impl ProjectsHandler {
                 // The prompt keeps the checked plan, not a lease on SQLite.
                 drop(store.take());
                 let owner_removal = matches!(&prepared, Some(Write::ConfirmedRemove(removal)) if removal.0.owners.is_some());
-                if hub && (paired_project || owner_removal) {
+                if hub && (paired_project || owner_removal || phone_register) {
                     self.health.hub.require_not_seeding()?;
                     let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
                         HandlerError::new("hub_not_ready", "hub identity writer is not installed")
@@ -4368,6 +4438,7 @@ impl ProjectsHandler {
                         Some(Write::Folder(_, Some(plan))) if plan.writes_rootless_project() => {
                             Some(entorhinal_core::PROJECT_ROOTLESS_OP)
                         }
+                        _ if phone_register => Some(entorhinal_core::PROJECT_ROOTLESS_OP),
                         Some(Write::Assign(_, Some(plan))) if plan.removes_placement() => {
                             Some(entorhinal_core::UNPLACE_PROJECT_OP)
                         }
@@ -4396,6 +4467,8 @@ impl ProjectsHandler {
                 // prompt, not a named operation the daemon could skip.
                 let confirm = if !paired_project
                     && !phone_folder
+                    && !phone_register
+                    && !create_workspace
                     && !ALWAYS_PROMPT_FOLDER_WRITES.contains(&request.method.as_str())
                     && (phone_project
                         || matches!(
