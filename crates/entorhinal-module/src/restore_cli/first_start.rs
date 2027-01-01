@@ -20,7 +20,7 @@ mod state;
 mod worker;
 
 use state::{remove, Stage, Work};
-pub(crate) use worker::start_takeover;
+pub(crate) use worker::PendingTakeover;
 
 const TAKEOVER_TODO: &str = "fonsos_waiting_for_fleet";
 
@@ -84,6 +84,7 @@ impl OfflineCall<'_> {
                     .expect("same fleet has an ID"),
                 confirmed,
                 projected: projected.into_iter().map(|fonso| fonso.agent_id).collect(),
+                lived_there: Some(backup.inspection.lived_there.clone()),
                 retire_names: authority::retire_names(plan, &retire_rows),
                 plan_digest: plan
                     .canonical_digest()

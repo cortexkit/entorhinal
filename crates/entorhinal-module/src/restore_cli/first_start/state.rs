@@ -16,6 +16,10 @@ pub(super) struct Work {
     pub fleet: String,
     pub confirmed: BTreeSet<String>,
     pub projected: Vec<String>,
+    /// Fonsos that lived on the lost computer when the backup was made. `None`
+    /// in a file that an earlier version wrote.
+    #[serde(default)]
+    pub lived_there: Option<BTreeSet<String>>,
     pub retire_names: BTreeMap<String, BTreeSet<String>>,
     pub plan_digest: String,
     pub document_digest: String,

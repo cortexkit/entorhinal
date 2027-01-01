@@ -41,7 +41,7 @@ use crate::{
 
 mod first_start;
 mod fleet;
-pub(super) use first_start::start_takeover;
+pub(super) use first_start::PendingTakeover;
 
 const STORE_ENTRY: &str = "entorhinal/store";
 const ORIGIN_REFUSAL: &str = "fonso_not_made_here";

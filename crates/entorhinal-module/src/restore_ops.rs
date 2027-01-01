@@ -250,7 +250,7 @@ impl ProjectsHandler {
         } else {
             let service = self.ready_restore_residence(deadline).await?;
             match self
-                .scan_joined_restore(&service, None, None, None, deadline)
+                .scan_joined_restore(&service, None, None, None, None, deadline)
                 .await
             {
                 Ok(check) => Ok(HereReply::rows(
@@ -372,7 +372,7 @@ impl ProjectsHandler {
             ));
         }
         let check = self
-            .check_joined_restore_take(&run, lost, None, deadline)
+            .check_joined_restore_take(&run, lost, None, None, deadline)
             .await?;
         let here_now = here_now_rows(&check.made_here, None).map_err(invalid_inventory)?;
         let confirmed = confirmed_retire_ids(plan, &here_now, &check.made_here)
@@ -385,7 +385,7 @@ impl ProjectsHandler {
             }));
         }
         let result = self
-            .execute_joined_restore_take(&run, lost, &confirmed, false, deadline)
+            .execute_joined_restore_take(&run, lost, &confirmed, false, None, deadline)
             .await?;
         encode_result(json!({
             "retired": result.retired,
@@ -425,6 +425,11 @@ impl ProjectsHandler {
         run: Option<&str>,
         deadline: Instant,
     ) -> Result<RestoreOrigin, HandlerError> {
+        // A Fonso only comes to this computer from one it is paired with, so a
+        // record by a computer it never met can't place a Fonso here.
+        if let Some(writer) = service.unmet_writer(agent) {
+            return Ok(RestoreOrigin::Unmet(writer));
+        }
         let claim = service.restore_claim(agent, deadline).await?;
         let Some((record, entry_id)) = claim else {
             return Ok(RestoreOrigin::Unclaimed);
@@ -465,6 +470,7 @@ impl ProjectsHandler {
         run: Option<&str>,
         lost_machine_id: Option<&str>,
         keep_foreign: Option<&BTreeSet<String>>,
+        lived_there: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeCheck, HandlerError> {
         let lost = lost_machine_id.map(str::to_owned);
@@ -521,6 +527,16 @@ impl ProjectsHandler {
                 {
                     check.skipped_archived.push(fonso.agent_id);
                 }
+                // The backup decides whether the lost computer may have been its
+                // home. Without that list nobody knows, so keep waiting.
+                RestoreOrigin::Unmet(writer) if !check.lost_boxes.is_empty() => {
+                    if lived_there.is_none_or(|ids| ids.contains(agent)) {
+                        if check.lost_boxes.contains(&writer) {
+                            return Err(not_ready());
+                        }
+                        check.unplaced.insert(agent.clone(), writer);
+                    }
+                }
                 _ => {}
             }
         }
@@ -542,6 +558,7 @@ enum RestoreOrigin {
     TakenByRun,
     Elsewhere(String),
     Archived(String),
+    Unmet(String),
 }
 
 pub(crate) fn confirmed_retire_ids(
@@ -574,6 +591,9 @@ pub(super) struct JoinedRestoreTakeCheck {
     pub(super) target_agent_ids: Vec<String>,
     pub(super) made_here: Vec<LiveFonso>,
     pub(super) skipped_archived: Vec<String>,
+    /// Fonsos that may have lived on the lost computer, each with the computer
+    /// that knows. This one has to be paired with it before it can tell.
+    unplaced: BTreeMap<String, String>,
     lost_boxes: BTreeSet<String>,
 }
 
@@ -595,6 +615,7 @@ impl ProjectsHandler {
         restore_run: &str,
         lost_machine_id: &str,
         keep_foreign: Option<&BTreeSet<String>>,
+        lived_there: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeCheck, HandlerError> {
         let service = self.ready_restore_residence(deadline).await?;
@@ -603,6 +624,7 @@ impl ProjectsHandler {
             Some(restore_run),
             Some(lost_machine_id),
             keep_foreign,
+            lived_there,
             deadline,
         )
         .await
@@ -614,6 +636,7 @@ impl ProjectsHandler {
         lost_machine_id: &str,
         confirmed_retire_ids: &BTreeSet<String>,
         keep_confirmed_foreign: bool,
+        lived_there: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeResult, HandlerError> {
         self.require_not_replaced()?;
@@ -622,6 +645,7 @@ impl ProjectsHandler {
                 restore_run,
                 lost_machine_id,
                 keep_confirmed_foreign.then_some(confirmed_retire_ids),
+                lived_there,
                 deadline,
             )
             .await?;
@@ -760,7 +784,37 @@ impl ProjectsHandler {
                 }
             }
         }
-        Ok(result)
+        if check.unplaced.is_empty() {
+            Ok(result)
+        } else {
+            Err(self.unplaced_refusal(check.unplaced, deadline).await)
+        }
+    }
+
+    /// Retryable: the others have been taken over, and pairing with the named
+    /// computers settles the rest without starting the restore again.
+    async fn unplaced_refusal(
+        &self,
+        unplaced: BTreeMap<String, String>,
+        deadline: Instant,
+    ) -> HandlerError {
+        let writers: BTreeSet<String> = unplaced.into_values().collect();
+        let names = self
+            .served_hub_sql()
+            .run(deadline, "restore_unmet_names", move |store| {
+                Ok(store.catalog_computer_names(writers.into_iter().collect())?)
+            })
+            .await
+            .unwrap_or_default();
+        let computers = if names.is_empty() {
+            "its other computers".to_owned()
+        } else {
+            names.join(", ")
+        };
+        HandlerError::new(
+            "hub_not_ready",
+            format!("Connect this computer with {computers}, so that the remaining Fonsos can come back."),
+        )
     }
 }
 
