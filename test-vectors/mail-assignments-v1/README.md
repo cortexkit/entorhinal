@@ -21,6 +21,8 @@ Caller admission rules reflected by these recordings:
 - `prepare-apple-mail-plexus-too-old.json`: `too_old` refusal with `detail.module_id: "plexus"` when assigning an Apple Mail address while installed `plexus` does not declare `mail-source/v1`.
 - `commit-pending.json`: first commit recorded as `pending` until every live provider acknowledges the restriction.
 - `commit-active.json`: commit immediately `active` (`effective_ms` set) once the Fonso's restriction is already confirmed.
+- `commit-move.json`, `commit-edit.json`: another Fonso takes the address, and a narrower rule.
+- `commit-unassign.json`, `result-unassign-done.json`: a finished removal. `revision` is the one that was removed, and `state` is `removed`.
 - `result-done.json`: `mail.result` returning `{status: "done", ...}` for an applied request.
 - `result-not-done.json`: `mail.result` returning `{status: "not_done", code: "changed_since_review"}` after a mid-commit mismatch.
 - `result-unknown.json`: `mail.result` returning `{status: "unknown"}` for an unseen `request_id`.
