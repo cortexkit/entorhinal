@@ -991,8 +991,8 @@ of a newer restriction revision before it can activate.
 | `hub.join_cancel {}` | mutate | Direct, Verify it's you | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
-| `hub.leave_preview {}` | query | unscoped local `reserved:callosum` | Read `{join_id, hub_id, installed_hub_id, fleet_id}` without writing. Requires a standalone origin and an unapplied join. If the selected fleet is not yet known, returns retryable `hub_not_ready`, not `no_join_pending`. |
-| `hub.leave_prepare {request_key, join_id, hub_id, installed_hub_id, fleet_id}` | mutate | unscoped local `reserved:callosum` | Reserve the exact preview after verifying the vault still uses the original fleet. Replies `{reservation_id, installed_hub_id}`. Blocks applying or canceling the pending join, admitting another hub move, and previewing another leave. The reservation does not expire. |
+| `hub.leave_preview {}` | query | unscoped local `reserved:callosum` | Read `{join_id, hub_id, installed_hub_id, fleet_id?}` without writing. Requires an unapplied join and an installed fleet whose only applied member is this computer. A committed switch to a configured but unreachable hub can be canceled without knowing its fleet. If the local bus does not name a hub, returns retryable `hub_not_ready`. |
+| `hub.leave_prepare {request_key, join_id, hub_id, installed_hub_id, fleet_id?}` | mutate | unscoped local `reserved:callosum` | Reserve the exact preview after verifying the vault still uses the original fleet. Omit `fleet_id` only when preview omitted it; null is invalid. Replies `{reservation_id, installed_hub_id}`. Blocks applying or canceling the pending join, admitting another hub move, and previewing another leave. The reservation does not expire. |
 | `hub.leave_finalize {request_key, reservation_id}` | mutate | unscoped local `reserved:callosum` | Verify the bus serves the original hub, release preview keys, and withdraw the unapplied join. If the bus has not returned, replies with retryable `hub_not_ready` and preserves the reservation. After durable finalization, repeated requests return `{}`. |
 | `hub.leave_abort {request_key}` | mutate | unscoped local `reserved:callosum` | Record the abort and release any matching reservation. Repeated aborts return `{}`; a delayed prepare on that key returns `request_key_reused`. A finalized key returns `join_not_cancellable`. |
 
@@ -1021,9 +1021,11 @@ earlier hold.
 `hub-leave/v1` is available only to local Callosum, not Direct, paired devices, or
 flow-scoped routes. The applied membership must contain only this computer;
 otherwise preview or preparation returns `hub_has_other_members`. The join must
-still be at checkpoint 0 or awaiting confirmation. A changed join returns
-`join_report_changed`. Request keys, fleet IDs, join IDs, and reservation IDs
-are 32 lowercase hexadecimal digits, and hub IDs are 64. Returning to the
+still be at checkpoint 0 or awaiting confirmation. The opaque `join_id` binds
+the selected hub generation and the exact preview, including whether the fleet
+is known. A changed join returns `join_report_changed`. Request keys, fleet IDs,
+join IDs, and reservation IDs are 32 lowercase hexadecimal digits, and hub IDs
+are 64. Returning to the
 original hub does not import projects or Fonsos from the selected fleet.
 
 `hub.members` reports the latest verified key available for each machine's

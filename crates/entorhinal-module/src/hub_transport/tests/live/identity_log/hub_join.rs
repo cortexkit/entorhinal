@@ -1189,6 +1189,13 @@ async fn standalone_return(confirmed: bool) {
     let keys = switch_to_fleet(&local, &mut fleet, "leave-selected").await;
     let movement = &node.handler.health.hub.movement;
     node.handler.health.origin.set_daemon(Some(A.into()));
+    let configure_hub = || {
+        let hub = movement.connection().hub.unwrap();
+        *movement.leave_hub_status.lock().unwrap() = Some(json!({
+            "hub":{"id":hub.id,"generation":hub.generation.to_string()},"linked":true,
+        }));
+    };
+    configure_hub();
     let callosum = (82, 1);
     node.handler.route_admissions().insert(
         callosum,
@@ -1234,6 +1241,7 @@ async fn standalone_return(confirmed: bool) {
     keys.state.lock().unwrap().held = vec![1];
     keys.state.lock().unwrap().drops.clear();
     observe_hub(node, "ab", 3);
+    configure_hub();
     activate_scoped(&node.handler, node.leaf.clone(), &keys);
     assert_eq!(result(call(FINALIZE, finalize.clone()).await), json!({}));
     assert_eq!(result(call(FINALIZE, finalize).await), json!({}));

@@ -13,6 +13,14 @@ fn code(err: RegistryError) -> String {
     }
 }
 
+fn selection(id: &str) -> SelectedHub {
+    SelectedHub {
+        id: id.into(),
+        generation: 1,
+        observed: None,
+    }
+}
+
 fn origin(store: &RegistryStore) -> String {
     let installed = "01".repeat(32);
     store.record_first_hub_id(&installed).unwrap();
@@ -39,14 +47,18 @@ fn hub_leave_standalone_requires_applied_membership_and_unapplied_join() {
     let f = Fixture::new("hub-leave-membership");
     let store = &f.store;
     let installed = origin(store);
-    let check = |seeding| store.hub_leave_preview(0, Some(OWN), None, seeding);
-    assert_eq!(code(check(false).unwrap_err()), "no_join_pending");
-    assert_eq!(code(check(true).unwrap_err()), "hub_not_ready");
+    let check = |selected: &SelectedHub| store.hub_leave_preview(0, Some(OWN), selected);
+    assert_eq!(
+        code(check(&selection(&installed)).unwrap_err()),
+        "no_join_pending"
+    );
     let hub = "02".repeat(32);
+    let selected = selection(&hub);
+    assert_eq!(code(check(&selected).unwrap_err()), "hub_not_ready");
     store
         .begin_hub_join(&hub, FLEET, OLD_FLEET, &serde_json::json!({}))
         .unwrap();
-    let preview = check(false).unwrap();
+    let preview = check(&selected).unwrap();
     assert_eq!(preview.binding.installed_hub_id, installed);
     assert_eq!(preview.binding.hub_id, hub);
     assert!(entorhinal_catalog::is_hex(&preview.binding.join_id, 32));
@@ -56,7 +68,7 @@ fn hub_leave_standalone_requires_applied_membership_and_unapplied_join() {
         .with_conn_fenced(|tx| member(tx, 2, "member.key", OTHER))
         .unwrap();
     assert_eq!(
-        check(false).unwrap(),
+        check(&selected).unwrap(),
         preview,
         "unapplied records cannot count"
     );
@@ -66,7 +78,7 @@ fn hub_leave_standalone_requires_applied_membership_and_unapplied_join() {
             tx.execute("UPDATE identity_log_state SET last_applied_position=2", [])
         })
         .unwrap();
-    assert_eq!(code(check(false).unwrap_err()), "hub_has_other_members");
+    assert_eq!(code(check(&selected).unwrap_err()), "hub_has_other_members");
     store
         .db
         .with_conn_fenced(|tx| {
@@ -74,24 +86,24 @@ fn hub_leave_standalone_requires_applied_membership_and_unapplied_join() {
             tx.execute("UPDATE identity_log_state SET last_applied_position=3", [])
         })
         .unwrap();
-    assert_eq!(check(false).unwrap(), preview);
+    assert_eq!(check(&selected).unwrap(), preview);
 
     assert!(store.cancel_hub_join().unwrap());
     store
         .begin_hub_join(&hub, FLEET, OLD_FLEET, &serde_json::json!({}))
         .unwrap();
-    let replaced = check(false).unwrap();
+    let replaced = check(&selected).unwrap();
     assert_ne!(replaced.binding.join_id, preview.binding.join_id);
     assert_eq!(
         code(
             store
-                .hub_leave_prepare("old", &preview, 0, Some(OWN), None, false)
+                .hub_leave_prepare("old", &preview, 0, Some(OWN), &selected)
                 .unwrap_err()
         ),
         "join_report_changed"
     );
     store.advance_hub_join(0, 1).unwrap();
-    assert_eq!(code(check(false).unwrap_err()), "join_not_cancellable");
+    assert_eq!(code(check(&selected).unwrap_err()), "join_not_cancellable");
 }
 
 #[test]
@@ -103,8 +115,9 @@ fn hub_leave_abort_prepare_and_finalize_serialize_with_moves() {
     assert!(store
         .begin_hub_join(&hub, FLEET, OLD_FLEET, &serde_json::json!({}))
         .unwrap());
-    let expected = store.hub_leave_preview(0, Some(OWN), None, false).unwrap();
-    let prepare = |key| store.hub_leave_prepare(key, &expected, 0, Some(OWN), None, false);
+    let selected = selection(&hub);
+    let expected = store.hub_leave_preview(0, Some(OWN), &selected).unwrap();
+    let prepare = |key| store.hub_leave_prepare(key, &expected, 0, Some(OWN), &selected);
     assert!(!store.hub_leave_abort("delayed").unwrap());
     assert_eq!(code(prepare("delayed").unwrap_err()), "request_key_reused");
 
@@ -162,6 +175,7 @@ fn hub_leave_v80_backfills_the_same_join_id_and_keeps_reservations_after_reopen(
 
     let f = Fixture::new("hub-leave-v80-backfill");
     let prior = &crate::MIGRATIONS[..79];
+    let selected = selection(&"02".repeat(32));
     let mut ids = Vec::new();
     for path in ["prev1.db", "prev2.db"] {
         let path = f.root.join(path).to_string_lossy().into_owned();
@@ -184,18 +198,18 @@ fn hub_leave_v80_backfills_the_same_join_id_and_keeps_reservations_after_reopen(
         drop(old);
 
         let store = RegistryStore::open(&descriptor).unwrap();
-        let preview = store.hub_leave_preview(0, Some(OWN), None, false).unwrap();
+        let preview = store.hub_leave_preview(0, Some(OWN), &selected).unwrap();
         assert!(entorhinal_catalog::is_hex(&preview.binding.join_id, 32));
         ids.push(preview.binding.join_id.clone());
         let reservation = store
-            .hub_leave_prepare("prepare", &preview, 0, Some(OWN), None, false)
+            .hub_leave_prepare("prepare", &preview, 0, Some(OWN), &selected)
             .unwrap();
         drop(store);
         let store = RegistryStore::open(&descriptor).unwrap();
         assert!(store.hub_leave_reserved().unwrap());
         assert_eq!(
             store
-                .hub_leave_prepare("prepare", &preview, i64::MAX, Some(OWN), None, false)
+                .hub_leave_prepare("prepare", &preview, i64::MAX, Some(OWN), &selected)
                 .unwrap(),
             reservation
         );
