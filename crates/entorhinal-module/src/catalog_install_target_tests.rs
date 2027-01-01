@@ -117,7 +117,16 @@ pub(crate) fn replace(store: &RegistryStore, selection: InstallSelection, reques
 
 pub(crate) fn replace_pins(
     store: &RegistryStore,
+    closure: Vec<entorhinal_core::catalog_agent::CatalogPin>,
+    key: &str,
+) {
+    replace_pins_installed_by(store, closure, InstalledBy::Person, key);
+}
+
+pub(crate) fn replace_pins_installed_by(
+    store: &RegistryStore,
     mut closure: Vec<entorhinal_core::catalog_agent::CatalogPin>,
+    installed_by: InstalledBy,
     key: &str,
 ) {
     closure.sort_by(|a, b| a.name.cmp(&b.name));
@@ -132,7 +141,7 @@ pub(crate) fn replace_pins(
                 kind: pin.kind,
                 role: pin.role,
                 source: pin.source.clone(),
-                installed_by: InstalledBy::Person,
+                installed_by,
                 card_id: None,
                 set_at_ms: 100,
             }

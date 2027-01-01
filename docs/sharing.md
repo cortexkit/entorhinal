@@ -67,7 +67,8 @@ Verify: `ck projects log status` shows `enabled`, with
 ## Join from another machine
 
 A machine can join without a review only with an **empty** registry: no
-projects, workspaces, Fonsos, or installed packages.
+projects, workspaces, Fonsos, or packages that somebody chose to install.
+Starter packages, which every new computer gets by itself, do not count.
 
 ```sh
 ck projects log enable

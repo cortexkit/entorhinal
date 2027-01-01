@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::{
     agent::{normalize_agent_name, AgentChangeEntry},
-    catalog_agent::CatalogPin,
+    catalog_install_target::InstallSelection,
     mutations::{append, domain, validate_project_id_prefix},
     shared_entry::{
         canonical_bytes, decode_error, ProjectEntry, SharedRow, SharedState, TableChanges,
@@ -41,7 +41,7 @@ pub struct JoinImage {
     roots: Roots,
     residence: BTreeMap<String, CachedResidence>,
     living_members: BTreeSet<String>,
-    install_lock: Vec<CatalogPin>,
+    install: InstallSelection,
     folder: PathBuf,
 }
 
@@ -98,7 +98,7 @@ impl RegistryStore {
                 roots,
                 residence,
                 living_members: crate::hub_store::active_hub_members(conn)?,
-                install_lock: crate::catalog_install_target::read(conn)?.closure,
+                install: crate::catalog_install_target::read(conn)?,
                 folder: self.store_folder().to_owned(),
             })
         })
@@ -610,7 +610,7 @@ impl JoinPlan {
         let mut mapping = BTreeMap::<String, String>::new();
         let a = &own.shared;
         let b = &fleet.shared;
-        let losses = losses::Inputs::new(a, b, &own.install_lock, &fleet.install_lock, &own.folder);
+        let losses = losses::Inputs::new(a, b, &own.install, &fleet.install, &own.folder);
         let machine_name = a
             .rows("member_name")
             .iter()

@@ -5,15 +5,19 @@ use std::{
 
 use serde::Serialize;
 
-use super::{prompt_label, text, CatalogPin, SharedRow, SharedState};
+use super::{prompt_label, text, SharedRow, SharedState};
 use crate::{
-    catalog_install_target::root_kind_name, catalog_installed::held_manifest,
+    catalog_agent::CatalogPin,
+    catalog_install_target::{root_kind_name, InstallSelection, InstalledBy},
+    catalog_installed::held_manifest,
     project_pack::PackIdentity,
 };
 
 pub(super) struct Inputs<'a> {
     local_lock: &'a [CatalogPin],
     fleet_lock: &'a [CatalogPin],
+    /// Packages that arrived with the signed starter list, not by choice.
+    starters: BTreeSet<&'a str>,
     local_uses: &'a [SharedRow],
     local_packs: BTreeMap<&'a str, &'a SharedRow>,
     fleet_packs: BTreeMap<&'a str, &'a SharedRow>,
@@ -39,8 +43,8 @@ impl<'a> Inputs<'a> {
     pub(super) fn new(
         local: &'a SharedState,
         fleet: &'a SharedState,
-        local_lock: &'a [CatalogPin],
-        fleet_lock: &'a [CatalogPin],
+        local_install: &'a InstallSelection,
+        fleet_install: &'a InstallSelection,
         folder: &'a Path,
     ) -> Self {
         fn packs(state: &SharedState) -> BTreeMap<&str, &SharedRow> {
@@ -52,8 +56,14 @@ impl<'a> Inputs<'a> {
                 .collect()
         }
         Self {
-            local_lock,
-            fleet_lock,
+            local_lock: &local_install.closure,
+            fleet_lock: &fleet_install.closure,
+            starters: local_install
+                .pins
+                .iter()
+                .filter(|pin| pin.installed_by == InstalledBy::Default)
+                .map(|pin| pin.name.as_str())
+                .collect(),
             local_uses: local.rows("catalog_use"),
             local_packs: packs(local),
             fleet_packs: packs(fleet),
@@ -136,6 +146,11 @@ impl<'a> Inputs<'a> {
                 )?
                 .title
             });
+            // The other group has its own starter packages, so losing one that
+            // nobody here uses changes nothing for anybody.
+            if used_by.is_empty() && self.starters.contains(name) {
+                continue;
+            }
             packages.push(DroppedPackage {
                 name,
                 version: &pin.version,

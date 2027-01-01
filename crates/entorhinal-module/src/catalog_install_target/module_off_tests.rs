@@ -316,7 +316,9 @@ async fn catalog_install_target_refuses_malformed_module_off_skips() {
         assert_eq!(error.code, "consumer_contract_violation", "{case}");
         assert_eq!(
             error.detail,
-            Some(json!({"module_id":crate::WRITER_MODULE,"field":"skipped"})),
+            Some(
+                json!({"module_id":crate::WRITER_MODULE,"field":"skipped","package":format!("{FLOW_NAME}@1.0.0")})
+            ),
             "{case}"
         );
     }
@@ -394,7 +396,9 @@ async fn catalog_install_target_refuses_module_off_skip_of_installed_flow() {
         assert_eq!(error.code, "consumer_contract_violation", "{case}");
         assert_eq!(
             error.detail,
-            Some(json!({"module_id":crate::WRITER_MODULE,"field":"skipped"})),
+            Some(
+                json!({"module_id":crate::WRITER_MODULE,"field":"skipped","package":format!("{FLOW_NAME}@1.0.0")})
+            ),
             "{case}"
         );
         let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);

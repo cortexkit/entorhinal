@@ -21,10 +21,13 @@ pub(crate) const HUB_SNAPSHOT: &str = "hub.snapshot";
 
 fn registry_is_empty(conn: &Connection) -> rusqlite::Result<bool> {
     // Joining an existing log replaces its install set as well as its projects
-    // and Fonsos, so a computer with only packages still needs a review.
+    // and Fonsos, so a computer with a package somebody chose still needs a
+    // review. Starter packages arrive by themselves on every new computer. If
+    // they counted, no new computer could be set up or join unattended.
     conn.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM project) AND NOT EXISTS(SELECT 1 FROM workspace)
-             AND NOT EXISTS(SELECT 1 FROM agent) AND NOT EXISTS(SELECT 1 FROM catalog_install_lock)",
+             AND NOT EXISTS(SELECT 1 FROM agent)
+             AND NOT EXISTS(SELECT 1 FROM catalog_install_pin WHERE installed_by<>'default')",
         [],
         |r| r.get(0),
     )
@@ -449,7 +452,10 @@ mod tests {
 
     #[test]
     fn hub_snapshot_restore_prunes_only_missing_pending_install_proof() {
-        use crate::catalog_install_target::tests::{pin, replace, selection};
+        use crate::catalog_install_target::{
+            tests::{pin, replace, selection},
+            InstalledBy,
+        };
         use crate::mutations::tests::Fixture;
 
         const KEPT: &str = "@example/kept";
@@ -482,7 +488,11 @@ mod tests {
         for (package, expected) in [(MISSING, None), (KEPT, Some("card"))] {
             let target = Fixture::new("snapshot-proof-target");
             let store = &target.store;
-            replace(store, selection(vec![pin(package)]), "target-pin");
+            // A package somebody chose would stop the snapshot, a starter doesn't.
+            let mut starter = selection(vec![pin(package)]);
+            starter.pins[0].installed_by = InstalledBy::Default;
+            starter.pins[0].card_id = None;
+            replace(store, starter, "target-pin");
             store
                 .db
                 .with_conn_fenced(|tx| {

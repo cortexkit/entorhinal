@@ -130,6 +130,34 @@ fn hub_join_package_losses_lists_an_unused_root_but_not_its_dependency() {
 }
 
 #[test]
+fn hub_join_package_losses_names_a_starter_package_only_if_a_fonso_uses_it() {
+    let local = Fixture::new("join-package-starter");
+    let fleet = Fixture::new("join-package-starter-target");
+    join_agent(&local, "Fonso A", FIRST);
+    held_here(&local, FIRST);
+    for name in [ASSISTANT, "@example/starter"] {
+        select(&local, name, "1.0.0", true);
+        local
+            .store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO catalog_install_pin(name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,set_at_ms)
+                     VALUES(?1,'1.0.0','skill',?2,?3,?4,'default',1)",
+                    [name, &"11".repeat(32), &"22".repeat(32), &"33".repeat(32)],
+                )
+            })
+            .unwrap();
+    }
+    use_package(&local, FIRST, ASSISTANT, "fixture");
+    let plan = capture(&local, &fleet);
+    assert_eq!(
+        plan.report["dropped_packages"],
+        json!([{"name":ASSISTANT,"version":"1.0.0","used_by":["Fonso A"]}])
+    );
+}
+
+#[test]
 fn hub_join_package_losses_ignores_any_version_already_installed_there() {
     let local = Fixture::new("join-package-version");
     let fleet = Fixture::new("join-package-version-target");

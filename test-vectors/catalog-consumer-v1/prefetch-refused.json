@@ -4,6 +4,7 @@
     "code": "consumer_refused",
     "detail": {
       "module_id": "fake-flow-consumer",
+      "package": "@example/vector-flow@2.0.0",
       "refusals": [
         {
           "package": "@example/vector-flow",
