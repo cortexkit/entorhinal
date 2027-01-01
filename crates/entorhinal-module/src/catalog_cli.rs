@@ -13,6 +13,93 @@ use crate::catalog_publish::{
 use serde_json::json;
 use std::{future::Future, time::Duration};
 
+pub(super) async fn label_install_failure(
+    consumer: &subc_client_rs::SubcConsumer,
+    value: &mut Value,
+) {
+    let Some(id) = value["pending_error"]["module_id"].as_str() else {
+        return;
+    };
+    // Display names are only for the human output. The JSON path keeps the
+    // original reply, and a failed lookup must not hide the install status.
+    let names = consumer
+        .catalog_list()
+        .await
+        .ok()
+        .into_iter()
+        .flat_map(|list| list.modules)
+        .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
+        .collect();
+    value["pending_error"]["display_name"] =
+        json!(crate::move_admission::module_display_name(id, &names));
+}
+
+pub(super) fn render_install_status(
+    value: &Value,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    match value["active"]["state"].as_str() {
+        Some("active") => writeln!(out, "This computer has packages ready to use.")?,
+        Some("degraded") => writeln!(out, "Some installed packages cannot be used.")?,
+        _ => writeln!(out, "No packages are ready to use on this computer.")?,
+    }
+    let ready = value["ready"].as_array().into_iter().flatten();
+    if ready.clone().next().is_some() {
+        writeln!(out, "A package change is ready and waiting to take effect.")?;
+    }
+    let skipped: std::collections::BTreeSet<_> = std::iter::once(&value["active"])
+        .chain(ready)
+        .flat_map(|generation| generation["skipped"].as_array().into_iter().flatten())
+        .filter_map(|package| {
+            Some((
+                package["name"].as_str()?,
+                package["version"].as_str()?,
+                package["reason"].as_str()?,
+            ))
+        })
+        .collect();
+    for (name, version, reason) in skipped {
+        let why = match reason {
+            "module_off" => "a module it needs is turned off",
+            "capability_missing" => "it needs a feature this computer does not have",
+            "no_consumer" => "no module on this computer can use it",
+            "dependent_skipped" => "no package that needs it was included",
+            _ => "it cannot be used on this computer",
+        };
+        writeln!(out, "{name}@{version} was left out because {why}.")?;
+    }
+    let error = &value["pending_error"];
+    if let Some(code) = error["code"].as_str() {
+        let package = error["package"].as_str().unwrap_or("the packages");
+        if let Some(id) = error["module_id"].as_str() {
+            let module = error["display_name"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    crate::move_admission::module_display_name(id, &Default::default())
+                });
+            let why = match code {
+                "consumer_refused" => "refused to prepare",
+                "consumer_unavailable" => "is not available to prepare",
+                "source_hash_mismatch" => "found unexpected contents in",
+                "source_hash_pending" => "has not verified the contents of",
+                _ => "could not prepare",
+            };
+            writeln!(out, "{module} {why} {package}.")?;
+        } else {
+            let why = match code {
+                "publisher_trust_required" => "Waiting for approval of the publisher.",
+                "consumer_refused" => "A module refused to prepare the packages.",
+                "consumer_unavailable" => "Waiting for a module to prepare the packages.",
+                "source_hash_mismatch" => "A package's contents did not match what was expected.",
+                _ => "The package change could not be prepared.",
+            };
+            writeln!(out, "{why}")?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Value), String> {
     let (method, directory, field) = if command.verb == "publish-release" {
         (PUBLISH_RELEASE, "release-dir", "release_dir")

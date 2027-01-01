@@ -11,7 +11,9 @@ fn unavailable() -> HandlerError {
     HandlerError {
         code: CODE.into(),
         message: format!("catalog consumer {MODULE} is unavailable"),
-        detail: Some(json!({"module_id":MODULE,"reason":"NoReply"})),
+        detail: Some(
+            json!({"module_id":MODULE,"reason":"NoReply","package":format!("{FLOW}@2.0.0")}),
+        ),
     }
 }
 
@@ -67,7 +69,7 @@ pub(super) async fn record_pending_error() {
         f.handler.commits.notify_waiters();
         frames.push(received.recv().await.unwrap());
         let (failing, reply) = f.record(METHOD, json!({})).await;
-        let expected = json!({"code":CODE,"module_id":MODULE});
+        let expected = json!({"code":CODE,"module_id":MODULE,"package":format!("{FLOW}@2.0.0")});
         assert_eq!(reply["result"]["pending_error"], expected);
         let rows: Vec<_> = reply["result"]["packages"]
             .as_array()
@@ -79,11 +81,14 @@ pub(super) async fn record_pending_error() {
             json!(rows),
             json!([["1.0.0", "active", null], ["2.0.0", "waiting", []]])
         );
-        // The same code catalog.install_status reports from the same store.
-        assert_eq!(
-            install_status(&f).await["pending_error"],
-            json!({"code":CODE})
-        );
+        let op = crate::catalog_install_target::INSTALL_STATUS;
+        let HandlerOutcome::Response(bytes) = f.outcome(DIRECT, op, json!({})).await else {
+            panic!("expected a status reply");
+        };
+        let status = String::from_utf8(bytes).unwrap();
+        let decoded: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(decoded["result"]["pending_error"], expected);
+        let status = format!("  {{\"op\":{op:?},\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{status}}}");
 
         // The next build succeeds: its generation waits for the module's
         // acknowledgement and the failure clears.
@@ -102,9 +107,9 @@ pub(super) async fn record_pending_error() {
         );
         assert!(install_status(&f).await.get("pending_error").is_none());
         sink.cancel.notify_one();
-        (frames, failing, recovered)
+        (frames, failing, status, recovered)
     };
-    let (outcome, (notices, failing, recovered)) =
+    let (outcome, (notices, failing, status, recovered)) =
         tokio::time::timeout(std::time::Duration::from_secs(120), async {
             tokio::join!(stream, client)
         })
@@ -131,6 +136,7 @@ pub(super) async fn record_pending_error() {
         "pending-error.json",
         vec![
             failing,
+            status,
             recovered,
             format!(
                 "  {{\"op\":{watch:?},\"request\":{{}},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":{READER_MODULE:?}}},\"frames\":[{frames}]}}"

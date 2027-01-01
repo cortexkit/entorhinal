@@ -819,10 +819,18 @@ installed-module catalog in subc-daemon 0.62 and later to keep configured module
 listed during a swap. On older daemons without that catalog, a swap can still
 look like absence.
 
-Run `ck packages status --computer [--json]` on this computer to see its active
-and ready generations and their skipped packages. This reads the Direct-only
-`catalog.install_status {}` operation; see the
-[served examples](../test-vectors/catalog-install-target-v1/skipped-generation-status.json).
+The package status on this computer shows what's ready to use, what still
+needs to take effect, and any packages that were left out. A failed preparation
+names the module and package if known. The command-line view
+(`ck packages status --computer`) uses the module's display name; `--json`
+returns the complete `catalog.install_status {}` reply.
+See the served examples for [skipped packages](../test-vectors/catalog-install-target-v1/skipped-generation-status.json)
+and [a stalled update](../test-vectors/catalog-installed-v1/pending-error.json).
+Both `catalog.install_status` and `catalog.installed` report `pending_error`
+with a `code`, optional `module_id`, and optional `package` (`name@version`).
+When a module refuses a group of packages without identifying a specific one,
+the package is omitted. After a restart a recurring build failure is logged on
+the first failed attempt even if its code has not changed.
 The shared selection and both move-readiness digests include skipped packages.
 Trust-waiting diagnostics exclude skips once there is a matching ready or active
 generation. Before such a generation exists, the diagnostics conservatively
@@ -2039,6 +2047,11 @@ scope in the shared local pin set, including with a default registry mapping. Ea
 poll refreshes registry keys and reuses the status-feed verifier, held ETag and
 `?after=` cursor. Existing full-feed recovery rules handle history older than 30
 days or feed rollback. A 304 changes no held status, cursor, ETag or generation.
+Sequence, immutable package identity, and allowed transitions are checked per
+version. A reply authenticates the saved statuses it touches, plus the saved
+ones used to decide whether installed packages can still run. A clean reply
+refreshes the local confirmation times of the other held versions without
+loading their signed documents.
 Prepare retains its existing immediate refresh for requested and pinned scopes;
 it does not enqueue a duplicate background pass.
 

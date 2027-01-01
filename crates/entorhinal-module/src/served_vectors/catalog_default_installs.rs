@@ -554,6 +554,7 @@ async fn default_install_health_manual_install_clears_failure_without_reconcile(
             name: NAME.into(),
             version: VERSION.into(),
             code: "registry_timeout".into(),
+            module_id: None,
         }])
         .unwrap();
     f.handler
@@ -623,6 +624,7 @@ async fn default_install_health_store_install_loads_preexisting_failures() {
             name: NAME.into(),
             version: VERSION.into(),
             code: "key_unknown".into(),
+            module_id: None,
         }])
         .unwrap();
 
@@ -667,6 +669,7 @@ async fn default_install_health_ignores_publisher_trust_required() {
             name: NAME.into(),
             version: VERSION.into(),
             code: "publisher_trust_required".into(),
+            module_id: None,
         }])
         .unwrap();
     f.handler
@@ -700,11 +703,13 @@ async fn default_install_health_ignores_publisher_trust_required() {
                 name: SECOND.into(),
                 version: VERSION.into(),
                 code: "key_unknown".into(),
+                module_id: None,
             },
             Failure {
                 name: NAME.into(),
                 version: VERSION.into(),
                 code: "publisher_trust_required".into(),
+                module_id: None,
             },
         ])
         .unwrap();

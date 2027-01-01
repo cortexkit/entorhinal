@@ -59,7 +59,7 @@ pub struct CatalogAgent {
     pub(super) tasks: Arc<Mutex<CatalogTasks>>,
     /// The code and module of the install worker's last failure, when the
     /// failure names a module. Kept in memory only, beside the stored code.
-    pub(super) install_failure_module: crate::catalog_install_target::FailureModule,
+    pub(super) install_failure_context: crate::catalog_install_target::FailureContextSlot,
 }
 
 #[derive(Default)]
@@ -76,7 +76,7 @@ impl Default for CatalogAgent {
             capabilities: Arc::new(DaemonCapabilities::default()),
             install_records: Arc::default(),
             tasks: Arc::default(),
-            install_failure_module: Arc::default(),
+            install_failure_context: Arc::default(),
         }
     }
 }

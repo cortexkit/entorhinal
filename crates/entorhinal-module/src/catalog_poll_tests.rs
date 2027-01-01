@@ -2104,6 +2104,7 @@ async fn catalog_poll_signed_install_waits_for_catalog_watch_when_capability_is_
             name: entry.name.clone(),
             version: entry.version.clone(),
             code: "no_matching_version".into(),
+            module_id: None,
         }])
         .unwrap();
     let worker = Arc::new(handler.catalog_poll_worker());

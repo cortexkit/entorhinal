@@ -148,6 +148,8 @@ pub struct Failure {
     pub name: String,
     pub version: String,
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
 }
 
 pub(crate) fn failures(

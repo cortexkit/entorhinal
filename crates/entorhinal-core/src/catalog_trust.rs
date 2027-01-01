@@ -58,6 +58,38 @@ impl RegistryStore {
             Option<u64>,
         ) -> Result<(T, TrustWrite), E>,
     ) -> Result<T, E> {
+        self.catalog_trust_transaction_inner(scope, None, action, |_, _| Ok(()))
+    }
+
+    /// Like the full trust transaction, but loads only the prior holds for the
+    /// requested versions. Before recomputing install holds, also validates
+    /// the saved inputs from this registry (or starter bundles) not already
+    /// loaded for the reply. A cursor-only check reads neither set of statuses.
+    pub fn catalog_trust_transaction_for_versions<T, E: From<CatalogWriteError>>(
+        &self,
+        scope: &str,
+        versions: &std::collections::BTreeSet<(String, String)>,
+        action: impl FnOnce(
+            &CatalogRegistry,
+            &[CatalogStatus],
+            Option<u64>,
+        ) -> Result<(T, TrustWrite), E>,
+        validate_effect_inputs: impl FnOnce(&CatalogRegistry, &[CatalogStatus]) -> Result<(), E>,
+    ) -> Result<T, E> {
+        self.catalog_trust_transaction_inner(scope, Some(versions), action, validate_effect_inputs)
+    }
+
+    fn catalog_trust_transaction_inner<T, E: From<CatalogWriteError>>(
+        &self,
+        scope: &str,
+        versions: Option<&std::collections::BTreeSet<(String, String)>>,
+        action: impl FnOnce(
+            &CatalogRegistry,
+            &[CatalogStatus],
+            Option<u64>,
+        ) -> Result<(T, TrustWrite), E>,
+        validate_effect_inputs: impl FnOnce(&CatalogRegistry, &[CatalogStatus]) -> Result<(), E>,
+    ) -> Result<T, E> {
         let mut failure = None;
         let mut changed = false;
         let result = self.db.with_conn_fenced(|tx| {
@@ -68,9 +100,18 @@ impl RegistryStore {
                     .ok_or_else(|| E::from(CatalogWriteError::Refused("scope_unmapped")))?;
                 let registry = read_registries(tx).map_err(sql)?.into_iter().find(|r| r.url == url)
                     .ok_or_else(|| E::from(CatalogWriteError::Refused("registry_unknown")))?;
-                let statuses = read_statuses(tx, Some(&url)).map_err(sql)?;
+                let statuses = match versions {
+                    Some(versions) => read_status_versions(tx, &url, versions),
+                    None => read_statuses(tx, Some(&url)),
+                }.map_err(sql)?;
                 let feed = tx.query_row("SELECT feed_seq FROM catalog_feed WHERE scope=?1 AND registry_url=?2", params![scope,url], |r| unsigned(r, 0)).optional().map_err(sql)?;
                 let (value, write) = action(&registry, &statuses, feed)?;
+                if let Some(versions) = versions.filter(|_| !write.statuses.is_empty() || !write.publisher_revocations.is_empty()) {
+                    let mut inputs = crate::catalog_install_target::status_effect_versions(tx).map_err(sql)?;
+                    inputs.retain(|version| !versions.contains(version));
+                    let inputs = read_status_versions(tx, &url, &inputs).map_err(sql)?;
+                    validate_effect_inputs(&registry, &inputs)?;
+                }
                 if let Some(keys) = write.keys {
                     for key in keys.iter().filter(|key| !registry.keys.contains(key)) {
                         crate::catalog_registry_keys::write_key(tx, &url, key).map_err(sql)?;
@@ -109,8 +150,7 @@ impl RegistryStore {
                         changed |= crate::catalog_freshness::confirm(tx, &row.name, &row.version, now).map_err(sql)?;
                     }
                     if write.confirmed_scope {
-                        let versions = tx.prepare("SELECT name,version FROM catalog_status WHERE registry_url=?1 AND substr(name,1,length(?2)+1)=?2||'/'").map_err(sql)?.query_map(params![url,scope], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-                        for (name,version) in versions { changed |= crate::catalog_freshness::confirm(tx,&name,&version,now).map_err(sql)?; }
+                        changed |= crate::catalog_freshness::confirm_scope(tx, &url, scope, now).map_err(sql)?;
                     }
                 }
                 Ok(value)
@@ -258,9 +298,48 @@ fn read_statuses(
     conn: &rusqlite::Connection,
     url: Option<&str>,
 ) -> rusqlite::Result<Vec<CatalogStatus>> {
-    conn.prepare("SELECT s.name,s.version,s.registry_url,s.sequence,s.changed_at,s.published_at,s.signer_index,s.canonical,s.signature,p.proof FROM catalog_status s LEFT JOIN catalog_starter_proof p USING(name,version) WHERE ?1 IS NULL OR registry_url=?1 OR registry_url IS NULL ORDER BY s.name,s.version")?
-        .query_map([url], |r| Ok(CatalogStatus { name:r.get(0)?, version:r.get(1)?, registry_url:r.get::<_,Option<String>>(2)?.unwrap_or_default(), sequence:unsigned(r, 3)?, changed_at:r.get(4)?, published_at:r.get(5)?, signer_index:unsigned(r, 6)?, canonical:r.get(7)?, signature:r.get(8)?, starter_proof:r.get(9)? }))?
+    conn.prepare(&format!("{STATUS_COLUMNS} WHERE ?1 IS NULL OR registry_url=?1 OR registry_url IS NULL ORDER BY s.name,s.version"))?
+        .query_map([url], read_status)?
         .collect()
+}
+
+const STATUS_COLUMNS: &str = "SELECT s.name,s.version,s.registry_url,s.sequence,s.changed_at,s.published_at,s.signer_index,s.canonical,s.signature,p.proof FROM catalog_status s LEFT JOIN catalog_starter_proof p USING(name,version)";
+
+fn read_status(r: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogStatus> {
+    Ok(CatalogStatus {
+        name: r.get(0)?,
+        version: r.get(1)?,
+        registry_url: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        sequence: unsigned(r, 3)?,
+        changed_at: r.get(4)?,
+        published_at: r.get(5)?,
+        signer_index: unsigned(r, 6)?,
+        canonical: r.get(7)?,
+        signature: r.get(8)?,
+        starter_proof: r.get(9)?,
+    })
+}
+
+fn read_status_versions(
+    conn: &Connection,
+    url: &str,
+    versions: &std::collections::BTreeSet<(String, String)>,
+) -> rusqlite::Result<Vec<CatalogStatus>> {
+    if versions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = conn.prepare(&format!(
+        "{STATUS_COLUMNS} WHERE s.name=?1 AND s.version=?2 AND (registry_url=?3 OR registry_url IS NULL)"
+    ))?;
+    let mut statuses = Vec::new();
+    for (name, version) in versions {
+        statuses.extend(
+            query
+                .query_row(params![name, version, url], read_status)
+                .optional()?,
+        );
+    }
+    Ok(statuses)
 }
 
 fn write_statuses(

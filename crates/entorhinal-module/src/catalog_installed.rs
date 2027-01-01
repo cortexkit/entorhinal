@@ -53,17 +53,21 @@ impl ProjectsHandler {
                 ))
             })
             .await?;
-        // Read after the store: the install worker records the module before
-        // the code, so a module shown here always belongs to the code read.
+        // Read after the store: the install worker records attribution before
+        // the code, so this snapshot can match the two.
         let held = self
             .catalog_agent
-            .install_failure_module
+            .install_failure_context
             .lock()
             .unwrap()
             .clone();
         let mut inventory = inventory;
-        if let Some((code, module_id)) = held {
-            inventory.name_pending_error_module(&code, &module_id);
+        if let Some((code, context)) = held {
+            inventory.name_pending_error_module(
+                &code,
+                &context.module_id,
+                context.package.as_deref(),
+            );
         }
         catalog_sql::until(deadline, METHOD, move || {
             let inventory = inventory

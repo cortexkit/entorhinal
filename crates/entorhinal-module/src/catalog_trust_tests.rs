@@ -39,6 +39,316 @@ fn status_doc() -> Value {
     let v = vectors("status");
     json!({"record":v["records"][0]["record"],"signature":v["records"][0]["signature"]})
 }
+
+fn feed_record(id: usize, record: Value, key: &Value) -> status::FeedRecord {
+    let doc = signed(record, key);
+    status::FeedRecord {
+        id: id.to_string(),
+        record_text: document(&doc["record"]).unwrap(),
+        signature: doc["signature"].as_str().unwrap().into(),
+    }
+}
+
+#[tokio::test]
+async fn catalog_status_feed_checks_only_reply_versions() {
+    let f = Fixture::new(0).await;
+    let mut trust = f.trust();
+    trust.refresh_registry_keys().await.unwrap();
+    let store = trust.store().unwrap();
+    let key = &vectors("statements")["keys"]["registry_status"][0];
+    let mut base = status_doc()["record"].clone();
+    let statuses = (0..2_000)
+        .map(|n| {
+            base["version"] = format!("1.0.{n}").into();
+            let r = feed_record(n, base.clone(), key);
+            CatalogStatus {
+                name: NAME.into(),
+                version: base["version"].as_str().unwrap().into(),
+                registry_url: URL.into(),
+                sequence: 1,
+                changed_at: base["changed_at"].as_str().unwrap().into(),
+                published_at: base["published_at"].as_str().unwrap().into(),
+                signer_index: trust
+                    .registry
+                    .keys
+                    .iter()
+                    .position(|k| k.key_id == "test-registry-1")
+                    .unwrap(),
+                canonical: r.record_text,
+                signature: if n == 1 { "00".repeat(64) } else { r.signature },
+                starter_proof: None,
+            }
+        })
+        .collect();
+    store
+        .catalog_trust_transaction::<_, CatalogError>("@example", |_, _, _| {
+            Ok((
+                (),
+                TrustWrite {
+                    statuses,
+                    feed_seq: Some(2_000),
+                    ..Default::default()
+                },
+            ))
+        })
+        .unwrap();
+    assert_eq!(store.catalog_statuses(URL).unwrap().len(), 2_000);
+
+    let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+    let installed = json!([{"name":NAME,"version":"1.0.0","kind":"skill",
+        "manifest_sha256":"a".repeat(64),"archive_sha256":base["archive_sha256"],
+        "publisher_fingerprint":base["publisher_key"],"root":true}]);
+    db.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,install_pins)
+                VALUES('example-installed','install','active',?1,'',700,'{}')", [installed.to_string()]).unwrap();
+
+    for (version, calls, expected_error, break_install) in [
+        ("1.0.2000", (1, 1), None, false),
+        ("1.0.0", (2, 0), None, false),
+        ("1.0.1", (1, 0), Some("signature_invalid"), false),
+        ("1.0.2001", (1, 1), Some("signature_invalid"), true),
+    ] {
+        if break_install {
+            db.execute(
+                "UPDATE catalog_status SET signature='bad' WHERE name=?1 AND version='1.0.0'",
+                [NAME],
+            )
+            .unwrap();
+        }
+        base["version"] = version.into();
+        base["sequence"] = 2.into();
+        let batch = feed::Batch::new(
+            "@example",
+            2_001,
+            status::FeedMode::After,
+            vec![feed_record(0, base.clone(), key)],
+        );
+        // Every check in this fixture reaches Ed25519 unless restoration of a
+        // saved status fails first. Count reply and install inputs separately.
+        let (result, checks) = feed::count_status_checks(|| {
+            store.catalog_trust_transaction_for_versions::<_, CatalogError>(
+                "@example",
+                &batch.versions(),
+                |registry, rows, cursor| {
+                    let (outcome, statuses) = batch.apply(cursor, rows, registry, None)?;
+                    Ok((
+                        outcome,
+                        TrustWrite {
+                            statuses,
+                            ..Default::default()
+                        },
+                    ))
+                },
+                |registry, rows| feed::validate_effect_inputs(rows, registry, None),
+            )
+        });
+        assert_eq!(checks, calls, "{version}");
+        match expected_error {
+            Some(code) => assert_eq!(result.unwrap_err().code, code),
+            None => {
+                let outcome = result.unwrap();
+                assert!(outcome.is_clean(), "{outcome:?}");
+                assert_eq!(outcome.results.len(), 1);
+            }
+        }
+    }
+    assert_eq!(
+        store.catalog_statuses(URL).unwrap().len(),
+        2_001,
+        "the damaged install input must prevent the final write"
+    );
+}
+
+fn full_feed_reference(
+    seq: u64,
+    mode: status::FeedMode,
+    records: Vec<status::FeedRecord>,
+    stored: &[CatalogStatus],
+    registry: &CatalogRegistry,
+) -> (FeedApply, Vec<CatalogStatus>) {
+    let cursor = Some(2);
+    let state = status::FeedState {
+        feed_seq: cursor,
+        held: stored
+            .iter()
+            .map(|r| {
+                (
+                    format!("{}@{}", r.name, r.version),
+                    restore(r, Some(registry), None).unwrap(),
+                )
+            })
+            .collect(),
+    };
+    let pins = records
+        .iter()
+        .filter_map(|r| {
+            let s: status::StatusRecord = serde_json::from_str(&r.record_text).ok()?;
+            scoped("@example", &s.name, &s.version).is_ok().then(|| {
+                (
+                    format!("{}@{}", s.name, s.version),
+                    status::Pin {
+                        name: s.name,
+                        version: s.version,
+                        archive_sha256: s.archive_sha256,
+                    },
+                )
+            })
+        })
+        .collect();
+    let reply = status::FeedReply::Records {
+        feed_seq: seq,
+        records: records.clone(),
+    };
+    let pure = status::apply_feed(&state, mode, &reply, &registry.status_keys(), &pins);
+    let mut holds = stored.to_vec();
+    let mut writes = Vec::new();
+    let mut changed_packages = std::collections::BTreeSet::new();
+    let results: Vec<_> = pure
+        .records
+        .into_iter()
+        .zip(records)
+        .map(|((id, result), r)| {
+            (
+                id,
+                result.map_err(CatalogError::from).and_then(|_| {
+                    let s: status::StatusRecord = serde_json::from_str(&r.record_text).unwrap();
+                    let pin = status::Pin {
+                        name: s.name.clone(),
+                        version: s.version,
+                        archive_sha256: s.archive_sha256,
+                    };
+                    let a = accept(registry, &holds, &r.record_text, &r.signature, &pin, None)?;
+                    let stored = row(&a.held, &r.signature, &registry.url);
+                    holds.retain(|r| r.name != stored.name || r.version != stored.version);
+                    holds.push(stored.clone());
+                    writes.push(stored);
+                    changed_packages.insert(s.name);
+                    Ok(a.result)
+                }),
+            )
+        })
+        .collect();
+    let cursor_refused = pure
+        .refusal
+        .as_ref()
+        .is_some_and(|r| r.field.as_deref() == Some("feed_seq"));
+    let rollback = results
+        .iter()
+        .any(|(_, r)| r.as_ref().is_err_and(|e| e.code == "feed_rollback"));
+    let all_ok = !cursor_refused && results.iter().all(|(_, r)| r.is_ok());
+    (
+        FeedApply {
+            results,
+            refusal: pure.refusal.map(Into::into),
+            fetch_full: mode == status::FeedMode::After && (cursor_refused || rollback),
+            cursor_advanced: all_ok,
+            changed_packages,
+            full_feed: mode == status::FeedMode::Full,
+            from_seq: cursor,
+            to_seq: if all_ok { Some(seq) } else { cursor },
+        },
+        writes,
+    )
+}
+
+#[tokio::test]
+async fn catalog_status_feed_matches_full_reference() {
+    let f = Fixture::new(0).await;
+    let mut trust = f.trust();
+    trust.refresh_registry_keys().await.unwrap();
+    let key = &vectors("statements")["keys"]["registry_status"][0];
+    let base = status_doc()["record"].clone();
+    let create = |n, patch: &[(&str, Value)]| {
+        let mut s = base.clone();
+        for (k, v) in patch {
+            s[*k] = v.clone();
+        }
+        feed_record(n, s, key)
+    };
+    let first = create(0, &[("sequence", 2.into())]);
+    let held = status::apply_status(
+        None,
+        &first.record_text,
+        &first.signature,
+        &trust.registry.status_keys(),
+        &status::Pin {
+            name: NAME.into(),
+            version: VERSION.into(),
+            archive_sha256: base["archive_sha256"].as_str().unwrap().into(),
+        },
+    )
+    .unwrap()
+    .held;
+    let saved = row(&held, &first.signature, URL);
+    let mut wrong_signature = create(1, &[("sequence", 3.into())]);
+    wrong_signature.signature = "00".repeat(64);
+    let mut revoked_registry = trust.registry.clone();
+    let registry_key = &mut revoked_registry.keys[saved.signer_index];
+    let mut statement = registry_key.statements[0].clone();
+    statement.compromised_from = Some("2026-10-10T00:00:00Z".into());
+    registry_key.statements.push(statement);
+    let variants = [
+        first,
+        create(2, &[]),
+        create(3, &[("sequence", 2.into()), ("reason", "different".into())]),
+        create(4, &[("sequence", 3.into())]),
+        create(
+            5,
+            &[
+                ("sequence", 3.into()),
+                ("publisher_key", "ef".repeat(32).into()),
+            ],
+        ),
+        create(
+            6,
+            &[
+                ("sequence", 4.into()),
+                ("state", "withdrawn".into()),
+                ("reason", "paused".into()),
+            ],
+        ),
+        create(
+            7,
+            &[
+                ("sequence", 3.into()),
+                ("state", "revoked".into()),
+                ("reason", "invalid".into()),
+                ("compromise_from", "2026-10-10T00:00:00Z".into()),
+            ],
+        ),
+        create(
+            8,
+            &[
+                ("sequence", 3.into()),
+                ("archive_sha256", "ef".repeat(32).into()),
+            ],
+        ),
+        wrong_signature,
+    ];
+    let other = create(9, &[("version", "1.1.0".into())]);
+    for (i, left) in variants.iter().enumerate() {
+        for (j, right) in variants.iter().enumerate() {
+            let registry = if (i + j) % 4 == 0 {
+                &revoked_registry
+            } else {
+                &trust.registry
+            };
+            let mode = if i % 2 == 0 {
+                status::FeedMode::After
+            } else {
+                status::FeedMode::Full
+            };
+            let seq = if (i + j) % 13 == 0 { 1 } else { 3 };
+            let records = vec![left.clone(), other.clone(), right.clone()];
+            let batch = feed::Batch::new("@example", seq, mode, records.clone());
+            let rows = std::slice::from_ref(&saved);
+            let (actual, writes) = batch.apply(Some(2), rows, registry, None).unwrap();
+            let (expected, reference_writes) =
+                full_feed_reference(seq, mode, records, rows, registry);
+            assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{i}, {j}");
+            assert_eq!(json!(writes), json!(reference_writes), "{i}, {j}");
+        }
+    }
+}
 fn package_doc() -> Value {
     let v = vectors("record");
     let r = v["valid"]

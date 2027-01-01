@@ -201,6 +201,29 @@ pub fn apply_status(
     pin: &Pin,
 ) -> Result<AppliedStatus, Refusal> {
     let (s, canonical) = parse(text)?;
+    apply_parsed(held, s, canonical, sig, keys, pin)
+}
+
+/// Apply a feed record using its validated identity to find its prior status
+/// and pin. Invalid records are refused before looking up that identity.
+pub fn apply_feed_record<'a>(
+    record: &FeedRecord,
+    keys: &[StatusKey],
+    binding: impl FnOnce(&StatusRecord) -> Option<(Option<&'a HeldStatus>, &'a Pin)>,
+) -> Result<AppliedStatus, Refusal> {
+    let (s, canonical) = parse(&record.record_text)?;
+    let (held, pin) = binding(&s).ok_or_else(|| Refusal::new(RefusalCode::RecordMismatch))?;
+    apply_parsed(held, s, canonical, &record.signature, keys, pin)
+}
+
+fn apply_parsed(
+    held: Option<&HeldStatus>,
+    s: StatusRecord,
+    canonical: String,
+    sig: &str,
+    keys: &[StatusKey],
+    pin: &Pin,
+) -> Result<AppliedStatus, Refusal> {
     let exact_hold = held.filter(|h| !h.bundle_attested && h.canonical == canonical);
     let index = keys
         .iter()

@@ -2476,7 +2476,11 @@ fn call(
                 })?;
             let envelope = serde_json::from_slice(&bytes)
                 .map_err(|error| (EXIT_TRANSPORT, format!("decode response: {error}")))?;
-            unwrap_result(envelope)
+            let mut value = unwrap_result(envelope)?;
+            if method == crate::catalog_install_target::INSTALL_STATUS && !command.json {
+                catalog::label_install_failure(&consumer, &mut value).await;
+            }
+            Ok(value)
         }
     })
 }
@@ -2734,6 +2738,36 @@ fn render(command: &Command, value: &Value, stdout: impl Write) -> io::Result<()
     report.flush()
 }
 
+#[cfg(test)]
+#[test]
+fn catalog_install_status_cli_renders_refusal_and_keeps_json() {
+    let Invocation::Command(mut command) =
+        parse(Face::Catalog, &["status", "--computer"].map(String::from))
+    else {
+        panic!("expected a status command");
+    };
+    let mut value = json!({
+        "active":null,"ready":[],
+        "pending_error":{"code":"consumer_refused","module_id":"example-worker","package":"@example/lesson@1.2.3"}
+    });
+    command.json = true;
+    let mut out = Vec::new();
+    render(&command, &value, &mut out).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), value);
+
+    command.json = false;
+    out.clear();
+    value["pending_error"]["display_name"] = json!("Example Lessons");
+    render(&command, &value, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        concat!(
+            "No packages are ready to use on this computer.\n",
+            "Example Lessons refused to prepare @example/lesson@1.2.3.\n",
+        )
+    );
+}
+
 fn render_report(command: &Command, value: &Value, report: &mut impl Write) -> io::Result<()> {
     macro_rules! line {
         ($($arg:tt)*) => { writeln!(report, $($arg)*)? };
@@ -2949,6 +2983,7 @@ fn render_report(command: &Command, value: &Value, report: &mut impl Write) -> i
             )
         ),
         (Face::Projects, "owned-remotes") => line!("{}", format_owned_remotes(value)),
+        (Face::Catalog, "status") => catalog::render_install_status(value, report)?,
         (Face::Catalog, "withdraw" | "unwithdraw") => {
             line!("{}", catalog::format_status_change(value));
         }

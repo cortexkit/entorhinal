@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+mod feed;
 mod install_cache;
 pub(crate) use install_cache::{InstallRecords, RegistryPass};
 
@@ -187,22 +188,32 @@ fn accept(
         .find(|r| r.name == pin.name && r.version == pin.version)
         .map(|r| restore(r, Some(registry), root))
         .transpose()?;
-    if held
-        .as_ref()
-        .is_some_and(|h| h.record().archive_sha256 != pin.archive_sha256)
-    {
+    check_archive(held.as_ref(), pin)?;
+    let applied = status::apply_status(held.as_ref(), text, sig, &registry.status_keys(), pin)?;
+    check_publication(held.as_ref(), &applied.held)?;
+    Ok(applied)
+}
+
+fn check_archive(held: Option<&status::HeldStatus>, pin: &status::Pin) -> Result<(), CatalogError> {
+    if held.is_some_and(|h| h.record().archive_sha256 != pin.archive_sha256) {
         return Err(mismatch("archive_sha256"));
     }
-    let applied = status::apply_status(held.as_ref(), text, sig, &registry.status_keys(), pin)?;
+    Ok(())
+}
+
+fn check_publication(
+    held: Option<&status::HeldStatus>,
+    next: &status::HeldStatus,
+) -> Result<(), CatalogError> {
     if let Some(prior) = held {
-        if prior.record().published_at != applied.held.record().published_at {
+        if prior.record().published_at != next.record().published_at {
             return Err(mismatch("published_at"));
         }
-        if prior.record().publisher_key != applied.held.record().publisher_key {
+        if prior.record().publisher_key != next.record().publisher_key {
             return Err(mismatch("publisher_key"));
         }
     }
-    Ok(applied)
+    Ok(())
 }
 
 fn status_for_review<'a>(
@@ -338,10 +349,12 @@ impl CatalogTrust {
     }
     pub fn for_scope(store: RegistryStore, scope: &str) -> Result<Self, CatalogError> {
         scope_path(scope)?;
-        let registry = store
-            .catalog_trust_transaction::<_, CatalogError>(scope, |registry, _, _| {
-                Ok((registry.clone(), TrustWrite::default()))
-            })?;
+        let registry = store.catalog_trust_transaction_for_versions::<_, CatalogError>(
+            scope,
+            &Default::default(),
+            |registry, _, _| Ok((registry.clone(), TrustWrite::default())),
+            |_, _| Ok(()),
+        )?;
         let allowlist = store
             .catalog_registries()
             .map_err(store_error)?
@@ -427,68 +440,74 @@ impl CatalogTrust {
         // refused. In particular, a bad item must not conceal a later compromise.
         let store = self.store()?;
         let (registry, refusals) = sql(&self.sql, move || {
-            store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, _, _| {
-                identity(&expected, current)?;
-                let mut next = current.clone();
-                let mut pure = RegistryKeys {
-                    registry: current.url.clone(),
-                    pinned_roots: current.roots.clone(),
-                    held_statements: current
-                        .keys
-                        .iter()
-                        .flat_map(|key| key.statements.iter().cloned())
-                        .collect(),
-                };
-                let mut refusals = Vec::new();
-                for link in &links {
-                    let result = (|| {
-                        let text = document(&link["statement"])?;
-                        let sig = link["signature"].as_str().unwrap_or("");
-                        if apply_registry_key(&mut pure, &text, sig)? == KeyApply::Duplicate {
-                            return Ok(());
+            store.catalog_trust_transaction_for_versions::<_, CatalogError>(
+                &scope,
+                &Default::default(),
+                |current, _, _| {
+                    identity(&expected, current)?;
+                    let mut next = current.clone();
+                    let mut pure = RegistryKeys {
+                        registry: current.url.clone(),
+                        pinned_roots: current.roots.clone(),
+                        held_statements: current
+                            .keys
+                            .iter()
+                            .flat_map(|key| key.statements.iter().cloned())
+                            .collect(),
+                    };
+                    let mut refusals = Vec::new();
+                    for link in &links {
+                        let result = (|| {
+                            let text = document(&link["statement"])?;
+                            let sig = link["signature"].as_str().unwrap_or("");
+                            if apply_registry_key(&mut pure, &text, sig)? == KeyApply::Duplicate {
+                                return Ok(());
+                            }
+                            let statement =
+                                pure.held_statements.last().expect("accepted statement");
+                            // Legacy identities and removed roots still occupy their signer slots.
+                            if next.keys.iter().any(|key| {
+                                (key.key_id == statement.key_id
+                                    || key.public_key == statement.public_key)
+                                    && !(key.key_id == statement.key_id
+                                        && key.public_key == statement.public_key
+                                        && key.root_active.is_none())
+                            }) {
+                                pure.held_statements.pop();
+                                return Err(Refusal::new(RefusalCode::KeyConflict).into());
+                            }
+                            if let Some(key) =
+                                next.keys.iter_mut().find(|k| k.key_id == statement.key_id)
+                            {
+                                key.statements.push(statement.clone());
+                            } else {
+                                next.keys.push(RegistryKey {
+                                    signer_index: next.keys.len(),
+                                    key_id: statement.key_id.clone(),
+                                    public_key: statement.public_key.clone(),
+                                    root_active: None,
+                                    statements: vec![statement.clone()],
+                                });
+                            }
+                            Ok::<_, CatalogError>(())
+                        })();
+                        if let Err(e) = result {
+                            refusals.push((
+                                e,
+                                entorhinal_catalog::sha256_hex(link.to_string().as_bytes()),
+                            ));
                         }
-                        let statement = pure.held_statements.last().expect("accepted statement");
-                        // Legacy identities and removed roots still occupy their signer slots.
-                        if next.keys.iter().any(|key| {
-                            (key.key_id == statement.key_id
-                                || key.public_key == statement.public_key)
-                                && !(key.key_id == statement.key_id
-                                    && key.public_key == statement.public_key
-                                    && key.root_active.is_none())
-                        }) {
-                            pure.held_statements.pop();
-                            return Err(Refusal::new(RefusalCode::KeyConflict).into());
-                        }
-                        if let Some(key) =
-                            next.keys.iter_mut().find(|k| k.key_id == statement.key_id)
-                        {
-                            key.statements.push(statement.clone());
-                        } else {
-                            next.keys.push(RegistryKey {
-                                signer_index: next.keys.len(),
-                                key_id: statement.key_id.clone(),
-                                public_key: statement.public_key.clone(),
-                                root_active: None,
-                                statements: vec![statement.clone()],
-                            });
-                        }
-                        Ok::<_, CatalogError>(())
-                    })();
-                    if let Err(e) = result {
-                        refusals.push((
-                            e,
-                            entorhinal_catalog::sha256_hex(link.to_string().as_bytes()),
-                        ));
                     }
-                }
-                Ok((
-                    (next.clone(), refusals),
-                    TrustWrite {
-                        keys: (!read_only && next.keys != current.keys).then_some(next.keys),
-                        ..Default::default()
-                    },
-                ))
-            })
+                    Ok((
+                        (next.clone(), refusals),
+                        TrustWrite {
+                            keys: (!read_only && next.keys != current.keys).then_some(next.keys),
+                            ..Default::default()
+                        },
+                    ))
+                },
+                |_, _| Ok(()),
+            )
         })
         .await?;
         self.registry = registry;
@@ -1035,21 +1054,26 @@ impl CatalogTrust {
                 let expected = self.registry.clone();
                 let now = (self.clock)();
                 sql(&self.sql, move || {
-                    store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, _, _| {
-                        identity(&expected, current)?;
-                        Ok((
-                            (),
-                            if read_only {
-                                TrustWrite::default()
-                            } else {
-                                TrustWrite {
-                                    confirmed_at_ms: Some(now),
-                                    confirmed_scope: true,
-                                    ..Default::default()
-                                }
-                            },
-                        ))
-                    })
+                    store.catalog_trust_transaction_for_versions::<_, CatalogError>(
+                        &scope,
+                        &Default::default(),
+                        |current, _, _| {
+                            identity(&expected, current)?;
+                            Ok((
+                                (),
+                                if read_only {
+                                    TrustWrite::default()
+                                } else {
+                                    TrustWrite {
+                                        confirmed_at_ms: Some(now),
+                                        confirmed_scope: true,
+                                        ..Default::default()
+                                    }
+                                },
+                            ))
+                        },
+                        |_, _| Ok(()),
+                    )
                 })
                 .await?;
                 self.feed_position = after;
@@ -1092,148 +1116,44 @@ impl CatalogTrust {
             let store = self.store()?;
             let root = self.cortexkit_root.clone();
             let now = (self.clock)();
+            let batch = feed::Batch::new(&scope, seq, mode, records);
+            let versions = batch.versions();
             let (outcome, observed) = sql(&self.sql, move || {
-                store.catalog_trust_transaction::<_, CatalogError>(
+                store.catalog_trust_transaction_for_versions::<_, CatalogError>(
                     &scope,
+                    &versions,
                     |current, rows, cursor| {
                         identity(&expected, current)?;
                         let current = if read_only { &expected } else { current };
-                        let mut state = status::FeedState {
-                            feed_seq: cursor,
-                            ..Default::default()
-                        };
-                        for r in rows {
-                            let held = restore(r, Some(current), root.as_deref())?;
-                            state.held.insert(format!("{}@{}", r.name, r.version), held);
+                        let (mut outcome, statuses) =
+                            batch.apply(cursor, rows, current, root.as_deref())?;
+                        if read_only {
+                            outcome.to_seq = cursor;
+                            // Unchanged versions still come from the store. A
+                            // review only needs the latest writes it cannot see there.
+                            let observed = statuses
+                                .into_iter()
+                                .map(|r| ((r.name.clone(), r.version.clone()), r))
+                                .collect::<std::collections::BTreeMap<_, _>>()
+                                .into_values()
+                                .collect();
+                            let observed = (!outcome.results.is_empty() || outcome.cursor_advanced)
+                                .then(|| std::sync::Arc::new(observed));
+                            Ok(((outcome, observed), TrustWrite::default()))
+                        } else {
+                            let write = TrustWrite {
+                                statuses,
+                                feed_seq: outcome.cursor_advanced.then_some(seq),
+                                feed_etag: response.etag,
+                                confirmed_at_ms: Some(now),
+                                confirmed_scope: outcome.cursor_advanced
+                                    && outcome.refusal.is_none(),
+                                ..Default::default()
+                            };
+                            Ok(((outcome, None), write))
                         }
-                        let mut pins = std::collections::BTreeMap::new();
-                        for record in &records {
-                            if let Ok(s) =
-                                serde_json::from_str::<status::StatusRecord>(&record.record_text)
-                            {
-                                if scoped(&scope, &s.name, &s.version).is_ok() {
-                                    pins.insert(
-                                        format!("{}@{}", s.name, s.version),
-                                        status::Pin {
-                                            name: s.name,
-                                            version: s.version,
-                                            archive_sha256: s.archive_sha256,
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        let pure = status::apply_feed(
-                            &state,
-                            mode,
-                            &status::FeedReply::Records {
-                                feed_seq: seq,
-                                records: records.clone(),
-                            },
-                            &current.status_keys(),
-                            &pins,
-                        );
-                        let mut write = TrustWrite {
-                            confirmed_at_ms: Some(now),
-                            ..Default::default()
-                        };
-                        let mut holds = rows.to_vec();
-                        let mut results = Vec::new();
-                        let mut changed_packages = std::collections::BTreeSet::new();
-                        let full_feed = mode == status::FeedMode::Full;
-                        if pure
-                            .refusal
-                            .as_ref()
-                            .is_some_and(|r| r.field.as_deref() == Some("feed_seq"))
-                        {
-                            return Ok((
-                                (
-                                    FeedApply {
-                                        results,
-                                        refusal: pure.refusal.map(Into::into),
-                                        fetch_full: matches!(
-                                            pure.next_step,
-                                            status::NextStep::FetchFullFeed
-                                        ),
-                                        cursor_advanced: false,
-                                        changed_packages,
-                                        full_feed,
-                                        from_seq: cursor,
-                                        to_seq: cursor,
-                                    },
-                                    None,
-                                ),
-                                if read_only {
-                                    TrustWrite::default()
-                                } else {
-                                    write
-                                },
-                            ));
-                        }
-                        for (record, (_, result)) in records.iter().zip(pure.records) {
-                            let result = result.map_err(CatalogError::from).and_then(|_| {
-                                let s: status::StatusRecord =
-                                    serde_json::from_str(&record.record_text).map_err(|_| {
-                                        CatalogError::new("status_invalid", "invalid status")
-                                    })?;
-                                let pin = status::Pin {
-                                    name: s.name.clone(),
-                                    version: s.version.clone(),
-                                    archive_sha256: s.archive_sha256.clone(),
-                                };
-                                let applied = accept(
-                                    current,
-                                    &holds,
-                                    &record.record_text,
-                                    &record.signature,
-                                    &pin,
-                                    root.as_deref(),
-                                )?;
-                                let stored = row(&applied.held, &record.signature, &current.url);
-                                holds.retain(|r| {
-                                    r.name != stored.name || r.version != stored.version
-                                });
-                                holds.push(stored.clone());
-                                write.statuses.push(stored);
-                                changed_packages.insert(s.name);
-                                Ok(applied.result)
-                            });
-                            results.push((record.id.clone(), result));
-                        }
-                        let all_ok = results.iter().all(|(_, r)| r.is_ok());
-                        if all_ok {
-                            write.feed_seq = Some(seq);
-                            write.feed_etag = response.etag.clone();
-                            write.confirmed_scope = pure.refusal.is_none();
-                        }
-                        let rollback = results
-                            .iter()
-                            .any(|(_, r)| r.as_ref().is_err_and(|e| e.code == "feed_rollback"));
-                        Ok((
-                            (
-                                FeedApply {
-                                    results,
-                                    refusal: pure.refusal.map(Into::into),
-                                    fetch_full: mode == status::FeedMode::After && rollback,
-                                    cursor_advanced: all_ok,
-                                    changed_packages,
-                                    full_feed,
-                                    from_seq: cursor,
-                                    to_seq: if all_ok && !read_only {
-                                        Some(seq)
-                                    } else {
-                                        cursor
-                                    },
-                                },
-                                read_only.then(|| std::sync::Arc::new(holds)),
-                            ),
-                            if read_only {
-                                TrustWrite::default()
-                            } else {
-                                write
-                            },
-                        ))
                     },
+                    |current, rows| feed::validate_effect_inputs(rows, current, root.as_deref()),
                 )
             })
             .await?;

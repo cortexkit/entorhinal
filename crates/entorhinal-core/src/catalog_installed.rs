@@ -38,19 +38,58 @@ pub struct CatalogInstalled {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PendingError {
     code: String,
-    /// The module that uses these packages and caused the failure, when the
-    /// caller knows it. The store keeps only the code.
     #[serde(skip_serializing_if = "Option::is_none")]
     module_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    package: Option<String>,
+    #[serde(skip)]
+    from_build: bool,
+}
+
+impl PendingError {
+    pub(crate) fn build(code: String) -> Self {
+        Self {
+            code,
+            module_id: None,
+            package: None,
+            from_build: true,
+        }
+    }
+
+    pub(crate) fn signed_default(failure: &crate::catalog_default_install::Failure) -> Self {
+        Self {
+            code: failure.code.clone(),
+            module_id: failure.module_id.clone(),
+            package: failure
+                .module_id
+                .as_ref()
+                .map(|_| format!("{}@{}", failure.name, failure.version)),
+            from_build: false,
+        }
+    }
+
+    /// Build attribution is not durable, and must not be paired with a
+    /// different code or with a signed default that happened to fail too.
+    pub fn set_build_context(&mut self, code: &str, module_id: &str, package: Option<&str>) {
+        if self.from_build && self.code == code {
+            self.module_id = Some(module_id.to_owned());
+            self.package = package.map(str::to_owned);
+        }
+    }
 }
 
 impl CatalogInstalled {
     /// Name the module behind the failure, only when `code` is the code this
     /// inventory was read with. A module recorded for another code is stale
     /// and is left out.
-    pub fn name_pending_error_module(&mut self, code: &str, module_id: &str) {
-        if let Some(error) = self.pending_error.as_mut().filter(|e| e.code == code) {
-            error.module_id = Some(module_id.to_owned());
+    pub fn name_pending_error_module(
+        &mut self,
+        code: &str,
+        module_id: &str,
+        package: Option<&str>,
+    ) {
+        if let Some(error) = &mut self.pending_error {
+            error.set_build_context(code, module_id, package);
         }
     }
 }
@@ -587,11 +626,7 @@ fn read_installed(
         packages,
         updates,
         auto_updates: crate::catalog_auto_updates::read_current(conn, hub_ready),
-        pending_error: crate::catalog_install_target::reported_pending_error(conn, &selection)?
-            .map(|code| PendingError {
-                code,
-                module_id: None,
-            }),
+        pending_error: crate::catalog_install_target::reported_pending_error(conn, &selection)?,
     })
 }
 

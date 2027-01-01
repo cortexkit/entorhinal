@@ -526,26 +526,111 @@ pub(super) struct Work {
     writer: Arc<tokio::sync::Mutex<()>>,
     health: Arc<crate::HealthGauges>,
     clock: fn() -> i64,
-    failure_module: FailureModule,
+    failure_context: FailureContextSlot,
 }
 
-/// The install worker's last failure code paired with the module it names.
-/// `catalog.installed` shows the module only while this code equals the
-/// stored code it serves, so after a restart the module is left out until the
-/// next build attempt instead of being paired with the wrong failure.
-pub(super) type FailureModule = Arc<Mutex<Option<(String, String)>>>;
+/// Attribution belongs to the failure code observed by the current worker.
+/// A restarted worker fills it in on the next failed build.
+pub(super) type FailureContextSlot = Arc<Mutex<Option<(String, FailureContext)>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FailureContext {
+    pub(super) module_id: String,
+    pub(super) package: Option<String>,
+}
+
+impl FailureContext {
+    fn from_error(error: &HandlerError) -> Option<Self> {
+        let detail = error.detail.as_ref()?;
+        let module_id = failure_module(error)?;
+        let package = detail["package"].as_str().map(str::to_owned).or_else(|| {
+            let name = detail["name"].as_str()?;
+            let version = detail["version"].as_str()?;
+            Some(format!("{name}@{version}"))
+        });
+        Some(Self { module_id, package })
+    }
+}
 
 /// The module a failed install build names, when it is a module that uses
 /// these packages. A failure to read the daemon's module list names
-/// "daemon", and a package kind no module checks names this module; neither
-/// is a module the person could look at, so both are left out.
+/// "daemon", and a package kind no module checks names the writer as a
+/// placeholder. Neither failure identifies a module that uses the package.
 fn failure_module(error: &HandlerError) -> Option<String> {
+    if catalog_consumer::names_no_consumer(error) {
+        return None;
+    }
     error
         .detail
         .as_ref()
         .and_then(|detail| detail["module_id"].as_str())
-        .filter(|module| !matches!(*module, "daemon" | crate::WRITER_MODULE))
+        .filter(|module| *module != "daemon")
         .map(str::to_owned)
+}
+
+fn log_build_failure(
+    last_reported: &mut Option<(String, Option<FailureContext>)>,
+    error: Option<&HandlerError>,
+) {
+    let reported = error.map(|e| (e.code.clone(), FailureContext::from_error(e)));
+    if *last_reported == reported {
+        return;
+    }
+    *last_reported = reported;
+    if let Some((error, (_, context))) = error.zip(last_reported.as_ref()) {
+        let module_id = context.as_ref().map(|c| c.module_id.as_str());
+        let package = context.as_ref().and_then(|c| c.package.as_deref());
+        tracing::warn!(code = %error.code, message = %error.message, detail = ?error.detail,
+            module_id, package, "computer install generation not ready");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_install_failure_logs_once_per_start() {
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Output {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Output::default();
+    let writer = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let error = HandlerError {
+        code: "consumer_refused".into(),
+        message: "Package refused".into(),
+        detail: Some(json!({"module_id":"example-worker","package":"@example/lesson@1.2.3"})),
+    };
+    crate::test_logs::with_default(subscriber, || {
+        for _ in 0..2 {
+            let mut last_reported = None;
+            log_build_failure(&mut last_reported, Some(&error));
+            log_build_failure(&mut last_reported, Some(&error));
+        }
+    });
+    let bytes = output.0.lock().unwrap();
+    let lines: Vec<_> = std::str::from_utf8(&bytes).unwrap().lines().collect();
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+        assert!(
+            line.contains("computer install generation not ready"),
+            "{line}"
+        );
+        assert!(line.contains("module_id=\"example-worker\""), "{line}");
+        assert!(line.contains("package=\"@example/lesson@1.2.3\""), "{line}");
+    }
 }
 
 #[derive(Clone)]
@@ -648,18 +733,19 @@ impl Work {
     }
 
     /// Record the outcome of one install-set build: the failure `code` to
-    /// store (None after a successful build) and the module the failure
-    /// names. Returns whether either changed, so the caller can wake watchers.
+    /// store (None after a successful build) and its attribution. Returns
+    /// whether either changed, so the caller can wake watchers.
     pub(super) async fn record_build_failure(
         &self,
         code: Option<String>,
         error: Option<&HandlerError>,
     ) -> bool {
-        // Record the module before the code, so a reader that sees the new
-        // stored code also sees its module.
-        let held = code.clone().zip(error.and_then(failure_module));
-        let module_changed = {
-            let mut slot = self.failure_module.lock().unwrap();
+        // Store attribution before the code, so readers can match them. A
+        // content hash mismatch keeps its code in the source failure record.
+        let held =
+            error.and_then(|error| Some((error.code.clone(), FailureContext::from_error(error)?)));
+        let context_changed = {
+            let mut slot = self.failure_context.lock().unwrap();
             let changed = *slot != held;
             *slot = held;
             changed
@@ -668,7 +754,7 @@ impl Work {
             .db(move |store| Ok(store.catalog_set_install_error(code.as_deref(), None)?))
             .await
             .unwrap_or(false);
-        code_changed || module_changed
+        code_changed || context_changed
     }
 
     async fn open_trust(
@@ -2566,7 +2652,10 @@ impl Work {
         let skipped = skipped_packages(&selection, &requires, &catalog, &local);
         let mut packages = prepared_packages(&selection, &candidates);
         packages.retain(|package| !skipped.contains_key(&package.pin.name));
-        let consumers = catalog.discover(self.daemon.as_ref(), &packages).await?;
+        let consumers = catalog
+            .discover(self.daemon.as_ref(), &packages)
+            .await
+            .map_err(|error| catalog.attribute_install_failure(error, &packages))?;
         let resolved = resolve(
             &roots,
             &candidates,
@@ -2620,7 +2709,8 @@ impl Work {
         } else {
             let (mut checks, module_off) =
                 catalog_consumer::check_install_target(&consumers, &generation, &packages, &active)
-                    .await?;
+                    .await
+                    .map_err(|error| catalog.attribute_install_failure(error, &packages))?;
             if !module_off.is_empty() {
                 // Leave out what a consumer skipped for a turned-off module,
                 // and every package reached only through those. A consumer
@@ -2848,7 +2938,17 @@ impl ProjectsHandler {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let selected_incarnation = snapshot.selection.incarnation_digest();
-        let pending_error = snapshot.pending_error_code().map(str::to_owned);
+        let mut pending_error = snapshot.pending_error();
+        if let (Some(error), Some((code, context))) = (
+            &mut pending_error,
+            self.catalog_agent
+                .install_failure_context
+                .lock()
+                .unwrap()
+                .as_ref(),
+        ) {
+            error.set_build_context(code, &context.module_id, context.package.as_deref());
+        }
         let mut active = Value::Null;
         let mut ready = Vec::new();
         for (generation, facts) in snapshot.generations {
@@ -2874,8 +2974,8 @@ impl ProjectsHandler {
             }
         }
         let mut reply = json!({"active":active,"ready":ready});
-        if let Some(code) = pending_error {
-            reply["pending_error"] = json!({"code":code});
+        if let Some(error) = pending_error {
+            reply["pending_error"] = json!(error);
         }
         if !snapshot.default_errors.is_empty() {
             reply["default_install_errors"] = json!(snapshot.default_errors);
@@ -3125,7 +3225,7 @@ impl ProjectsHandler {
             writer: self.writer.clone(),
             health: self.health.clone(),
             clock: self.clock,
-            failure_module: self.catalog_agent.install_failure_module.clone(),
+            failure_context: self.catalog_agent.install_failure_context.clone(),
         }
     }
 
@@ -3155,6 +3255,9 @@ impl ProjectsHandler {
             let retry = Duration::from_secs(15);
             let mut tick = tokio::time::interval_at(Instant::now() + retry, retry);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // The stored failure may already have this code after a restart.
+            // Log the first failed attempt anyway, then only log changes.
+            let mut last_reported = None;
             loop {
                 if let Some(changes) = &mut catalog_changes {
                     changes.mark_unchanged();
@@ -3210,9 +3313,7 @@ impl ProjectsHandler {
                     error: error.as_ref().map(|error| error.code.clone()),
                     missing_role,
                 });
-                if let Some(error) = error.filter(|_| failure_changed) {
-                    tracing::warn!(code = %error.code, message = %error.message, detail = ?error.detail, "computer install generation not ready");
-                }
+                log_build_failure(&mut last_reported, error.as_ref());
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {

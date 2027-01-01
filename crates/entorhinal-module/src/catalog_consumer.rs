@@ -101,6 +101,20 @@ pub(super) fn is_missing_role(error: &HandlerError) -> bool {
         && error.detail.as_ref().and_then(|d| d["reason"].as_str()) == Some(ROLE_NOT_PROVIDED)
 }
 
+const NO_CONSUMER: &str = "no consumer for ";
+
+pub(super) fn names_no_consumer(error: &HandlerError) -> bool {
+    error.code == "consumer_unavailable"
+        && error.detail.as_ref().is_some_and(|d| {
+            d["module_id"] == WRITER_MODULE
+                && d["reason"].as_str().is_some_and(|r| {
+                    // `unavailable` formats the input as Debug, including quotes.
+                    r.strip_prefix('"')
+                        .is_some_and(|s| s.starts_with(NO_CONSUMER))
+                })
+        })
+}
+
 /// A final consumer refusal, carrying the refusal details unchanged.
 fn refused(module: &str, refusals: Value) -> HandlerError {
     HandlerError {
@@ -248,6 +262,29 @@ impl InstalledCatalog {
             .collect()
     }
 
+    /// Name the package only if the reply identifies one requested version,
+    /// or if the failing module was asked about just one package.
+    pub(super) fn attribute_install_failure(
+        &self,
+        error: HandlerError,
+        packages: &[PreparedPackage],
+    ) -> HandlerError {
+        let Some(entry) = error
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("module_id"))
+            .and_then(Value::as_str)
+            .and_then(|id| self.enabled.iter().find(|entry| entry.module_id == id))
+        else {
+            return error;
+        };
+        let kinds: Vec<_> = declared_kinds(entry).collect();
+        attribute_package(
+            error,
+            packages.iter().filter(|p| kinds.contains(&p.pin.kind)),
+        )
+    }
+
     /// Capability tokens (`cap/<area>[.<verb>]@<major>`) that listed modules
     /// not turned off declare, whether or not they are running yet. A token
     /// declared only by a module that is starting or updating is on its way,
@@ -336,14 +373,61 @@ impl InstalledCatalog {
                 .iter()
                 .any(|consumer| consumer.kinds.contains(&kind))
             {
-                return Err(unavailable(
-                    WRITER_MODULE,
-                    format!("no consumer for {kind:?}"),
-                ));
+                return Err(unavailable(WRITER_MODULE, format!("{NO_CONSUMER}{kind:?}")));
             }
         }
         Ok(consumers)
     }
+}
+
+fn attribute_package<'a>(
+    mut error: HandlerError,
+    requested: impl Iterator<Item = &'a PreparedPackage> + Clone,
+) -> HandlerError {
+    if let Some(detail) = error.detail.as_mut().and_then(Value::as_object_mut) {
+        if let Some((name, version)) = failed_package(detail, requested) {
+            detail.insert("package".into(), json!(format!("{name}@{version}")));
+        }
+    }
+    error
+}
+
+fn failed_package<'a>(
+    detail: &serde_json::Map<String, Value>,
+    requested: impl Iterator<Item = &'a PreparedPackage> + Clone,
+) -> Option<(&'a str, &'a str)> {
+    let mut found = None;
+    let identities = detail
+        .get("refusals")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let name = row["package"].as_str().or_else(|| row["name"].as_str())?;
+            Some((name, row["version"].as_str()))
+        });
+    for (name, version) in identities {
+        let mut matches = requested
+            .clone()
+            .filter(|p| p.pin.name == name && version.is_none_or(|v| p.pin.version == v));
+        let package = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let identity = (package.pin.name.as_str(), package.pin.version.as_str());
+        if found.is_some_and(|prior| prior != identity) {
+            return None;
+        }
+        found = Some(identity);
+    }
+    found.or_else(|| {
+        let mut requested = requested;
+        let p = requested.next()?;
+        requested
+            .next()
+            .is_none()
+            .then_some((p.pin.name.as_str(), p.pin.version.as_str()))
+    })
 }
 
 fn declared_capabilities(entry: &CatalogEntry) -> impl Iterator<Item = &str> {
@@ -720,7 +804,16 @@ async fn check_details(
                 }
                 Ok(object)
             })
-            .transpose()?;
+            .transpose()
+            .map_err(|mut error| {
+                if skips.is_some() {
+                    let detail = error.detail.get_or_insert_with(|| json!({}));
+                    if let Some(fields) = detail.as_object_mut() {
+                        fields.insert("module_id".into(), json!(&consumer.module));
+                    }
+                }
+                error
+            })?;
         let picks = reply
             .get("card_picks")
             .map(|picks| {
@@ -1276,16 +1369,25 @@ fn check_github_hashes(
                 code: "source_hash_mismatch".into(),
                 message: format!("GitHub skill {name} has a different content hash"),
                 detail: Some(
-                    json!({"name":name,"version":version,"expected":hash,"actual":reported}),
+                    json!({"module_id":module,"name":name,"version":version,"expected":hash,"actual":reported}),
                 ),
             });
         }
     }
     if expected.len() != actual.len() {
-        return Err(HandlerError::new(
-            "source_hash_pending",
-            "waiting for the skill consumer to report GitHub content hashes",
-        ));
+        let mut missing = expected
+            .iter()
+            .filter(|(name, _)| !actual.contains_key(**name));
+        let mut detail = json!({"module_id":module});
+        if let (Some((name, (version, _))), None) = (missing.next(), missing.next()) {
+            detail["name"] = json!(name);
+            detail["version"] = json!(version);
+        }
+        return Err(HandlerError {
+            code: "source_hash_pending".into(),
+            message: "waiting for the skill consumer to report GitHub content hashes".into(),
+            detail: Some(detail),
+        });
     }
     Ok(())
 }
@@ -1302,16 +1404,29 @@ pub(super) async fn prefetch_consumers(
     if packages.is_empty() {
         return Ok(Default::default());
     }
-    let consumers = tokio::time::timeout_at(deadline, discover(daemon, packages))
-        .await
-        .map_err(|e| unavailable("daemon", e))??;
+    // The daemon can change capabilities between checking and prefetching.
+    // Attribute failures to the packages in this request, not the earlier one.
+    let consumers = tokio::time::timeout_at(deadline, async {
+        let catalog = InstalledCatalog::read(daemon).await?;
+        catalog
+            .discover(daemon, packages)
+            .await
+            .map_err(|error| catalog.attribute_install_failure(error, packages))
+    })
+    .await
+    .map_err(|e| unavailable("daemon", e))??;
     for checked in checks {
         if !consumers.iter().any(|c| {
             c.module == checked.module_id && checked.kinds.iter().all(|k| c.kinds.contains(k))
         }) {
-            return Err(unavailable(
-                &checked.module_id,
-                "checked consumer disappeared or changed kinds",
+            return Err(attribute_package(
+                unavailable(
+                    &checked.module_id,
+                    "checked consumer disappeared or changed kinds",
+                ),
+                packages
+                    .iter()
+                    .filter(|p| checked.kinds.contains(&p.pin.kind)),
             ));
         }
     }
@@ -1324,13 +1439,22 @@ pub(super) async fn prefetch_consumers(
         if let Some(card) = card.filter(|card| card.modules.contains(&consumer.module)) {
             params["card_id"] = json!(card.id);
         }
-        let reply = call(consumer, "catalog_consumer.prefetch", params, deadline).await?;
-        check_github_hashes(&reply, &requested, &consumer.module)?;
+        let attribute = |error| attribute_package(error, requested.iter().copied());
+        let reply = call(consumer, "catalog_consumer.prefetch", params, deadline)
+            .await
+            .map_err(attribute)?;
+        check_github_hashes(&reply, &requested, &consumer.module).map_err(attribute)?;
         if reply["ready"] != true {
             if let Some(refusals) = reply.get("refusals").and_then(|r| r.as_array()) {
-                return Err(refused(&consumer.module, Value::Array(refusals.clone())));
+                return Err(attribute(refused(
+                    &consumer.module,
+                    Value::Array(refusals.clone()),
+                )));
             }
-            return Err(unavailable(&consumer.module, "prefetch not ready"));
+            return Err(attribute(unavailable(
+                &consumer.module,
+                "prefetch not ready",
+            )));
         }
     }
     Ok(consumers

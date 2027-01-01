@@ -74,6 +74,7 @@ impl DefaultWork {
                 Err(error) => failures.push(Failure {
                     name: entry.name,
                     version: entry.version,
+                    module_id: super::super::failure_module(&error),
                     code: error.code,
                 }),
             }

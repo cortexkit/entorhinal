@@ -221,13 +221,26 @@ async fn catalog_target_prefetch_retries_refusals_and_requires_each_ack_without_
         .await
         .unwrap_err();
     assert_eq!(error.code, "consumer_refused");
-    assert_eq!(error.detail.unwrap()["module_id"], "zeta");
+    assert!(
+        work.record_build_failure(Some(error.code.clone()), Some(&error))
+            .await
+    );
+    let expected =
+        json!({"code":"consumer_refused","module_id":"zeta","package":format!("{NAME}@1.0.0")});
+    for method in [
+        crate::catalog_install_target::INSTALL_STATUS,
+        crate::catalog_installed::METHOD,
+    ] {
+        let reply = result(f.op(Principal::Direct, method, json!({})).await);
+        assert_eq!(reply["pending_error"], expected);
+    }
     assert!(f.store().catalog_install_generations().unwrap().is_empty());
     *consumer.prefetch_refusals.lock().unwrap() = None;
     assert!(work
         .reconcile(|| Ok("ready-target".into()), clock())
         .await
         .unwrap());
+    work.record_build_failure(None, None).await;
     let prefetches = consumer
         .calls
         .lock()

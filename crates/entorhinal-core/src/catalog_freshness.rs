@@ -50,6 +50,34 @@ pub(crate) fn confirm(
     Ok(cleared > 0)
 }
 
+/// A clean feed confirms even versions omitted from a delta. Update their
+/// clocks without loading any signed status documents.
+pub(crate) fn confirm_scope(
+    tx: &Transaction<'_>,
+    url: &str,
+    scope: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    const VERSIONS: &str = "SELECT name,version FROM catalog_status
+        WHERE registry_url=?1 AND substr(name,1,length(?2)+1)=?2||'/'";
+    tx.execute(
+        &format!("WITH versions AS ({VERSIONS})
+                  INSERT INTO catalog_status_confirmation SELECT name,version,?3 FROM versions WHERE true
+                  ON CONFLICT(name,version) DO UPDATE SET last_confirmed_ms=CASE
+                  WHEN last_confirmed_ms>excluded.last_confirmed_ms+?4 THEN excluded.last_confirmed_ms
+                  ELSE max(last_confirmed_ms,excluded.last_confirmed_ms) END"),
+        params![url, scope, now, CLOCK_SKEW_MS],
+    )?;
+    let cleared = tx.execute(
+        &format!(
+            "UPDATE catalog_fast_lane SET stale_since_ms=NULL
+                  WHERE stale_since_ms IS NOT NULL AND (name,version) IN ({VERSIONS})"
+        ),
+        params![url, scope],
+    )?;
+    Ok(cleared > 0)
+}
+
 pub(crate) fn stale_since(
     conn: &Connection,
     name: &str,

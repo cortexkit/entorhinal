@@ -28,6 +28,21 @@ fn active_install_ids(conn: &Connection) -> rusqlite::Result<Vec<String>> {
         .query_map([], |row| row.get(0))?.collect()
 }
 
+/// Versions whose signed status can affect an active computer install. GitHub
+/// pins have no catalog status and do not participate in this decision.
+pub(crate) fn status_effect_versions(
+    conn: &Connection,
+) -> rusqlite::Result<std::collections::BTreeSet<(String, String)>> {
+    conn.prepare(
+        "SELECT DISTINCT p.value->>'name',p.value->>'version'
+                  FROM catalog_generation g, json_each(g.closure) p
+                  WHERE g.target='install' AND g.state IN ('active','degraded')
+                  AND json_type(p.value,'$.source') IS NULL",
+    )?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
 pub(crate) fn protected_pins(conn: &Connection) -> rusqlite::Result<Vec<CatalogPin>> {
     let mut pins = read(conn)?.closure;
     for id in active_install_ids(conn)? {
@@ -1450,9 +1465,9 @@ pub struct InstallGenerationSnapshot {
 }
 
 impl InstallGenerationSnapshot {
-    /// The code `catalog.install_status` reports as `pending_error`.
-    pub fn pending_error_code(&self) -> Option<&str> {
-        reported_error_code(self.error.as_deref(), &self.default_errors)
+    /// The failure `catalog.install_status` reports as `pending_error`.
+    pub fn pending_error(&self) -> Option<crate::catalog_installed::PendingError> {
+        reported_error(self.error.clone(), &self.default_errors)
     }
 }
 
@@ -1460,22 +1475,25 @@ impl InstallGenerationSnapshot {
 /// `catalog.install_status` and `catalog.installed` so the two never disagree:
 /// the install worker's last failure, or else the first default install that
 /// could not be added.
-fn reported_error_code<'a>(
-    error: Option<&'a str>,
-    default_errors: &'a [crate::catalog_default_install::Failure],
-) -> Option<&'a str> {
-    error.or_else(|| default_errors.first().map(|failure| failure.code.as_str()))
+fn reported_error(
+    error: Option<String>,
+    default_errors: &[crate::catalog_default_install::Failure],
+) -> Option<crate::catalog_installed::PendingError> {
+    use crate::catalog_installed::PendingError;
+    error
+        .map(PendingError::build)
+        .or_else(|| default_errors.first().map(PendingError::signed_default))
 }
 
-/// The `pending_error` code `catalog.install_status` would report for the
+/// The `pending_error` that `catalog.install_status` would report for the
 /// same store state.
 pub(crate) fn reported_pending_error(
     conn: &Connection,
     selection: &InstallSelection,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<Option<crate::catalog_installed::PendingError>> {
     let error = pending_error(conn)?;
     let default_errors = crate::catalog_default_install::failures(conn, selection)?;
-    Ok(reported_error_code(error.as_deref(), &default_errors).map(str::to_owned))
+    Ok(reported_error(error, &default_errors))
 }
 
 /// Selected releases still waiting for approval in this computer's store.

@@ -304,7 +304,7 @@ async fn catalog_installed_reports_the_install_failure_until_a_build_succeeds() 
     let held = wait_for_status(&f, |status| !status["pending_error"].is_null()).await;
     assert_eq!(
         held["pending_error"],
-        json!({"code":"consumer_unavailable"})
+        json!({"code":"consumer_unavailable","module_id":"basal"})
     );
     let inventory = result(f.op(Principal::Direct, installed, json!({})).await);
     assert_eq!(

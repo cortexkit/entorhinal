@@ -99,7 +99,8 @@ all active on this computer. The GitHub row is flat: `name` is
 rows agree apart from local readiness fields and `used_by`.
 
 `pending-error.json` records why a package update isn't ready on this computer.
-The top-level `pending_error` member is `{"code": ..., "module_id": ...}`. It is
+The top-level `pending_error` member has `code` and optional `module_id` and
+`package` (`name@version`). It is
 present only while this computer's last attempt to build its install set
 failed, and absent (never `null`) once a build succeeds. `code` is the same
 code `catalog.install_status` reports as `pending_error.code`. `module_id` is
@@ -110,9 +111,10 @@ restarts, until the next attempt names it. The computer retries by itself every
 change, so `pending_error` clears without anyone acting once the cause is gone.
 `catalog.installed_watch` frames don't carry the member: the watch sends a
 frame when it appears or clears, and the reader re-reads `catalog.installed`
-to get it. The first record is a read while a
-flow update waits and `basal` doesn't answer its check; the second is the next
-read after a successful build, where the update waits for `basal` to take it.
+to get it. The first two records are `catalog.installed` and `catalog.install_status`
+reads while a flow update waits and `basal` doesn't answer its check. The next
+inventory read is after a successful build, where the update waits for `basal`
+to take it.
 The watch record shows the frame before the failure, the frame when it
 appears and the frame when it clears. The fixture records the install worker's
 failure directly rather than running a module. This sample keeps every
