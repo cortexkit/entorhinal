@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     hub_identity_log::{IdentityLog, Link},
-    hub_membership::tests::{anchor, ChangingRoster},
+    hub_membership::tests::{anchor, own_key, ChangingRoster},
     hub_reconcile::callosum::{HoldOutcome, PermissionRecoveryClient, PermissionRecoveryStatus},
     hub_residence::SnapshotClaims,
     hub_switch::{Probe, Runtime, Switch},
@@ -353,22 +353,27 @@ async fn recovery_three_computers_rejoin_wait_clean_move_and_expire() {
     drive(Box::pin(async {
         let fleet = Fleet::new();
         fleet.append(0,A,PROJECTION_SNAPSHOT_KIND,json!({"op":PROJECTION_SNAPSHOT_KIND,"snapshot_id":"snapshot","part":1,"parts":1,"tables":{}})).await;
-        for (index,id,name) in [(1,A,"Studio"),(2,B,"Attic"),(3,C,"Garden shed")] {
+        // A running computer adds its own key record when the list has none,
+        // which would move the positions this test relies on.
+        for (index,id) in [(1,A),(2,B),(3,C)] {
+            fleet.append(index,id,"member.key",{ let mut key = own_key(id,&fleet.keys); key["fingerprint"] = json!("self-fingerprint"); key }).await;
+        }
+        for (index,id,name) in [(4,A,"Studio"),(5,B,"Attic"),(6,C,"Garden shed")] {
             fleet.append(index,id,"member.set_name",json!({"op":"member.set_name","author":id,"display_name":name})).await;
         }
         let mut a = fleet.machine(A);
         a.watch(&fleet);
         let b = fleet.machine(B);
         let c = fleet.machine(C);
-        until("B and C applied the surviving list", || [ &b, &c ].iter().all(|machine| machine.applied() >= 4)).await;
+        until("B and C applied the surviving list", || [ &b, &c ].iter().all(|machine| machine.applied() >= 7)).await;
         b.machine.handler.stop_hub_tail().await;
         c.machine.handler.stop_hub_tail().await;
         let handler = a.machine.hub_handler();
         handler.hub_switch = Some(Switch::with_probe(Arc::new(Resume(a.log.clone()))));
-        fleet.append(4,A,"member.set_name",json!({"op":"member.set_name","author":A,"display_name":"Studio Mac"})).await;
-        until("A applied the lost update", || a.applied() == 5).await;
+        fleet.append(7,A,"member.set_name",json!({"op":"member.set_name","author":A,"display_name":"Studio Mac"})).await;
+        until("A applied the lost update", || a.applied() == 8).await;
         a.machine.handler.stop_hub_tail().await;
-        fleet.hub.restore_log(4);
+        fleet.hub.restore_log(7);
         let tail = a.log.start_installed_tail(Instant::now()+std::time::Duration::from_secs(10)).await.unwrap();
         *a.machine.handler.hub_tail_task.lock().unwrap() = Some(tail);
         let tail = b.log.start_installed_tail(Instant::now()+std::time::Duration::from_secs(10)).await.unwrap();
