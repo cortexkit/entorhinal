@@ -8,7 +8,7 @@ use crate::{hub_move, mutations::domain, RegistryError, RegistryStore};
 mod review;
 use review::candidate;
 pub use review::SelectedHub;
-pub(crate) use review::V85_HUB_LEAVE_REVIEW;
+pub(crate) use review::V84_HUB_LEAVE_REVIEW;
 
 #[cfg(test)]
 mod tests;
