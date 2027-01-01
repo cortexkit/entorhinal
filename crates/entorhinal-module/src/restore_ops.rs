@@ -529,13 +529,14 @@ impl ProjectsHandler {
                 }
                 // The backup decides whether the lost computer may have been its
                 // home. Without that list nobody knows, so keep waiting.
-                RestoreOrigin::Unmet(writer) if !check.lost_boxes.is_empty() => {
-                    if lived_there.is_none_or(|ids| ids.contains(agent)) {
-                        if check.lost_boxes.contains(&writer) {
-                            return Err(not_ready());
-                        }
-                        check.unplaced.insert(agent.clone(), writer);
+                RestoreOrigin::Unmet(writer)
+                    if !check.lost_boxes.is_empty()
+                        && lived_there.is_none_or(|ids| ids.contains(agent)) =>
+                {
+                    if check.lost_boxes.contains(&writer) {
+                        return Err(not_ready());
                     }
+                    check.unplaced.insert(agent.clone(), writer);
                 }
                 _ => {}
             }
