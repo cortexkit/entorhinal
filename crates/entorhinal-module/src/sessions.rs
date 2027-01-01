@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use subc_client_rs::{CallError, SubcConsumer};
 use subc_protocol::Principal;
 
-use super::{encode_result, HandlerError, ProjectsHandler, SessionKey};
+use super::{encode_result, HandlerError, LivenessState, ProjectsHandler, SessionKey};
 
 pub(super) const REGISTER_SESSION: &str = "agent.register_session";
 /// Marks a session's binding ended. Only the orchestrator's provider may.
@@ -84,6 +84,8 @@ pub(super) const HOST_CAPABILITY: &str = "agent-host/v1";
 const RESOLVE_DEADLINE: Duration = Duration::from_secs(5);
 /// Declared capability: `agent.register_session` accepts `role`.
 pub(crate) const SESSION_ROLE_CAPABILITY: &str = "agent-session-role/v1";
+pub(crate) use registration_revision::CAPABILITY as SESSION_REGISTRATION_REVISION_CAPABILITY;
+mod registration_revision;
 
 const REF_KIND_MAX: usize = 64;
 const REF_MAX: usize = 512;
@@ -633,6 +635,8 @@ struct RegisterSessionRequest {
     session_id: String,
     #[serde(default, deserialize_with = "present_project_root")]
     project_root: Option<String>,
+    #[serde(default, deserialize_with = "registration_revision::present")]
+    expected_registration_revision: Option<i64>,
 }
 
 // Missing roots are unknown; an explicitly supplied root must still be a string.
@@ -673,6 +677,8 @@ struct AgentSessionsRequest {
     cursor: Option<String>,
     #[serde(default)]
     limit: Option<u64>,
+    #[serde(default)]
+    include_revision: bool,
 }
 
 #[derive(Deserialize)]
@@ -1090,7 +1096,15 @@ impl ProjectsHandler {
             self.residence().as_deref(),
             self.hub_backend_selected(),
             |context| {
-                register_session_on_store(&store, params, role, (self.clock)(), self.clock, context)
+                register_session_on_store(
+                    &store,
+                    params,
+                    role,
+                    (self.clock)(),
+                    self.clock,
+                    context,
+                    &self.liveness,
+                )
             },
         )
     }
@@ -1105,6 +1119,7 @@ pub(super) fn register_session_on_store(
     now: i64,
     clock: fn() -> i64,
     claim: Option<&entorhinal_core::claim_cache::HubClaimContext<'_>>,
+    liveness: &std::sync::Mutex<LivenessState>,
 ) -> Result<Vec<u8>, HandlerError> {
     let mut params = params;
     let runner = take_runner(&mut params)?;
@@ -1141,9 +1156,13 @@ pub(super) fn register_session_on_store(
             .map(|network| entorhinal_core::NetworkStamp { network, clock }),
         now_ms: now,
     };
+    let expected = request.expected_registration_revision;
     let binding = store
-        .register_session_with_claim(&registration, claim)
-        .map_err(HandlerError::from)?;
+        .register_session_checked(&registration, claim, expected)
+        .map_err(|error| registration_revision::with_current_liveness(liveness, error.into()))?;
+    if expected.is_some() {
+        return registration_revision::registration_reply(binding);
+    }
     // The reply is the binding as before; neither the runner nor the network
     // value is echoed, so the reply bytes callers decode strictly remain
     // unchanged when the required runner is recorded.
@@ -1458,7 +1477,7 @@ impl ProjectsHandler {
         let page = self.with_agent_store(|store| {
             store.agent_sessions_filtered(&request.agent_id, cursor.as_ref(), limit, request.open)
         })?;
-        let sessions = self.session_rows(page.sessions);
+        let sessions = self.session_rows_with_revision(page.sessions, request.include_revision);
         self.encode_read_result(json!({
             "sessions": sessions,
             "next_cursor": page.next.as_ref().map(|cursor| {
@@ -1469,23 +1488,26 @@ impl ProjectsHandler {
     }
 
     pub(super) fn session_rows(&self, rows: Vec<entorhinal_core::AgentSession>) -> Vec<Value> {
+        self.session_rows_with_revision(rows, false)
+    }
+
+    fn session_rows_with_revision(
+        &self,
+        rows: Vec<entorhinal_core::AgentSession>,
+        include_revision: bool,
+    ) -> Vec<Value> {
         let state = self
             .liveness
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         rows.into_iter()
             .map(|row| {
-                let mirrored = match (&row.harness, &row.session) {
-                    (Some(harness), Some(session)) => {
-                        state.answer(&SessionKey::new(harness, session)).state
-                    }
-                    _ => "unknown",
-                };
-                let liveness = if mirrored == "unknown" && row.ended_at_ms.is_some() {
-                    "gone"
-                } else {
-                    mirrored
-                };
+                let liveness = registration_revision::row_liveness(
+                    &state,
+                    row.harness.as_deref(),
+                    row.session.as_deref(),
+                    row.ended_at_ms.is_some(),
+                );
                 let mut reply = json!({
                     "runner": row.runner,
                     "session": row.session,
@@ -1503,6 +1525,9 @@ impl ProjectsHandler {
                 }
                 if row.role == "delegated" {
                     reply["role"] = json!(row.role);
+                }
+                if include_revision {
+                    reply["registration_revision"] = json!(row.registration_revision);
                 }
                 reply
             })

@@ -817,10 +817,11 @@ fn insert_placeholder(
     // registration records the runner. Retention never prunes a row whose
     // end time is NULL, so a moved-in reference survives for a later move
     // back.
+    let revision = crate::session_lifecycle::next_registration_revision(tx)?;
     let inserted = tx.execute(
-        "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,registered_here)
-         VALUES(?1,?2,?3,NULL,NULL,'','move',?4,0) ON CONFLICT(ref_kind,ref) DO NOTHING",
-        params![r.ref_kind, r.reference, agent_id, activated_at_ms],
+        "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,registered_here,registration_revision)
+         VALUES(?1,?2,?3,NULL,NULL,'','move',?4,0,?5) ON CONFLICT(ref_kind,ref) DO NOTHING",
+        params![r.ref_kind, r.reference, agent_id, activated_at_ms, revision],
     )?;
     Ok(inserted != 0)
 }

@@ -958,7 +958,8 @@ mod tests {
                     tx,
                     &registration(),
                     &mut Vec::new(),
-                    Some(&context)
+                    Some(&context),
+                    None
                 )
                 .is_ok());
                 Ok(thread)

@@ -98,6 +98,7 @@ pub mod session_carry;
 pub mod session_lifecycle;
 pub mod session_network;
 mod session_notify;
+mod session_registration_revision;
 pub mod session_residence;
 pub mod shared_entry;
 mod sql_integer;
@@ -1518,6 +1519,8 @@ pub struct SessionBinding {
     /// adds it to its reply explicitly.
     #[serde(skip)]
     pub runner: Option<String>,
+    #[serde(skip)]
+    pub registration_revision: i64,
 }
 
 impl SessionBinding {
@@ -1534,12 +1537,13 @@ impl SessionBinding {
             held_on: row.get(8)?,
             runner: row.get(9)?,
             role: row.get(10)?,
+            registration_revision: row.get(11)?,
         })
     }
 }
 
 const SESSION_BINDING_COLUMNS: &str =
-    "agent_id,ref_kind,ref,harness,session_id,NULLIF(project_root,''),registered_by,registered_at_ms,held_on,runner,role";
+    "agent_id,ref_kind,ref,harness,session_id,NULLIF(project_root,''),registered_by,registered_at_ms,held_on,runner,role,registration_revision";
 
 fn session_refusal(
     code: &str,
@@ -1601,10 +1605,25 @@ impl RegistryStore {
         request: &SessionRegistration<'_>,
         hub: Option<&claim_cache::HubClaimContext<'_>>,
     ) -> Result<SessionBinding, agent::AgentMutationError> {
+        self.register_session_checked(request, hub, None)
+    }
+
+    pub fn register_session_checked(
+        &self,
+        request: &SessionRegistration<'_>,
+        hub: Option<&claim_cache::HubClaimContext<'_>>,
+        expected_registration_revision: Option<i64>,
+    ) -> Result<SessionBinding, agent::AgentMutationError> {
         let mut keys = Vec::new();
-        let outcome = self
-            .db
-            .with_conn_fenced(|tx| Ok(Self::register_session_in(tx, request, &mut keys, hub)));
+        let outcome = self.db.with_conn_fenced(|tx| {
+            Ok(Self::register_session_in(
+                tx,
+                request,
+                &mut keys,
+                hub,
+                expected_registration_revision,
+            ))
+        });
         if matches!(outcome, Ok(Ok(_))) {
             keys.push(SessionChangeKey {
                 agent_id: request.agent_id.to_owned(),
@@ -1630,6 +1649,7 @@ impl RegistryStore {
         request: &SessionRegistration<'_>,
         keys: &mut Vec<SessionChangeKey>,
         hub: Option<&claim_cache::HubClaimContext<'_>>,
+        expected_registration_revision: Option<i64>,
     ) -> Result<SessionBinding, agent::AgentMutationError> {
         if let Some(replacement) =
             computer_replacement::read_replacement(tx)?.filter(|row| row.is_fence_active())
@@ -1700,6 +1720,9 @@ impl RegistryStore {
                     Some(serde_json::json!({"agent_id": bound.agent_id})),
                 ));
             }
+        }
+        if let Some(expected) = expected_registration_revision {
+            session_registration_revision::require_current(tx, request, by_ref.as_ref(), expected)?;
         }
         let by_session = tx
             .query_row(

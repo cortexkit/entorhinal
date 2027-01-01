@@ -1417,6 +1417,22 @@ Open moves and cached claims fence re-keys exactly as other registrations.
 Re-registering the same reference for its Fonso may still move it to a different
 host session and record the new caller role, as before.
 
+The `agent-session-registration-revision/v1` capability advertises guarded
+session registration. `agent.sessions {agent_id, include_revision: true}` adds
+an integer `registration_revision` to each row. Omit the option or set it to
+false to keep the previous reply; `agent.sessions_watch` is unchanged.
+
+Pass the revision in `agent.register_session` as
+`expected_registration_revision` to replace only the binding you read. The
+check uses the requested `(ref_kind, ref)` in the same transaction as the
+write. Use `0` to require that no binding has that reference, including when
+re-keying a session to a new reference. Old bindings without an allocated
+revision read as `1`; successful registrations allocate a revision greater
+than `1` and include it in the guarded reply. A mismatch refuses
+`registration_changed` with `detail.current` set to the current session-list
+row including its revision, or `null` if the reference has no binding.
+Omitting the guard keeps unconditional registration and the previous reply.
+
 `agent.sessions` accepts optional boolean `open`. True selects only bindings whose
 `ended_at_ms` is null, not a liveness-state filter; omitted or false lists every
 binding with unchanged reply and cursor bytes. Ordering and keyset pagination
