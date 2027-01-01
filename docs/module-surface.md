@@ -1080,13 +1080,15 @@ request-key cancellation. The `entorhinal/hub-move` share still exposes only
 `hub.move_status` to paired computers; federated routes cannot admit or cancel holds.
 
 The recovery routes are internal to the live local Connected Devices
-registration. They are not shared with paired devices and do not advertise
-`permission-recovery/v1`. Publication checks request shape (`invalid_params`),
+registration, not shared with paired devices. Publication checks request shape (`invalid_params`),
 the recorded hold and start (`recovery_unknown`), witness and record scope
 (`recovery_scope_mismatch`), the create-only key (`recovery_conflict`), the
 signed-envelope limit (`recovery_envelope_too_large`), and the reserved bucket
 space (`recovery_capacity`), in that order. A lost hub connection returns
-`hub_not_ready`; repeating the same request reuses the saved envelope. See
+`hub_not_ready`; repeating the same request reuses the saved envelope. A
+settled page or a key with a delete marker succeeds without creating anything.
+After local cleaning, removed pages read as `not_ready`, but previously
+verified receipts and `done` remain available until expiry. See
 [permission recovery evidence](hub-log-contract.md#permission-recovery-evidence).
 
 With `hub-admit-target/v1`, omitting `target_machine_id` keeps legacy admission;
@@ -1097,6 +1099,11 @@ admission with a live Fonso archived on this computer returns
 `join_archived_agents_present`, with the same `detail.agents: [{agent_id, name}]`
 as join review. `join_agent_archived_in_fleet` lists Fonsos archived in the selected
 fleet in the same shape.
+
+`hub.admit_move` refuses `recovery_open` for the current hub during permission
+recovery if the target is this computer, a current member, or unnamed. A move
+to a named non-member or a repair while the hub is known to be offline is
+exempt. A move already admitted can still finish; `hub.leave` is unchanged.
 
 With `hub-admit-member/v1`, a caller moving the hub within the fleet can send
 `target_must_be_member: true`. A missing `target_machine_id` refuses

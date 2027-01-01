@@ -72,9 +72,15 @@ impl Service<'_> {
         key: &str,
         bytes: Vec<u8>,
     ) -> Result<(), HandlerError> {
+        let (_, candidate) = record::decode(key, &bytes)?;
+        if self.ignores(&candidate, false).await? {
+            return Ok(());
+        }
         match self.verify_delivery(key, &bytes).await {
             Ok(body) => match self.save(&body, bytes, true).await? {
-                RecordOutcome::Stored(_) | RecordOutcome::Conflict => Ok(()),
+                RecordOutcome::Stored(_) | RecordOutcome::Conflict | RecordOutcome::Ignored => {
+                    Ok(())
+                }
                 RecordOutcome::Capacity => Err(capacity()),
                 RecordOutcome::ScopeChanged => Err(hub_not_ready()),
             },
@@ -89,6 +95,13 @@ impl Service<'_> {
         let (_, body) = record::decode(key, &bytes)?;
         if !self.scope(&body) {
             return Err(scope_mismatch());
+        }
+        if self.ignores(&body, false).await? {
+            return Ok(());
+        }
+        if body.kind == Kind::Page && self.page_settled(&body).await? {
+            self.verify_delivery(key, &bytes).await?;
+            return Ok(());
         }
         let hub = body.str("hub_id").to_owned();
         let fleet = body.str("fleet_id").to_owned();
@@ -114,6 +127,9 @@ impl Service<'_> {
         if !self.scope(&body) {
             return Err(scope_mismatch());
         }
+        if self.ignores(&body, true).await? {
+            return Ok(());
+        }
         if body.kind == Kind::Start && body.signer() == self.machine {
             let incident = body.str("incident_id").to_owned();
             let fenced = self
@@ -129,13 +145,17 @@ impl Service<'_> {
             }
         }
         for _ in 0..8 {
-            if let Some(remote) = bucket.get(key, self.deadline).await? {
+            if let Some(entry) = bucket.entry(key, self.deadline).await? {
+                let Some(remote) = entry.value else {
+                    return Ok(());
+                };
                 if remote == bytes {
                     return Ok(());
                 }
                 let existing = self.verify_delivery(key, &remote).await?;
                 return match self.save(&existing, remote, true).await? {
                     RecordOutcome::Stored(_) if existing.digest() == body.digest() => Ok(()),
+                    RecordOutcome::Ignored => Ok(()),
                     RecordOutcome::Capacity => Err(capacity()),
                     RecordOutcome::ScopeChanged => Err(hub_not_ready()),
                     _ => Err(conflict()),
@@ -189,7 +209,7 @@ impl Service<'_> {
                 Ok(body) => {
                     return Ok(matches!(
                         self.save(&body, envelope, true).await?,
-                        RecordOutcome::Stored(_) | RecordOutcome::Conflict
+                        RecordOutcome::Stored(_) | RecordOutcome::Conflict | RecordOutcome::Ignored
                     ));
                 }
                 Err(error)
@@ -214,6 +234,9 @@ impl Service<'_> {
             }
         }
         if publish {
+            let _guard = timeout_at(self.deadline, self.sql.recovery_writer().lock())
+                .await
+                .map_err(|_| hub_not_ready())?;
             let bucket = bucket.ok_or_else(hub_not_ready)?;
             self.publish_saved(bucket, &key, &envelope).await?;
             self.settle_work(&key, envelope, RecoverySettlement::Published)
@@ -234,6 +257,9 @@ impl Service<'_> {
             hub_id: body.str("hub_id").into(),
             origin: body.signer().into(),
         };
+        if super::finished(&self.sql, &incident.incident_id, self.deadline).await? {
+            return Ok(Some(RecoverySettlement::HandedOff));
+        }
         if body.kind == Kind::Start {
             let hold = record::key(Kind::Hold, &incident.incident_id, &incident.origin, None);
             match self
@@ -267,7 +293,9 @@ impl Service<'_> {
         })
         .await;
         match outcome {
-            Ok(Ok(Some(HoldOutcome::Held | HoldOutcome::Finished(_)))) => {
+            Ok(Ok(Some(HoldOutcome::Held))) => Ok(Some(RecoverySettlement::HandedOff)),
+            Ok(Ok(Some(HoldOutcome::Finished(phase)))) => {
+                super::finish(&self.sql, &incident.incident_id, phase, self.deadline).await?;
                 Ok(Some(RecoverySettlement::HandedOff))
             }
             Ok(Err(error)) if error.code == "recovery_conflict" => {

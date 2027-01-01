@@ -36,9 +36,12 @@ impl RegistryStore {
                 return Ok(OutgoingPage::Expired);
             }
             let records = tx.prepare(
-                "SELECT key,envelope FROM hub_recovery_record WHERE state='verified' AND key>?1 AND changed_revision<=?2
+                "SELECT key,envelope FROM hub_recovery_record r WHERE state='verified' AND key>?1 AND changed_revision<=?2
                  AND json_extract(CAST(envelope AS TEXT),'$.body.fleet_id')=?3
-                 AND json_extract(CAST(envelope AS TEXT),'$.body.hub_id')=?4 ORDER BY key LIMIT 11",
+                  AND json_extract(CAST(envelope AS TEXT),'$.body.hub_id')=?4
+                  AND NOT (kind='page' AND EXISTS(SELECT 1 FROM hub_recovery_incident i, json_each(i.settled_starts) s
+                    WHERE i.incident_id=r.incident_id AND i.fleet_id=?3 AND i.hub_id=?4 AND s.value=r.recovery_id))
+                  ORDER BY key LIMIT 11",
             )?.query_map(params![after, crate::sql_integer::to_i64(since)?, scope.0, scope.1], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             Ok(OutgoingPage::Records(records))
         })
@@ -68,6 +71,9 @@ impl RegistryStore {
     ) -> Result<bool, RegistryError> {
         self.db.with_conn_fenced(|tx| {
             if scope_matches(tx, hub, fleet)? {
+                if lifecycle::ignored(tx, &row.incident_id, hub, fleet, lifecycle::page_start(row))? {
+                    return Ok(false);
+                }
                 // Waiting bodies carry no authority and do not consume the verified
                 // incident budget. The bucket itself bounds the source of these rows.
                 let waiting = tx.execute(
@@ -95,10 +101,12 @@ impl RegistryStore {
     pub fn has_hub_recovery_work(&self, own: &str) -> Result<bool, RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM hub_recovery_record WHERE
-             (state='waiting' AND (envelope IS NOT NULL OR signer=?1)) OR
+                "SELECT EXISTS(SELECT 1 FROM hub_recovery_record r WHERE
+              ((state='waiting' AND (envelope IS NOT NULL OR signer=?1)) OR
              (state='verified' AND (waiting_candidate IS NOT NULL OR needs_publish=1 OR
-                 (kind IN ('hold','start') AND signer!=?1 AND handed_off=0))))",
+                  (kind IN ('hold','start') AND signer!=?1 AND handed_off=0))))
+              AND NOT (kind='page' AND EXISTS(SELECT 1 FROM hub_recovery_incident i, json_each(i.settled_starts) s
+                WHERE i.incident_id=r.incident_id AND s.value=r.recovery_id)))",
                 [own],
                 |r| r.get(0),
             )
@@ -113,8 +121,10 @@ impl RegistryStore {
         self.read(|conn| conn.prepare(
             "SELECT key,COALESCE(waiting_candidate,envelope),state='waiting' OR waiting_candidate IS NOT NULL,
              needs_publish,kind IN ('hold','start') AND signer!=?1 AND handed_off=0
-             FROM hub_recovery_record WHERE key>?2 AND envelope IS NOT NULL AND
+              FROM hub_recovery_record r WHERE key>?2 AND envelope IS NOT NULL AND
              (state='waiting' OR (state='verified' AND (waiting_candidate IS NOT NULL OR needs_publish=1 OR (kind IN ('hold','start') AND signer!=?1 AND handed_off=0))))
+              AND NOT (kind='page' AND EXISTS(SELECT 1 FROM hub_recovery_incident i, json_each(i.settled_starts) s
+                WHERE i.incident_id=r.incident_id AND s.value=r.recovery_id))
              ORDER BY key LIMIT 32",
         )?.query_map(params![own, after], |r| Ok(RecoveryWork {
             key: r.get(0)?, envelope: r.get(1)?, waiting: r.get(2)?, publish: r.get(3)?, handoff: r.get(4)?,

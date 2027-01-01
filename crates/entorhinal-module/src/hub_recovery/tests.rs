@@ -26,6 +26,7 @@ use super::{
     *,
 };
 
+mod lifecycle;
 mod propagation;
 mod relay;
 mod replay;
@@ -44,6 +45,8 @@ enum Cut {
 #[derive(Default)]
 struct HubState {
     values: BTreeMap<String, Vec<u8>>,
+    revisions: BTreeMap<String, u64>,
+    markers: BTreeMap<String, u64>,
     bytes: u64,
     limit: u64,
     last: u64,
@@ -62,6 +65,7 @@ impl HubState {
         assert!(self.bytes + value.len() as u64 <= self.limit);
         self.bytes += value.len() as u64;
         self.last += 1;
+        self.revisions.insert(key.into(), self.last);
         self.values.insert(key.to_owned(), value);
     }
 }
@@ -71,8 +75,43 @@ struct FakeBucket(Arc<Mutex<HubState>>);
 
 #[async_trait::async_trait]
 impl Bucket for FakeBucket {
-    async fn get(&self, key: &str, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
-        Ok(self.0.lock().unwrap().values.get(key).cloned())
+    async fn entry(
+        &self,
+        key: &str,
+        _: Instant,
+    ) -> Result<Option<crate::hub_transport::KvEntry>, HandlerError> {
+        let h = self.0.lock().unwrap();
+        Ok(if let Some(bytes) = h.values.get(key) {
+            Some(crate::hub_transport::KvEntry {
+                revision: h.revisions.get(key).copied().unwrap_or(h.last),
+                value: Some(bytes.clone()),
+            })
+        } else {
+            h.markers.get(key).map(|rev| crate::hub_transport::KvEntry {
+                revision: *rev,
+                value: None,
+            })
+        })
+    }
+    async fn delete(&self, key: &str, expected: u64, _: Instant) -> Result<(), HandlerError> {
+        let mut h = self.0.lock().unwrap();
+        if h.revisions.get(key).copied().unwrap_or(h.last) != expected {
+            return Err(hub_not_ready());
+        }
+        let cut = h.cut.take();
+        if cut == Some(Cut::Before) {
+            return Err(hub_not_ready());
+        }
+        let bytes = h.values.remove(key).ok_or_else(hub_not_ready)?;
+        h.bytes = h.bytes.saturating_sub(bytes.len() as u64);
+        h.last += 1;
+        let last = h.last;
+        h.markers.insert(key.into(), last);
+        if cut == Some(Cut::After) {
+            Err(hub_not_ready())
+        } else {
+            Ok(())
+        }
     }
     async fn keys(
         &self,
@@ -118,12 +157,14 @@ impl Bucket for FakeBucket {
         if cut == Some(Cut::Before) {
             return Err(hub_not_ready());
         }
-        if h.last != quota.sequence || h.values.contains_key(key) {
+        if h.last != quota.sequence || h.values.contains_key(key) || h.markers.contains_key(key) {
             return Ok(false);
         }
         h.bytes += self.write_bytes(key, bytes.len(), quota);
         assert!(h.bytes <= h.limit - RESERVE);
         h.last += 1;
+        let last = h.last;
+        h.revisions.insert(key.into(), last);
         h.values.insert(key.into(), bytes);
         if cut == Some(Cut::After) {
             return Err(hub_not_ready());

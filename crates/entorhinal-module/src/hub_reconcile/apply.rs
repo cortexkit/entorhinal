@@ -166,6 +166,9 @@ impl ProjectsHandler {
                 deadline.min(Instant::now() + CALL_BUDGET),
             )
             .await?;
+        if let HoldOutcome::Finished(phase) = start {
+            crate::hub_recovery::finish(&sql, &id, phase, deadline).await?;
+        }
         if !(matches!(start, HoldOutcome::Finished(_)) && current.start_acknowledged) {
             require_held(start)?;
         }

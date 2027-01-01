@@ -109,12 +109,77 @@ fn hub_move_ended_keys_cannot_be_readmitted() {
 
 const OWN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+#[test]
+fn hub_move_recovery_rechecks_before_admission_and_only_blocks_the_current_group() {
+    let f = Fixture::new("hub-move-recovery");
+    let store = &f.store;
+    store.record_first_hub_id("old").unwrap();
+    assert_eq!(
+        store.hub_move_admission_precheck("unnamed", 0).unwrap(),
+        None
+    );
+    store.db.with_conn_fenced(|tx| tx.execute_batch(
+        "INSERT INTO hub_recovery_incident(incident_id,fleet_id,hub_id) VALUES('rec','fleet','old');"
+    )).unwrap();
+    let blocked = || HubMoveAdmission::RecoveryOpen("old".into());
+    assert_eq!(
+        store.admit_hub_move("unnamed", 0, Some(vec![])).unwrap(),
+        blocked()
+    );
+    for (key, target) in [("own", Some(OWN)), ("null", None)] {
+        assert_eq!(
+            store
+                .hub_move_admission_precheck(targeted(key, target), 0)
+                .unwrap(),
+            Some(blocked())
+        );
+    }
+    let member = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    store.db.with_conn_fenced(|tx| {
+        tx.execute("INSERT INTO hub_membership VALUES(1,'member.key',?1)", [serde_json::json!({"box_id":member}).to_string()])?;
+        tx.execute_batch("UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=1 WHERE id=1")
+    }).unwrap();
+    assert_eq!(
+        store
+            .hub_move_admission_precheck(targeted("member", Some(member)), 0)
+            .unwrap(),
+        Some(blocked())
+    );
+    let outsider = "cccccccccccccccccccccccccccccccc";
+    assert_eq!(
+        store
+            .hub_move_admission_precheck(targeted("other-group", Some(outsider)), 0)
+            .unwrap(),
+        None
+    );
+    let offline = MoveRequest {
+        hub_offline: true,
+        ..targeted("offline", Some(OWN))
+    };
+    assert_eq!(store.hub_move_admission_precheck(offline, 0).unwrap(), None);
+    assert_eq!(
+        store
+            .admit_hub_move(targeted("offline", Some(OWN)), 0, Some(vec![]))
+            .unwrap(),
+        blocked(),
+        "the link came back during the live scan"
+    );
+    store.install_hub_id("old", "replacement").unwrap();
+    assert_eq!(
+        store
+            .hub_move_admission_precheck("now-different-hub", 0)
+            .unwrap(),
+        None
+    );
+}
+
 fn targeted<'a>(key: &'a str, target: Option<&'a str>) -> MoveRequest<'a> {
     MoveRequest {
         key,
         target: Some(target),
         own: Some(OWN),
         target_must_be_member: false,
+        hub_offline: false,
     }
 }
 

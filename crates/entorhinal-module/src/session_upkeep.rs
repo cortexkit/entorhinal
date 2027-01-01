@@ -167,6 +167,7 @@ struct Worker {
     store: Weak<Mutex<Option<RegistryStore>>>,
     upkeep: Arc<SessionUpkeep>,
     sql: Arc<SqlOperations>,
+    hub_sql: Arc<SqlOperations>,
     clock: fn() -> i64,
 }
 
@@ -248,6 +249,7 @@ impl Worker {
 
     /// Delete bindings that ended past the retention window.
     async fn prune(&self) {
+        self.hub_sql.recovery_maintenance.notify_one();
         if let Some(store) = self.store().filter(|store| !store.is_foreign()) {
             let now = (self.clock)();
             let pruned = tokio::task::spawn_blocking(
@@ -287,6 +289,7 @@ impl ProjectsHandler {
             store: Arc::downgrade(&self.store),
             upkeep: self.session_upkeep.clone(),
             sql: self.session_upkeep_sql.clone(),
+            hub_sql: self.hub_sql.clone(),
             clock: self.clock,
         };
         *task = Some(tokio::spawn(worker.run()));

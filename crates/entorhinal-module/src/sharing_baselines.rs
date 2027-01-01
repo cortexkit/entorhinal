@@ -960,6 +960,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "hub_leave_reservation",
         "hub_leave_receipt",
         "hub_recovery_record",
+        "hub_recovery_incident",
         "hub_committed_epoch",
         "hub_seed_epoch_marker",
         "hub_epoch_requeue",
@@ -967,7 +968,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     after_schema.retain(|item| !item[2].as_str().is_some_and(|table| local.contains(&table)));
     assert_eq!(
         count - after_schema.len(),
-        18,
+        20,
         "{name}: hub move, leave and recovery schema"
     );
     for table in local

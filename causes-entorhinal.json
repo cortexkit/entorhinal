@@ -45,6 +45,12 @@
         {"name": "part", "type": "name"},
         {"name": "computer", "type": "name"}
       ]
+    },
+    {
+      "code": "recovery_open",
+      "group": "wait",
+      "about": "Wait for the other computers to bring their shared permissions together before choosing a new main computer.",
+      "values": [{"name": "computers", "type": "name"}]
     }
   ],
   "phrases": [

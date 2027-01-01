@@ -25,6 +25,7 @@ pub enum HubMoveAdmission {
     Held(i64),
     RequestKeyReused,
     AgentMoveOpen(Vec<String>),
+    RecoveryOpen(String),
     BackfillIncomplete,
     TargetNotJoined {
         machine_id: Option<String>,
@@ -38,6 +39,7 @@ pub struct MoveRequest<'a> {
     pub target: Option<Option<&'a str>>,
     pub own: Option<&'a str>,
     pub target_must_be_member: bool,
+    pub hub_offline: bool,
 }
 
 impl<'a> From<&'a str> for MoveRequest<'a> {
@@ -47,6 +49,7 @@ impl<'a> From<&'a str> for MoveRequest<'a> {
             target: None,
             own: None,
             target_must_be_member: false,
+            hub_offline: false,
         }
     }
 }
@@ -156,6 +159,35 @@ fn readiness(conn: &Connection) -> rusqlite::Result<bool> {
         )?)
 }
 
+fn recovery_open(
+    conn: &Connection,
+    request: &MoveRequest<'_>,
+) -> rusqlite::Result<Option<HubMoveAdmission>> {
+    if request.hub_offline {
+        return Ok(None);
+    }
+    let Some(hub) = installed_id(conn)? else {
+        return Ok(None);
+    };
+    if !crate::hub_recovery::open_on(conn, &hub)? {
+        return Ok(None);
+    }
+    // Evidence stays with the old group when this computer joins a different
+    // one. Moving the group's main computer would strand that evidence.
+    if let Some(Some(target)) = request.target {
+        let own = request.own.filter(|id| crate::member_box::valid_id(id));
+        let own = own
+            .map(str::to_owned)
+            .or(crate::member_box::own_row(conn)?.map(|row| row.box_id));
+        if own.as_deref() != Some(target)
+            && !crate::hub_store::active_hub_members(conn)?.contains(target)
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(HubMoveAdmission::RecoveryOpen(hub)))
+}
+
 impl RegistryStore {
     pub fn hub_move_held(&self, now_ms: i64) -> Result<bool, RegistryError> {
         self.read(|conn| hold_active(conn, now_ms))
@@ -178,7 +210,12 @@ impl RegistryStore {
         now_ms: i64,
     ) -> Result<Option<HubMoveAdmission>, RegistryError> {
         let request = request.into();
-        self.read(|conn| target_member::precheck(conn, &request, now_ms))?
+        self.read(
+            |conn| match target_member::precheck(conn, &request, now_ms)? {
+                Ok(None) => Ok(Ok(recovery_open(conn, &request)?)),
+                other => Ok(other),
+            },
+        )?
     }
 
     pub fn admit_hub_move<'a>(
@@ -205,6 +242,9 @@ impl RegistryStore {
             cuts.extend(live.into_iter().flatten());
             if !cuts.is_empty() {
                 return Ok(Ok(HubMoveAdmission::AgentMoveOpen(cuts.into_iter().collect())));
+            }
+            if let Some(refusal) = recovery_open(tx, &request)? {
+                return Ok(Ok(refusal));
             }
             if !readiness(tx)? {
                 return Ok(Ok(HubMoveAdmission::BackfillIncomplete));

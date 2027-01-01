@@ -46,8 +46,10 @@ include the phase, `done` and `total` progress counts, and the backup path.
 A retryable outage leaves the state `running` and adds an `error` until
 replay advances. Completed registry replay also reports the Fonso renames.
 It remains `waiting_permissions` unless Callosum reports `complete` or
-`overridden` for the incident's started recovery. Callosum being unreachable
-or not advertising permission recovery does not count as completion.
+`overridden`. Callosum being unreachable, not knowing about the recovery, or
+replying with an unrecognized status does not count as completion. Once a
+terminal phase is recorded, reads report `done` after registry replay, even
+after a restart, without asking Callosum again.
 
 ### Permission recovery evidence
 
@@ -63,19 +65,23 @@ replace it with a signature from a later episode. Its evidence is stored under
 The body, key, signer, signature, membership episode, fleet and hub must all
 agree. Unknown keys or an unapplied start position are not evidence.
 
-Migration 83 adds the local evidence table and its revision. Confirming a
+Migration 86 adds the local evidence table and its revision. Confirming a
 reconciliation saves the hold and start intents with the plan. The origin
 signs them using its surviving episode when known, or after a verified
 admission if it had no surviving episode at the start. Confirming and replaying
-the registry do not wait for signing. This build does not publish hold and
-start records or advertise permission recovery. Witness requests can retrieve
-and verify records from the bucket on demand, without a new background watch.
+the registry do not wait for signing. The origin publishes the hold and start;
+the bucket watch and peer relay deliver them to other computers. Each computer
+records its own completion in the local incident table (migration 88). The
+worker asks Callosum at most once a minute per open incident, and again when it
+verifies new evidence for that incident. While waiting it caches a health
+sentence, using computer names from the shared list when Callosum names the
+computers it is waiting for. The health query does not ask Callosum or the store.
 
-The table is not journaled or carried in a shared image, move or join. A
-same-fleet reconciliation keeps it locally, including unsigned intents; a new
-fleet join, store adoption and replacement restore discard it. Returning from
-an unapplied hub join keeps the original store's records. An existing record
-never becomes evidence for a different fleet or hub.
+The tables are not journaled or carried in a shared image, move or join. A
+same-fleet reconciliation keeps them locally, including unsigned intents; a
+new fleet join, store adoption and replacement restore discard them. Returning
+from an unapplied hub join keeps the original store's records. An existing
+record never becomes evidence for a different fleet or hub.
 
 An envelope is at most 15,872 bytes. The hub's 16,384-byte message limit
 includes the JetStream create headers; reserving 512 bytes for that framing
@@ -90,7 +96,28 @@ invalidate the space check unnoticed.
 A receipt checks the pair count and the ordered, gap-free page sequence. Its
 `pages_sha256` hashes the concatenated raw 32-byte digests of the pages' RFC
 8785 `pairs` arrays. Each key occurs once, strictly ascending across pages. A
-verified `done` record does not depend on pages remaining in the bucket.
+verified `done` record and a receipt already checked in full stay visible when
+the pages are gone. A start is settled when every witness has a verified `done`
+or a verified removal. Its pages are no longer published or relayed. Once
+Callosum has ended recovery on a computer, that computer deletes its own pages
+of settled starts from the bucket before dropping its local copies. The origin
+also deletes the pages of removed computers. Deletes compare the revision of
+the verified value, and a delete marker never permits recreating a key.
+
+After 400 days, maintenance deletes any remaining records signed by this
+computer, then removes all local evidence for the finished incident in the same
+transaction that marks it expired. The small local incident row stays: an old
+envelope that matches the expired incident's fleet, hub and key is accepted as
+a no-op and never reopens recovery. An unreachable current bucket postpones
+expiry. Nothing is deleted to make room or while the incident is open here.
+
+`hub.admit_move` refuses `recovery_open` while an incident for the current hub
+is open. Joining a different group or repairing a hub that cannot be reached
+is still allowed. If an offline repair changes the current hub, the old local
+evidence stays, but the relay still serves only the current hub's scope. The
+old incident still affects health until Callosum ends it (a person can override
+it there); it does not block moves of the new hub. The old local evidence then
+expires without attempting to delete from the old bucket.
 
 ## What is shared
 

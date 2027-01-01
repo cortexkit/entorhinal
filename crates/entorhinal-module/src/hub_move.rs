@@ -391,6 +391,7 @@ impl Admit {
             target: self.target_machine_id.as_ref().map(Option::as_deref),
             own: handler.health.origin.daemon_id(),
             target_must_be_member: self.target_must_be_member,
+            hub_offline: handler.health.hub.explicitly_offline(),
         }
     }
 }
@@ -633,6 +634,7 @@ async fn admission_reply(
             message: "a Fonso move is open".into(),
             detail: Some(json!({"moves": moves})),
         }),
+        HubMoveAdmission::RecoveryOpen(hub) => Err(handler.health.recovery.move_refusal(&hub)),
         HubMoveAdmission::BackfillIncomplete => Err(HandlerError::new(
             "backfill_incomplete",
             "the applied hub log or committed epoch is not yet retained",

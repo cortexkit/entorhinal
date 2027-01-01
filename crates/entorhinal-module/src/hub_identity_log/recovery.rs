@@ -14,6 +14,8 @@ enum Wake {
     Pending,
     Registry,
     Membership,
+    Status,
+    Maintenance,
     Retry,
 }
 
@@ -157,6 +159,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let mut membership = self.membership.changes();
         let mut history = RecoveryHistory::default();
         let mut retry = Retry::default();
+        let mut polling = hub_recovery::RecoveryPoll::default();
+        let mut status_due = None;
         let mut wake = Wake::Start;
         let mut previous = None;
         loop {
@@ -189,7 +193,34 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             };
             match outcome {
                 None => (),
-                Some(Ok(pass)) => retry.finish(wake, pass),
+                Some(Ok(pass)) => {
+                    retry.finish(wake, pass);
+                    match polling
+                        .run(
+                            &self.sql,
+                            self.permission_recovery.as_ref(),
+                            &self.health.recovery,
+                            self.membership.own_box(),
+                            Instant::now() + READ_BUDGET,
+                        )
+                        .await
+                    {
+                        Ok(next) => status_due = next,
+                        Err(error) => {
+                            tracing::debug!(
+                                code = error.code,
+                                "permission recovery status deferred"
+                            );
+                            status_due = status_due.map(|_| Instant::now() + MAX_RETRY);
+                        }
+                    }
+                    if let Err(error) = self
+                        .recovery_clean(matches!(wake, Wake::Start | Wake::Maintenance))
+                        .await
+                    {
+                        tracing::debug!(code = error.code, "permission recovery cleaning deferred");
+                    }
+                }
                 Some(Err(error)) => {
                     tracing::debug!(code = error.code, "permission recovery work deferred");
                     retry.finish(
@@ -208,10 +239,90 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                         _ = pending => Wake::Pending,
                         _ = membership.changed() => Wake::Membership,
                         _ = committed => Wake::Registry,
+                        _ = self.sql.recovery_maintenance().notified() => Wake::Maintenance,
+                        _ = at_status(status_due) => Wake::Status,
                     }
                 })
                 .await;
         }
+    }
+
+    async fn recovery_clean(&self, maintenance: bool) -> Result<(), HandlerError> {
+        let deadline = Instant::now() + READ_BUDGET;
+        let incidents = self
+            .sql
+            .run(deadline, "hub_recovery_cleaning_incidents", |store| {
+                let mut rows = store.hub_recovery_incidents(false)?;
+                rows.extend(store.hub_recovery_incidents(true)?);
+                Ok(rows)
+            })
+            .await?;
+        if incidents.is_empty() {
+            return Ok(());
+        }
+        let snapshot = hub_recovery::snapshot(&self.sql, deadline).await?;
+        let fenced = self
+            .sql
+            .run(deadline, "hub_recovery_cleaning_fenced", |store| {
+                Ok(store.hub_reconcile_incident()?.is_some())
+            })
+            .await?;
+        for incident in incidents {
+            let (hub, fleet) = (&incident.hub_id, &incident.fleet_id);
+            let now = self.sql.now_ms();
+            let expires = maintenance
+                && incident.finished_at.is_some_and(|at| {
+                    at <= now.saturating_sub(entorhinal_core::hub_recovery::RECOVERY_RETENTION_MS)
+                });
+            if snapshot.hub_id.as_ref() != Some(hub) || snapshot.fleet_id.as_ref() != Some(fleet) {
+                if expires
+                    && snapshot
+                        .hub_id
+                        .as_ref()
+                        .is_some_and(|installed| installed != hub)
+                {
+                    // This evidence belongs to a hub we no longer use. Its
+                    // bucket is outside the installed connection's authority.
+                    let id = incident.incident_id;
+                    self.sql
+                        .apply(deadline, "expire_disconnected_recovery", move |store| {
+                            Ok(store.expire_hub_recovery(&id, now)?)
+                        })
+                        .await?;
+                }
+                continue;
+            }
+            if fenced {
+                // A removal on the lost branch cannot justify deleting that
+                // computer's evidence. Wait for the repaired list to be applied.
+                continue;
+            }
+            let service = self.recovery_service(
+                snapshot.clone(),
+                self.membership.as_ref(),
+                Instant::now() + READ_BUDGET,
+            );
+            let starts = if expires {
+                Vec::new()
+            } else {
+                service.settled_starts(&incident.incident_id).await?
+            };
+            if expires || (incident.finished_at.is_some() && !starts.is_empty()) {
+                let bucket = self
+                    .link
+                    .transport
+                    .recovery_bucket(hub, fleet, service.deadline)
+                    .await?;
+                if expires {
+                    service.expire(bucket.as_ref(), &incident, now).await?;
+                } else {
+                    for start in starts {
+                        service.clean_pages(bucket.as_ref(), start).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn recovery_pass(
@@ -422,6 +533,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         self.membership
             .recovery_view(history, private, fleet, &first, deadline)
             .await
+    }
+}
+
+async fn at_status(due: Option<Instant>) {
+    match due {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

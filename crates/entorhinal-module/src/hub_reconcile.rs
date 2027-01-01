@@ -51,14 +51,33 @@ async fn acknowledge_hold(
     deadline: Instant,
 ) -> Result<(), HandlerError> {
     if !incident.hold_acknowledged {
-        require_held(
-            client
-                .hold(
-                    &incident.identity,
-                    deadline.min(Instant::now() + CALL_BUDGET),
-                )
-                .await?,
-        )?;
+        let intent = crate::hub_recovery::hold_intent(&incident.identity)?;
+        let (hub, fleet) = (
+            incident.identity.hub_id.clone(),
+            incident.identity.fleet_id.clone(),
+        );
+        let wake = sql.clone();
+        sql.apply(
+            deadline,
+            "save_local_permission_recovery_hold",
+            move |store| {
+                store.save_hub_recovery_intent(&hub, &fleet, intent)?;
+                wake.recovery_pending().notify_one();
+                Ok(())
+            },
+        )
+        .await?;
+        let outcome = client
+            .hold(
+                &incident.identity,
+                deadline.min(Instant::now() + CALL_BUDGET),
+            )
+            .await?;
+        if let HoldOutcome::Finished(phase) = outcome {
+            crate::hub_recovery::finish(sql, &incident.identity.incident_id, phase, deadline)
+                .await?;
+        }
+        require_held(outcome)?;
         let id = incident.identity.incident_id.clone();
         sql.run(
             deadline.min(Instant::now() + CALL_BUDGET),
@@ -143,21 +162,17 @@ impl ProjectsHandler {
         let incident = self.reconcile_incident(deadline).await?;
         let log = self.reconcile_log()?;
         let mut report = log.reconcile_report(deadline).await?;
-        let cap_deadline = deadline.min(Instant::now() + CALL_BUDGET);
-        if matches!(
-            self.permission_recovery
-                .advertises_permission_recovery(cap_deadline)
-                .await,
-            Ok(true)
-        ) {
-            let status_deadline = deadline.min(Instant::now() + CALL_BUDGET);
-            if let Ok(Some(status)) = self
-                .permission_recovery
-                .status(&incident.identity.incident_id, status_deadline)
-                .await
-            {
-                report["permission_recovery"] = serde_json::json!(status);
-            }
+        let sql = self.served_hub_sql();
+        if let crate::hub_recovery::StatusLookup::Current(Some(status)) =
+            crate::hub_recovery::status(
+                &sql,
+                self.permission_recovery.as_ref(),
+                &incident.identity.incident_id,
+                deadline,
+            )
+            .await?
+        {
+            report["permission_recovery"] = serde_json::json!(status);
         }
         crate::encode_result(report)
     }
