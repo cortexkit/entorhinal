@@ -1487,6 +1487,33 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ))],
         vec![json!("index"), json!("sqlite_autoindex_relocate_root_receipt_1"), json!("relocate_root_receipt"), Value::Null],
     ]);
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("unmanaged_project"),
+            json!("unmanaged_project"),
+            json!(concat!(
+                "CREATE TABLE unmanaged_project (\n",
+                "        project_id TEXT PRIMARY KEY,\n",
+                "        root TEXT NOT NULL UNIQUE,\n",
+                "        created_at_ms INTEGER NOT NULL,\n",
+                "        opened_at_ms INTEGER\n",
+                "    )"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_unmanaged_project_1"),
+            json!("unmanaged_project"),
+            Value::Null,
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_unmanaged_project_2"),
+            json!("unmanaged_project"),
+            Value::Null,
+        ],
+    ]);
     // Migration 69 indexes the journal columns hub entries are looked up by.
     expected_schema.extend(
         [
@@ -1553,6 +1580,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "agent_waiting_discard",
         "project_removal_receipt",
         "register_many_receipt",
+        "unmanaged_project",
         "catalog_review_grant_id",
         "member_name_sync",
         "agent_data_ref",

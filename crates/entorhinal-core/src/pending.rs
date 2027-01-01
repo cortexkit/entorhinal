@@ -431,6 +431,9 @@ pub(crate) fn apply_hub_local(
         let mut reply = continuation.reply.clone();
         let mut unbound = Vec::new();
         if let Some(roots) = &continuation.roots {
+            // The preview rolled back its local writes. Supersede the local
+            // identity now that the managed roots actually land here.
+            crate::unmanaged::supersede(tx, &roots.project, &roots.roots)?;
             if let Some(approvals) = &continuation.folder_approvals {
                 approvals.apply(tx, &roots.project, continuation.now, &mut seq)?;
             }
@@ -821,6 +824,97 @@ mod tests {
             record.approval.state.to_string(),
             record.registration_epoch.clone(),
         )
+    }
+
+    #[test]
+    fn unmanaged_promotion_cleans_up_only_when_the_shared_registration_lands() {
+        let (f, _) = computer("hub-unmanaged-promote");
+        let root = f.dir("personal");
+        let project = "pj-0011223344556677";
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO unmanaged_project VALUES(?1,?2,1,1)",
+                    [project, &root],
+                )
+            })
+            .unwrap();
+        let captured = Rc::new(RefCell::new(None));
+        let output = captured.clone();
+        let id = "cd".repeat(16);
+        let preview = f.store.preview_hub_write(
+            id.clone(),
+            move |body, reply| *output.borrow_mut() = Some((body, reply)),
+            || {
+                f.store.register(RegisterRequest {
+                    name: "Promoted".into(),
+                    roots: vec![root.clone()],
+                    ..Default::default()
+                })
+            },
+        );
+        assert!(preview
+            .unwrap_err()
+            .to_string()
+            .starts_with("hub_write_preview"));
+        assert!(f.store.unmanaged_root(project).unwrap().unmanaged);
+        let (entry, reply) = captured.take().unwrap();
+        assert_eq!(reply["result"]["projectId"], project);
+        let shared = std::str::from_utf8(&entry).unwrap();
+        assert!(!shared.contains(&root) && !shared.contains("unmanaged_project"));
+        let continuation = HubContinuation::prepare(
+            &f.store,
+            &id,
+            70,
+            reply,
+            Some(HubRoots {
+                project: project.into(),
+                roots: vec![root.clone()],
+                parents: Vec::new(),
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let write = HubAttemptWrite {
+            request_key: "promote".into(),
+            params_digest: "digest".into(),
+            key: "ck.fleet.idlog".into(),
+            expected: 0,
+            value: entry.clone(),
+            step: "fixture".into(),
+        };
+        let send = HubAttemptSend {
+            op_id: id.clone(),
+            sent_at_ms: 70,
+            process: "fixture".into(),
+        };
+        assert!(f
+            .store
+            .persist_hub_attempt_with_local(&write, &send, None, Some(&continuation))
+            .unwrap());
+        f.store
+            .apply_hub_remote_entry(
+                &RemoteEntry {
+                    position: 1,
+                    entry_id: id,
+                    author: "ab".repeat(16),
+                    signer: "fixture".into(),
+                    key_id: "fixture".into(),
+                    envelope_version: 1,
+                    kind: "change".into(),
+                    entry,
+                },
+                0,
+                b"fixture",
+            )
+            .unwrap();
+        assert!(!f.store.unmanaged_root(project).unwrap().unmanaged);
+        assert_eq!(owner(&f, &root), project);
+        assert!(f.store.verify().unwrap().ok);
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        assert_eq!(owner(&f, &root), project);
     }
 
     #[test]

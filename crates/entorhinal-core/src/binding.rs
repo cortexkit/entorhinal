@@ -867,15 +867,19 @@ impl Checkouts {
             .is_some_and(|(left, right)| left.same_as(right))
     }
 
-    fn take_missing(&mut self) -> std::collections::BTreeSet<String> {
+    pub(crate) fn take_missing(&mut self) -> std::collections::BTreeSet<String> {
         std::mem::take(self.missing.get_mut())
+    }
+
+    pub(crate) fn has_missing(&self) -> bool {
+        !self.missing.borrow().is_empty()
     }
 }
 
 /// How many snapshots a read with checkouts takes at most. The second pass
 /// reads the roots the first one found; only a root change between passes
 /// needs another.
-const CHECKOUT_PASSES: usize = 3;
+pub(crate) const CHECKOUT_PASSES: usize = 3;
 
 impl RegistryStore {
     /// Run `query` in a read snapshot with checkout facts read from disk
@@ -2493,6 +2497,7 @@ impl RegistryStore {
                 canonical_root: None,
                 worktree_of: None,
                 root_fields: None,
+                unmanaged: None,
             };
             with_fields(reply, None, None, Vec::new())
         };
@@ -2911,6 +2916,7 @@ impl super::JournalWriter<'_> {
             .optional()?
         {
             if &owner == project {
+                crate::unmanaged::supersede(tx, project, std::slice::from_ref(&request.root))?;
                 let value = json!({"projectId": project, "root": request.root});
                 return Ok(Action {
                     changed: false,
@@ -2939,6 +2945,7 @@ impl super::JournalWriter<'_> {
         let seq =
             super::mutations::append(tx, "add_root", &payload, &actor, None, now, self.principal)?;
         apply_add_root(tx, request, now)?;
+        crate::unmanaged::supersede(tx, project, std::slice::from_ref(&request.root))?;
         let mut mappings = Vec::new();
         crate::root_keys::assign(tx, project, &request.root, root_key, now, &mut mappings)?;
         crate::root_keys::journal_assignments(tx, mappings, &actor, now, self.principal)?;
@@ -3227,6 +3234,32 @@ fn containers(conn: &Connection) -> rusqlite::Result<Vec<Container>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>();
     rows
+}
+
+pub(crate) fn matched_managed_path(
+    conn: &Connection,
+    resolved: &ResolveReply,
+    path: &str,
+) -> rusqlite::Result<String> {
+    if let Some(root) = resolved.worktree_of.as_ref().or_else(|| {
+        resolved
+            .root_fields
+            .as_ref()
+            .and_then(|fields| fields.matched_root.as_ref())
+    }) {
+        return Ok(root.clone());
+    }
+    // Plain containment has no root record, but can still identify a project
+    // through a registered worktree container.
+    containers(conn)?
+        .into_iter()
+        .filter(|container| {
+            container.project_id == resolved.project_id
+                && path_prefix_or_equal(Path::new(&container.parent), Path::new(path))
+        })
+        .max_by_key(|container| container.parent.len())
+        .map(|container| container.source_root.unwrap_or(container.parent))
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 #[cfg(test)]

@@ -930,7 +930,10 @@ impl super::JournalWriter<'_> {
                         ),
                     ));
                 } else {
-                    mint_registration_id(tx, &req.name, &req.roots)?
+                    match crate::unmanaged::promotion_id(tx, &req.roots)? {
+                        Some(id) => id,
+                        None => mint_registration_id(tx, &req.name, &req.roots)?,
+                    }
                 }
             }
         };
@@ -1162,6 +1165,7 @@ impl super::JournalWriter<'_> {
             // Older requests with no folders must replay without setting it.
             payload["rootless"] = json!(true);
         }
+        crate::unmanaged::supersede(tx, &project_id, &req.roots)?;
         if !changed {
             return Ok(Action {
                 changed: false,
@@ -1522,6 +1526,7 @@ impl super::JournalWriter<'_> {
                 changed |= tx.query_row("SELECT 1 FROM project_root WHERE canonical_root=?1", [r], |r| r.get::<_, i64>(0)).optional()?.is_none();
             }
             changed |= tx.query_row("SELECT project_id FROM project_alias WHERE old_id=?1", [&req.implicit_id], |r| r.get::<_, String>(0)).optional()?.is_none();
+            crate::unmanaged::supersede(tx, &id, &req.roots)?;
             if !changed {
                 return Ok(Action { changed: false, seq: None, value: json!({"projectId":id,"oldId":req.implicit_id}), payload });
             }
@@ -1822,7 +1827,10 @@ fn mint_new_local_project_id(
     // Let the caller handle rootless registrations or a live ID with no local folders,
     // as it does for rootless collisions and remote projects.
     let salt_live = !roots.is_empty() && locally_rooted;
-    if !salt_live && (live || !project_id_was_removed(conn, &id)?) {
+    if !salt_live
+        && !crate::unmanaged::contains_id(conn, &id)?
+        && (live || !project_id_was_removed(conn, &id)?)
+    {
         return Ok(id);
     }
     let mut salt = 1u64;
@@ -1834,7 +1842,10 @@ fn mint_new_local_project_id(
             [&candidate],
             |r| r.get::<_, bool>(0),
         )?;
-        if !occupied && !project_id_was_removed(conn, &candidate)? {
+        if !occupied
+            && !crate::unmanaged::contains_id(conn, &candidate)?
+            && !project_id_was_removed(conn, &candidate)?
+        {
             return Ok(candidate);
         }
         salt += 1;

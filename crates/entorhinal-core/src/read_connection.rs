@@ -228,6 +228,8 @@ pub(crate) const WRITE_PRECHECK_TABLES: &[&str] = &[
     "project",
     "project_workspace",
     "project_alias",
+    "unmanaged_project",
+    "removed_project",
     "project_root",
     "project_root_replaced",
     "project_root_key",
