@@ -2,7 +2,7 @@ use super::*;
 
 const FLEET: &str = "0123456789abcdef0123456789abcdef";
 
-fn shared(f: &Fixture, linked: bool) -> Arc<Head> {
+pub(super) fn shared(f: &Fixture, linked: bool) -> Arc<Head> {
     f.store()
         .apply_entry("fixture", "{}", "fixture", None, |tx| {
             tx.execute(

@@ -1002,11 +1002,24 @@ the revoke. The direct `permissions.revoke` operation is unchanged. See the
 [consent contract](consent-contract.md#5-grants) for outcomes and startup behavior
 and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodies.
 
-## Restoring wider mail access
+## Assigned mail
+
+The verified local operator app and the person's own proven paired phone can
+call `mail.assignments_read {agent_id}` and `mail.assignments_watch {agent_id}`.
+The watch signals when to read again. Use `mail.prepare {agent_id, change}` to
+review a change, `mail.commit {review_id, digest, request_id}` to save it, and
+`mail.result {request_id}` to recover a lost reply. A review and its result stay
+with the same app or phone and the computer that took the request. When a check
+is needed, a phone answers Verify it's you on that phone. Assign an address on
+the computer whose mail source has it; a removal does not need that source or
+another check, but still needs current shared authority when sharing is enabled.
+
+### Restoring wider mail access
 
 The verified local operator app can call `mail.prepare` with
 `{agent_id, change: {kind: "lift_limit"}}` to review lifting a Fonso's shared
-Gmail and Apple Mail limit. Preparation refuses `not_restricted` if no limit
+Gmail and Apple Mail limit. A phone may offer this change only if it can explain
+the effect separately for each computer, by name. Preparation refuses `not_restricted` if no limit
 applies and `assignments_present` (with `detail.addresses`) if any address
 remains assigned, including a pending assignment on another computer.
 

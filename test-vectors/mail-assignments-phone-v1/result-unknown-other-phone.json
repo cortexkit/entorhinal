@@ -1,0 +1,15 @@
+{
+  "caller": "reserved:callosum",
+  "device": "22222222222222222222222222222222",
+  "reply": {
+    "result": {
+      "status": "unknown"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "assign"
+    }
+  }
+}

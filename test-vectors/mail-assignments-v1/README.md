@@ -4,7 +4,7 @@ Byte-exact served request and reply recordings from `ProjectsHandler::handle_ser
 
 Caller admission rules reflected by these recordings:
 
-- Operator routes (`mail.prepare`, `mail.commit`, `mail.result`, `mail.assignments_read`, `mail.assignments_watch`): require unscoped local `Principal::Direct` with the daemon-verified `operator_app` stamp `alfonso-desktop`. Plain `Direct`, other apps, paired routes, scoped routes, and modules are refused with `caller_forbidden`.
+- Desktop operator routes (`mail.prepare`, `mail.commit`, `mail.result`, `mail.assignments_read`, `mail.assignments_watch`): require unscoped local `Principal::Direct` with the daemon-verified `operator_app` stamp `alfonso-desktop`. Plain `Direct`, other apps, scoped routes, and modules are refused with `caller_forbidden`. [Paired phone recordings](../mail-assignments-phone-v1/) cover the corresponding proven phone routes.
 - Provider routes (`mail.restrictions`, `mail.access`, `mail.restriction_ack`): require unscoped local `reserved:<module_id>` declaring `mail-source/v1`.
 - Active-owner feed (`mail.active`): requires unscoped local `reserved:basal` or `reserved:prefrontal`.
 

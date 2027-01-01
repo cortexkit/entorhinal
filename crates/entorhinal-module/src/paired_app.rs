@@ -92,9 +92,19 @@ pub(super) fn paired_suffix_for_members(
     machine_id: Option<&str>,
     members: &[(String, Option<String>)],
 ) -> String {
+    let target = paired_target_label(display_name, machine_id, members);
+    use entorhinal_core::prompt_text::escape_verbatim_label as escape;
+    paired_suffix(&escape(&target), &escape(device))
+}
+
+fn paired_target_label(
+    display_name: Option<&str>,
+    machine_id: Option<&str>,
+    members: &[(String, Option<String>)],
+) -> String {
     let name = display_name.map(trim_name).filter(|name| !name.is_empty());
     let machine_id = machine_id.filter(|id| !id.is_empty());
-    let label = match (name, machine_id) {
+    match (name, machine_id) {
         (Some(name), Some(id)) => computer_label(name, id, members),
         (Some(name), None) => name.to_owned(),
         (None, Some(id)) => {
@@ -103,13 +113,11 @@ pub(super) fn paired_suffix_for_members(
         }
         // Older daemons can omit the machine id from HELLO_ACK.
         (None, None) => "this computer".to_owned(),
-    };
-    use entorhinal_core::prompt_text::escape_verbatim_label;
-    format!(
-        "; on ‹{}›, asked from ‹{}›",
-        escape_verbatim_label(&label),
-        escape_verbatim_label(device)
-    )
+    }
+}
+
+pub(super) fn paired_suffix(target: &str, device: &str) -> String {
+    format!("; on ‹{target}›, asked from ‹{device}›")
 }
 
 #[test]
@@ -137,12 +145,16 @@ impl crate::ProjectsHandler {
         let Some(device) = device else {
             return String::new();
         };
+        use entorhinal_core::prompt_text::escape_verbatim_label as escape;
+        paired_suffix(&escape(&self.paired_prompt_target()), &escape(device))
+    }
+
+    pub(super) fn paired_prompt_target(&self) -> String {
         let display_name = self.self_display_name();
         let members = self
             .with_store(|store| store.fleet_computer_labels())
             .unwrap_or_default();
-        paired_suffix_for_members(
-            device,
+        paired_target_label(
             display_name.as_deref(),
             self.health.origin.daemon_id(),
             &members,

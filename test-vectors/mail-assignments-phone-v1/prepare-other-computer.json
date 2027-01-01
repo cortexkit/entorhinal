@@ -1,0 +1,29 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "reply": {
+    "error": {
+      "code": "computer_unreachable",
+      "detail": {
+        "computer_id": "02020202020202020202020202020202"
+      },
+      "message": "That mail source is on another computer"
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_1123456789abcdef",
+      "change": {
+        "address_id": "adr-1",
+        "computer_id": "02020202020202020202020202020202",
+        "kind": "assign",
+        "module_id": "plexus",
+        "rule": {
+          "all_new": true
+        },
+        "source": "gmail"
+      }
+    }
+  }
+}

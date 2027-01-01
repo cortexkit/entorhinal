@@ -1,0 +1,18 @@
+{
+  "caller": "reserved:callosum",
+  "device": "22222222222222222222222222222222",
+  "reply": {
+    "error": {
+      "code": "review_ended",
+      "message": "The mail review is no longer available"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "00492780273b67778f80922b02ffa8eaec9c5b5695b695c667e1cd749302a03c",
+      "request_id": "assign",
+      "review_id": "00000000000000000000000000000001"
+    }
+  }
+}
