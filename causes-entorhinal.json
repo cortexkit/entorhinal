@@ -36,6 +36,15 @@
       "code": "fonsos_waiting_for_fleet",
       "group": "wait",
       "about": "The lost computer's Fonsos come back when this computer reaches its fleet."
+    },
+    {
+      "code": "move_part_not_on_target",
+      "group": "settings",
+      "about": "A required part is not available on the destination computer.",
+      "values": [
+        {"name": "part", "type": "name"},
+        {"name": "computer", "type": "name"}
+      ]
     }
   ],
   "phrases": [

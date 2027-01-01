@@ -162,6 +162,10 @@ struct Plan {
     from: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peer_label: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    part_display_names: BTreeMap<String, String>,
     claim_version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub_gen: Option<i64>,
@@ -350,6 +354,9 @@ fn record_unavailable() -> Failure {
 
 fn hub_failure(error: HandlerError) -> Failure {
     let mut failure = Failure::new("hub.move", &error.code);
+    if error.code == "participant_unavailable_on_target" {
+        failure.refuse(Some(error.message.clone()));
+    }
     failure.detail = error
         .detail
         .unwrap_or_else(|| json!({"message":error.message}));
@@ -469,6 +476,11 @@ impl Failure {
         self.refusal.as_ref().and_then(|r| r.message.as_deref())
     }
     fn hold_with_message(&self, mut hold: Value) -> Value {
+        if self.code == "participant_unavailable_on_target" {
+            hold["message"] = json!(self.message());
+            hold["causes"] = self.detail["causes"].clone();
+            return hold;
+        }
         if let Some(message) = self
             .refusal
             .as_deref()
@@ -1233,8 +1245,18 @@ impl Source {
             if !runs && readable && hub_moves::can_wait(&p.module_id) {
                 waiting.push(p.module_id.clone());
             } else if !p.optional || p.carried {
-                let mut failure = Failure::new("move.export", "participant_unavailable_on_target");
-                failure.detail = json!({"module":p.module_id});
+                let part = crate::move_admission::module_display_name(
+                    &p.module_id,
+                    &plan.part_display_names,
+                );
+                let error = crate::move_admission::part_unavailable_on_target(
+                    &p.module_id,
+                    &part,
+                    plan.peer_label.as_deref().unwrap_or("the target computer"),
+                );
+                let mut failure = Failure::new("move.export", &error.code);
+                failure.detail = error.detail.expect("missing part has structured detail");
+                failure.refuse(Some(error.message));
                 return Err(failure);
             }
         }
@@ -1828,7 +1850,7 @@ impl Source {
                 return Err(state_conflict());
             }
             let transfer = hub
-                .plan_transfer(&seen.body, None)
+                .plan_transfer(&seen.body, None, plan.peer_label.as_deref())
                 .await
                 .map_err(hub_failure)?;
             plan.source.handing = Some((seen.clone(), transfer));

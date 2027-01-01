@@ -364,6 +364,7 @@ impl Residence {
         &self,
         body: &Move,
         return_to_episode: Option<u64>,
+        target_name: Option<&str>,
     ) -> Result<Transfer, HandlerError> {
         let (previous, expected) = self
             .move_residence(&body.agent_id)
@@ -384,9 +385,10 @@ impl Residence {
         let target_episode = match return_to_episode {
             Some(episode) => episode,
             None => self.move_member(target).await?.ok_or_else(|| {
-                HandlerError::new(
-                    "participant_unavailable_on_target",
-                    "move peer is not a current member",
+                crate::move_admission::part_unavailable_on_target(
+                    crate::MODULE_ID,
+                    "Fonsos and Projects",
+                    target_name.unwrap_or("the target computer"),
                 )
             })?,
         };

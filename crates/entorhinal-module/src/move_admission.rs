@@ -139,7 +139,10 @@ fn move_summary(name: &str, id: &str, peer: &str) -> String {
     )
 }
 
-fn module_display_name(module: &str, display_names: &BTreeMap<String, String>) -> String {
+pub(super) fn module_display_name(
+    module: &str,
+    display_names: &BTreeMap<String, String>,
+) -> String {
     if let Some(name) = display_names
         .get(module)
         .map(|name| name.trim())
@@ -164,6 +167,25 @@ fn module_display_name(module: &str, display_names: &BTreeMap<String, String>) -
         module.to_owned()
     } else {
         title
+    }
+}
+
+pub(super) fn part_unavailable_on_target(module: &str, part: &str, computer: &str) -> HandlerError {
+    use cortexkit_causes::{Cause, Group, Value as CauseValue};
+    use entorhinal_core::prompt_text::escape_untrusted as escape;
+
+    let cause = Cause::new("move_part_not_on_target", Group::SETTINGS)
+        .with_module(crate::MODULE_ID)
+        .with_value("part", CauseValue::String(part.into()))
+        .with_value("computer", CauseValue::String(computer.into()));
+    HandlerError {
+        code: "participant_unavailable_on_target".into(),
+        message: format!(
+            "{} isn't running on {}. Turn it on or install it there, then move the Fonso again.",
+            escape(part),
+            escape(computer)
+        ),
+        detail: Some(json!({"module": module, "causes": [cause]})),
     }
 }
 
@@ -740,6 +762,19 @@ impl ProjectsHandler {
             .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
         let now = (self.clock)();
         let mut move_plan = json!({"agent_id":agent.agent_id,"from":own,"to":peer,"claim_version":claim_version,"hub_gen":claim_version,"participants":participants});
+        move_plan["peer_label"] = json!(peer_name);
+        let display_names: BTreeMap<_, _> = participants
+            .iter()
+            .filter_map(|p| {
+                discovered
+                    .display_names
+                    .get(&p.module_id)
+                    .map(|name| (&p.module_id, name))
+            })
+            .collect();
+        if !display_names.is_empty() {
+            move_plan["part_display_names"] = json!(display_names);
+        }
         if !carried_data.is_empty() {
             move_plan["carried"] = Value::Object(carried_data);
         }
