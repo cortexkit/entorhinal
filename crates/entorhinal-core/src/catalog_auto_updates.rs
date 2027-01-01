@@ -257,7 +257,13 @@ impl RegistryStore {
         self.review_transaction(|tx| {
             let encoded = serde_json::to_string(&verdict).expect("verdict encodes");
             tx.execute(
-                "INSERT OR REPLACE INTO catalog_auto_update_offer VALUES(?1,?2,?3,?4,?5)",
+                // A consumer check started before the withdrawal can finish after
+                // the status transaction has already removed its cached verdict.
+                "INSERT OR REPLACE INTO catalog_auto_update_offer
+                 SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (
+                     SELECT 1 FROM catalog_status WHERE name=?1 AND version=?2
+                       AND json_extract(canonical,'$.state')='withdrawn'
+                 )",
                 params![
                     offer.pin.name,
                     offer.pin.version,
@@ -269,6 +275,18 @@ impl RegistryStore {
             Ok(())
         })
     }
+}
+
+pub(crate) fn clear_withdrawn_offer(
+    tx: &Transaction<'_>,
+    row: &crate::catalog_trust::CatalogStatus,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM catalog_auto_update_offer WHERE package=?1 AND version=?2
+           AND json_extract(?3,'$.state')='withdrawn'",
+        params![row.name, row.version, row.canonical],
+    )?;
+    Ok(())
 }
 
 fn cached_set(conn: &Connection, key: &str) -> rusqlite::Result<Option<(String, Option<String>)>> {
