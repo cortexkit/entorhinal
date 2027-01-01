@@ -114,6 +114,7 @@ fn hub_leave_abort_prepare_and_finalize_serialize_with_moves() {
                 key: "switch",
                 target: Some(None),
                 own: Some(OWN),
+                target_must_be_member: false,
             },
             0,
             None,

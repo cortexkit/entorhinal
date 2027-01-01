@@ -990,6 +990,19 @@ admission with a live Fonso archived on this computer returns
 as join review. `join_agent_archived_in_fleet` lists Fonsos archived in the selected
 fleet in the same shape.
 
+With `hub-admit-member/v1`, a caller moving the hub within the fleet can send
+`target_must_be_member: true`. A missing `target_machine_id` refuses
+`invalid_params`; explicit `null` refuses `target_not_joined` without a computer
+in `detail`. A named target must be an active member in the applied log, or this
+computer when sharing is disabled. For a nonmember, admission takes no hold
+and refuses `target_not_joined` with `detail: {machine_id, name}` (`name` is null
+if unknown): “‹Sandbank› hasn't joined your shared list yet. Run `ck hub join`
+there first.” If the name is unknown, the sentence starts with “That computer”.
+When targeting this computer with sharing on, the refusal instead says “This
+computer hasn't joined your shared list yet. Run `ck hub join` here first.”
+The request key also binds this flag; omitted and `false` are equivalent and
+keep the legacy cross-fleet behavior. A joining caller should omit the flag.
+
 Persistent holds and abort or commit receipts survive a restart. Use a
 32-lowercase-hex request key for persistent holds and a 64-lowercase-hex hub ID
 in `hub.move_committed`. A bound committed hold releases when the matching hub is

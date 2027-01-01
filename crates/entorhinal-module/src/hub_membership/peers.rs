@@ -514,6 +514,16 @@ fn log_watch_error(error: subc_client_rs::CallError) {
 }
 
 impl Callosum {
+    pub(crate) async fn computer_name(connector: &SubcConnector, id: &str) -> Option<String> {
+        time::timeout(
+            Duration::from_secs(1),
+            person_paired::computer_name(connector, id),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub(crate) async fn lists_box(&self, box_id: &str) -> Result<bool, HandlerError> {
         let reply = self.read().await?;
         Ok(reply["peers"]

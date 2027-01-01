@@ -16,6 +16,9 @@ use tokio::time::Instant;
 
 use crate::{HandlerError, ProjectsHandler, RouteKey};
 
+mod target_member;
+pub(super) use target_member::{CallosumLabels, ComputerLabels};
+
 pub(super) const ADMIT: &str = "hub.admit_move";
 pub(super) const CANCEL: &str = "hub.cancel_move";
 pub(super) const COMMITTED: &str = "hub.move_committed";
@@ -312,6 +315,8 @@ struct Admit {
     request_key: String,
     #[serde(default, deserialize_with = "present_target")]
     target_machine_id: Option<Option<String>>,
+    #[serde(default)]
+    target_must_be_member: bool,
 }
 
 impl Admit {
@@ -320,6 +325,7 @@ impl Admit {
             key: &self.request_key,
             target: self.target_machine_id.as_ref().map(Option::as_deref),
             own: handler.health.origin.daemon_id(),
+            target_must_be_member: self.target_must_be_member,
         }
     }
 }
@@ -407,7 +413,8 @@ impl ProjectsHandler {
                 .await?;
             return crate::encode_result(json!({"cleared": cleared}));
         }
-        let targeting = params.get("target_machine_id").is_some();
+        let targeting = params.get("target_machine_id").is_some()
+            || params.get("target_must_be_member").is_some();
         let request: Admit = if targeting {
             crate::hub_leave::parse(params)?
         } else {
@@ -421,6 +428,11 @@ impl ProjectsHandler {
         }
         if let Some(Some(target)) = &request.target_machine_id {
             crate::hub_leave::check_hex(target, 32, "target_machine_id")?;
+        } else if request.target_must_be_member && request.target_machine_id.is_none() {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "target_must_be_member requires a target_machine_id",
+            ));
         }
         let request = std::sync::Arc::new(request);
         let precheck = request.clone();
@@ -433,7 +445,7 @@ impl ProjectsHandler {
             })
             .await?
         {
-            return admission_reply(result);
+            return admission_reply(self, result).await;
         }
         let shared = self.hub_shared_log.lock().unwrap().clone();
         let live = if let Some(log) = shared {
@@ -471,7 +483,7 @@ impl ProjectsHandler {
                 })
             })
             .await?;
-        admission_reply(result)
+        admission_reply(self, result).await
     }
 
     pub(super) fn hub_move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
@@ -540,7 +552,10 @@ impl ProjectsHandler {
     }
 }
 
-fn admission_reply(result: HubMoveAdmission) -> Result<Vec<u8>, HandlerError> {
+async fn admission_reply(
+    handler: &ProjectsHandler,
+    result: HubMoveAdmission,
+) -> Result<Vec<u8>, HandlerError> {
     match result {
         HubMoveAdmission::Admitted(until) => {
             crate::encode_result(json!({"admitted":true,"hold_until_ms":until}))
@@ -566,6 +581,11 @@ fn admission_reply(result: HubMoveAdmission) -> Result<Vec<u8>, HandlerError> {
             "backfill_incomplete",
             "the applied hub log or committed epoch is not yet retained",
         )),
+        HubMoveAdmission::TargetNotJoined {
+            machine_id,
+            name,
+            local,
+        } => Err(target_member::refusal(handler, machine_id, name, local).await),
     }
 }
 
