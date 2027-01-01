@@ -469,6 +469,11 @@ async fn project_remove_refusal_vectors() {
         .await;
     assert_eq!(project["code"], "bound_by_live_agent");
     assert_eq!(project["detail"]["agent_ids"], json!([HEAD]));
+    assert_eq!(
+        project["detail"]["agents"],
+        json!([{"agent_id":HEAD,"name":"Live head"}])
+    );
+    assert_eq!(project["message"], "Live head still works on this project. Move or retire Live head before removing the project.");
     let (workspace, _) = records
         .call(
             &f,
@@ -523,6 +528,65 @@ async fn project_remove_refusal_vectors() {
         "caller_forbidden"
     );
     published_file(DIR, "refusals.json", records.0);
+}
+
+#[tokio::test]
+async fn project_remove_names_an_archived_fonso_and_retirement_keeps_its_archive() {
+    let (f, _) = setup("removal-with-archived-fonso", true).await;
+    drop(f.snapshot());
+    assert!(matches!(f.import().await, HandlerOutcome::Response(_)));
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    store.with_principal("reserved:prefrontal").agent_mutation_with_id(
+        "agent.create", json!({"role":"head","name":"quinn","tag":"Lead","project_id":PROJECT_ID,"request_key":"head"}), 700, Some(HEAD),
+    ).unwrap();
+    let archive_id = "ab".repeat(16);
+    store.apply_entry("fixture", "{}", "test", None, |tx| {
+        tx.execute("INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms,kind,archive_id)
+            VALUES('archive-cut',?1,'source','archive','released','[]',1,1,1,700,700,'archive',?2)", params![HEAD,archive_id])?;
+        Ok(())
+    }).unwrap();
+    let record = json!({"v":1,"gen":2,"holder":{"kind":"archive","archive_id":archive_id},"holder_ep":0,"writer":"aa".repeat(16),"forced":false});
+    store
+        .record_hub_kv(
+            &format!("residence.{HEAD}"),
+            1,
+            Some((b"verified-archive", Some(&record))),
+            700,
+        )
+        .unwrap();
+
+    let args = json!({"project_id":PROJECT_ID});
+    let error = refusal(f.outcome(READER, PROJECT_PREVIEW, args.clone()).await);
+    assert_eq!(error["code"], "bound_by_live_agent");
+    assert_eq!(
+        error["detail"],
+        json!({"agent_ids":[HEAD],"agents":[{"agent_id":HEAD,"name":"quinn","state":"archived"}]})
+    );
+    assert_eq!(
+        error["message"],
+        "quinn is archived and still belongs to this project. Bring it back or retire it first."
+    );
+    let archived = store.archive_checkpoint(&archive_id).unwrap().unwrap();
+    let retire = f
+        .outcome(
+            DIRECT,
+            "agent.dispose",
+            json!({"agent_id":HEAD,"request_key":"retire-archived"}),
+        )
+        .await;
+    assert!(matches!(retire, HandlerOutcome::Response(_)), "{retire:?}");
+    assert_eq!(
+        store
+            .archive_checkpoint(&archive_id)
+            .unwrap()
+            .unwrap()
+            .cut_id,
+        archived.cut_id
+    );
+    assert!(matches!(
+        f.outcome(READER, PROJECT_PREVIEW, args).await,
+        HandlerOutcome::Response(_)
+    ));
 }
 
 #[tokio::test]
