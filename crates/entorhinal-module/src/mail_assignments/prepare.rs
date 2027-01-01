@@ -14,6 +14,7 @@ use tokio::time::{timeout_at, Instant};
 
 use super::{
     changed, decode, hub_not_ready,
+    operator::Operator,
     provider_client::{self, Address, Availability, Providers},
     revision, validate_id,
 };
@@ -171,6 +172,20 @@ impl StoreReview {
             .checked_add(1)
             .ok_or_else(changed)
     }
+
+    fn rule_change(&self, change: &Change) -> Result<RuleChange, HandlerError> {
+        Ok(match (change, &self.previous) {
+            (
+                Change::Edit { rule, .. }
+                | Change::Move {
+                    target: Target { rule, .. },
+                    ..
+                },
+                Some(old),
+            ) => core::compare_rules(&old.rule, &core::parse_rule(&rule.to_string())?),
+            _ => RuleChange::None,
+        })
+    }
 }
 
 fn previous(row: &MailAssignment) -> Value {
@@ -327,8 +342,23 @@ impl ProjectsHandler {
         change: &Change,
         reviewed: &StoreReview,
         local: &str,
+        phone: bool,
         deadline: Instant,
     ) -> Result<LiveReview, HandlerError> {
+        // A phone can take away access through any current replica. The
+        // source need not be reachable to remove or narrow a grant.
+        if matches!(change, Change::Unassign { .. })
+            || (phone
+                && matches!(change, Change::Edit { .. })
+                && reviewed.rule_change(change)? == RuleChange::Narrower)
+        {
+            return Ok(LiveReview {
+                members: self.mail_members(deadline).await?,
+                providers: Providers::new(),
+                limits: BTreeMap::new(),
+                address: None,
+            });
+        }
         let selected = change.target().map(|target| {
             (
                 target.computer_id.as_str(),
@@ -353,26 +383,12 @@ impl ProjectsHandler {
             require_local(computer, local)?;
         }
         let members = self.mail_members(deadline).await?;
-        // Removing a grant does not require the address to remain readable.
-        let removing = matches!(change, Change::Unassign { .. });
-        let providers = match self.mail_providers(deadline).await {
-            Ok(providers) => providers,
-            Err(_) if removing => Providers::new(),
-            Err(error) => return Err(error),
-        };
+        let providers = self.mail_providers(deadline).await?;
         if let Some((module, _)) = providers
             .iter()
             .find(|(_, status)| **status == Availability::TooOld)
         {
             return Err(provider_client::too_old(local, module));
-        }
-        if removing {
-            return Ok(LiveReview {
-                members,
-                providers: Providers::new(),
-                limits: BTreeMap::new(),
-                address: None,
-            });
         }
         if matches!(change, Change::LiftLimit) {
             return Ok(LiveReview {
@@ -467,9 +483,10 @@ impl ProjectsHandler {
     pub(super) async fn mail_prepare(
         &self,
         params: Value,
-        caller_app: String,
+        operator: Operator<'_>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        let caller_app = operator.key();
         let mut request: Prepare = decode(params.clone())?;
         let known = json!(request.change);
         if params["change"]
@@ -497,20 +514,16 @@ impl ProjectsHandler {
             })
             .await?;
         let live = self
-            .mail_live_review(&request.change, &inspected, &local, deadline)
+            .mail_live_review(
+                &request.change,
+                &inspected,
+                &local,
+                operator.is_phone(),
+                deadline,
+            )
             .await?;
         let change_kind = request.change.kind();
-        let rule_change = match (&request.change, &inspected.previous) {
-            (
-                Change::Edit { rule, .. }
-                | Change::Move {
-                    target: Target { rule, .. },
-                    ..
-                },
-                Some(old),
-            ) => core::compare_rules(&old.rule, &core::parse_rule(&rule.to_string())?),
-            _ => RuleChange::None,
-        };
+        let rule_change = inspected.rule_change(&request.change)?;
         let needs_presence =
             core::needs_presence(change_kind, rule_change, !inspected.restricted());
         let now = (self.clock)();
@@ -585,6 +598,8 @@ impl ProjectsHandler {
         });
         if let Some(address) = live.address.as_ref() {
             reply["address"] = json!(address.address);
+        } else if matches!(request.change, Change::Edit { .. }) {
+            reply["address"] = json!(inspected.previous.as_ref().ok_or_else(changed)?.address);
         }
         if change_kind == ChangeKind::Move {
             reply["previous"] = previous(inspected.previous.as_ref().ok_or_else(changed)?);

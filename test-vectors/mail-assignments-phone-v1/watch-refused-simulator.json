@@ -1,0 +1,34 @@
+{
+  "caller": "reserved:callosum",
+  "harness": "sim",
+  "reply": {
+    "error": {
+      "code": "caller_forbidden",
+      "message": "This route may not perform that mail operation"
+    }
+  },
+  "request": {
+    "method": "mail.assignments_watch",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  },
+  "scope": {
+    "attributes": {
+      "federated": {
+        "pairing_id": "fixture-pairing",
+        "peer_class": "sim",
+        "peer_fingerprint": "012345",
+        "peer_name": "Paired device"
+      }
+    },
+    "kind": "federated",
+    "owner": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "owner_authorized": false,
+    "ref": "device",
+    "scope_epoch": 1
+  }
+}

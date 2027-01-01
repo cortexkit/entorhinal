@@ -2355,6 +2355,7 @@ mod tests {
                 "hub-admit-target/v1",
                 "hub-leave/v1",
                 "mail-assignments/v1",
+                "mail-assignments-phone/v1",
                 "operator-app/v1",
                 "caller-attestation/v1"
             ])

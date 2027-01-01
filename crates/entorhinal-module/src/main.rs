@@ -3827,6 +3827,11 @@ const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
     ("enumerate", PhoneOperationDetails { audience: &["app", "phone"], title: "List projects and workspaces", description: "List registered projects, their workspaces and tags." }),
     (folder_presence::METHOD, PhoneOperationDetails { audience: &["app", "phone"], title: "List computers with project folders", description: "See where project and workspace folders are held." }),
     (watches::PROJECT_COMPUTERS, PhoneOperationDetails { audience: &["app", "phone"], title: "Follow project computer changes", description: "Follow changes to project and workspace computers live." }),
+    (mail_assignments::READ, PhoneOperationDetails { audience: &["phone"], title: "See which mail a Fonso reads", description: "See assigned addresses and whether the mail limit is confirmed." }),
+    (mail_assignments::WATCH, PhoneOperationDetails { audience: &["phone"], title: "Keep the Mail page up to date", description: "Follow changes to assigned addresses and mail limits." }),
+    (mail_assignments::PREPARE, PhoneOperationDetails { audience: &["phone"], title: "Review a change to assigned mail", description: "See what a proposed mail change would do before saving it." }),
+    (mail_assignments::COMMIT, PhoneOperationDetails { audience: &["phone"], title: "Change which mail a Fonso reads", description: "Save a reviewed mail change, with Verify it's you when needed." }),
+    (mail_assignments::RESULT, PhoneOperationDetails { audience: &["phone"], title: "Check whether a mail change was saved", description: "See what happened to a mail change started by this phone." }),
     (project_folder::ADD, PhoneOperationDetails { audience: &["app"], title: "Create or clone a project folder", description: "Create or clone a project folder under an approved workspace folder after Verify it's you." }),
     (project_folder::JOB, PhoneOperationDetails { audience: &["app"], title: "Check a project folder task", description: "Read folder creation or cloning progress and results." }),
     (project_folder::WATCH, PhoneOperationDetails { audience: &["app"], title: "Follow project folder tasks", description: "Follow local project folder tasks live." }),
@@ -4336,6 +4341,7 @@ fn manifest() -> ModuleManifest {
             "hub-admit-member/v1".to_owned(),
             "hub-leave/v1".to_owned(),
             mail_assignments::CAPABILITY.to_owned(),
+            mail_assignments::PHONE_CAPABILITY.to_owned(),
             subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
             subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
         ],
@@ -7907,6 +7913,7 @@ mod tests {
                 "hub-admit-member/v1",
                 "hub-leave/v1",
                 "mail-assignments/v1",
+                "mail-assignments-phone/v1",
                 "operator-app/v1",
                 "caller-attestation/v1"
             ])

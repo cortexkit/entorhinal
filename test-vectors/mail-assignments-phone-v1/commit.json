@@ -1,0 +1,22 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "reply": {
+    "result": {
+      "assignment_id": "00000000000000000000000000000002",
+      "change_kind": "assign",
+      "restriction_revision": "1",
+      "revision": "1",
+      "state": "pending",
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "00492780273b67778f80922b02ffa8eaec9c5b5695b695c667e1cd749302a03c",
+      "request_id": "assign",
+      "review_id": "00000000000000000000000000000001"
+    }
+  }
+}

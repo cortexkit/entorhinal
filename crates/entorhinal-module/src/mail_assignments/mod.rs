@@ -1,6 +1,8 @@
 mod commit;
+mod operator;
 mod prepare;
 mod provider_client;
+mod question;
 mod reads;
 mod sync;
 
@@ -27,6 +29,7 @@ use crate::{
     hub_identity_log::SharedLog, hub_write::HubSql, HandlerError, ProjectsHandler, RouteAdmission,
     RouteKey,
 };
+use operator::Operator;
 use provider_client::{MailSourceClient, Providers};
 
 pub(super) const PREPARE: &str = "mail.prepare";
@@ -39,6 +42,7 @@ pub(super) const RESTRICTIONS: &str = "mail.restrictions";
 pub(super) const ACCESS: &str = "mail.access";
 pub(super) const ACK: &str = "mail.restriction_ack";
 pub(super) const CAPABILITY: &str = "mail-assignments/v1";
+pub(super) const PHONE_CAPABILITY: &str = "mail-assignments-phone/v1";
 pub(super) const OPERATIONS: &[(&str, bool, &str)] = &[
     (
         PREPARE,
@@ -187,18 +191,8 @@ const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) const OPERATOR_APP_ID: &str = "alfonso-desktop";
 
-fn operator(admission: &RouteAdmission) -> Result<String, HandlerError> {
-    if let Some(app) = admission
-        .operator_app()
-        .filter(|app| app.app == OPERATOR_APP_ID)
-    {
-        return Ok(format!("operator_app:{}", app.app));
-    }
-    Err(forbidden())
-}
-
 pub(super) fn admit_operator(admission: &RouteAdmission) -> Result<(), HandlerError> {
-    operator(admission).map(|_| ())
+    Operator::from_route(admission).map(|_| ())
 }
 
 fn admit_active(admission: &RouteAdmission) -> Result<(), HandlerError> {
@@ -296,21 +290,21 @@ impl ProjectsHandler {
         let deadline = received + BOUND;
         match method {
             PREPARE => {
-                self.mail_prepare(params, operator(&admission)?, deadline)
+                self.mail_prepare(params, Operator::from_route(&admission)?, deadline)
                     .await
             }
             COMMIT => {
                 self.mail_commit(
                     params,
-                    operator(&admission)?,
+                    Operator::from_route(&admission)?,
                     route,
-                    admission.disconnected,
+                    admission.disconnected.clone(),
                     received,
                 )
                 .await
             }
             RESULT => {
-                self.mail_result(params, operator(&admission)?, deadline)
+                self.mail_result(params, Operator::from_route(&admission)?.key(), deadline)
                     .await
             }
             READ => {

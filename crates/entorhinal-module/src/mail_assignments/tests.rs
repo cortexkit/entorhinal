@@ -12,6 +12,7 @@ use async_trait::async_trait;
 
 mod lift_limit;
 mod offline;
+mod phone;
 use entorhinal_core::{
     mail_assignments::{
         AssignmentInput, AssignmentState, MailAckStatus, MailComputerAck, MailMutation, MailSource,
@@ -326,7 +327,6 @@ async fn served_admission_uses_route_principal_and_operator_app_stamp_only() {
         DIRECT,
         OTHER_APP,
         APP,
-        PHONE,
         fonso,
         flow,
         paired_fonso,
@@ -1581,7 +1581,7 @@ async fn served_vectors() {
     lift_limit::record_lift_limit(&mut records).await;
     offline::record_offline_and_unverified(&mut records).await;
     offline::record_finished_changes(&mut records).await;
-    publish_vectors(records);
+    publish_vectors("mail-assignments-v1", records);
 }
 
 async fn record(
@@ -1616,10 +1616,11 @@ async fn record(
     reply.get("result").cloned().unwrap_or(reply)
 }
 
-fn publish_vectors(records: BTreeMap<&str, Value>) {
+fn publish_vectors(folder: &str, records: BTreeMap<&str, Value>) {
     use sha2::{Digest, Sha256};
-    let dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/mail-assignments-v1");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors")
+        .join(folder);
     let write = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
     let mut sums = String::new();
     for (name, record) in records {

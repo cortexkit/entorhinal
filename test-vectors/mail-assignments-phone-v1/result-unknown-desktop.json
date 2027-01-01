@@ -1,0 +1,15 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "status": "unknown"
+    }
+  },
+  "request": {
+    "method": "mail.result",
+    "params": {
+      "request_id": "assign"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "frames": [
+    {
+      "agent_id": "agent_0123456789abcdef",
+      "cursor": {
+        "incarnation": "mail-fixture",
+        "seq": 0
+      },
+      "kind": "resync"
+    }
+  ],
+  "request": {
+    "method": "mail.assignments_watch",
+    "params": {
+      "agent_id": "agent_0123456789abcdef"
+    }
+  }
+}
