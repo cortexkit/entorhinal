@@ -6076,7 +6076,8 @@ async fn session_for_harness_records_match_published_file() {
 /// naming a recorded runner: it gained a record with a runner, and its
 /// existing records kept their bytes.
 /// `register-session.json` was re-pinned for the required runner, then for
-/// the hub box ID in the `held_elsewhere` refusal. All other replies kept
+/// the hub box ID in the `held_elsewhere` refusal, then for the guarded
+/// registration's field in the list of known fields. All other replies kept
 /// their bytes.
 /// `where.json` was re-pinned when the legacy claim-cache records were removed.
 /// Its unclaimed and unknown-agent records kept their bytes. The session
@@ -6089,7 +6090,7 @@ const PINNED_SESSION_SAMPLES: [(&str, &str); 7] = [
     ),
     (
         "register-session.json",
-        "0531c3293f8e8c839333fd4395e08c3a5e8204e10720310e93877b410b8323ad",
+        "ddefff82eec213c42ee0bc7c19c992f19f7ae7e579a8498bf084f062a3152e97",
     ),
     (
         "session-for-ref.json",
