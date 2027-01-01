@@ -22,5 +22,181 @@
       "group": "other",
       "about": "The joined restore skipped taking over Fonsos because the backup did not record which computer it came from. The user can take them over under Computers."
     }
+  ],
+  "phrases": [
+    {
+      "code": "ask_create_project",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a new project without a folder is made on a computer.",
+      "values": [
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_create_project_and_workspace",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a new workspace and a new project in it are made together.",
+      "values": [
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "workspace",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_create_project_in",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a new project is made in a workspace that exists already.",
+      "values": [
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "workspace",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_create_workspace",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a new, empty workspace is made on a computer.",
+      "values": [
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_assign",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a Fonso gets the mail of one address. The Fonso is already limited to assigned mail.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "address",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_assign_and_limit",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a Fonso gets the mail of one address and loses all its other mail, on every computer.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "address",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_lift_limit",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a Fonso that could read assigned mail only may use all mail again, wherever mail is allowed for it.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_move",
+      "as": "sentence",
+      "about": "Asked on a paired phone before an address is taken from one Fonso and given to another, which is already limited to assigned mail.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "address",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_move_and_limit",
+      "as": "sentence",
+      "about": "Asked on a paired phone before an address is taken from one Fonso and given to another, which loses all its other mail, on every computer.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "address",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_mail_widen",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a Fonso may read other or more messages of its address than before.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "address",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
+      ]
+    }
   ]
 }
