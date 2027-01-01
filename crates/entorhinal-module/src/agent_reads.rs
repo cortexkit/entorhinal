@@ -2063,6 +2063,7 @@ mod tests {
         );
         let operations = surfaces[0]["operations"].as_array().unwrap();
         let expected_queries = [
+            crate::agents_ever_here::METHOD,
             "placement.read",
             "user.get",
             "context.project",

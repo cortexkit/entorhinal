@@ -62,6 +62,7 @@ const DEFAULT_STORAGE_NAMESPACE: &str = "default";
 mod agent_ops;
 mod agent_reads;
 mod agent_requests;
+mod agents_ever_here;
 mod archive_ops;
 mod archive_targets;
 mod bus_changes;
@@ -1724,6 +1725,9 @@ impl ProjectsHandler {
         if method == project_remove::REMOVED {
             project_remove::admit_removed(&admission)?;
         }
+        if method == agents_ever_here::METHOD {
+            agents_ever_here::admit(&admission)?;
+        }
         if matches!(method, project_remove::RECEIPT | project_remove::RECEIPTS) {
             project_remove::admit_receipts(&admission)?;
         }
@@ -3096,6 +3100,7 @@ impl ProjectsHandler {
             }
             project_remove::REMOVALS => self.project_removals(request.params),
             project_remove::REMOVED => self.project_removed(request.params),
+            agents_ever_here::METHOD => self.agents_ever_here(request.params),
             method @ (project_remove::RECEIPT | project_remove::RECEIPTS) => {
                 self.project_removal_receipts(method, request.params, &admission)
             }
@@ -4067,6 +4072,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(project_remove::MERGE, ManagementOperationKind::Mutate, "Confirm and merge the source project into the previewed successor, keeping all folders and files."),
                 management_operation(project_remove::REMOVALS, ManagementOperationKind::Query, "Read the local journal cursor of removed and merged project IDs; Direct or reserved:magic-context."),
                 management_operation(project_remove::REMOVED, ManagementOperationKind::Query, "List previously removed projects with their last known names and removal times."),
+                management_operation(agents_ever_here::METHOD, ManagementOperationKind::Query, "Check whether any Fonso has ever lived on this computer."),
                 management_operation(project_remove::RECEIPT, ManagementOperationKind::Query, "Read a project removal receipt by removal ID. Reserved modules see only their own review entries."),
                 management_operation(project_remove::RECEIPTS, ManagementOperationKind::Query, "List project removal receipts, optionally for one project. Reserved modules see only their own review entries."),
                 management_operation(

@@ -79,6 +79,7 @@ fn journal_legacy_pins(
         .unwrap();
 }
 
+mod agents_ever_here;
 mod context_session_v1_4;
 mod project_remove;
 mod project_removed;
