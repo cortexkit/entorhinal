@@ -149,6 +149,7 @@ impl ProjectsHandler {
         {
             return;
         }
+        self.start_mail_history();
         let mut task = self.mail.task.lock().unwrap();
         let Some(handler) = self.this.get().cloned() else {
             return;
@@ -194,6 +195,7 @@ impl ProjectsHandler {
     }
 
     pub(crate) async fn stop_mail_sync(&self) {
+        self.stop_mail_history().await;
         let task = self.mail.task.lock().unwrap().take();
         if let Some(task) = task {
             task.abort();
@@ -288,6 +290,7 @@ impl ProjectsHandler {
                 },
                 reply: json!({"restriction_revision":rev}),
                 receipt: None,
+                history: Vec::new(),
                 expected_mail_generation: None,
             })
         });
@@ -337,6 +340,7 @@ impl ProjectsHandler {
                     },
                     reply: json!({"assignment_id":assignment.assignment_id,"revision":assignment.revision}),
                     receipt: None,
+                    history: Vec::new(),
                     expected_mail_generation: None,
                 })
             });

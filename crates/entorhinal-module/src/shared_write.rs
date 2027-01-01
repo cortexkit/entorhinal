@@ -5065,11 +5065,18 @@ impl ProjectsHandler {
                 } else {
                     None
                 };
-                let preview = preview_local(store, entry_id, consent, label, now, || {
+                let mut preview = preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
                 })?;
+                if approval.is_some()
+                    && matches!(&write, Write::Agent(op, _) if op == entorhinal_core::agent::retirement::DISPOSE)
+                {
+                    if let HubPreview::Shared(_, local) = &mut preview {
+                        local.report_mail_retirement = true;
+                    }
+                }
                 write.keep_local_intent(preview)
             },
         );
@@ -5197,6 +5204,7 @@ pub(super) struct MailWrite {
     pub mutation: entorhinal_core::mail_assignments::MailMutation,
     pub reply: Value,
     pub receipt: Option<entorhinal_core::mail_assignments::MailCommitReceipt>,
+    pub history: Vec<entorhinal_core::mail_assignments::history::Report>,
     pub expected_mail_generation: Option<i64>,
 }
 
@@ -5240,6 +5248,7 @@ impl ProjectsHandler {
                         "entorhinal",
                         write.receipt.as_ref(),
                         write.expected_mail_generation,
+                        &write.history,
                     )?;
                 commits.notify_waiters();
                 Ok(body)
@@ -5261,11 +5270,13 @@ impl ProjectsHandler {
                             "entorhinal",
                             None,
                             write.expected_mail_generation,
+                            &[],
                         )?)
                 })?;
                 if let HubPreview::Shared(_, local) = &mut preview {
                     local.reply = json!({"result":write.reply});
                     local.mail_receipt = write.receipt;
+                    local.mail_history = write.history;
                 }
                 Ok::<_, HandlerError>(preview)
             });

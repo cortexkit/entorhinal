@@ -35,7 +35,7 @@ fn mail_lift_limit_writer_rechecks_pending_and_intervening_assign_unassign() {
     let reviewed = || {
         f.store
             .with_principal("entorhinal")
-            .apply_reviewed_mail_mutation(lift(&a, 1), "test", None, Some(expected))
+            .apply_reviewed_mail_mutation(lift(&a, 1), "test", None, Some(expected), &[])
     };
     let detail = assert_refusal(reviewed(), "assignments_present").unwrap();
     assert_eq!(

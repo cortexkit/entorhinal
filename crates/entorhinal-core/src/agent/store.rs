@@ -1499,6 +1499,11 @@ impl JournalWriter<'_> {
                     ));
                 }
             }
+            if matches!(approval, Some(MutationApproval::Single(_)))
+                && matches!(request, Mutation::Dispose(_))
+            {
+                crate::mail_assignments::history::retire(tx, &prepared.row.agent_id, now)?;
+            }
             let (row, claims, mut value, old_name) =
                 prepared.apply(tx, self, &request, now, hire_agent.as_deref().or(agent_id))?;
             if vault_github {

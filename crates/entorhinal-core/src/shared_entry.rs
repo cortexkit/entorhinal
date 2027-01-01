@@ -1242,6 +1242,7 @@ mod tests {
                     "catalog_review_grant_id",
                     "mail_review",
                     "mail_commit_receipt",
+                    "mail_history_outbox",
                     "mail_local_provider_ack",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,

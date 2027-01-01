@@ -1,4 +1,5 @@
 mod commit;
+mod history;
 mod operator;
 mod prepare;
 mod provider_client;
@@ -101,6 +102,7 @@ pub(super) struct Mail {
     client: Arc<dyn MailSourceClient>,
     wake: Arc<Notify>,
     task: Mutex<Option<JoinHandle<()>>>,
+    history: history::History,
     fresh: Arc<Mutex<Option<FreshFlight>>>,
     commit: tokio::sync::Mutex<()>,
     pub(super) ack_revision: Arc<AtomicI64>,
@@ -116,6 +118,7 @@ impl Default for Mail {
             client: provider_client::client(),
             wake: Arc::default(),
             task: Mutex::default(),
+            history: history::History::default(),
             fresh: Arc::default(),
             commit: tokio::sync::Mutex::default(),
             ack_revision: Arc::default(),

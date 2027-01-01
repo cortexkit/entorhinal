@@ -1,5 +1,6 @@
 //! Durable assignments and enforcement state for mail access.
 
+pub mod history;
 mod local;
 mod operations;
 mod rules;
@@ -85,6 +86,7 @@ pub(crate) fn clear_local(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()
     tx.execute_batch(
         "DELETE FROM mail_review;
          DELETE FROM mail_commit_receipt;
+         DELETE FROM mail_history_outbox;
          DELETE FROM mail_local_provider_ack;",
     )
 }
