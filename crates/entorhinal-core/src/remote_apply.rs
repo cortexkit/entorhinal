@@ -618,7 +618,7 @@ impl RegistryStore {
                         kind: entry.kind.clone(),
                         entry: canonical_bytes(if i == 0 { &merged } else { &empty }),
                     };
-                    seq = apply(tx, &replay_entry, self.store_folder())?;
+                    seq = apply(tx, &replay_entry, self.store_folder(), false)?;
                     if let Some((episodes, bytes)) = hub {
                         crate::hub_store::record_log_writer(tx, entry, episodes[i])?;
                         crate::hub_store::retain_hub_log_entry(tx, entry.position, &bytes[i])?;
@@ -686,7 +686,7 @@ impl RegistryStore {
         let error = std::cell::RefCell::new(None);
         let result = self.with_where_changes(|tx| {
             (|| {
-                let seq = apply(tx, entry, self.store_folder())?;
+                let seq = apply(tx, entry, self.store_folder(), hub.is_some())?;
                 if let Some((episode, bytes)) = hub {
                     crate::hub_store::record_log_writer(tx, entry, episode)?;
                     crate::hub_store::retain_hub_log_entry(tx, entry.position, bytes)?;
@@ -726,7 +726,7 @@ pub(crate) fn preview_entry(
     store_folder: &std::path::Path,
 ) -> rusqlite::Result<Result<(), String>> {
     tx.execute_batch("SAVEPOINT remote_entry_preview")?;
-    let outcome = apply(tx, entry, store_folder)
+    let outcome = apply(tx, entry, store_folder, false)
         .map(|_| ())
         .map_err(|e| e.to_string());
     tx.execute_batch(
@@ -744,6 +744,7 @@ fn apply(
     tx: &Transaction<'_>,
     entry: &RemoteEntry,
     store_folder: &std::path::Path,
+    hub: bool,
 ) -> rusqlite::Result<i64> {
     let invalid = |message: &str| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
@@ -1173,6 +1174,9 @@ fn apply(
                 }
             }
             Decoded::Agent(agent) => {
+                if hub && agent.op == crate::agent::retirement::DISPOSE {
+                    crate::pending::report_retirement_mail_removal(tx, entry, &agent.agent_id)?;
+                }
                 let (seq, payload) = install_agent(tx, *agent, entry)?;
                 // The journal payload, which `agent.changes` serves, carries
                 // this machine's own seq. The bytes received from the log are

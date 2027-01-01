@@ -332,7 +332,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 83] = [
+const MIGRATIONS: [Migration; 84] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -664,6 +664,10 @@ const MIGRATIONS: [Migration; 83] = [
     Migration {
         version: 83,
         statements: mail_assignments::V83_MAIL_ASSIGNMENTS,
+    },
+    Migration {
+        version: 84,
+        statements: mail_assignments::history::V84_MAIL_HISTORY_OUTBOX,
     },
 ];
 

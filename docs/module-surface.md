@@ -835,6 +835,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 - Retirement, merge and archive refuse `has_reports` with `detail.reports`
   (live project and workspace head IDs) while a workspace head has reports.
   Hirees do not block these operations on their project head.
+- Only a confirmed single Direct `agent.dispose` reports its ended mail assignments to Approvals; batch and relayed retirements do not.
 - `agent.merge` and `agent.import` are admitted from the executive only.
   `agent.set_github_identity` is also admitted from the Credential Vault
   (`reserved:claustrum`), with the limits in its row below. For these three
@@ -966,6 +967,11 @@ with the same app or phone and the computer that took the request. When a check
 is needed, a phone answers Verify it's you on that phone. Assign an address on
 the computer whose mail source has it; a removal does not need that source or
 another check, but still needs current shared authority when sharing is enabled.
+
+When Approvals offers `history-given/v1` and `history-removals/v1`, the history
+shows assignment, removal, both sides of a move, and rule widening. A saved
+change does not wait for Approvals. History contains a count, not the address or
+the rule. Lifting a limit is not a new permission and does not appear there.
 
 ### Restoring wider mail access
 

@@ -35,4 +35,11 @@ impl<'a> Operator<'a> {
     pub(super) fn is_phone(&self) -> bool {
         matches!(self, Self::Phone(_))
     }
+
+    pub(super) fn device(&self) -> Option<String> {
+        match self {
+            Self::Desktop => None,
+            Self::Phone(peer) => Some(peer.peer_fingerprint.clone()),
+        }
+    }
 }

@@ -377,6 +377,8 @@ impl ProjectsHandler {
             self.mail_id()?
         };
         let principal = crate::principal_label(self.admission_for(route).principal.as_ref());
+        let device = operator_route.device();
+        let verified = review.needs_presence || lifting;
         let log = self.hub_shared_log.lock().unwrap().clone();
         let saved = request.clone();
         let operator = caller.clone();
@@ -415,10 +417,19 @@ impl ProjectsHandler {
                 now,
             )?;
             let receipt = saved.receipt(&operator, now, MailReceiptStatus::Done, &reply);
+            let history = super::history::for_commit(
+                &receipt,
+                &mutation,
+                &rows,
+                review.rule_change,
+                device.as_deref(),
+                verified,
+            );
             Ok(MailWrite {
                 mutation,
                 reply,
                 receipt: Some(receipt),
+                history,
                 expected_mail_generation: rows.mail_generation,
             })
         });

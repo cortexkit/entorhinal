@@ -75,6 +75,10 @@ pub struct HubContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_receipt: Option<crate::mail_assignments::MailCommitReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_history: Vec<crate::mail_assignments::history::Report>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_mail_retirement: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog_install_pins: Vec<crate::catalog_agent::CatalogPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) catalog_use_agents: Vec<String>,
@@ -248,6 +252,8 @@ impl HubContinuation {
             install_replan: None,
             review_fence: None,
             mail_receipt: None,
+            mail_history: Vec::new(),
+            report_mail_retirement: false,
             catalog_install_pins: Vec::new(),
             catalog_use_agents: Vec::new(),
             callosum_name: None,
@@ -384,6 +390,19 @@ impl RegistryStore {
     }
 }
 
+pub(crate) fn report_retirement_mail_removal(
+    tx: &Transaction<'_>,
+    entry: &crate::remote_apply::RemoteEntry,
+    agent_id: &str,
+) -> rusqlite::Result<()> {
+    if let Some((_, continuation, _)) = local_for_entry(tx, entry)? {
+        if continuation.report_mail_retirement {
+            crate::mail_assignments::history::retire(tx, agent_id, continuation.now)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_hub_local(
     tx: &Transaction<'_>,
     entry: &crate::remote_apply::RemoteEntry,
@@ -465,6 +484,7 @@ pub(crate) fn apply_hub_local(
         }
         if let Some(receipt) = &continuation.mail_receipt {
             crate::mail_assignments::complete_landed_review(tx, receipt)?;
+            crate::mail_assignments::history::enqueue(tx, &continuation.mail_history)?;
         }
         if let Some(name) = &continuation.callosum_name {
             crate::remote_apply::record_callosum_name(tx, name)?;
