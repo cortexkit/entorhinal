@@ -85,3 +85,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo nextest run --workspace --locked --bin ck-ento
 ```
 
 Check `SHA256SUMS` from this directory with `sha256sum -c SHA256SUMS`.
+
+`mail.assignments_read` answers `sync_state` `current` or `offline` only. The reads of the mail providers
+also have `stale`: connected, but some entries of the shared list are still to be applied. After a refused
+`mail.assignments_read`, an open `mail.assignments_watch` sends its notice again five seconds later.

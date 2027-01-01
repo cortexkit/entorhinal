@@ -78,6 +78,53 @@ async fn a_live_head_check_answers_current_while_the_subscription_reconnects() {
     );
 }
 
+#[tokio::test]
+async fn the_page_is_current_while_the_last_entries_are_still_being_applied() {
+    let f = Fixture::new("mail-offline-behind");
+    shared(&f, true);
+    f.store()
+        .apply_entry("behind", "{}", "fixture", None, |tx| {
+            tx.execute("UPDATE identity_log_state SET last_seen_head=9", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let page = f.ok(OPERATOR_APP, READ, json!({"agent_id":AGENT})).await;
+    assert_eq!(page["sync_state"], "current");
+    let rows = f.ok(CEREB, RESTRICTIONS, json!({})).await;
+    assert_eq!(rows["sync_state"], "stale");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_page_read_wakes_its_watch_again() {
+    let f = Fixture::new("mail-refused-read");
+    let (notices, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    let sink = MailWatchSink {
+        notices,
+        closed: Notify::new(),
+    };
+    let params = json!({"agent_id":AGENT});
+    let request = serde_json::to_vec(&json!({"method":WATCH,"params":params})).unwrap();
+    let watch = f.handler.serve_watch(&sink, &request, OPERATOR_APP);
+    let drive = async {
+        incoming.recv().await.unwrap();
+        // As in the first moments after a start, before the store is open.
+        let store = f.handler.store.lock().unwrap().take();
+        let refused = f.request(OPERATOR_APP, READ, params.clone()).await;
+        assert!(refused["error"]["code"].is_string(), "{refused}");
+        *f.handler.store.lock().unwrap() = store;
+        let notice: Value = serde_json::from_slice(&incoming.recv().await.unwrap()).unwrap();
+        assert_eq!(notice["kind"], "resync");
+        f.ok(OPERATOR_APP, READ, params.clone()).await;
+        sink.closed.notify_one();
+    };
+    let (outcome, ()) = timeout(Duration::from_secs(30), async {
+        tokio::join!(watch, drive)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+}
+
 pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'static str, Value>) {
     let f = Fixture::new("mail-offline-vectors");
     let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
