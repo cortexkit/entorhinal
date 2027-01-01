@@ -106,15 +106,20 @@ pub(super) fn build_status_change(command: &Command) -> Result<(String, Value), 
 }
 
 pub(super) fn format_status_change(value: &Value) -> String {
-    let verb = if value["action"] == "withdraw" {
-        "Withdrawn"
+    let version = super::text(&value["version"]);
+    // An update always has a higher number, so a lower repaired version would
+    // never reach these computers.
+    let (verb, next) = if value["action"] == "withdraw" {
+        (
+            "Withdrawn",
+            format!("\nComputers that have {version} keep it until a higher version is published."),
+        )
     } else {
-        "Restored"
+        ("Restored", String::new())
     };
     format!(
-        "{verb} {}@{} on {} (sequence {})",
+        "{verb} {}@{version} on {} (sequence {}){next}",
         super::text(&value["name"]),
-        super::text(&value["version"]),
         super::text(&value["registry"]),
         super::text(&value["sequence"]),
     )
@@ -2102,7 +2107,8 @@ mod tests {
             "registry":"https://registry.example","sequence":2});
         assert_eq!(
             format_status_change(&reply),
-            "Withdrawn @scope/name@1.0.0 on https://registry.example (sequence 2)"
+            "Withdrawn @scope/name@1.0.0 on https://registry.example (sequence 2)\n\
+             Computers that have 1.0.0 keep it until a higher version is published."
         );
         reply["action"] = json!("unwithdraw");
         reply["sequence"] = json!(3);
