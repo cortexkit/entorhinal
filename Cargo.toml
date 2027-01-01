@@ -4,10 +4,10 @@ members = ["crates/entorhinal-core", "crates/entorhinal-module", "crates/entorhi
 
 [workspace.dependencies]
 # No sibling checkouts are required.
-subc-client-rs = ">=0.52.40, <0.53"
+subc-client-rs = ">=0.52.52, <0.53"
 subc-control = "0.52.11"
 subc-os = "0.1.62"
-subc-protocol = "0.40.5"
+subc-protocol = "0.40.32"
 subc-transport = "0.20"
 
 cingulate-grant = "0.6.0"
