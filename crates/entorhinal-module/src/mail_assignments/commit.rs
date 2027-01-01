@@ -14,12 +14,12 @@ use super::{
     changed, decode, hub_not_ready,
     operator::Operator,
     prepare::{inspect_store, Change, LiveReview, StoreReview},
-    question::Question,
     revision, validate_id, BOUND,
 };
 use crate::{
     agent_ops::OperatorConfirmError,
     encode_result,
+    phone_question::PhoneQuestion,
     shared_write::{hub_reply, MailPlan, MailWrite, OPERATOR_BOUND},
     HandlerError, ProjectsHandler, RouteKey,
 };
@@ -80,7 +80,7 @@ impl Commit {
 }
 
 /// The CortexKit service refuses a longer question without showing it.
-pub(super) const SUMMARY_LIMIT: usize = 200;
+const SUMMARY_LIMIT: usize = 200;
 
 /// Fit a name into `limit` characters, keeping both ends: the end of an
 /// address is the domain it belongs to.
@@ -98,26 +98,62 @@ fn shorten(text: &str, limit: usize) -> String {
         .collect()
 }
 
-enum Summary {
-    Desktop(String),
-    Phone(Question),
-}
-
-impl Summary {
-    fn render(&self) -> String {
-        match self {
-            Self::Desktop(text) => text.clone(),
-            Self::Phone(question) => question.render(),
-        }
-    }
-}
-
-fn summary(
+/// The question on a paired phone. Taking mail away asks nobody, so it has none.
+fn phone_question(
     review: &MailReview,
     change: &Change,
     snapshot: &Value,
-    paired: Option<(&str, &str)>,
-) -> Summary {
+    computer: &str,
+) -> Option<PhoneQuestion> {
+    let address = snapshot["live"]["address"]["address"]
+        .as_str()
+        .unwrap_or("");
+    let fonso = snapshot["store"]["agent_name"]
+        .as_str()
+        .unwrap_or(&review.agent_id);
+    let limited = snapshot["store"]["agent"]["restriction"]["broad_access_restricted"] == true;
+    let (code, sentence) = match (change, limited) {
+        (Change::Assign { .. }, true) => (
+            "ask_mail_assign",
+            "Let {fonso} read the mail of {address} on {computer}?",
+        ),
+        (Change::Assign { .. }, false) => (
+            "ask_mail_assign_and_limit",
+            "Let {fonso} read the mail of {address} on {computer}, and no other mail on any computer?",
+        ),
+        (Change::Move { .. }, true) => (
+            "ask_mail_move",
+            "Give the mail of {address} on {computer} to {fonso} instead?",
+        ),
+        (Change::Move { .. }, false) => (
+            "ask_mail_move_and_limit",
+            "Give the mail of {address} on {computer} to {fonso} instead, who can then read no other mail on any computer?",
+        ),
+        (Change::Edit { .. }, _) => (
+            "ask_mail_widen",
+            "Let {fonso} read mail of {address} on {computer} that it can't read today?",
+        ),
+        (Change::LiftLimit, _) => {
+            return Some(PhoneQuestion::new(
+                "ask_mail_lift_limit",
+                "Let {fonso} use all mail again through Gmail and Apple Mail, on every computer that allows it?",
+                &[("fonso", fonso)],
+            ))
+        }
+        (Change::Unassign { .. }, _) => return None,
+    };
+    Some(PhoneQuestion::new(
+        code,
+        sentence,
+        &[
+            ("fonso", fonso),
+            ("address", address),
+            ("computer", computer),
+        ],
+    ))
+}
+
+fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
     use entorhinal_core::prompt_text::escape_untrusted as escape;
     let address = snapshot["live"]["address"]["address"]
         .as_str()
@@ -127,16 +163,6 @@ fn summary(
         .unwrap_or(&review.agent_id);
     // Name the limit only where this change begins it.
     let limited = snapshot["store"]["agent"]["restriction"]["broad_access_restricted"] == true;
-    if let Some((computer, phone)) = paired {
-        return Summary::Phone(Question::fit(
-            change.kind(),
-            agent,
-            address,
-            computer,
-            phone,
-            !limited,
-        ));
-    }
     let agent = shorten(&escape(agent), 32);
     let address = escape(address);
     let limit = if limited {
@@ -158,7 +184,7 @@ fn summary(
     }
     };
     let room = SUMMARY_LIMIT - question("").chars().count();
-    Summary::Desktop(question(&shorten(&address, room)))
+    question(&shorten(&address, room))
 }
 
 /// Say why the person's check failed, so that an app blames the person only
@@ -289,20 +315,20 @@ impl ProjectsHandler {
             }
         }
         if review.needs_presence || lifting {
-            let target;
-            let paired = match operator_route {
+            let phone = match operator_route {
                 Operator::Desktop => None,
-                Operator::Phone(peer) => {
-                    target = self.paired_prompt_target();
-                    Some((target.as_str(), peer.peer_name.as_str()))
+                Operator::Phone(_) => {
+                    phone_question(&review, &change, &snapshot, &self.paired_prompt_target())
                 }
             };
-            let question = summary(&review, &change, &snapshot, paired);
-            let summary = question.render();
+            let (summary, words) = match &phone {
+                Some(question) => (question.summary(), Some(question.words())),
+                None => (summary(&review, &change, &snapshot), None),
+            };
             tokio::select! {
                 biased;
                 _ = disconnected.cancelled() => return Err(not_verified("route_closed", None)),
-                result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, route)) => match result {
+                result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.ask_operator(&summary, words, route)) => match result {
                     Ok(Ok(())) => (),
                     Ok(Err(OperatorConfirmError::Declined)) => {
                         return Err(not_verified("operator_declined", None));
@@ -619,48 +645,77 @@ fn plan_mutation(
 }
 
 #[cfg(test)]
+fn sample_changes() -> [Change; 5] {
+    let target = json!({"source":"gmail","module_id":"plexus","computer_id":"c","address_id":"a","rule":{"all_new":true}});
+    let mut moved = target.clone();
+    moved["kind"] = json!("move");
+    moved["assignment_id"] = json!("a");
+    moved["expected_revision"] = json!("1");
+    moved["expected_owner"] = json!("b");
+    let mut assign = target;
+    assign["kind"] = json!("assign");
+    [
+        assign,
+        moved,
+        json!({"kind":"edit","assignment_id":"a","expected_revision":"1","rule":{"all_new":true}}),
+        json!({"kind":"unassign","assignment_id":"a","expected_revision":"1"}),
+        json!({"kind":"lift_limit"}),
+    ]
+    .map(|change| serde_json::from_value(change).unwrap())
+}
+
+#[cfg(test)]
+fn sample_review(change: &Change) -> MailReview {
+    MailReview {
+        review_id: "r".into(),
+        digest: "d".into(),
+        caller_app: "app".into(),
+        agent_id: "agent".into(),
+        change_kind: change.kind(),
+        change_json: String::new(),
+        snapshot_json: String::new(),
+        needs_presence: true,
+        rule_change: entorhinal_core::mail_assignments::RuleChange::None,
+        created_at_ms: 0,
+        expires_at_ms: 1,
+        consumed_request_id: None,
+    }
+}
+
+/// One question of each kind, for the published list. A change starts the limit
+/// for a Fonso that isn't limited yet, which is a sentence of its own.
+#[cfg(test)]
+pub(crate) fn sample_questions(fonso: &str, address: &str, computer: &str) -> Vec<PhoneQuestion> {
+    let mut questions: Vec<PhoneQuestion> = Vec::new();
+    for limited in [true, false] {
+        for change in sample_changes() {
+            let snapshot = json!({"live":{"address":{"address":address}},"store":{"agent_name":fonso,
+                "agent":{"restriction":{"broad_access_restricted":limited}}}});
+            let question = phone_question(&sample_review(&change), &change, &snapshot, computer);
+            assert_eq!(
+                question.is_none(),
+                matches!(change, Change::Unassign { .. })
+            );
+            questions.extend(question.filter(|question| !questions.contains(question)));
+        }
+    }
+    questions
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_question_fits_the_prompt_with_the_longest_address_and_name() {
-        let target = json!({"source":"gmail","module_id":"plexus","computer_id":"c","address_id":"a","rule":{"all_new":true}});
-        let mut moved = target.clone();
-        moved["kind"] = json!("move");
-        moved["assignment_id"] = json!("a");
-        moved["expected_revision"] = json!("1");
-        moved["expected_owner"] = json!("b");
-        let mut assign = target;
-        assign["kind"] = json!("assign");
-        let changes = [
-            assign,
-            moved,
-            json!({"kind":"edit","assignment_id":"a","expected_revision":"1","rule":{"all_new":true}}),
-            json!({"kind":"unassign","assignment_id":"a","expected_revision":"1"}),
-            json!({"kind":"lift_limit"}),
-        ];
         let name = "W".repeat(entorhinal_core::agent::limits::MAX_NAME_SCALARS);
         let address = format!("first{}@{}.last.example", "a".repeat(59), "b".repeat(176));
         assert_eq!(address.len(), 254);
-        for change in changes {
-            let change: Change = serde_json::from_value(change).unwrap();
-            let review = MailReview {
-                review_id: "r".into(),
-                digest: "d".into(),
-                caller_app: "app".into(),
-                agent_id: "agent".into(),
-                change_kind: change.kind(),
-                change_json: String::new(),
-                snapshot_json: String::new(),
-                needs_presence: true,
-                rule_change: entorhinal_core::mail_assignments::RuleChange::None,
-                created_at_ms: 0,
-                expires_at_ms: 1,
-                consumed_request_id: None,
-            };
+        for change in sample_changes() {
+            let review = sample_review(&change);
             let snapshot =
                 json!({"live":{"address":{"address":address}},"store":{"agent_name":name}});
-            let text = summary(&review, &change, &snapshot, None).render();
+            let text = summary(&review, &change, &snapshot);
             assert!(text.chars().count() <= SUMMARY_LIMIT, "{text}");
             assert!(text.contains(&name), "{text}");
             if change.target().is_some() || matches!(change, Change::Edit { .. }) {

@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
-use subc_client_rs::{ModuleHandle, OperatorConfirmError as SdkConfirmError};
+use subc_client_rs::{ModuleHandle, OperatorConfirmError as SdkConfirmError, OperatorQuestion};
 
 pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
     "project.set_domain",
@@ -58,6 +58,16 @@ pub(super) trait OperatorConfirmer: Send + Sync {
         route: RouteKey,
     ) -> Result<(), OperatorConfirmError>;
 
+    /// The same question, also as a phrase for the person's language.
+    async fn ask_operator(
+        &self,
+        summary: &str,
+        _words: Option<Value>,
+        route: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        self.confirm_operator(summary, route).await
+    }
+
     // Test confirmers can answer named operations like a plain confirmation.
     async fn confirm_operation(
         &self,
@@ -92,9 +102,8 @@ impl DaemonConfirmer {
 
     async fn confirm(
         &self,
-        summary: &str,
+        question: OperatorQuestion,
         route: RouteKey,
-        operation: Option<&str>,
     ) -> Result<(), OperatorConfirmError> {
         let module = self.module.get().ok_or(OperatorConfirmError::Unsupported)?;
         let handle = self
@@ -106,10 +115,7 @@ impl DaemonConfirmer {
             .ok_or(OperatorConfirmError::Declined)?;
         // Await directly: the outer deadline or route closure must drop the
         // SDK future, which withdraws the daemon's outstanding prompt.
-        map_operator_confirmation(match operation {
-            Some(operation) => module.confirm_operation(summary, &handle, operation).await,
-            None => module.confirm_operator(summary, &handle).await,
-        })
+        map_operator_confirmation(module.ask_operator(question, &handle).await.map(drop))
     }
 }
 
@@ -120,7 +126,21 @@ impl OperatorConfirmer for DaemonConfirmer {
         summary: &str,
         route: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm(summary, route, None).await
+        self.confirm(OperatorQuestion::new(summary), route).await
+    }
+
+    async fn ask_operator(
+        &self,
+        summary: &str,
+        words: Option<Value>,
+        route: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        let mut question = OperatorQuestion::new(summary);
+        if let Some(words) = words {
+            // The SDK leaves these out for a service that doesn't read phrases.
+            question = question.words(words);
+        }
+        self.confirm(question, route).await
     }
 
     async fn confirm_operation(
@@ -129,7 +149,8 @@ impl OperatorConfirmer for DaemonConfirmer {
         route: RouteKey,
         operation: &str,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm(summary, route, Some(operation)).await
+        self.confirm(OperatorQuestion::new(summary).operation(operation), route)
+            .await
     }
 }
 
