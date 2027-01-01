@@ -424,7 +424,10 @@ pub(super) async fn record_watch() {
             .iter()
             .find(|entry| entry["name"] == method)
             .unwrap();
-        assert_eq!(declaration["audience"], json!(["app", "phone"]));
+        assert_eq!(
+            declaration["audience"],
+            json!(["app", "phone", "simulator"])
+        );
     }
     let (notices, mut received) = tokio::sync::mpsc::unbounded_channel();
     let sink = WatchSink {
@@ -497,6 +500,54 @@ pub(super) async fn record_watch() {
         "  {{\"op\":{watch:?},\"request\":{{}},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":{READER_MODULE:?}}},\"frames\":[{frames}]}}"
     )]);
 }
+#[tokio::test]
+async fn catalog_installed_simulator_reads_cannot_use_review_or_update_settings() {
+    use crate::{catalog_auto_updates, catalog_install_target::review_v2, RouteAdmission};
+    use subc_protocol::scope::FederatedPeerClass;
+
+    let f = Fixture::new("catalog-installed-simulator").await;
+    let sim = (418, 1);
+    f.handler.route_admissions().insert(
+        sim,
+        RouteAdmission::from_bind(
+            Some(crate::tests::reserved("callosum")),
+            Some(&crate::tests::device_stamp(FederatedPeerClass::Sim)),
+        ),
+    );
+    assert!(f.success(sim, METHOD, json!({})).await["packages"].is_array());
+
+    let (notices, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let sink = WatchSink {
+        notices,
+        cancel: Default::default(),
+    };
+    let request = json!({"method":crate::watches::CATALOG_INSTALLED,"params":{}}).to_string();
+    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            f.handler.serve_watch(&sink, request.as_bytes(), sim),
+            async {
+                let first: Value = serde_json::from_slice(&received.recv().await.unwrap()).unwrap();
+                assert_eq!(first["kind"], "resync");
+                sink.cancel.notify_one();
+            }
+        )
+    })
+    .await
+    .expect("the simulator watch must emit its initial notice");
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+
+    for method in review_v2::METHODS
+        .into_iter()
+        .chain([catalog_auto_updates::SET])
+    {
+        assert_eq!(
+            refusal(f.outcome(sim, method, json!({})).await)["code"],
+            "caller_forbidden",
+            "{method}"
+        );
+    }
+}
+
 async fn record_on_prefrontal(f: &Fixture, records: &mut Vec<String>, expected: Value) -> Value {
     let outcome = f.outcome(CORE, METHOD, json!({})).await;
     let reply_text = match outcome {
