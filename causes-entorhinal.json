@@ -39,6 +39,15 @@
       "about": "The lost computer's Fonsos come back when this computer reaches its fleet."
     },
     {
+      "code": "projects_need_folder",
+      "group": "settings",
+      "about": "Choose a folder on this computer for each of these projects.",
+      "values": [
+        {"name": "projects", "type": "names"},
+        {"name": "count", "type": "count"}
+      ]
+    },
+    {
       "code": "move_part_not_on_target",
       "group": "settings",
       "about": "A required part is not available on the destination computer.",

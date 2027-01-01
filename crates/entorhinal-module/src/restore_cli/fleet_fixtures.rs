@@ -95,3 +95,45 @@ pub(crate) fn fleet_fixture(
     }).unwrap();
     store
 }
+
+pub(in crate::restore_cli) fn project_fixture(
+    store: &RegistryStore,
+    id: &str,
+    name: &str,
+    rootless: bool,
+    resident: Option<(&str, serde_json::Value)>,
+) {
+    store.apply_entry("fixture.project", "{}", "test", None, |tx| {
+        tx.execute("INSERT INTO project(project_id,name,rootless) VALUES(?1,?2,?3)", rusqlite::params![id, name, rootless])?;
+        if let Some((agent, _)) = &resident {
+            tx.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms)
+                        VALUES(?1,?2,'test','head',?3,1,1)", rusqlite::params![agent, name, id])?;
+        }
+        Ok(())
+    }).unwrap();
+    if let Some((agent, holder)) = resident {
+        store
+            .record_hub_kv(
+                &format!("residence.{agent}"),
+                1,
+                Some((
+                    b"observed claim",
+                    Some(&serde_json::json!({"holder":holder})),
+                )),
+                1,
+            )
+            .unwrap();
+    }
+}
+
+pub(in crate::restore_cli) fn folder_fixture(store: &RegistryStore, project: &str, path: &Path) {
+    store
+        .apply_entry("fixture.project_root", "{}", "test", None, |tx| {
+            tx.execute(
+                "INSERT INTO project_root(canonical_root,project_id,added_at) VALUES(?1,?2,1)",
+                rusqlite::params![path.to_str().unwrap(), project],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
