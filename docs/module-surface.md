@@ -20,7 +20,9 @@ without connecting to the daemon or taking the store lease:
   The quick check finishes within 10 seconds.
 - `ck-entorhinal doctor check --json --full` also checks SQLite integrity and
   runs the same registry-to-journal comparison as `ck projects verify`, on a
-  copy in memory.
+  copy in memory. `registry.journal_mismatch` is an error only when the replay
+  differs from the stored records. `registry.root_key_outdated` is a separate
+  warning with the project name and local folder in its evidence.
 - `ck-entorhinal doctor fix <id> --digest <digest> [--full]` refuses: this
   module does not apply automatic fixes. When there is a manual command, it
   appears in the finding's local `command` evidence; public reports replace

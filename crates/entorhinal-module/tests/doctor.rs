@@ -10,7 +10,7 @@ use cortexkit_doctor::{runner, CheckOutput, EvidenceValue, Finding, FixClass, Fi
 use cortexkit_doctor_conformance::{Adapter, Outcome};
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, ScratchDir};
-use entorhinal_core::{RegistryStore, SCHEMA_VERSION};
+use entorhinal_core::{RegisterRequest, RegistryStore, SCHEMA_VERSION};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -22,23 +22,30 @@ fn seed(data: &Path) -> PathBuf {
     let dir = data.join("cortexkit/entorhinal");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("store.db");
-    let descriptor = StorageDescriptor {
+    drop(RegistryStore::open(&descriptor(&path)).unwrap());
+    offline(&path);
+    path
+}
+
+fn descriptor(path: &Path) -> StorageDescriptor {
+    StorageDescriptor {
         module_id: "entorhinal".into(),
         storage_namespace: "default".into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: path.to_str().unwrap().into(),
         },
-    };
-    drop(RegistryStore::open(&descriptor).unwrap());
+    }
+}
+
+fn offline(path: &Path) {
     // The writer uses WAL. Close a checkpointed scratch database without its
     // sidecars so these fixtures exercise the checks beyond store.in_use.
-    let mode: String = Connection::open(&path)
+    let mode: String = Connection::open(path)
         .unwrap()
         .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "delete");
-    path
 }
 
 struct Fixture {
@@ -401,6 +408,105 @@ fn doctor_full_detects_registry_journal_mismatch() {
             )
             .unwrap(),
         "Unrecorded"
+    );
+}
+
+#[test]
+fn doctor_full_reports_old_root_key_independently_of_replay() {
+    let f = Fixture::new();
+    let root = f.scratch.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "--quiet"]);
+    let canonical = fs::canonicalize(&root).unwrap();
+    let store = RegistryStore::open(&descriptor(&f.store)).unwrap();
+    store
+        .apply_entry("identity_log.enable", "{}", "test", None, |tx| {
+            tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    store
+        .register(RegisterRequest {
+            name: "My Project".into(),
+            label: Some("my-project".into()),
+            roots: vec![canonical.to_str().unwrap().into()],
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .approve_root(canonical.to_str().unwrap(), "test")
+        .unwrap();
+    assert!(store.verify().unwrap().ok);
+    drop(store);
+    offline(&f.store);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/example/project.git",
+    ]);
+
+    let checked = f.check(Mode::Full);
+    let warning = only(&checked, "registry.root_key_outdated");
+    assert_eq!(warning.severity(), cortexkit_doctor::Severity::Warning);
+    assert_eq!(
+        evidence(warning, "project"),
+        &EvidenceValue::Ref("My Project".into())
+    );
+    assert!(
+        matches!(evidence(warning, "root_path"), EvidenceValue::Path { path, .. } if fs::canonicalize(path).unwrap() == canonical)
+    );
+    assert!(f.check(Mode::Quick).findings().is_empty());
+    f.connection()
+        .execute(
+            "INSERT INTO project(project_id,name) VALUES('pj-unrecorded','Unrecorded')",
+            [],
+        )
+        .unwrap();
+    let both = f.check(Mode::Full);
+    let ids: Vec<_> = both
+        .findings()
+        .iter()
+        .map(|finding| finding.id().as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["registry.root_key_outdated", "registry.journal_mismatch"]
+    );
+}
+
+#[test]
+fn doctor_accepts_full_and_json_flags_in_either_order() {
+    let f = Fixture::new();
+    let run = |args: &[&str]| {
+        let output = Command::new(program())
+            .env_clear()
+            .env("XDG_DATA_HOME", &f.data)
+            .env("XDG_CONFIG_HOME", &f.config)
+            .arg("doctor")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        output.stdout
+    };
+    assert_eq!(
+        run(&["check", "--json", "--full"]),
+        run(&["check", "--full", "--json"])
+    );
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let id = "registry.root_key_outdated";
+    assert_eq!(
+        run(&["fix", id, "--json", "--full", "--digest", &digest]),
+        run(&["fix", id, "--digest", &digest, "--full"]),
     );
 }
 

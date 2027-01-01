@@ -539,7 +539,7 @@ pub(crate) fn replay_attach(
     Ok(())
 }
 
-pub(crate) fn disk_mismatches(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn disk_mismatches(conn: &Connection) -> rusqlite::Result<Vec<(String, RootKey)>> {
     if !crate::log_schema::log_enabled(conn)? {
         return Ok(Vec::new());
     }
@@ -553,10 +553,7 @@ pub(crate) fn disk_mismatches(conn: &Connection) -> rusqlite::Result<Vec<String>
             continue;
         }
         if mismatch(&key, &remotes) {
-            errors.push(format!(
-                "root_key_mismatch:{root}:{}:{}",
-                key.kind, key.root_key
-            ));
+            errors.push((root, key));
         }
     }
     Ok(errors)

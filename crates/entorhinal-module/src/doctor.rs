@@ -32,8 +32,9 @@ const ROOT_FINDING_LIMIT: usize = 32;
 type CheckResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(super) fn run(args: &[OsString]) -> ExitCode {
+    let ordered = ordered_flags(args);
     module::run(
-        args,
+        ordered.as_deref().unwrap_or(args),
         |mode| {
             let result = match std::env::var_os("XDG_DATA_HOME") {
                 Some(data) => check(PathBuf::from(data), mode),
@@ -48,6 +49,42 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         |_| FixOutcome::refused(FixRefusal::PlanChanged),
         MANIFEST,
     )
+}
+
+fn ordered_flags(args: &[OsString]) -> Option<Vec<OsString>> {
+    let (verb, rest) = args.split_first()?;
+    if verb == "check" {
+        if matches!(rest, [json, full] if json == "--json" && full == "--full") {
+            return Some(["check", "--full", "--json"].map(OsString::from).into());
+        }
+        return None;
+    }
+    if verb != "fix" {
+        return None;
+    }
+    // The shared runner already emits JSON for fixes and expects its options
+    // in a fixed order. Only reorder complete requests; let it report errors.
+    let (mut id, mut digest, mut full, mut json) = (None, None, false, false);
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str()? {
+            "--digest" if digest.is_none() => digest = Some(rest.next()?),
+            "--full" if !full => full = true,
+            "--json" if !json => json = true,
+            value if !value.starts_with('-') && id.is_none() => id = Some(arg),
+            _ => return None,
+        }
+    }
+    let mut ordered = vec![
+        verb.clone(),
+        id?.clone(),
+        "--digest".into(),
+        digest?.clone(),
+    ];
+    if full {
+        ordered.push("--full".into());
+    }
+    Some(ordered)
 }
 
 fn check(data: PathBuf, mode: Mode) -> CheckResult<Vec<Finding>> {
@@ -187,11 +224,14 @@ fn inspect_sqlite(
     }
     let roots = registered_roots(&conn)?;
     let packages = install_set_waiting_trust(&conn)?;
-    let mut findings = root_findings(roots, deadline)?;
+    let verification = (mode == Mode::Full)
+        .then(|| verify_connection(&conn))
+        .transpose()?;
+    let mut findings = root_findings(roots, deadline, verification.as_ref())?;
     if !packages.is_empty() {
         findings.push(packages_finding(packages)?);
     }
-    if mode == Mode::Full && !verify_connection(&conn)?.ok {
+    if verification.is_some_and(|verified| !verified.journal_matches) {
         findings.push(finding(
             "registry.journal_mismatch",
             Severity::Error,
@@ -267,7 +307,11 @@ fn registered_roots(conn: &Connection) -> rusqlite::Result<Vec<Root>> {
     .collect()
 }
 
-fn root_findings(roots: Vec<Root>, deadline: Instant) -> CheckResult<Vec<Finding>> {
+fn root_findings(
+    roots: Vec<Root>,
+    deadline: Instant,
+    verification: Option<&entorhinal_core::OfflineVerification>,
+) -> CheckResult<Vec<Finding>> {
     let deadline = (deadline - Duration::from_millis(500)).min(Instant::now() + FOLDER_BUDGET);
     let mut findings = Vec::new();
     let mut extra = 0;
@@ -302,6 +346,14 @@ fn root_findings(roots: Vec<Root>, deadline: Instant) -> CheckResult<Vec<Finding
         Ok(())
     };
     for root in &roots {
+        if verification.is_some_and(|verified| verified.outdated_root_paths.contains(&root.path)) {
+            add(
+                "registry.root_key_outdated",
+                "This project folder still goes by its old name on your other computers. Nothing is lost. You can refresh its shared name.",
+                root,
+                None,
+            )?;
+        }
         match probe_registered_folder(&root.path, deadline) {
             FolderPresence::Present => {}
             FolderPresence::Missing => add(
