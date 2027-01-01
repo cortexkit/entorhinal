@@ -1984,6 +1984,18 @@ struct Snapshot {
     identity: Option<(String, u64)>,
 }
 
+fn tail_stop_message(cause: Option<&str>) -> &'static str {
+    match cause {
+        Some("lists_parted" | "bucket_reset" | "log_gap") => {
+            "This computer's shared list and the main computer's list went different ways; join again to bring them together."
+        }
+        Some("signature_invalid" | "record_unreadable") => {
+            "This computer couldn't read or verify an entry in the shared list. A newer version may be needed."
+        }
+        _ => "hub identity-log tail stopped and needs a module restart to resume syncing shared records",
+    }
+}
+
 struct Tail<T, U> {
     permission_recovery: Arc<dyn crate::hub_reconcile::callosum::PermissionRecoveryClient>,
     link: Arc<Link<T, U>>,
@@ -2315,6 +2327,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         self.commits.notify_waiters();
         self.persist_reconcile_fence(&error.code, self.observed_head)
             .await;
+        let cause = movement.status_fence_cause(
+            self.health.log_state.load(Ordering::Acquire),
+            self.health.hub.bucket_was_reset() && !movement.seeding(),
+        );
         // Name the cause `cause`: a field named `message` replaces the event's
         // own message, which would hide that the tail stopped.
         tracing::warn!(
@@ -2323,7 +2339,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             code = error.code,
             cause = error.message,
             detail = error.cause(),
-            "hub identity-log tail stopped and needs a module restart to resume syncing shared records"
+            "{}",
+            tail_stop_message(cause)
         );
     }
 
