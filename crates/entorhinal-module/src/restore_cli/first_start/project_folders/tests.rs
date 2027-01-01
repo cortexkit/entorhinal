@@ -214,10 +214,34 @@ fn restore_project_folders_limit_displayed_names_but_keep_the_count() {
         .map(|i| (i.to_string(), format!("Project {i:02}")))
         .collect();
     assert_eq!(
-        json!(todo(projects).unwrap())["values"],
+        json!(todo(projects).unwrap().0)["values"],
         json!({
             "projects": { "names": (0..10).map(|i| format!("Project {i:02}")).collect::<Vec<_>>(), "total": 13 },
             "count": 13
         })
     );
+}
+
+#[test]
+fn restore_project_folders_say_in_a_terminal_which_projects_need_one() {
+    let say = |names: &[&str], total| {
+        sentence(
+            &names.iter().map(|name| (*name).into()).collect::<Vec<_>>(),
+            total,
+        )
+    };
+    let end = "a folder on this computer: the old one was on the lost computer.";
+    assert_eq!(say(&["Atlas"], 1), format!("‹Atlas› needs {end}"));
+    assert_eq!(
+        say(&["Atlas", "Base"], 2),
+        format!("‹Atlas› and ‹Base› need {end}")
+    );
+    assert_eq!(
+        say(&["Atlas", "Base"], 5),
+        format!("‹Atlas›, ‹Base› and 3 more need {end}")
+    );
+
+    let long = "ä".repeat(MAX_VALUE_TEXT_CHARS);
+    let ten = vec![long.as_str(); 10];
+    assert!(say(&ten, 13).chars().count() <= 600);
 }

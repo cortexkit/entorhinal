@@ -10,6 +10,7 @@ use cortexkit_store_types::StorageDescriptor;
 use entorhinal_core::store_restore::{
     check_offline_restore_lease, missing_restore_project_folders, OfflineHereInspection,
 };
+use serde_json::{json, Map};
 
 use super::{
     fleet::PreparedBackup, folder_error, joined_refusal, offline_rows, refused, restore_error,
@@ -123,18 +124,22 @@ impl OfflineCall<'_> {
                 || "the main computer".to_owned(),
                 |name| format!("‹{name}›"),
             );
-            let mut answer = Answer::new(
-                AnswerResult::Placed,
-                format!("Your Fonsos {source} come back when this computer reaches {destination}."),
-            )
-            .with_todo(todo)
-            .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?
-            .with_pending_start();
-            if let Some(todo) = project_folders::todo(projects) {
+            let sentence =
+                format!("Your Fonsos {source} come back when this computer reaches {destination}.");
+            let mut sentences = Map::from_iter([(TAKEOVER_TODO.to_owned(), json!(sentence))]);
+            let mut answer = Answer::new(AnswerResult::Placed, sentence)
+                .with_todo(todo)
+                .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?
+                .with_pending_start();
+            if let Some((todo, sentence)) = project_folders::todo(projects) {
+                sentences.insert(todo.code.clone(), json!(sentence));
                 answer = answer
                     .with_todo(todo)
                     .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?;
             }
+            answer
+                .extra
+                .insert("todo_sentences".into(), sentences.into());
             publish(&self.data_dir, &work, backup)?;
             answer
         };

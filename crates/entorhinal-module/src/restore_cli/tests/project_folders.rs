@@ -78,6 +78,14 @@ async fn restore_cli_names_only_backed_projects_of_returning_fonsos_without_a_fo
             "values":{"projects":{"names":["Atlas"],"total":1},"count":1}
         })
     );
+    assert_eq!(
+        placed.extra["todo_sentences"]["projects_need_folder"],
+        "‹Atlas› needs a folder on this computer: the old one was on the lost computer."
+    );
+    assert_eq!(
+        placed.extra["todo_sentences"]["fonsos_waiting_for_fleet"],
+        placed.sentence
+    );
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(data.join("restore-takeover.json")).unwrap()).unwrap();
     assert_eq!(saved["project_folders"], json!(["atlas"]));
