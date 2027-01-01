@@ -208,7 +208,10 @@ in order, omitting ones that do not apply:
   `workspace_folder_kept`, `workspace_folder_approval_removed`,
   `workspace_expertise_cleared`.
 
-A live Fonso blocks removal (`bound_by_live_agent`, with `detail.agent_ids`).
+A working or archived Fonso blocks removal (`bound_by_live_agent`). Move or
+retire a working Fonso first. An archived Fonso still belongs to the project:
+bring it back or retire it before removing the project. The refusal lists the
+Fonsos in `detail.agents`, including `state: "archived"` for archived Fonsos.
 An in-progress folder job for the target also blocks it (`folder_job_running`,
 with `detail.job_ids`). The registry checks the plan before asking and again
 after you verify it's you. If it returns `operator_approval_stale`, read a new preview
