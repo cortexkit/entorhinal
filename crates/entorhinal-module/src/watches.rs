@@ -806,14 +806,7 @@ impl ProjectsHandler {
             tokio::pin!(changed, reread);
             changed.as_mut().enable();
             reread.as_mut().enable();
-            let mut notice =
-                json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
-            match &agent {
-                Some(agent) => notice["agent_id"] = json!(agent),
-                // Alfonso 0.6.0 reads this watch's notices like a reply and
-                // ignores one that isn't in the same envelope.
-                None => notice = json!({"result":notice}),
-            }
+            let notice = json!({"kind":"resync","agent_id":agent,"cursor":{"incarnation":self.incarnation,"seq":seq}});
             self.notice(transport, notice.clone(), notice).await?;
             seq = seq.saturating_add(1);
             tokio::select! { _ = changed => {}, _ = reread => {} }

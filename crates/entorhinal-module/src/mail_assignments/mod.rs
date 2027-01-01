@@ -314,8 +314,7 @@ impl ProjectsHandler {
             READ => {
                 admit_operator(&admission)?;
                 let reply = self.mail_assignments_read(params, deadline).await;
-                // A malformed request stays refused, so reading again can't help.
-                if let Some(error) = reply.as_ref().err().filter(|e| e.code != "invalid_params") {
+                if let Err(error) = &reply {
                     self.mail_reread_later(&error.code);
                 }
                 reply
