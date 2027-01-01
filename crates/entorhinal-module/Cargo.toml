@@ -43,7 +43,7 @@ cortexkit-log = { workspace = true }
 cortexkit-mail-source = { workspace = true }
 cortexkit-cli-output = "0.1.0"
 cortexkit-doctor = "0.7.9"
-cortexkit-causes = "0.1.0"
+cortexkit-causes = "0.1.3"
 cortexkit-restore = "0.1.6"
 rusqlite = { workspace = true }
 tracing = { workspace = true }
