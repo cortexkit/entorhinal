@@ -1,0 +1,10 @@
+[
+  {"case":"started","op":"identity_log.enable","request":{},"prompts":["Start the shared list of Fonsos and projects on this computer?"],"reply":{"result":{"hubReady":false,"incarnation":"abababababababababababababababab","lastAppliedPosition":1,"lastError":null,"lastErrorAt":null,"lastSeenHead":1,"pendingWriteCount":0,"state":"enabled"}}},
+  {"case":"already-enabled","op":"identity_log.enable","request":{},"prompts":[],"reply":{"result":{"hubReady":false,"incarnation":"abababababababababababababababab","lastAppliedPosition":1,"lastError":null,"lastErrorAt":null,"lastSeenHead":1,"pendingWriteCount":0,"state":"enabled"}}},
+  {"case":"declined","op":"identity_log.enable","request":{},"prompts":["Start the shared list of Fonsos and projects on this computer?"],"reply":{"code":"operator_declined","detail":null,"message":"Not changed. You declined Verify it's you."}},
+  {"case":"presence-unavailable","op":"identity_log.enable","request":{},"prompts":["Start the shared list of Fonsos and projects on this computer?"],"reply":{"code":"operator_presence_unavailable","detail":null,"message":"Not changed. Verifying it's you didn't complete."}},
+  {"case":"no-hub-chosen","op":"identity_log.enable","request":{},"prompts":[],"reply":{"code":"hub_unavailable","detail":null,"message":"hub unavailable: hub_unavailable"}},
+  {"case":"hub-unreachable","op":"identity_log.enable","request":{},"prompts":[],"reply":{"code":"hub_unavailable","detail":null,"message":"hub unavailable: hub_unavailable"}},
+  {"case":"join-needs-empty-registry","op":"identity_log.enable","request":{},"prompts":[],"reply":{"code":"join_requires_empty_registry","detail":null,"message":"projects=1, workspaces=0, agents=0"}},
+  {"case":"only-if-empty","op":"identity_log.enable","request":{"only_if_empty":true},"prompts":[],"reply":{"code":"enable_needs_confirmation","detail":null,"message":"local registry is not empty; run `ck projects log enable` to confirm"}}
+]

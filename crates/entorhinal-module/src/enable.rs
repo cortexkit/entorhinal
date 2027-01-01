@@ -193,7 +193,7 @@ impl ProjectsHandler {
         if !self.route_admissions().contains_key(&key) {
             return Err(agent_ops::OperatorConfirmError::Declined.into());
         }
-        let summary = "Start a new shared registry for this account?";
+        let summary = "Start the shared list of Fonsos and projects on this computer?";
         tokio::select! {
             biased;
             _ = confirmation.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
@@ -274,6 +274,8 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    mod served_vectors;
+
     const BOX: &str = "abababababababababababababababab";
     const ROUTE: RouteKey = (73, 1);
 
@@ -287,7 +289,10 @@ mod tests {
             summary: &str,
             route: RouteKey,
         ) -> Result<(), OperatorConfirmError> {
-            assert_eq!(summary, "Start a new shared registry for this account?");
+            assert_eq!(
+                summary,
+                "Start the shared list of Fonsos and projects on this computer?"
+            );
             assert_eq!(route, ROUTE);
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
