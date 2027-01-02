@@ -473,6 +473,7 @@ pub(crate) const KEYS: &[&str] = &[
     "agents",
     "catalog.install",
     "catalog.status",
+    "computer.rest",
     "fleet_epoch",
     "hub.reconcile",
     "mail",
@@ -481,6 +482,48 @@ pub(crate) const KEYS: &[&str] = &[
     "project.removals",
     "registry",
 ];
+
+#[tokio::test]
+async fn agent_rest_marker_changes_when_work_stops_and_resumes() {
+    use entorhinal_core::computer_removal::{RemovalObservation, RemovedBy};
+    let f = Fixture::new("bus-computer-rest").await;
+    let mut published = Published::start(&f.handler, Arc::default());
+    let initial = published.take(KEYS).await;
+    published.idle().await;
+    f.handler
+        .apply_removal_observation(
+            RemovalObservation::Removed {
+                at_ms: 10,
+                by: RemovedBy::OtherDevice,
+                box_id: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    let resting = published.take(&["computer.rest", "mail"]).await;
+    assert_ne!(
+        initial["computer.rest"]["token"],
+        resting["computer.rest"]["token"]
+    );
+    published.idle().await;
+    f.handler
+        .apply_removal_observation(RemovalObservation::InAccount, true)
+        .await
+        .unwrap();
+    let resumed = published.take(&["computer.rest", "mail"]).await;
+    assert_ne!(
+        resumed["computer.rest"]["token"],
+        resting["computer.rest"]["token"]
+    );
+    assert_ne!(
+        resumed["computer.rest"]["token"],
+        initial["computer.rest"]["token"]
+    );
+    published.idle().await;
+    f.handler.stop_move_driver().await;
+    f.handler.stop_bus_changes().await;
+}
 
 #[tokio::test]
 async fn project_remove_marker_moves_only_for_removed_projects() {

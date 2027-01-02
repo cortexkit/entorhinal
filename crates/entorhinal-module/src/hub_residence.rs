@@ -2159,11 +2159,8 @@ impl role_leases::Backend for Residence {
         change: &role_leases::Change,
         deadline: Instant,
     ) -> Result<role_leases::Confirmed, HandlerError> {
-        if self.health.replacement.is_active() {
-            return Err(HandlerError::new(
-                "computer_replaced",
-                "This computer no longer holds the role.",
-            ));
+        if let Some(refusal) = self.health.fence.refusal() {
+            return Err(refusal);
         }
         self.health.hub.require_bucket()?;
         if let Some(expected) = change.vacancy_preference {
@@ -2521,7 +2518,7 @@ impl Residence {
     }
 
     async fn recover_stale_episode_claims(self: &Arc<Self>) -> Result<bool, HandlerError> {
-        if !self.ready() || self.health.replacement.is_active() {
+        if !self.ready() || self.health.fence.is_active() {
             return Ok(false);
         }
         let deadline = Instant::now() + BUDGET;
@@ -2538,10 +2535,7 @@ impl Residence {
         let candidates = self
             .sql
             .run(deadline, "stale_residence_claims", move |store| {
-                if store
-                    .active_replacement()
-                    .is_some_and(|r| r.is_fence_active())
-                {
+                if store.fence().is_some() {
                     return Ok(Vec::new());
                 }
                 let now = residence
@@ -2589,7 +2583,7 @@ impl Residence {
 
         let mut unfinished = false;
         for (agent_id, revision, body) in candidates {
-            if self.health.replacement.is_active() {
+            if self.health.fence.is_active() {
                 return Ok(false);
             }
             let Some(next_gen) = body.gen.checked_add(1).filter(|gen| *gen > 1) else {
@@ -2938,7 +2932,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_residence_take(route)?;
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         let input: TakeInput = serde_json::from_value(params).map_err(crate::invalid_params)?;
         if !entorhinal_core::agent::valid_agent_id(&input.agent_id) || input.request_key.is_empty()
         {
@@ -2983,7 +2977,7 @@ impl ProjectsHandler {
         if Instant::now() >= bound {
             return Err(OperatorConfirmError::Declined.into());
         }
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),

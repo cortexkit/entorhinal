@@ -3040,7 +3040,7 @@ impl From<RegistryError> for HandlerError {
     }
 }
 
-fn shared_candidate(op: &str) -> bool {
+pub(super) fn shared_candidate(op: &str) -> bool {
     matches!(
         op,
         "project.set_domain"
@@ -3498,6 +3498,7 @@ impl ProjectsHandler {
     }
 
     fn require_hub_writable(&self) -> Result<(), HandlerError> {
+        self.require_unfenced()?;
         self.health.hub.require_not_seeding()?;
         if !self.residence().is_some_and(|residence| residence.ready()) {
             return Err(HandlerError::new(
@@ -3573,6 +3574,9 @@ impl ProjectsHandler {
             self.catalog_sql.tracked(move || {
                 // The blocking job keeps the lock even if its caller times out.
                 let _writer = writer;
+                if let Some(fence) = store.fence() {
+                    return Err(fence.refusal().into());
+                }
                 let state = store.identity_log_status()?.state;
                 bootstrap_fence(&store, &state, &request)?;
                 let hub = store.hub_log_base()?.is_some();
@@ -3709,7 +3713,7 @@ impl ProjectsHandler {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.admit_store_write()?;
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         self.require_hub_writable()?;
         let method = "agent.dispose".to_owned();
         let params = json!({"agent_id":agent,"request_key":request_key});
@@ -4720,6 +4724,9 @@ impl ProjectsHandler {
         let writer = lock_result.map_err(|_| {
             HandlerError::new("identity_log_contended", "writer lock deadline expired")
         })?;
+        if super::rest_ops::needs_active_computer(&request.method) {
+            self.require_unfenced()?;
+        }
         if !hub && store.is_none() {
             store = Some(self.with_store(|s| Ok(s.clone()))?);
         }
@@ -5069,6 +5076,7 @@ impl ProjectsHandler {
         install: Option<Box<entorhinal_core::catalog_install_target::InstallApprovalWrite>>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        self.require_unfenced()?;
         let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
             HandlerError::new("hub_not_ready", "hub identity writer is not installed")
         })?;

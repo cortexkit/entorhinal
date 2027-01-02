@@ -3,6 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
+use crate::computer_removal::{read_removal, ComputerRemoval};
 use crate::{RegistryError, RegistryStore};
 
 mod rejoin;
@@ -135,6 +136,46 @@ pub struct ComputerReplacement {
     pub same_key: Option<bool>,
 }
 
+/// A replacement takes precedence over removal; only one reason is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComputerFence {
+    Replaced(ComputerReplacement),
+    Removed(ComputerRemoval),
+}
+
+impl ComputerFence {
+    pub fn refusal(&self) -> RegistryError {
+        match self {
+            Self::Replaced(row) => row.refusal(),
+            Self::Removed(row) => row.refusal(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ComputerNotices {
+    pub(crate) replacement: Option<ComputerReplacement>,
+    pub(crate) removal: Option<ComputerRemoval>,
+}
+
+fn replacement_fence(row: &ComputerReplacement) -> Option<ComputerFence> {
+    row.is_fence_active()
+        .then(|| ComputerFence::Replaced(row.clone()))
+}
+
+fn removal_fence(row: &ComputerRemoval) -> Option<ComputerFence> {
+    row.is_resting()
+        .then(|| ComputerFence::Removed(row.clone()))
+}
+
+pub(crate) fn read_fence(conn: &Connection) -> rusqlite::Result<Option<ComputerFence>> {
+    let replaced = read_replacement(conn)?.as_ref().and_then(replacement_fence);
+    if replaced.is_some() {
+        return Ok(replaced);
+    }
+    Ok(read_removal(conn)?.as_ref().and_then(removal_fence))
+}
+
 impl ComputerReplacement {
     pub fn is_fence_active(&self) -> bool {
         self.state == ReplacementState::Replaced || !self.kept_handled
@@ -223,7 +264,23 @@ pub(crate) fn read_replacement(conn: &Connection) -> rusqlite::Result<Option<Com
 impl RegistryStore {
     /// Latest committed notice, including a handled keep for ordering future notices.
     pub fn active_replacement(&self) -> Option<ComputerReplacement> {
-        self.replacement.read().expect("replacement lock").clone()
+        self.computer_notices
+            .read()
+            .expect("computer notices lock")
+            .replacement
+            .clone()
+    }
+
+    /// The current local reason to stop work, including notices restored at startup.
+    pub fn fence(&self) -> Option<ComputerFence> {
+        if self.is_foreign() {
+            return None;
+        }
+        let rows = self.computer_notices.read().expect("computer notices lock");
+        rows.replacement
+            .as_ref()
+            .and_then(replacement_fence)
+            .or_else(|| rows.removal.as_ref().and_then(removal_fence))
     }
 
     pub fn record_replacement_notice(
@@ -242,7 +299,10 @@ impl RegistryStore {
         }
         // Keep cache reads blocked from the start of the write until the committed
         // row is visible in memory, including across simultaneous adopt or restore.
-        let mut cached = self.replacement.write().expect("replacement lock");
+        let mut cached = self
+            .computer_notices
+            .write()
+            .expect("computer notices lock");
         let transition = self
             .db
             .with_conn_fenced(|tx| {
@@ -338,7 +398,7 @@ impl RegistryStore {
         | ReplacementTransition::NeedsSameKeyLift(row)
         | ReplacementTransition::NeedsKeptRejoin(row) = &transition
         {
-            *cached = Some(row.clone());
+            cached.replacement = Some(row.clone());
             drop(cached);
             self.notify_current_sessions();
         }
@@ -350,7 +410,10 @@ impl RegistryStore {
         replacement_id: &str,
         at_ms: i64,
     ) -> Result<KeptReleaseReport, RegistryError> {
-        let mut cached = self.replacement.write().expect("replacement lock");
+        let mut cached = self
+            .computer_notices
+            .write()
+            .expect("computer notices lock");
         let row = self
             .db
             .with_conn_fenced(|tx| {
@@ -370,7 +433,7 @@ impl RegistryStore {
         let Some(row) = row else {
             return Ok(KeptReleaseReport::default());
         };
-        *cached = Some(row);
+        cached.replacement = Some(row);
         drop(cached);
         self.notify_current_sessions();
         Ok(KeptReleaseReport { applied: true })
@@ -382,7 +445,10 @@ impl RegistryStore {
         at_ms: i64,
         now_ms: i64,
     ) -> Result<KeptReleaseReport, RegistryError> {
-        let mut cached = self.replacement.write().expect("replacement lock");
+        let mut cached = self
+            .computer_notices
+            .write()
+            .expect("computer notices lock");
         let row = self
             .with_reconcile_changes(|tx| {
                 let Some(mut row) = pending_kept(tx, replacement_id, at_ms, false)? else {
@@ -422,7 +488,7 @@ impl RegistryStore {
         let Some(row) = row else {
             return Ok(KeptReleaseReport::default());
         };
-        *cached = Some(row);
+        cached.replacement = Some(row);
         drop(cached);
         self.notify_current_sessions();
         self.notify_restore_fleet();

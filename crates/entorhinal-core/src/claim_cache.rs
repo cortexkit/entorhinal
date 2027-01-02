@@ -1,7 +1,10 @@
 //! Claim views come from the hub, or from local sharing state before the hub
 //! can supply a claim view.
 
-use crate::{agent, RegistryError, RegistryStore};
+use crate::{
+    agent, computer_removal::ComputerRemoval, computer_replacement::ComputerFence, RegistryError,
+    RegistryStore,
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::Value;
@@ -30,6 +33,8 @@ pub struct AgentWhere {
     pub holder_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder_box: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    rest: Option<RestMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_id: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -48,6 +53,13 @@ pub struct AgentWhere {
     pub move_diagnostics: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting_modules: Vec<crate::agent_waiting::WaitingModuleStatus>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct RestMarker {
+    rests: &'static str,
+    // Older answers omit a missing box. A rest explicitly names no box.
+    holder_box: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -391,6 +403,88 @@ pub(crate) fn load_claim_view(conn: &Connection, foreign: bool) -> rusqlite::Res
     })
 }
 
+/// A stopped hub watch cannot refresh a claim, but its last accepted body
+/// still distinguishes a Fonso here from one that has moved or been archived.
+pub(crate) fn resting_claim_view(
+    conn: &Connection,
+    id: &str,
+    removal: &ComputerRemoval,
+) -> rusqlite::Result<ClaimView> {
+    let cached = crate::hub_store::kv_cached(conn, &format!("residence.{id}"))?;
+    let body = cached.as_ref().and_then(|row| row.body.as_ref());
+    if body.is_none() {
+        return load_claim_view(conn, false);
+    }
+    let holder = body
+        .and_then(|body| body["holder"].as_str())
+        .map(str::to_owned);
+    let local_box = crate::member_box::own_row(conn)?
+        .map(|row| row.box_id)
+        .or_else(|| removal.local_box.clone());
+    let archive_id = body
+        .filter(|body| body["holder"]["kind"].as_str() == Some("archive"))
+        .and_then(|body| body["holder"]["archive_id"].as_str())
+        .map(str::to_owned);
+    let archive_writer = archive_id
+        .as_ref()
+        .and(body)
+        .and_then(|body| body["writer"].as_str())
+        .filter(|writer| crate::member_box::valid_id(writer))
+        .map(str::to_owned);
+    let holder_box = if let Some(holder) = &holder {
+        (Some(holder) == local_box.as_ref()
+            || crate::hub_store::active_hub_members(conn)?.contains(holder))
+        .then(|| holder.clone())
+    } else {
+        None
+    };
+    Ok(ClaimView {
+        known: body.is_some(),
+        claim: CachedClaim {
+            epoch: body
+                .and_then(|body| body["gen"].as_i64())
+                .unwrap_or_default(),
+            cut_id: body
+                .and_then(|body| body["cut_id"].as_str())
+                .map(str::to_owned),
+            holder,
+            stale: true,
+            // A rejected revision cannot displace the last accepted body.
+            integrity_failed: false,
+        },
+        own: local_box,
+        read_at_ms: cached.and_then(|row| row.read_at_ms),
+        archive_id,
+        archive_writer,
+        holder_box,
+        hub: true,
+    })
+}
+
+impl ClaimView {
+    pub(crate) fn can_rest(&self) -> bool {
+        self.archive_id.is_none() && (self.claim.holder.is_none() || self.claim.holder == self.own)
+    }
+}
+
+pub(crate) fn count_resting_fonsos(
+    conn: &Connection,
+    removal: &ComputerRemoval,
+) -> rusqlite::Result<usize> {
+    let mut statement = conn.prepare("SELECT agent_id FROM agent WHERE terminal_reason IS NULL")?;
+    let mut rows = statement.query([])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        if resting_claim_view(conn, &id, removal)?.can_rest()
+            && crate::move_store::where_moves(conn, &id)?.0.is_none()
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 pub(crate) fn agent_where_in(
     conn: &Connection,
     id: &str,
@@ -401,10 +495,13 @@ pub(crate) fn agent_where_in(
     if let Some(gone) = row.gone() {
         return Err(refusal("gone", Some(gone)));
     }
-    if !foreign {
-        if let Some(replacement) =
-            crate::computer_replacement::read_replacement(conn)?.filter(|row| row.is_fence_active())
-        {
+    let fence = if foreign {
+        None
+    } else {
+        crate::computer_replacement::read_fence(conn)?
+    };
+    let rest = match fence {
+        Some(ComputerFence::Replaced(replacement)) => {
             let epoch = crate::hub_store::kv_cached(conn, &format!("residence.{id}"))?
                 .and_then(|row| row.body)
                 .and_then(|body| body["gen"].as_i64())
@@ -416,6 +513,7 @@ pub(crate) fn agent_where_in(
                 holder: None,
                 holder_name: replacement.by,
                 holder_box: None,
+                rest: None,
                 archive_id: None,
                 archive_writer: None,
                 epoch,
@@ -429,19 +527,23 @@ pub(crate) fn agent_where_in(
                 waiting_modules: Vec::new(),
             });
         }
-    }
-    let view = match source {
-        AgentWhereSource::Local => load_claim_view(conn, foreign)?,
-        AgentWhereSource::Hub(context) => hub_claim_view(conn, id, context)?,
+        Some(ComputerFence::Removed(row)) => Some(row),
+        None => None,
+    };
+    let view = match (rest.as_ref(), source) {
+        (Some(row), _) => resting_claim_view(conn, id, row)?,
+        (_, AgentWhereSource::Local) => load_claim_view(conn, foreign)?,
+        (_, AgentWhereSource::Hub(context)) => hub_claim_view(conn, id, context)?,
         // Until the residence watch starts, neither a cached holder nor local
         // move rows can say where the hub holds the Fonso.
-        AgentWhereSource::HubStarting => {
+        (_, AgentWhereSource::HubStarting) => {
             return Ok(AgentWhere {
                 known: false,
                 status: "unclaimed",
                 holder: None,
                 holder_name: None,
                 holder_box: None,
+                rest: None,
                 archive_id: None,
                 archive_writer: None,
                 epoch: 0,
@@ -459,8 +561,19 @@ pub(crate) fn agent_where_in(
     if view.claim.integrity_failed {
         return Err(refusal("claim_integrity_failed", None));
     }
-    let status = view.status();
-    let holder_name = view.holder_name(conn)?;
+    let (moving, move_errors, move_warnings, move_diagnostics) =
+        crate::move_store::where_moves(conn, id)?;
+    let resting = rest.is_some() && moving.is_none() && view.can_rest();
+    let status = if resting {
+        "held_elsewhere"
+    } else {
+        view.status()
+    };
+    let holder_name = if resting {
+        None
+    } else {
+        view.holder_name(conn)?
+    };
     let archive_writer = if let Some(writer) = view.archive_writer {
         Some(ArchiveWriter {
             archived_on_name: self::holder_name(conn, Some(&writer))?,
@@ -470,24 +583,28 @@ pub(crate) fn agent_where_in(
         None
     };
     let claim = view.claim;
-    let (moving, move_errors, move_warnings, move_diagnostics) =
-        crate::move_store::where_moves(conn, id)?;
     Ok(AgentWhere {
-        known: view.known,
+        known: resting || view.known,
         status,
         holder_name,
         archive_id: view.archive_id,
         archive_writer,
-        holder_box: if view.hub {
+        holder_box: if resting {
+            None
+        } else if view.hub {
             view.holder_box
         } else {
             crate::member_box::lookup(conn, claim.holder.as_deref())?
         },
-        holder: claim.holder,
+        holder: if resting { None } else { claim.holder },
+        rest: resting.then_some(RestMarker {
+            rests: crate::computer_removal::REST_REASON,
+            holder_box: None,
+        }),
         epoch: claim.epoch,
         cut_id: claim.cut_id,
         read_at_ms: view.read_at_ms,
-        stale: claim.stale,
+        stale: !resting && claim.stale,
         moving,
         move_errors,
         move_warnings,

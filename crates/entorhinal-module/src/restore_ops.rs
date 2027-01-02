@@ -328,7 +328,7 @@ impl ProjectsHandler {
             Phase::Place
         };
         if phase == Phase::Place {
-            self.require_not_replaced()?;
+            self.require_unfenced()?;
         }
         let deadline = received
             + if phase == Phase::Check {
@@ -665,7 +665,7 @@ impl ProjectsHandler {
         lived_there: Option<&BTreeSet<String>>,
         deadline: Instant,
     ) -> Result<JoinedRestoreTakeResult, HandlerError> {
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         let check = self
             .check_joined_restore_take(
                 restore_run,
@@ -708,7 +708,7 @@ impl ProjectsHandler {
             ..Default::default()
         };
         for agent in order {
-            self.require_not_replaced()?;
+            self.require_unfenced()?;
             let service = self.ready_restore_residence(deadline).await?;
             let id = agent.clone();
             let row = self
@@ -749,7 +749,7 @@ impl ProjectsHandler {
         for agent in check.target_agent_ids {
             let mut waiting: Option<(Instant, HandlerError)> = None;
             loop {
-                self.require_not_replaced()?;
+                self.require_unfenced()?;
                 let service = self
                     .residence()
                     .filter(|service| service.ready())

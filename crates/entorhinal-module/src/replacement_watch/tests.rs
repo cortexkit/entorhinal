@@ -391,7 +391,7 @@ async fn replacement_watch_legacy_kept_waits_for_callosum_key_provenance() {
         let pending = store.active_replacement().unwrap();
         assert_eq!(pending.same_key, None);
         assert!(pending.is_fence_active());
-        assert!(handler.health.replacement.is_active());
+        assert!(handler.health.fence.is_active());
         assert_eq!(store.identity_log_status().unwrap().state, "enabled");
         assert_eq!(
             result(handler.agent_where(json!({"agent_id":agent})))["status"],
@@ -407,7 +407,7 @@ async fn replacement_watch_legacy_kept_waits_for_callosum_key_provenance() {
         let handled = store.active_replacement().unwrap();
         assert_eq!(handled.same_key, Some(same_key));
         assert!(!handled.is_fence_active());
-        assert!(!handler.health.replacement.is_active());
+        assert!(!handler.health.fence.is_active());
         let location = handler.agent_where(json!({"agent_id":agent}));
         if same_key {
             assert_eq!(store.identity_log_status().unwrap().state, "enabled");

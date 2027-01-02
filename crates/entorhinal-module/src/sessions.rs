@@ -1092,7 +1092,7 @@ impl ProjectsHandler {
         params: Value,
         role: SessionRole,
     ) -> Result<Vec<u8>, HandlerError> {
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         let store = self.with_store(|s| Ok(s.clone()))?;
         crate::hub_residence::with_claim_context(
             self.residence().as_deref(),

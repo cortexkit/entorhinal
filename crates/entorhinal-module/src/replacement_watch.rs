@@ -3,14 +3,17 @@
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Weak,
+        Arc, RwLock, Weak,
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
-use entorhinal_core::computer_replacement::{
-    ComputerReplacement, IncomingReplacement, ReplacementState, ReplacementTransition,
+use entorhinal_core::{
+    computer_removal::REST_MESSAGE,
+    computer_replacement::{
+        ComputerFence, IncomingReplacement, ReplacementState, ReplacementTransition,
+    },
 };
 use futures_util::{stream, stream::BoxStream, StreamExt};
 use serde_json::{json, Value};
@@ -31,26 +34,49 @@ const MAX_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Gauge {
-    // Zero means no fence. Offset account milliseconds by one so time zero is valid.
-    timestamp: AtomicU64,
+    current: RwLock<Option<ComputerFence>>,
+    rest_revision: AtomicU64,
     pub(super) changed: Notify,
 }
 
 impl Gauge {
-    pub(super) fn set(&self, row: Option<&ComputerReplacement>) {
-        let next = row
-            .filter(|r| r.is_fence_active())
-            .map_or(0, |row| row.at_ms as u64 + 1);
-        self.timestamp.store(next, Ordering::Release);
+    pub(super) fn set(&self, next: Option<ComputerFence>) -> bool {
+        let mut current = self.current.write().unwrap();
+        if *current == next {
+            return false;
+        }
+        if matches!(*current, Some(ComputerFence::Removed(_)))
+            || matches!(next, Some(ComputerFence::Removed(_)))
+        {
+            self.rest_revision.fetch_add(1, Ordering::Release);
+        }
+        *current = next;
+        drop(current);
         self.changed.notify_waiters();
+        true
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.timestamp.load(Ordering::Acquire) != 0
+        self.current.read().unwrap().is_some()
+    }
+
+    pub(super) fn refusal(&self) -> Option<HandlerError> {
+        self.current
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|fence| fence.refusal().into())
+    }
+
+    pub(super) fn rest_revision(&self) -> u64 {
+        self.rest_revision.load(Ordering::Acquire)
     }
 
     pub(super) fn summary(&self) -> Option<String> {
-        let at_ms = self.timestamp.load(Ordering::Acquire).checked_sub(1)? as i64;
+        let at_ms = match self.current.read().unwrap().as_ref()? {
+            ComputerFence::Replaced(row) => row.at_ms,
+            ComputerFence::Removed(_) => return Some(REST_MESSAGE.into()),
+        };
         let date = chrono::DateTime::from_timestamp_millis(at_ms)
             .map(|date| format!(" on {}", date.format("%-d %B")))
             .unwrap_or_default();
@@ -129,16 +155,23 @@ pub(super) struct Worker {
     source: Arc<dyn ReplacementSource>,
     stop: CancellationToken,
     task: Mutex<Option<JoinHandle<()>>>,
-    sql: Arc<super::move_driver::SqlOperations>,
+    removal_task: Mutex<Option<JoinHandle<()>>>,
+    connector: Option<Arc<SubcConnector>>,
+    pub(super) sql: Arc<super::move_driver::SqlOperations>,
+    pub(super) transition: Mutex<()>,
 }
 
 impl Worker {
     pub(super) fn new(connector: Arc<SubcConnector>) -> Self {
         Self {
-            source: Arc::new(CallosumReplacementSource(connector)),
+            source: Arc::new(CallosumReplacementSource(connector.clone())),
             stop: CancellationToken::new(),
             task: Mutex::default(),
+            removal_task: Mutex::default(),
+            // Tests use their own notice sources and never dial the developer's daemon.
+            connector: (!cfg!(test)).then_some(connector),
             sql: Arc::default(),
+            transition: Mutex::default(),
         }
     }
 }
@@ -150,7 +183,7 @@ impl Drop for Worker {
 }
 
 impl ProjectsHandler {
-    pub(super) fn require_not_replaced(&self) -> Result<(), HandlerError> {
+    pub(super) fn require_unfenced(&self) -> Result<(), HandlerError> {
         // Admission keeps its existing behavior when storage is not yet ready
         // or belongs to another computer.
         let row = self
@@ -158,9 +191,8 @@ impl ProjectsHandler {
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|store| !store.is_foreign())
-            .and_then(entorhinal_core::RegistryStore::active_replacement);
-        if let Some(row) = row.filter(ComputerReplacement::is_fence_active) {
+            .and_then(entorhinal_core::RegistryStore::fence);
+        if let Some(row) = row {
             return Err(row.refusal().into());
         }
         Ok(())
@@ -176,6 +208,18 @@ impl ProjectsHandler {
         let Some(handler) = self.this.get().cloned() else {
             return;
         };
+        if let (Some(connector), Ok(mut task)) = (
+            &self.replacement_watch.connector,
+            self.replacement_watch.removal_task.try_lock(),
+        ) {
+            if task.as_ref().is_none_or(JoinHandle::is_finished) {
+                *task = Some(tokio::spawn(super::removal_watch::run(
+                    handler.clone(),
+                    connector.clone(),
+                    self.replacement_watch.stop.clone(),
+                )));
+            }
+        }
         let Ok(mut task) = self.replacement_watch.task.try_lock() else {
             return;
         };
@@ -195,6 +239,11 @@ impl ProjectsHandler {
             let _ = join.await;
         }
         task.take();
+        let mut removal = self.replacement_watch.removal_task.lock().await;
+        if let Some(join) = removal.as_mut() {
+            let _ = join.await;
+        }
+        removal.take();
         self.replacement_watch.sql.wait().await;
     }
 
@@ -203,12 +252,13 @@ impl ProjectsHandler {
         notice: Option<IncomingReplacement>,
         startup: bool,
     ) -> Result<(), HandlerError> {
+        let _transition = self.replacement_watch.transition.lock().await;
         let slot = self.store.clone();
-        let (transition, row) =
+        let (transition, fence) =
             tokio::task::spawn_blocking(self.replacement_watch.sql.tracked(move || {
                 with_store(&slot, |store| {
                     let transition = store.record_replacement_notice(notice)?;
-                    Ok((transition, store.active_replacement()))
+                    Ok((transition, store.fence()))
                 })
             }))
             .await
@@ -221,11 +271,13 @@ impl ProjectsHandler {
             self.wake_uninstalled_catch_up();
             return Ok(());
         }
-        let Some(row) = row.filter(ComputerReplacement::is_fence_active) else {
+        let Some(ComputerFence::Replaced(row)) = fence else {
             return Ok(());
         };
         if startup || transition != ReplacementTransition::Unchanged {
-            self.health.replacement.set(Some(&row));
+            self.health
+                .fence
+                .set(Some(ComputerFence::Replaced(row.clone())));
             self.watches.resync_all();
             self.commits.notify_waiters();
         }
@@ -233,7 +285,7 @@ impl ProjectsHandler {
             || transition != ReplacementTransition::Unchanged
             || row.state == ReplacementState::Kept
         {
-            self.stop_hub_tasks().await;
+            self.stop_fenced_tasks().await;
         }
         // A pre-upgrade keep has no key provenance. Leave it fenced until
         // Connected Devices confirms whether the same computer key was kept.
@@ -256,33 +308,44 @@ impl ProjectsHandler {
                                 health.generation.fetch_max(generation, Ordering::Relaxed);
                             }
                         }
-                        let current = store.active_replacement();
-                        health.replacement.set(current.as_ref());
+                        health.fence.set(store.fence());
                         Ok(report.applied)
                     })
                 }))
                 .await
                 .map_err(task_error)??;
             if released {
-                // Recreate both the log tail and key-value watch. The
-                // existing-log restart path only attaches a tail, not a
-                // key-value watch.
-                self.hub_shared_log.lock().unwrap().take();
-                self.watches.resync_all();
-                self.commits.notify_waiters();
-                self.start_catch_up();
-                self.wake_uninstalled_catch_up();
+                self.restart_after_fence();
             }
         }
         Ok(())
     }
+
+    pub(super) fn restart_after_fence(&self) {
+        // Recreate both the log tail and the key-value watch. Reusing the
+        // existing log would only attach the tail.
+        self.hub_shared_log.lock().unwrap().take();
+        self.watches.resync_all();
+        self.commits.notify_waiters();
+        if self.health.fence.is_active() || *self.draining.borrow() {
+            return;
+        }
+        self.start_move_driver();
+        self.move_wake.notify_one();
+        self.start_catch_up();
+        self.wake_uninstalled_catch_up();
+    }
+
+    pub(super) async fn stop_fenced_tasks(&self) {
+        tokio::join!(self.stop_move_driver(), self.stop_hub_tasks());
+    }
 }
 
-fn task_error(error: tokio::task::JoinError) -> HandlerError {
+pub(super) fn task_error(error: tokio::task::JoinError) -> HandlerError {
     HandlerError::new("storage_error", error.to_string())
 }
 
-fn with_store<T>(
+pub(super) fn with_store<T>(
     slot: &std::sync::Mutex<Option<entorhinal_core::RegistryStore>>,
     operation: impl FnOnce(&entorhinal_core::RegistryStore) -> Result<T, entorhinal_core::RegistryError>,
 ) -> Result<T, HandlerError> {

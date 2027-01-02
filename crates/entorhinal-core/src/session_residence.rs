@@ -1,5 +1,6 @@
 //! A conservative, machine-local residence decision for restoring sessions.
 
+use crate::computer_replacement::{read_fence, ComputerFence};
 use crate::{claim_cache, move_store, session_lifecycle, RegistryError, RegistryStore};
 use serde::Serialize;
 
@@ -72,10 +73,13 @@ impl RegistryStore {
             else {
                 return Ok(SessionResidence::state("not_registered"));
             };
-            if !self.is_foreign() {
-                if let Some(replacement) = crate::computer_replacement::read_replacement(conn)?
-                    .filter(|row| row.is_fence_active())
-                {
+            let fence = if self.is_foreign() {
+                None
+            } else {
+                read_fence(conn)?
+            };
+            let rest = match fence {
+                Some(ComputerFence::Replaced(replacement)) => {
                     return Ok(SessionResidence {
                         agent_id: Some(binding.agent_id),
                         holder_name: replacement.by,
@@ -83,7 +87,9 @@ impl RegistryStore {
                         ..SessionResidence::state("elsewhere")
                     });
                 }
-            }
+                Some(ComputerFence::Removed(row)) => Some(row),
+                None => None,
+            };
             if let Some(held_on) = binding.held_on {
                 return Ok(SessionResidence {
                     agent_id: Some(binding.agent_id),
@@ -101,7 +107,17 @@ impl RegistryStore {
             {
                 return Ok(result);
             }
-            let view = view(conn, &binding.agent_id)?;
+            let view = if let Some(row) = rest {
+                let view = claim_cache::resting_claim_view(conn, &binding.agent_id, &row)?;
+                if view.can_rest() {
+                    result.state = "resting";
+                    result.epoch = Some(view.claim.epoch);
+                    return Ok(result);
+                }
+                view
+            } else {
+                view(conn, &binding.agent_id)?
+            };
             // An archive has no computer holder. Use the existing read-only
             // state without implying that session data is on another machine.
             result.state = if !view.known

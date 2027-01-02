@@ -469,6 +469,8 @@ impl Worker {
         // status watch, not a registry sequence or the identity journal head.
         values
             .map(|mut values| {
+                let token = format!("{}:{}", self.incarnation, self.health.fence.rest_revision());
+                values.insert("computer.rest", encode(&Token { token: &token })?);
                 values.insert(
                     "catalog.status",
                     encode(&Catalog {

@@ -1,0 +1,7 @@
+[
+  {"phase":"working","principal":{"kind":"direct"},"reply":{"code":"not_resting","detail":{"causes":[{"code":"not_resting","group":"other","module":"entorhinal"}]},"message":"The Fonsos on this computer are not resting."},"request":{"method":"computer.end_rest","params":{"at_ms":40,"request_key":"allow"}}},
+  {"phase":"wrong_removal","principal":{"kind":"direct"},"reply":{"code":"rest_changed","detail":{"at_ms":40,"causes":[{"code":"rest_changed","group":"other","module":"entorhinal"}]},"message":"The computer's removal changed. Check whether its Fonsos are resting and try again."},"request":{"method":"computer.end_rest","params":{"at_ms":39,"request_key":"old"}}},
+  {"phase":"not_direct","principal":{"kind":"reserved","moduleId":"automation"},"reply":{"code":"caller_forbidden","detail":null,"message":"Only someone on this computer can let its Fonsos work again."},"request":{"method":"computer.end_rest","params":{"at_ms":40,"request_key":"allow"}}},
+  {"phase":"confirmed","principal":{"kind":"direct"},"reply":{"result":{"rest":null}},"request":{"method":"computer.end_rest","params":{"at_ms":40,"request_key":"allow"}}},
+  {"phase":"second_read","principal":{"kind":"direct"},"reply":{"result":{"rest":null}},"request":{"method":"computer.end_rest","params":{"at_ms":40,"request_key":"allow"}}}
+]

@@ -107,7 +107,7 @@ struct Worker {
 
 impl ProjectsHandler {
     pub(super) fn start_catch_up(&self) {
-        if self.health.origin.is_foreign() || self.health.replacement.is_active() {
+        if self.health.origin.is_foreign() || self.health.fence.is_active() {
             return;
         }
         let _ = self.with_store(|store| {

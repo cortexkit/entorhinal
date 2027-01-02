@@ -112,7 +112,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_role_take(key)?;
-        self.require_not_replaced()?;
+        self.require_unfenced()?;
         let input: RoleTakeInput = serde_json::from_value(params)
             .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
         let hub = self.hub_backend_selected();
@@ -246,10 +246,7 @@ fn replacement_role_read(
     if store.is_foreign() {
         return Ok(None);
     }
-    let Some(row) = store
-        .active_replacement()
-        .filter(|row| row.is_fence_active())
-    else {
+    let Some(fence) = store.fence() else {
         return Ok(None);
     };
     Ok(Some(RoleRead {
@@ -259,7 +256,10 @@ fn replacement_role_read(
         held_elsewhere: true,
         epoch: store.role_gen_high_water(role)?.max(1),
         holder: None,
-        holder_name: row.by,
+        holder_name: match fence {
+            entorhinal_core::computer_replacement::ComputerFence::Replaced(row) => row.by,
+            entorhinal_core::computer_replacement::ComputerFence::Removed(_) => None,
+        },
         source: Some("local".into()),
         stale: false,
     }))

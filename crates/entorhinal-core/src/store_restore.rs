@@ -1231,7 +1231,10 @@ impl RegistryStore {
         this_computer: bool,
         now: i64,
     ) -> Result<RestoreInventory, RegistryError> {
-        let mut replacement = self.replacement.write().expect("replacement lock");
+        let mut notices = self
+            .computer_notices
+            .write()
+            .expect("computer notices lock");
         let inventory = self
             .with_reconcile_changes(|tx| {
                 for table in crate::store_origin::LOCAL_TABLES {
@@ -1285,7 +1288,7 @@ impl RegistryStore {
                 inspect_inventory(tx)
             })
             .map_err(RegistryError::Store)?;
-        *replacement = None;
+        *notices = Default::default();
         self.foreign.store(false, Ordering::Release);
         Ok(inventory)
     }

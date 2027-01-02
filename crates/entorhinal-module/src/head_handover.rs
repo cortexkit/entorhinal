@@ -90,11 +90,7 @@ fn holds_head(
     residence: &crate::hub_residence::Residence,
     head: &str,
 ) -> Result<bool, HandlerError> {
-    if store.is_foreign()
-        || store
-            .active_replacement()
-            .is_some_and(|row| row.is_fence_active())
-    {
+    if store.is_foreign() || store.fence().is_some() {
         return Ok(false);
     }
     let view = residence.with_context(|ctx| store.hub_agent_where(head, ctx))?;
@@ -149,9 +145,7 @@ impl ProjectsHandler {
                 let _writer = writer;
                 if store.identity_log_status()?.state != "disabled"
                     || store.is_foreign()
-                    || store
-                        .active_replacement()
-                        .is_some_and(|row| row.is_fence_active())
+                    || store.fence().is_some()
                 {
                     return Err(not_ready());
                 }
@@ -208,11 +202,7 @@ impl ProjectsHandler {
                         "disabled" => false,
                         _ => return Ok((false, vec![])),
                     };
-                    if store.is_foreign()
-                        || store
-                            .active_replacement()
-                            .is_some_and(|row| row.is_fence_active())
-                    {
+                    if store.is_foreign() || store.fence().is_some() {
                         return Ok((false, vec![]));
                     }
                     let mut plans = Vec::new();
