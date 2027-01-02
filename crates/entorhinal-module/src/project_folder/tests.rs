@@ -527,7 +527,9 @@ impl RegistrationGate {
     }
 
     async fn entered(&self) {
-        tokio::time::timeout(Duration::from_secs(10), self.entered.notified())
+        // Only stops a hang: a busy Windows runner needs more than ten seconds
+        // for the clone that comes first.
+        tokio::time::timeout(Duration::from_secs(180), self.entered.notified())
             .await
             .unwrap();
     }
