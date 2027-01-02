@@ -55,13 +55,16 @@ fn seed(store: &RegistryStore, db: &Path) {
         }
         let publisher = "a".repeat(64);
         for i in 0..PACKAGES {
-            let name = format!("@benchmark/package-{i}");
+            let name = format!("@benchmark/ability-{i}");
             let pin = json!({
-                "name": name, "version": "1.0.0", "kind": "skill", "root": true, "range": "=1.0.0",
+                "name": name, "version": "1.0.0", "kind": "ability", "root": true, "range": "=1.0.0",
                 "manifest_sha256": format!("{i:064x}"), "archive_sha256": format!("{i:064x}"),
                 "publisher_fingerprint": publisher
             });
             tx.execute("INSERT INTO catalog_install_lock(name,pin) VALUES(?1,?2)", [&name, &pin.to_string()])?;
+            tx.execute("INSERT INTO catalog_install_pin(name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,set_at_ms)
+                        VALUES(?1,'1.0.0','ability',?2,?2,?3,'person',1)",
+                rusqlite::params![name, format!("{i:064x}"), publisher])?;
             let status = json!({"name":name,"version":"1.0.0","state":"available","sequence":1,
                 "archive_sha256":pin["archive_sha256"],"publisher_key":publisher,
                 "published_at":"2025-01-01T00:00:00Z"});
