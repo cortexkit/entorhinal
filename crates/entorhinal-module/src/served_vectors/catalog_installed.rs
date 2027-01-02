@@ -182,30 +182,20 @@ fn write_sums() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../test-vectors")
         .join(DIRECTORY);
-    let sums = [
-        "README.md",
-        "approval-here.json",
-        "dependency-updates.json",
-        "empty.json",
-        "github-row.json",
-        "many-packages.json",
-        "memory-profiles.json",
-        "mixed.json",
-        "pending-error.json",
-        "r4.json",
-        "prefrontal.json",
-        "readiness.json",
-        "structure.json",
-        "titles.json",
-        "update-available.json",
-        "update-check.json",
-        "watch.json",
-    ]
-    .map(|name| {
-        let bytes = std::fs::read(folder.join(name)).unwrap();
-        format!("{}  {name}\n", entorhinal_catalog::sha256_hex(bytes))
-    })
-    .concat();
+    // Other recorders write into this folder as well, so list what is there.
+    let mut names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "SHA256SUMS")
+        .collect();
+    names.sort_unstable();
+    let sums: String = names
+        .iter()
+        .map(|name| {
+            let bytes = std::fs::read(folder.join(name)).unwrap();
+            format!("{}  {name}\n", entorhinal_catalog::sha256_hex(bytes))
+        })
+        .collect();
     std::fs::write(folder.join("SHA256SUMS"), sums).unwrap();
 }
 
