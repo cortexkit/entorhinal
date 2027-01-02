@@ -77,7 +77,7 @@ async fn replacement_project_folders(
         } else {
             let path = root.join(name);
             fs::create_dir(&path).unwrap();
-            vec![path.canonicalize().unwrap().to_str().unwrap().into()]
+            vec![RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap()]
         };
         let id = format!("pj-0123456789abcd0{number}");
         lost.register(entorhinal_core::RegisterRequest {
