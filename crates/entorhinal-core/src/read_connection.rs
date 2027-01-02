@@ -255,6 +255,17 @@ struct Reader<'a> {
     connection: Option<Connection>,
 }
 
+#[cfg(feature = "test-fixtures")]
+impl ReadConnection {
+    pub(crate) fn benchmark_readers(&self) -> rusqlite::Result<Vec<[i32; 3]>> {
+        self.readers()
+            .idle
+            .iter()
+            .map(|(_, conn)| crate::memory_benchmark::sqlite_memory(conn))
+            .collect()
+    }
+}
+
 impl Reader<'_> {
     fn connection(&mut self) -> &mut Connection {
         self.connection.as_mut().expect("reader is checked out")

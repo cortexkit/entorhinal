@@ -23,6 +23,8 @@ use crate::{
     install_store, tests::reserved, ProjectsHandler, RouteAdmission, RouteKey, WRITER_MODULE,
 };
 
+#[path = "memory_benchmark.rs"]
+mod memory_benchmark;
 #[path = "watch_tests.rs"]
 mod watch_tests;
 pub(crate) use watch_tests::record as published_watch_record;
