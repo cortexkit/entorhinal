@@ -41,6 +41,10 @@ pub(crate) const KEPT_VOLATILE_CLEAR_TABLES: &[&str] = &[
     "hub_move_admission",
     "hub_move_committed_hold",
     "hub_move_receipt",
+    // A choice made for the computer that this one is a copy of, and where
+    // that one's Fonsos were.
+    "hub_own_start",
+    "first_list_place",
     "hub_leave_reservation",
     "hub_leave_receipt",
     // Signed evidence about the old list, by a key this computer no longer has.

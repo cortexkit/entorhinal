@@ -307,7 +307,7 @@ mod tests {
     fn agent_rest_relearns_old_removal_after_opening_the_pre_update_store() {
         let f = crate::mutations::tests::Fixture::new("rest-migrate-descriptor");
         let mut old_descriptor = f.store.descriptor.as_ref().clone();
-        let prior = &crate::MIGRATIONS[..crate::MIGRATIONS.len() - 1];
+        let prior = &crate::MIGRATIONS[..89];
         // Build the pre-update file separately; an undo puts that file back,
         // not an older binary in front of a store from a newer migration.
         let pre_update = f.store.store_folder().join("pre-update").join("store.db");
