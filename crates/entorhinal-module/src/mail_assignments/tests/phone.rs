@@ -6,7 +6,7 @@ const FIRST: &str = "11111111111111111111111111111111";
 const SECOND: &str = "22222222222222222222222222222222";
 const OTHER_PHONE: RouteKey = (30, 1);
 
-fn paired_phone(fingerprint: &str) -> ScopeStamp {
+pub(super) fn paired_phone(fingerprint: &str) -> ScopeStamp {
     let mut stamp = phone_stamp(None);
     let peer = stamp.attributes.federated.as_mut().unwrap();
     peer.peer_name = "Asking phone".into();
@@ -14,7 +14,7 @@ fn paired_phone(fingerprint: &str) -> ScopeStamp {
     stamp
 }
 
-async fn bind(f: &Fixture, route: RouteKey, stamp: Option<ScopeStamp>, harness: &str) {
+pub(super) async fn bind(f: &Fixture, route: RouteKey, stamp: Option<ScopeStamp>, harness: &str) {
     let mut request = RouteBindRequest::new(
         RouteHandle::detached(route.0, route.1),
         subc_protocol::RouteTarget::ToolProvider {

@@ -1,0 +1,44 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "assignments": [
+        {
+          "assignment_id": "00000000000000000000000000000001",
+          "removed": true,
+          "revision": "1",
+          "state": "removed"
+        },
+        {
+          "assignment_id": "00000000000000000000000000000002",
+          "removed": true,
+          "revision": "1",
+          "state": "removed"
+        }
+      ],
+      "change_kind": "end_all",
+      "limit": {
+        "active": [],
+        "restricted": false,
+        "restriction_revision": "2",
+        "waiting": [
+          {
+            "computer_id": "01010101010101010101010101010101",
+            "reason": "not_confirmed"
+          }
+        ]
+      },
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "7463a19d3810a587422de979bf10f766a2adc47007cc2c66d9e4d17b67338f21",
+      "request_id": "end-done",
+      "review_id": "00000000000000000000000000000002"
+    }
+  }
+}

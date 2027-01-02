@@ -6,6 +6,7 @@ use entorhinal_core::mail_assignments::{
     MailCommitReceipt, MailMutation, RuleChange,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use subc_client_rs::{CallError, CallOptions, CatalogList};
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::{
@@ -54,6 +55,22 @@ pub(super) fn for_commit(
             )))
             .collect(),
         MailMutation::Unassign { .. } => previous(Press::Remove).into_iter().collect(),
+        MailMutation::EndAll {
+            agent_id,
+            assignments,
+            ..
+        } => assignments
+            .iter()
+            .map(|row| {
+                let mut item = report(Press::Remove, agent_id, &row.assignment_id);
+                // Approvals deduplicates removals by ID; each ended address must have its own.
+                item.id = format!(
+                    "{:x}",
+                    Sha256::digest(json!([item.id, row.assignment_id]).to_string())
+                );
+                item
+            })
+            .collect(),
         MailMutation::Edit { .. } if rule_change == RuleChange::Wider => {
             previous(Press::Widen).into_iter().collect()
         }

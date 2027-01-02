@@ -80,6 +80,14 @@ Caller admission rules reflected by these recordings:
 - `commit-not-verified-declined.json`: the person declined; `detail.cause` is `operator_declined`.
 - `commit-not-verified-not-shown.json`: no answer came from the person; `detail.cause` is `operator_presence_unavailable`, with `reason` when one is known. A closed route answers `route_closed`.
 
+### Ending all assigned addresses (10 additional recordings)
+
+- `prepare-end-all.json` and `prepare-end-all-and-lift.json`: the review lists both addresses, including the pending one, and shows the resulting `limit`. Only lifting needs presence.
+- `commit-end-all.json` and `commit-end-all-and-lift.json`: one commit ends both addresses. Each item reports the revision that ended and `state: "removed"`.
+- `commit-end-all-stale.json` and `commit-end-all-and-lift-stale.json`: adding another address after review invalidates it; nothing is removed.
+- `prepare-end-all-too-old.json` and `prepare-end-all-and-lift-too-old.json`: a member that can follow single-address changes but not `mail.end_all` is named in `detail.computer_name`.
+- `phone-end-all.json` and `phone-end-all-and-lift.json`: the reduction has no phone question; lifting shows the English question and the matching phrase values for the same addresses.
+
 ## Regenerating
 
 ```sh

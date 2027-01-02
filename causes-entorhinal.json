@@ -300,6 +300,21 @@
       ]
     },
     {
+      "code": "ask_mail_end_all_and_lift",
+      "as": "sentence",
+      "about": "Asked on a paired phone before a Fonso can read all mail again wherever allowed and stops looking after these addresses.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "addresses",
+          "type": "name"
+        }
+      ]
+    },
+    {
       "code": "ask_mail_lift_limit",
       "as": "sentence",
       "about": "Asked on a paired phone before a Fonso that could read assigned mail only may use all mail again, wherever mail is allowed for it.",

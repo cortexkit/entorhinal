@@ -1138,6 +1138,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             | "mail.computer_ack" | "mail.lift_limit" => {
                 Some(entorhinal_core::mail_assignments::SHARED_OP)
             }
+            entorhinal_core::mail_assignments::END_ALL_OP => {
+                Some(entorhinal_core::mail_assignments::END_ALL_OP)
+            }
             entorhinal_core::catalog_remove::OP
             | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP
@@ -1445,6 +1448,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await;
             match supports {
                 Ok(true) => (),
+                Ok(false) if op == entorhinal_core::mail_assignments::END_ALL_OP => {
+                    return Err(crate::mail_assignments::end_all::computer_too_old(
+                        &box_id, &name,
+                    ));
+                }
                 Ok(false) if op == entorhinal_core::mail_assignments::SHARED_OP => {
                     return Err(HandlerError {
                         code: "too_old".into(),

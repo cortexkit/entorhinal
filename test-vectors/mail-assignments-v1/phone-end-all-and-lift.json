@@ -1,0 +1,55 @@
+{
+  "caller": "reserved:callosum",
+  "device": "11111111111111111111111111111111",
+  "question": {
+    "summary": "Let \"Mail owner\" read all the mail it's allowed to again? It then stops looking after \"mail-1@example.com, mail-2@example.com\".",
+    "words": {
+      "code": "ask_mail_end_all_and_lift",
+      "module": "entorhinal",
+      "values": {
+        "addresses": "mail-1@example.com, mail-2@example.com",
+        "fonso": "Mail owner"
+      }
+    }
+  },
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "assignments": [
+        {
+          "assignment_id": "00000000000000000000000000000001",
+          "removed": true,
+          "revision": "1",
+          "state": "removed"
+        },
+        {
+          "assignment_id": "00000000000000000000000000000002",
+          "removed": true,
+          "revision": "1",
+          "state": "removed"
+        }
+      ],
+      "change_kind": "end_all",
+      "limit": {
+        "active": [],
+        "restricted": false,
+        "restriction_revision": "2",
+        "waiting": [
+          {
+            "computer_id": "01010101010101010101010101010101",
+            "reason": "not_confirmed"
+          }
+        ]
+      },
+      "status": "done"
+    }
+  },
+  "request": {
+    "method": "mail.commit",
+    "params": {
+      "digest": "5241c3d9cfd9461f1829bc763c58fe1e6d1177487429fe28f46159523eb4d622",
+      "request_id": "phone-end-all",
+      "review_id": "00000000000000000000000000000001"
+    }
+  }
+}

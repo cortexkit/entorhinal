@@ -10,12 +10,16 @@ use super::{
 use crate::mutations::{append, Action};
 use crate::{JournalWriter, RegistryError, RegistryStore};
 
+mod end_all;
+pub use end_all::{AssignmentRevision, EndAllLift, END_ALL_OP};
+
 pub(crate) const OPS: &[&str] = &[
     "mail.assign",
     "mail.move",
     "mail.edit",
     "mail.unassign",
     "mail.lift_limit",
+    END_ALL_OP,
     "mail.activate",
     "mail.computer_ack",
 ];
@@ -90,6 +94,14 @@ pub enum MailMutation {
             deserialize_with = "deserialize_unsigned_revision"
         )]
         expected_restriction_revision: i64,
+        now_ms: i64,
+    },
+    #[serde(rename = "mail.end_all")]
+    EndAll {
+        agent_id: String,
+        assignments: Vec<AssignmentRevision>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        lift: Option<EndAllLift>,
         now_ms: i64,
     },
     #[serde(rename = "mail.activate")]
@@ -194,6 +206,7 @@ impl MailMutation {
             Self::Edit { .. } => "mail.edit",
             Self::Unassign { .. } => "mail.unassign",
             Self::LiftLimit { .. } => "mail.lift_limit",
+            Self::EndAll { .. } => END_ALL_OP,
             Self::Activate { .. } => "mail.activate",
             Self::ComputerAck { .. } => "mail.computer_ack",
         }
@@ -204,7 +217,8 @@ impl MailMutation {
             Self::Assign(a) | Self::Move { assignment: a, .. } => a.updated_at_ms,
             Self::Edit { now_ms, .. }
             | Self::Unassign { now_ms, .. }
-            | Self::LiftLimit { now_ms, .. } => *now_ms,
+            | Self::LiftLimit { now_ms, .. }
+            | Self::EndAll { now_ms, .. } => *now_ms,
             Self::Activate { effective_ms, .. } => *effective_ms,
             Self::ComputerAck { updated_at_ms, .. } => *updated_at_ms,
         }
@@ -289,6 +303,12 @@ impl MailMutation {
                 expected_restriction_revision,
                 now_ms,
             } => lift_limit(tx, agent_id, *expected_restriction_revision, *now_ms),
+            Self::EndAll {
+                agent_id,
+                assignments,
+                lift,
+                now_ms,
+            } => end_all::end_all(tx, agent_id, assignments, lift.as_ref(), *now_ms),
             Self::Activate {
                 assignment_id,
                 expected_revision,

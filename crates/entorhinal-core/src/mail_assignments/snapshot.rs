@@ -200,7 +200,7 @@ pub(super) fn current_mail_change_generation(conn: &Connection) -> rusqlite::Res
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM mail_restriction) THEN
              COALESCE((SELECT MAX(seq) FROM registry_journal
               WHERE op IN ('mail.assign', 'mail.move', 'mail.edit', 'mail.unassign',
-                           'mail.lift_limit', 'mail.activate', 'agent.dispose', 'agent.merge',
+                           'mail.lift_limit', 'mail.end_all', 'mail.activate', 'agent.dispose', 'agent.merge',
                            'shared.snapshot', 'hub.snapshot')), 0)
          ELSE 0 END",
         [],

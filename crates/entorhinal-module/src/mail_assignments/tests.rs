@@ -10,6 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 
+mod end_all;
 mod history;
 mod lift_limit;
 mod offline;
@@ -1592,6 +1593,7 @@ async fn served_vectors() {
         .get("effective_ms")
         .is_none());
     lift_limit::record_lift_limit(&mut records).await;
+    end_all::record_end_all(&mut records).await;
     offline::record_offline_and_unverified(&mut records).await;
     offline::record_finished_changes(&mut records).await;
     publish_vectors("mail-assignments-v1", records);

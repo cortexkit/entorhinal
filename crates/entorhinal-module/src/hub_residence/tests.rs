@@ -2222,6 +2222,7 @@ fn node_with_install_readiness(record: &str) -> Value {
         "catalog.install_target_set",
         "folder_presence.set",
         "mail.assignments",
+        "mail.end_all",
         "member.vouch",
         "project.removal",
         "project.rootless",

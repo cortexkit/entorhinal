@@ -1,0 +1,63 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "result": {
+      "agent_id": "agent_0123456789abcdef",
+      "assignments": [
+        {
+          "address": "mail-1@example.com",
+          "assignment_id": "00000000000000000000000000000001",
+          "computer_id": "01010101010101010101010101010101",
+          "revision": "1",
+          "source": "gmail"
+        },
+        {
+          "address": "mail-2@example.com",
+          "assignment_id": "00000000000000000000000000000002",
+          "computer_id": "01010101010101010101010101010101",
+          "revision": "1",
+          "source": "apple_mail"
+        }
+      ],
+      "change": {
+        "kind": "end_all",
+        "lift_limit": true
+      },
+      "change_kind": "end_all",
+      "digest": "7463a19d3810a587422de979bf10f766a2adc47007cc2c66d9e4d17b67338f21",
+      "expires_at_ms": 300700,
+      "limit": {
+        "active": [],
+        "restricted": false,
+        "restriction_revision": "2",
+        "waiting": [
+          {
+            "computer_id": "01010101010101010101010101010101",
+            "reason": "not_confirmed"
+          }
+        ]
+      },
+      "limits_now": [],
+      "needs_presence": true,
+      "review_id": "00000000000000000000000000000002",
+      "rule_change": "none",
+      "waiting": [
+        {
+          "computer_id": "01010101010101010101010101010101",
+          "reason": "not_confirmed"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "end_all",
+        "lift_limit": true
+      }
+    }
+  }
+}
