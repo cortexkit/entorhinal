@@ -69,3 +69,10 @@ Regenerate `member-admission.json` with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_move_member_admission_served_vectors`.
 `move-status.json` retains its published bytes. Verify all recordings with
 `sha256sum -c SHA256SUMS` from this directory.
+
+`own-start.json` covers `hub-own-lists/v1`: validate the self target, admit and
+repeat a persistent request, commit it before the new pin is known, refine it
+without releasing the hold, and cancel it before starting the new group.
+Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_own_start_move_served_vectors`.
+`own-start-health.json` records how setup, an update, and a refusal show up in
+module health. Regenerate it with the `hub_own_start_health_served_vectors` filter.

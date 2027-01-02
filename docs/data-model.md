@@ -156,6 +156,7 @@ journal instead.
 | `hub_attempt`, `hub_attempt_send`, `hub_local_reply` | Hub write attempts, durable send bodies and stored local replies. |
 | `hub_held_epoch`, `role_gen_high_water` | Held fleet epochs and the role-generation floor used by the lease service. |
 | `first_list_place` | Last known places and archive records saved until the restored computer publishes its first shared snapshot and residence records. |
+| `hub_own_start` | Committed request and restart checkpoint for beginning to sync on this computer alone, including the pins before and after renewal. |
 | `session_binding` | Session reference to host session bindings. |
 | `agent_data_ref` | References to a Fonso's data that no session runs, one row per `(agent_id, ref_kind, ref)`. Set by the orchestrator, carried by moves and archives, and cleared when the Fonso leaves or a store from another machine is adopted. |
 | `user_request` | Original user.set bodies and replies, including no-ops; request-key reuse is checked locally and receipts survive rebuild. |
@@ -223,6 +224,8 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 58 | Adds the machine-local `catalog_review_v2` and `catalog_review_v2_attempt` tables for install review v2. No journal row is written. |
 | 67 | Adds the shared `catalog_auto_updates`, `catalog_auto_update_audit`, and `catalog_auto_update_tried` projections, and a machine-local `catalog_auto_update_offer` cache bound to the exact offer and installed base. Migration does not set the switch. |
 | 73 | Adds the machine-local `agent_data_ref` table, empty. No journal row is written. |
+| 91 | Adds machine-local `first_list_place`, empty. A restore saves known Fonso locations here before clearing the old cache. |
+| 92 | Adds machine-local `hub_own_start`, empty. It tracks setup from the move receipt through the first shared snapshot. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

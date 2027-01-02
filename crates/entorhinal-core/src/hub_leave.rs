@@ -153,7 +153,15 @@ pub(crate) fn no_join() -> RegistryError {
     domain("no_join_pending", "there is no hub join waiting for review")
 }
 
-fn changed() -> RegistryError {
+pub(crate) fn own_list_candidate(
+    conn: &Connection,
+    own: Option<&str>,
+    selected: &SelectedHub,
+) -> rusqlite::Result<Result<LeaveCandidate, RegistryError>> {
+    review::candidate_for(conn, own, selected, true)
+}
+
+pub(crate) fn changed() -> RegistryError {
     domain(
         "join_report_changed",
         "the join report changed; review it again",
@@ -237,7 +245,7 @@ fn prepare_check(
         Ok(None) => (),
         Err(error) => return Ok(Err(error)),
     }
-    if hub_move::admission_held(conn, now)? {
+    if hub_move::admission_held(conn, now)? || crate::hub_own_start::held(conn)? {
         return Ok(Err(held()));
     }
     Ok(candidate(conn, own, selected)?
@@ -300,10 +308,54 @@ impl RegistryStore {
         selected: &SelectedHub,
     ) -> Result<LeaveCandidate, RegistryError> {
         self.read(|conn| {
-            if reserved(conn)? || hub_move::admission_held(conn, now)? {
+            if reserved(conn)?
+                || hub_move::admission_held(conn, now)?
+                || crate::hub_own_start::held(conn)?
+            {
                 return Ok(Err(held()));
             }
             candidate(conn, own, selected)
+        })?
+    }
+
+    pub fn hub_leave_own_preview(
+        &self,
+        now: i64,
+        own: Option<&str>,
+        selected: &SelectedHub,
+    ) -> Result<LeaveCandidate, RegistryError> {
+        self.read(|conn| {
+            if reserved(conn)?
+                || hub_move::admission_held(conn, now)?
+                || crate::hub_own_start::held(conn)?
+            {
+                return Ok(Err(held()));
+            }
+            own_list_candidate(conn, own, selected)
+        })?
+    }
+
+    pub fn own_start_join_fleet(
+        &self,
+        own: Option<&str>,
+        selected: &SelectedHub,
+        join_id: &str,
+        observed: bool,
+    ) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| {
+            if let Err(error) = crate::hub_own_start::check_admission(
+                conn,
+                own,
+                Some(join_id),
+                Some(selected),
+                observed,
+            )? {
+                return Ok(Err(error));
+            }
+            Ok(
+                own_list_candidate(conn, own, selected)?
+                    .map(|candidate| candidate.binding.fleet_id),
+            )
         })?
     }
 

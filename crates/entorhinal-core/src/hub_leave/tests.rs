@@ -129,6 +129,7 @@ fn hub_leave_abort_prepare_and_finalize_serialize_with_moves() {
                 own: Some(OWN),
                 target_must_be_member: false,
                 hub_offline: false,
+                own_lists: None,
             },
             0,
             None,

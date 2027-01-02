@@ -75,6 +75,7 @@ mod first_list_place;
 pub mod hub_join;
 pub mod hub_leave;
 pub mod hub_move;
+pub mod hub_own_start;
 pub mod hub_reconcile;
 pub mod hub_recovery;
 pub mod hub_store;
@@ -345,7 +346,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 91] = [
+const MIGRATIONS: [Migration; 92] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -709,6 +710,10 @@ const MIGRATIONS: [Migration; 91] = [
     Migration {
         version: 91,
         statements: first_list_place::V91_FIRST_LIST_PLACE,
+    },
+    Migration {
+        version: 92,
+        statements: hub_own_start::V92_HUB_OWN_START,
     },
 ];
 

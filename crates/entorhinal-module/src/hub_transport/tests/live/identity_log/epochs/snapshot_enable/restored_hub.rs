@@ -7,6 +7,8 @@ use crate::{
 use std::sync::atomic::AtomicUsize;
 use tokio::sync::Notify;
 
+mod own_start;
+
 const RUN: &str = "fixture-restore-run";
 
 fn hub(index: usize) -> HubRef {
@@ -26,6 +28,8 @@ struct Bus {
     requested: Notify,
     capability_checks: AtomicUsize,
     calls: AtomicUsize,
+    unsupported: AtomicUsize,
+    own_refusal: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -45,7 +49,10 @@ impl RenewClient for Bus {
             ("ckbus", "bus-hub-renew/v1") | ("claustrum", "vault-fleet-begin/v1")
         ));
         self.capability_checks.fetch_add(1, Ordering::Relaxed);
-        Ok(true)
+        Ok(!matches!(
+            (module, self.unsupported.load(Ordering::Acquire)),
+            ("ckbus", 1) | ("claustrum", 2)
+        ))
     }
 
     async fn renew(
@@ -56,6 +63,14 @@ impl RenewClient for Bus {
         _: Instant,
     ) -> Result<Renewed, HandlerError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        match self.own_refusal.load(Ordering::Acquire) {
+            1 => return Err(HandlerError::new("hub_elsewhere", "fixture")),
+            2 => return Err(HandlerError::new("hub_in_use", "fixture")),
+            3 if matches!(reason, Reason::Unpaired) => {
+                return Err(HandlerError::new("bad request", "fixture"))
+            }
+            _ => (),
+        }
         let current = self.configured(deadline()).await?;
         let mut requests = self.requests.lock().unwrap();
         if let Some((_, previous, _)) = requests.iter().find(|(seen, _, _)| seen == key) {
@@ -79,6 +94,7 @@ struct Scope {
     held: Option<(String, KeyState)>,
     begins: Vec<String>,
     adopts: Vec<String>,
+    block_drop: bool,
 }
 
 #[derive(Clone)]
@@ -128,7 +144,7 @@ impl RestoreVault for ScopedVault {
         }
         if keys.pending.is_some() {
             return Err(HandlerError::new(
-                "epoch_key_unavailable",
+                "fleet_epoch_pending",
                 "Fixture epoch mint is pending.",
             ));
         }
@@ -145,7 +161,11 @@ impl RestoreVault for ScopedVault {
     }
 
     async fn drop_held(&self, fleet: &str) -> Result<(), HandlerError> {
-        assert_eq!(self.scope.lock().unwrap().held.take().unwrap().0, fleet);
+        let mut scope = self.scope.lock().unwrap();
+        if scope.block_drop {
+            return Err(HandlerError::new("vault_unavailable", "fixture"));
+        }
+        assert_eq!(scope.held.take().unwrap().0, fleet);
         Ok(())
     }
 

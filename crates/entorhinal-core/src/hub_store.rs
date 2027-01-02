@@ -320,7 +320,7 @@ pub(crate) fn retain_hub_log_entry(
 
 /// Served by the `registry_journal_log_position` index; a plan test keeps it so.
 pub(crate) const FLEET_IDENTITY_SQL: &str =
-    "SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=?1+1";
+    "SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=?1+1 ORDER BY seq DESC LIMIT 1";
 
 /// Served by the `registry_journal_entry_id` index; a plan test keeps it so.
 pub(crate) const JOURNAL_LOG_POSITION_SQL: &str =

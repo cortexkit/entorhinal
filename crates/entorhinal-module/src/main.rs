@@ -2265,8 +2265,9 @@ impl ModuleHandler for ProjectsHandler {
             )
         } else if self.health.origin.is_foreign() {
             degraded(store_origin::FOREIGN_MESSAGE)
-        } else if self.health.log_state.load(Ordering::Relaxed) != 0
-            || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
+        } else if !hub_restore::observing_own(&self.health)
+            && (self.health.log_state.load(Ordering::Relaxed) != 0
+                || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0)
         {
             degraded(
                 writer_wait
@@ -2320,6 +2321,10 @@ impl ModuleHandler for ProjectsHandler {
             Some("bus_unreachable".to_string())
         } else if self.health.hub.movement.breach.load(Ordering::Acquire) {
             Some("hub_invariant_breach".to_string())
+        } else if let Some((code, _)) =
+            restore_hub.filter(|_| hub_restore::observing_own(&self.health))
+        {
+            Some(code.into())
         } else if writer_wait.is_some() {
             Some("writer_unknown".into())
         } else if let Some((code, _)) = restore_hub {
@@ -4371,6 +4376,7 @@ fn manifest() -> ModuleManifest {
             "hub-admit-target/v1".to_owned(),
             "hub-admit-member/v1".to_owned(),
             "hub-leave/v1".to_owned(),
+            "hub-own-lists/v1".to_owned(),
             "permission-recovery/v1".to_owned(),
             mail_assignments::CAPABILITY.to_owned(),
             mail_assignments::PHONE_CAPABILITY.to_owned(),
@@ -7980,6 +7986,7 @@ mod tests {
                 "hub-admit-target/v1",
                 "hub-admit-member/v1",
                 "hub-leave/v1",
+                "hub-own-lists/v1",
                 "permission-recovery/v1",
                 "mail-assignments/v1",
                 "mail-assignments-phone/v1",

@@ -39,6 +39,15 @@ pub(super) fn candidate(
     own: Option<&str>,
     selected: &SelectedHub,
 ) -> rusqlite::Result<Result<LeaveCandidate, RegistryError>> {
+    candidate_for(conn, own, selected, false)
+}
+
+pub(crate) fn candidate_for(
+    conn: &Connection,
+    own: Option<&str>,
+    selected: &SelectedHub,
+    own_lists: bool,
+) -> rusqlite::Result<Result<LeaveCandidate, RegistryError>> {
     let saved = conn
         .query_row(
             "SELECT join_id,hub_id,fleet_id,old_fleet_id,step FROM pending_join WHERE id=1",
@@ -63,7 +72,7 @@ pub(super) fn candidate(
     } else {
         None
     };
-    if parted.is_none() {
+    if parted.is_none() && !own_lists {
         let members = crate::hub_store::active_hub_members(conn)?;
         if members.len() != 1 || own.is_none_or(|id| !members.contains(id)) {
             return Ok(Err(domain(

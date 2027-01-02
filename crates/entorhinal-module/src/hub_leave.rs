@@ -21,7 +21,10 @@ pub(super) const METHODS: &[&str] = &[PREVIEW, PREPARE, FINALIZE, ABORT];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+struct Preview {
+    #[serde(default)]
+    own_lists: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,23 +96,36 @@ fn prepared(reservation: Reservation) -> Result<Vec<u8>, HandlerError> {
 
 impl ProjectsHandler {
     pub(super) fn require_no_hub_leave(&self) -> Result<(), HandlerError> {
-        if self.with_store(entorhinal_core::RegistryStore::hub_leave_reserved)? {
+        if self
+            .with_store(|store| Ok(store.hub_leave_reserved()? || store.hub_own_start_held()?))?
+        {
             return Err(held());
         }
         Ok(())
     }
 
     async fn hub_leave_preview(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
-        let _: Empty = parse(params)?;
-        let configured = self.leave_configured_hub().await?;
+        let request: Preview = parse(params)?;
+        let show_refusal = |error| {
+            if request.own_lists {
+                crate::hub_move::own_start_refusal(error)
+            } else {
+                error
+            }
+        };
+        let configured = self.leave_configured_hub().await.map_err(show_refusal)?;
         let selected = self.leave_selection(&configured);
-        let candidate = self.with_store(|store| {
-            store.hub_leave_preview(
-                self.hub_move_clock_ms(store)?,
-                self.health.origin.daemon_id(),
-                &selected,
-            )
-        })?;
+        let candidate = self
+            .with_store(|store| {
+                let now = self.hub_move_clock_ms(store)?;
+                let own = self.health.origin.daemon_id();
+                if request.own_lists {
+                    store.hub_leave_own_preview(now, own, &selected)
+                } else {
+                    store.hub_leave_preview(now, own, &selected)
+                }
+            })
+            .map_err(show_refusal)?;
         crate::encode_result(candidate.binding)
     }
 

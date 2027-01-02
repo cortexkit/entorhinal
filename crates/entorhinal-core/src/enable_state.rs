@@ -91,46 +91,82 @@ impl RegistryStore {
     /// saved bytes; it never captures the registry again, so the snapshot
     /// other computers receive can't change between attempts.
     pub fn begin_hub_enable(&self, enable_id: &str, box_id: &str) -> Result<(), RegistryError> {
-        self.with_where_changes(|tx| {
-            crate::computer_replacement::clear_kept_history_for_empty_seed(tx)?;
-            let mut tables = hub_tables(tx)?;
-            let names = tables.get_mut("member_name").expect("shared table");
-            let own: Option<String> = tx.query_row("SELECT self_author FROM self_identity WHERE id=1", [], |r| r.get(0)).optional()?.flatten();
-            let name = names.iter().find(|row| row["author"] == box_id)
-                .or_else(|| names.iter().find(|row| row["author"].as_str() == own.as_deref())).cloned();
-            let other_computers = crate::first_list_place::other_computers(tx)?;
-            names.retain(|row| row["author"].as_str().is_some_and(|author| {
-                author != box_id && other_computers.binary_search_by(|id| id.as_str().cmp(author)).is_ok()
-            }));
-            names.extend(name.map(|mut row| {
-                row.insert("author".into(), box_id.into());
-                row
-            }));
-            names.sort_by(|first, second| first["author"].as_str().cmp(&second["author"].as_str()));
-            let claims = tables["agent"].iter().map(|row| {
-                let agent_id = row["agent_id"].as_str().ok_or_else(invalid_hub_snapshot)?;
-                crate::first_list_place::claim(tx, agent_id.into(), box_id)
-            }).collect::<rusqlite::Result<_>>()?;
-            let snapshot = HubSnapshot {
-                engram_through: 0,
-                excluded: vec![],
-                image: HubImage { claims, roles: vec![] },
-                migration_id: enable_id.into(),
-                tables,
-            };
-            let preimage = snapshot.preimage().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            let digest = entorhinal_catalog::sha256_hex(preimage.as_bytes());
-            if tx.execute(
+        self.with_where_changes(|tx| begin_hub_enable_tx(tx, enable_id, box_id))
+            .map_err(RegistryError::Store)
+    }
+}
+
+pub(crate) fn begin_hub_enable_tx(
+    tx: &Transaction<'_>,
+    enable_id: &str,
+    box_id: &str,
+) -> rusqlite::Result<()> {
+    crate::computer_replacement::clear_kept_history_for_empty_seed(tx)?;
+    let mut tables = hub_tables(tx)?;
+    let names = tables.get_mut("member_name").expect("shared table");
+    let own: Option<String> = tx
+        .query_row(
+            "SELECT self_author FROM self_identity WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let name = names
+        .iter()
+        .find(|row| row["author"] == box_id)
+        .or_else(|| {
+            names
+                .iter()
+                .find(|row| row["author"].as_str() == own.as_deref())
+        })
+        .cloned();
+    let other_computers = crate::first_list_place::other_computers(tx)?;
+    names.retain(|row| {
+        row["author"].as_str().is_some_and(|author| {
+            author != box_id
+                && other_computers
+                    .binary_search_by(|id| id.as_str().cmp(author))
+                    .is_ok()
+        })
+    });
+    names.extend(name.map(|mut row| {
+        row.insert("author".into(), box_id.into());
+        row
+    }));
+    names.sort_by(|first, second| first["author"].as_str().cmp(&second["author"].as_str()));
+    let claims = tables["agent"]
+        .iter()
+        .map(|row| {
+            let agent_id = row["agent_id"].as_str().ok_or_else(invalid_hub_snapshot)?;
+            crate::first_list_place::claim(tx, agent_id.into(), box_id)
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    let snapshot = HubSnapshot {
+        engram_through: 0,
+        excluded: vec![],
+        image: HubImage {
+            claims,
+            roles: vec![],
+        },
+        migration_id: enable_id.into(),
+        tables,
+    };
+    let preimage = snapshot
+        .preimage()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let digest = entorhinal_catalog::sha256_hex(preimage.as_bytes());
+    if tx.execute(
                 "UPDATE identity_log_state SET state='enabling',enable_id=?1,enable_snapshot_digest=?2,enable_parts=?3
                  WHERE id=1 AND state='disabled' AND hub_log_base IS NULL AND enable_id IS NULL",
                 params![enable_id, digest, preimage],
             )? != 1 {
                 return Err(invalid_hub_snapshot());
             }
-            Ok(())
-        }).map_err(RegistryError::Store)
-    }
+    Ok(())
+}
 
+impl RegistryStore {
     pub fn installed_hub_snapshot(&self) -> Result<HubSnapshot, RegistryError> {
         self.read(|conn| {
             let bytes: Vec<u8> = conn.query_row(
@@ -203,13 +239,14 @@ impl RegistryStore {
                     hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL WHERE id=1",
                 params![base, final_position],
             )?;
-            // Archived residences have to land separately. Only the computer
+            // Archived residences must be published separately. Only the computer
             // publishing this image has saved archive bodies to resume.
             tx.execute(
                 "DELETE FROM first_list_place WHERE ?1<>'enabling' OR archive_body IS NULL
                     OR NOT EXISTS(SELECT 1 FROM agent WHERE agent.agent_id=first_list_place.agent_id AND terminal_reason IS NULL)",
                 [state],
             )?;
+            crate::hub_own_start::finish(tx)?;
             Ok(())
         }).map_err(RegistryError::Store)
     }

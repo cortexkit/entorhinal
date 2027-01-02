@@ -10,6 +10,17 @@ use crate::{
 };
 use std::{io, path::PathBuf, sync::atomic::Ordering};
 
+mod own;
+
+pub(super) async fn start_own(
+    switch: &Switch,
+    runtime: &Runtime,
+    start: entorhinal_core::hub_own_start::OwnStart,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    own::start(switch, runtime, start, deadline).await
+}
+
 pub(super) const BUS_UPDATE: &str = "restore_hub_bus_update";
 pub(super) const VAULT_UPDATE: &str = "restore_hub_vault_update";
 pub(super) const RENEWING: &str = "restore_hub_renewing";
@@ -23,6 +34,7 @@ const VAULT_UPDATE_SUMMARY: &str =
 pub(super) enum Reason {
     Restored,
     RestoreUndone,
+    Unpaired,
 }
 
 impl Reason {
@@ -30,6 +42,7 @@ impl Reason {
         match self {
             Self::Restored => "restored",
             Self::RestoreUndone => "restore_undone",
+            Self::Unpaired => "unpaired",
         }
     }
 }
@@ -167,7 +180,7 @@ impl Attempt {
             ) {
                 return Err(changed());
             }
-            prepare_vault(switch, runtime, run, &hub, deadline).await?;
+            prepare_vault(switch, runtime, run, &hub, Reason::Restored, deadline).await?;
             if !matches!(
                 switch.restore_list(runtime, &hub, 0, deadline).await?,
                 List::Empty
@@ -270,8 +283,7 @@ impl Attempt {
         run: &str,
         deadline: Instant,
     ) -> Result<bool, HandlerError> {
-        let key = request_key("restore-hub", reason, run, &hub.id);
-        match client.renew(&key, &hub.id, reason, deadline).await {
+        match request_renewal(client, &hub.id, reason, run, deadline).await {
             Ok(Renewed::Renewed { hub_id }) if hub_id == hub.id => Err(changed()),
             Ok(_) => {
                 self.renewing = Some(hub);
@@ -288,6 +300,28 @@ impl Attempt {
             Err(error) if error.code == "vault_too_old" => Err(update(VAULT_UPDATE)),
             Err(error) => Err(error),
         }
+    }
+}
+
+async fn request_renewal(
+    client: &dyn RenewClient,
+    expected: &str,
+    reason: Reason,
+    run: &str,
+    deadline: Instant,
+) -> Result<Renewed, HandlerError> {
+    let own = matches!(reason, Reason::Unpaired);
+    let prefix = if own { "own-start-hub" } else { "restore-hub" };
+    let key = request_key(prefix, reason, run, expected);
+    match client.renew(&key, expected, reason, deadline).await {
+        // Older buses use the same safe renewal but only know the restore
+        // reason. All other refusals still describe the operator's choice.
+        Err(error) if own && error.code == "bad request" => {
+            client
+                .renew(&key, expected, Reason::Restored, deadline)
+                .await
+        }
+        result => result,
     }
 }
 
@@ -335,6 +369,7 @@ async fn prepare_vault(
     runtime: &Runtime,
     run: &str,
     hub: &HubRef,
+    reason: Reason,
     deadline: Instant,
 ) -> Result<(), HandlerError> {
     let vault = switch.restore_vault(deadline).await?;
@@ -345,9 +380,22 @@ async fn prepare_vault(
         };
         // An undo can make the old fleet current again, but its begin key
         // stays used. Bind the key to the hub this restore is about to fill.
-        let key = request_key("restore-vault", Reason::Restored, run, &hub.id);
-        match begin_vault(vault.as_ref(), current, &key).await {
-            Err(error) if error.code == VAULT_CAPACITY => {
+        let own = matches!(reason, Reason::Unpaired);
+        let prefix = if own {
+            "own-start-vault"
+        } else {
+            "restore-vault"
+        };
+        let key = request_key(prefix, reason, run, &hub.id);
+        let mut discarded = false;
+        let mut dropped = false;
+        loop {
+            let result = begin_vault(vault.as_ref(), current, &key).await;
+            let Err(error) = result else { return result };
+            if own && error.code == "fleet_epoch_pending" && !discarded {
+                vault.discard_pending(current).await?;
+                discarded = true;
+            } else if error.code == VAULT_CAPACITY && !dropped {
                 let Some(held) = fleets.held.as_deref() else {
                     return Err(error);
                 };
@@ -367,9 +415,10 @@ async fn prepare_vault(
                     return Err(error);
                 }
                 vault.drop_held(held).await?;
-                begin_vault(vault.as_ref(), current, &key).await
+                dropped = true;
+            } else {
+                return Err(error);
             }
-            result => result,
         }
     })
     .await
@@ -453,6 +502,23 @@ pub(super) fn observe(health: &HealthGauges, error: Option<&HandlerError>) {
     );
 }
 
+pub(super) fn observe_own(health: &HealthGauges, error: Option<&HandlerError>) {
+    health.restore_hub_state.store(
+        match error.map(|e| e.code.as_str()) {
+            Some(BUS_UPDATE) => 6,
+            Some(VAULT_UPDATE) => 7,
+            Some("hub_in_use") => 8,
+            Some(VAULT_CAPACITY) => 9,
+            _ => 5,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub(super) fn observing_own(health: &HealthGauges) -> bool {
+    health.restore_hub_state.load(Ordering::Relaxed) >= 5
+}
+
 pub(super) fn clear(health: &HealthGauges) {
     health.restore_hub_state.store(0, Ordering::Relaxed);
 }
@@ -463,6 +529,11 @@ pub(super) fn health(health: &HealthGauges) -> Option<(&'static str, &'static st
         2 => Some((BUS_UPDATE, BUS_UPDATE_SUMMARY)),
         3 => Some((VAULT_UPDATE, VAULT_UPDATE_SUMMARY)),
         4 => Some((VAULT_CAPACITY, "Credential Vault still holds keys from an earlier sync with other computers, so it has no room to get this computer ready to sync.")),
+        5 => Some(("hub_seeding", "Getting this computer ready to sync on its own.")),
+        6 => Some(("own_start_bus_update", "Update CortexKit to use this as your main computer.")),
+        7 => Some(("own_start_vault_update", "Update Credential Vault to use this as your main computer.")),
+        8 => Some(("hub_in_use", "Your other computers are still using this main computer.")),
+        9 => Some((VAULT_CAPACITY, "Credential Vault has no room to keep the previous keys.")),
         _ => None,
     }
 }

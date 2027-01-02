@@ -32,6 +32,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let values = self
             .sql
             .run(deadline, "hub_seed_values", move |store| {
+                if store.hub_own_start_held()? {
+                    return Err(crate::hub_move::moving());
+                }
                 if !store.hub_log_wire_complete()? {
                     return Err(backfill_incomplete());
                 }

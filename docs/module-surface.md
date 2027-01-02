@@ -1255,6 +1255,26 @@ join IDs, and reservation IDs are 32 lowercase hexadecimal digits, and hub IDs
 are 64. Returning to the
 original hub does not import projects or Fonsos from the selected fleet.
 
+With `hub-own-lists/v1`, Connected Devices can set `own_lists: true` on
+`hub.admit_move` when the target is this computer and `target_must_be_member`
+is not set. This always takes a persistent hold, even if the old log could not
+be copied. The key binds the target, `own_lists`, and the optional `join_id`.
+Open Fonso moves, permission recovery, conflict repair and a computer that is
+resting after removal still prevent admission.
+
+For an unfinished join, `hub.leave_preview {own_lists: true}` uses the same
+binding even when the installed fleet has other members. Admission must carry
+the returned `join_id`; a different or already applied join cannot be detached
+this way. With no `join_id`, admission requires that no join is open.
+
+For an own start, `hub.move_committed` accepts the current pin or `null` but
+does not release the hold when that pin is observed. It remains until this
+computer publishes its new first snapshot. `hub.cancel_move` can release it
+before renewal starts or after a definite renewal refusal, but not while the
+result of a renewal request is still unknown. The Message Bus and Credential
+Vault capabilities are checked at run time; an older service leaves the
+stored operation waiting for an update.
+
 `hub.members` reports the latest verified key available for each machine's
 `writer_episode`. The episode starts at zero and increases each time the log
 records a readmission after removal. A removed machine keeps the episode it
