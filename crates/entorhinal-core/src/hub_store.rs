@@ -752,6 +752,33 @@ impl RegistryStore {
         self.read(|conn| agent_creator(conn, id, through))
     }
 
+    /// Like `hub_agent_creator_through`, count only verified creates, not
+    /// agents imported from a snapshot. A later write doesn't change the maker.
+    pub fn hub_live_creates_in_earlier_episodes(
+        &self,
+        maker: &str,
+        episode: u64,
+    ) -> Result<Vec<(String, u64)>, RegistryError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(
+                "WITH creates AS (
+                     SELECT a.agent_id,w.box,w.episode,
+                            ROW_NUMBER() OVER (PARTITION BY a.agent_id ORDER BY w.position) AS ord
+                       FROM registry_journal j JOIN hub_log_writer w
+                         ON w.position=j.log_position AND w.entry_id=j.entry_id
+                       JOIN agent a ON a.agent_id=json_extract(j.payload_json,'$.entry.agent_id')
+                      WHERE j.op='agent.create' AND a.terminal_reason IS NULL
+                        AND w.position <= (SELECT last_applied_position FROM identity_log_state WHERE id=1)
+                 ) SELECT agent_id,episode FROM creates WHERE ord=1 AND box=?1 AND episode<?2
+                   ORDER BY agent_id",
+            )?;
+            let rows = statement.query_map(params![maker,to_i64(episode)?], |row| {
+                Ok((row.get(0)?, unsigned(row, 1)?))
+            })?;
+            rows.collect()
+        })
+    }
+
     pub fn hub_kv_cached(&self, key: &str) -> Result<Option<HubKvCached>, RegistryError> {
         self.read(|conn| kv_cached(conn, key))
     }

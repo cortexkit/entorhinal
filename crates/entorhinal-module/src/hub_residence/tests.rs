@@ -19,6 +19,7 @@ use async_nats::jetstream::kv::Entry;
 use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
 use std::collections::BTreeMap;
 
+mod first_place;
 mod lower_revision;
 mod reclaim;
 
@@ -87,6 +88,7 @@ struct TestBackend {
     advertised_node: std::sync::Mutex<Option<Value>>,
     archive_write: std::sync::Mutex<Option<ArchiveWrite>>,
     restore_write: std::sync::Mutex<Option<ArchiveWrite>>,
+    first_place_write: std::sync::Mutex<Option<ArchiveWrite>>,
     fenced_residence: std::sync::Mutex<Option<hub_write::KvEntry>>,
     /// A computer whose membership join entry this backend has not applied
     /// yet: it is neither a current nor a known member.
@@ -288,6 +290,24 @@ impl Backend for TestBackend {
                 });
             }
         }
+        if step.name == super::first_place::REPAIR_FIRST_PLACE {
+            let Payload::Record { kind, body, .. } = &step.payload else {
+                panic!("first residence repair must write a residence record");
+            };
+            assert_eq!(kind, "residence");
+            *self.first_place_write.lock().unwrap() = Some((
+                request.writer_ep,
+                step.key.clone(),
+                step.expected,
+                body.clone(),
+            ));
+            if self.reply_code == "first_place_write_ok" {
+                return Ok(hub_write::Landed {
+                    op_id: CREATE_ID.into(),
+                    position: Some(step.expected + 1),
+                });
+            }
+        }
         if self.reply_code == "kv_history_unavailable" {
             let mut error = HandlerError::new("hub_write_unsettled", "test write reply");
             error.detail =
@@ -424,6 +444,7 @@ pub(crate) fn attach_observed_claims(handler: &ProjectsHandler, agents: &[&str])
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
+            first_place_write: Default::default(),
             fenced_residence: Default::default(),
             joining: Default::default(),
             recovery_input: Default::default(),
@@ -655,6 +676,7 @@ impl Fixture {
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
+            first_place_write: Default::default(),
             fenced_residence: Default::default(),
             joining: Default::default(),
             recovery_input: Default::default(),

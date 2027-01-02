@@ -14,6 +14,7 @@ use std::{
 use subc_client_rs::test_support::{BindIdentity, Frame, FrameType, ModuleHarness, RouteTarget};
 use subc_client_rs::{BindDecision, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle};
 
+mod first_place;
 mod node_replay;
 mod restore_ops;
 
@@ -1394,7 +1395,13 @@ async fn stale_episode_reclaim_rig() -> Option<(IdentityRig, u64)> {
 
 async fn readmit_reclaim_owner(rig: &IdentityRig) {
     let owner_key = hub_membership::tests::anchor(A, &rig.keys).fleet_record_ed25519;
-    for (expected, writer, writer_ep, kind, body) in [
+    let head = rig
+        .b
+        .leaf
+        .log_head(Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    for (offset, writer, writer_ep, kind, body) in [
         (
             0,
             B,
@@ -1431,6 +1438,7 @@ async fn readmit_reclaim_owner(rig: &IdentityRig) {
             json!({"box_id":A,"fingerprint":A,"version":owner_key.version,"pub":owner_key.public,"history":[owner_key]}),
         ),
     ] {
+        let expected = head + offset;
         let id = hub_write::new_op_id().unwrap();
         let signed = fleet_record::prepare(
             &ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0),
