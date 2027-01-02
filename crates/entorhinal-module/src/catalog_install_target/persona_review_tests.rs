@@ -195,7 +195,7 @@ async fn offer(f: &Fixture, records: &mut Vec<String>, case: &str, input: Value)
     let review = result(call(f, records, case, Principal::Direct, SET, input).await);
     assert_eq!(review["state"], "review");
     assert_eq!(review["publisher"]["first_party"], true);
-    assert_eq!(review["sections"][0]["label"], "Flows (Automations)");
+    assert_eq!(review["sections"][0]["label"], "Automations");
     assert!(review["sections"][0].get("flow").is_none());
     review
 }

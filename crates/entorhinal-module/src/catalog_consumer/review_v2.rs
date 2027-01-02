@@ -126,21 +126,10 @@ fn violation(module: &str, field: &str, message: &str) -> HandlerError {
 }
 
 fn label(consumer: &Consumer, checked: &[&ReviewPackage<'_>]) -> String {
-    let mut kinds: Vec<_> = checked
-        .iter()
-        .map(|pkg| match pkg.package.pin.kind {
-            Kind::Skill => "Skills",
-            Kind::Persona => "Personas",
-            Kind::Role => "Roles",
-            Kind::Plugin => "Plugins",
-            Kind::Ability => "Abilities",
-            Kind::Flow => "Flows",
-            Kind::MemoryProfile => "Memory profiles",
-        })
-        .collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    format!("{} ({})", kinds.join(", "), consumer.display_name)
+    entorhinal_core::catalog_agent::section_label(
+        checked.iter().map(|pkg| &pkg.package.pin.kind),
+        &consumer.display_name,
+    )
 }
 
 async fn request<'a>(

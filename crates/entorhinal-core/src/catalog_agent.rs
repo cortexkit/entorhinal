@@ -153,6 +153,29 @@ fn display_name(check: &ConsumerCheck) -> &str {
         .unwrap_or(&check.module_id)
 }
 
+/// Names a part's section by what it checked. The part that runs automations
+/// has the same name as what it runs, so that name stands once.
+pub fn section_label<'a>(kinds: impl IntoIterator<Item = &'a Kind>, part: &str) -> String {
+    let mut kinds: Vec<_> = kinds
+        .into_iter()
+        .map(|kind| match kind {
+            Kind::Skill => "Skills",
+            Kind::Persona => "Personas",
+            Kind::Role => "Roles",
+            Kind::Plugin => "Plugins",
+            Kind::Ability => "Abilities",
+            Kind::Flow => "Automations",
+            Kind::MemoryProfile => "Memory profiles",
+        })
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if kinds == [part] {
+        return part.to_owned();
+    }
+    format!("{} ({part})", kinds.join(", "))
+}
+
 /// Text display rows for the install card.
 pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
     catalog_sections(checks, None, None)
@@ -172,22 +195,7 @@ fn catalog_sections(
     let mut rows: Vec<_> = checks
         .iter()
         .map(|check| {
-            let mut kinds: Vec<_> = check
-                .kinds
-                .iter()
-                .map(|kind| match kind {
-                    Kind::Skill => "Skills",
-                    Kind::Persona => "Personas",
-                    Kind::Role => "Roles",
-                    Kind::Plugin => "Plugins",
-                    Kind::Ability => "Abilities",
-                    Kind::Flow => "Flows",
-                    Kind::MemoryProfile => "Memory profiles",
-                })
-                .collect();
-            kinds.sort_unstable();
-            kinds.dedup();
-            let mut row = json!({"label":format!("{} ({})", kinds.join(", "), display_name(check)), "value":check.card_section});
+            let mut row = json!({"label":section_label(&check.kinds, display_name(check)), "value":check.card_section});
             if let Some(flow) = review_subject.and_then(|subject| check.flow_for(subject)) {
                 row["flow"] = flow.clone();
             }

@@ -1121,7 +1121,7 @@ mod tests {
             "subject": {"name": "@example/persona-cto", "version": "1.0.1", "kind": "persona"},
             "packages": [],
             "sections": [
-                {"label": "Flows (Automations)", "facts": [{
+                {"label": "Automations", "facts": [{
                     "package": "@example/flow-board-tidy", "version": "5.0.0", "status": "present",
                     "flow": {"title": "Tidy this agent's board", "purpose": "Keep the board tidy.",
                         "runs": "Every weekday at 9 a.m.", "explanation": "Reads the board.",
@@ -1138,7 +1138,7 @@ mod tests {
         write_computer_review(&mut out, &review, false).unwrap();
         let out = String::from_utf8(out).unwrap();
         for expected in [
-            "Flows (Automations):\n  Tidy this agent's board (@example/flow-board-tidy 5.0.0, present)",
+            "Automations:\n  Tidy this agent's board (@example/flow-board-tidy 5.0.0, present)",
             "    Runs: Every weekday at 9 a.m.",
             "    Can read: This Fonso's board",
             "    Can change: nothing",
@@ -1217,7 +1217,7 @@ mod tests {
             "warnings": ["top-level review warning"],
             "packages": [],
             "sections": [
-                {"label": "Flows (Automations)", "facts": [{
+                {"label": "Automations", "facts": [{
                     "package": "@example/flow-board-tidy", "version": "2.0.0", "status": "updated",
                     "warnings": ["fact-level flow warning"],
                     "flow": {
@@ -1315,7 +1315,7 @@ mod tests {
                     "subject": {"name": "@example/flow-watch", "version": "1.0.0", "kind": "flow"},
                     "packages": [{"name": "@example/flow-watch", "version": "1.0.0", "status": "added"}],
                     "sections": [{
-                        "label": "Flows (Automations)",
+                        "label": "Automations",
                         "facts": [{
                             "package": "@example/flow-watch", "version": "1.0.0", "status": "added",
                             "flow": {

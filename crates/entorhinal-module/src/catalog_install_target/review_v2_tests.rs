@@ -1034,7 +1034,7 @@ async fn catalog_review_v2_cto_pair_vectors() {
     assert_eq!(review["packages"][0]["publisher"]["scope"], "@example");
     let flows = &review["sections"][0];
     assert_eq!(flows["module_id"], "basal");
-    assert_eq!(flows["label"], "Flows (Automations)");
+    assert_eq!(flows["label"], "Automations");
     assert_eq!(flows["facts"][0]["package"], BOARD_TIDY);
     assert_eq!(flows["facts"][0]["status"], "present");
     assert_eq!(flows["facts"][1]["status"], "added");

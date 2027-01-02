@@ -395,7 +395,7 @@ fn catalog_facts_labels_use_plain_display_names() {
     assert_eq!(
         catalog_facts(&checks).unwrap(),
         json!([
-            {"label": "Flows (Automations)", "value": "Flow section"},
+            {"label": "Automations", "value": "Flow section"},
             {"label": "Skills (Agent Coordination)", "value": "Skill section"},
         ])
     );
@@ -410,7 +410,7 @@ fn catalog_facts_labels_fall_back_to_module_ids() {
     assert_eq!(
         catalog_facts(&checks).unwrap(),
         json!([
-            {"label": "Flows (blank)", "value": "Flow section"},
+            {"label": "Automations (blank)", "value": "Flow section"},
             {"label": "Skills (zeta)", "value": "Skill section"},
         ])
     );

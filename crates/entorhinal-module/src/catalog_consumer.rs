@@ -930,7 +930,10 @@ fn collect_flow_section(result: &mut ReviewChecks, consumer: &Consumer, flows: V
         result.flows.insert(
             consumer.module.clone(),
             CheckedFlowSection {
-                label: format!("Flows ({})", consumer.display_name),
+                label: entorhinal_core::catalog_agent::section_label(
+                    &[Kind::Flow],
+                    &consumer.display_name,
+                ),
                 flows,
             },
         );
