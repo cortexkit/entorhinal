@@ -65,6 +65,7 @@ async fn damaged_store_still_serves_after_hello_and_keeps_the_file() {
 
     check_damaged_state(&handler).await;
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+    handler.catalog_sql.wait().await;
     drop(handler);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -99,6 +100,7 @@ async fn damaged_store_detected_during_a_live_query_stops_store_requests() {
 
     assert_damaged(damaged_request(&handler, "enumerate", json!({})).await);
     check_damaged_state(&handler).await;
+    handler.catalog_sql.wait().await;
     drop(handler);
     std::fs::remove_dir_all(dir).unwrap();
 }

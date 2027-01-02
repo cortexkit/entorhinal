@@ -194,3 +194,24 @@ fn hub_reconcile_witnesses_are_exact_and_bind_the_digest_and_origin_blocker() {
         Err(RegistryError::Domain { code, .. }) if code == "reconcile_blocked")
     );
 }
+
+#[test]
+fn hub_reconcile_bookkeeping_goes_along_without_a_question() {
+    for op in [
+        entorhinal_core::catalog_use::ENTRY_OP,
+        entorhinal_core::catalog_auto_updates::AUDIT_OP,
+        entorhinal_core::catalog_auto_updates::TRIED_OP,
+    ] {
+        let own = classify(op, OWN, json!({}), false);
+        assert!(own.items.is_empty() && own.blockers.is_empty(), "{op}");
+        assert_eq!(own.automatic[0]["category"], "own_change", "{op}");
+        assert_eq!(own.automatic[0]["default_action"], "carry", "{op}");
+        assert!(own.automatic[0].get("choices").is_none(), "{op}");
+        assert_eq!(own.replay.len(), 1, "{op}");
+
+        let other = classify(op, OTHER, json!({}), false);
+        assert!(other.items.is_empty(), "{op}");
+        assert_eq!(other.automatic[0]["default_action"], "drop", "{op}");
+        assert!(other.replay.is_empty(), "{op}");
+    }
+}

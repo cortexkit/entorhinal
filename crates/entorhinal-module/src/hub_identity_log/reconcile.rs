@@ -677,6 +677,13 @@ impl Classified {
             item["kind"] = json!("authority_conflict");
             self.blockers.push(item);
             return Ok(());
+        } else if bookkeeping(kind) {
+            item["category"] = json!(if own {
+                "own_change"
+            } else {
+                "other_computer_change"
+            });
+            item["default_action"] = json!(if own { "carry" } else { "drop" });
         } else if own && destructive(kind, &body) {
             item["category"] = json!("own_destructive");
             item["default_action"] = json!("require_choice");
@@ -702,10 +709,11 @@ impl Classified {
         for field in ["subject", "action", "writer_name"] {
             item[field] = description[field].clone();
         }
-        let rows = if matches!(
-            item["category"].as_str(),
-            Some("already_present" | "member_not_open" | "self_attested_republish")
-        ) {
+        let rows = if bookkeeping(kind)
+            || matches!(
+                item["category"].as_str(),
+                Some("already_present" | "member_not_open" | "self_attested_republish")
+            ) {
             &mut self.automatic
         } else {
             &mut self.items
@@ -713,6 +721,17 @@ impl Classified {
         rows.push(item);
         Ok(())
     }
+}
+
+/// Notes that CortexKit keeps for itself. Nobody made them on purpose, so they
+/// go along without a question.
+fn bookkeeping(kind: &str) -> bool {
+    matches!(
+        kind,
+        entorhinal_core::catalog_use::ENTRY_OP
+            | entorhinal_core::catalog_auto_updates::AUDIT_OP
+            | entorhinal_core::catalog_auto_updates::TRIED_OP
+    )
 }
 
 fn destructive(kind: &str, body: &Value) -> bool {
