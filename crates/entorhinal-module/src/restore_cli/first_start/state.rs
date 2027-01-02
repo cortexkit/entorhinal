@@ -41,11 +41,35 @@ pub(super) enum Stage {
     Authorized { deferred: bool },
     // The service to-do is retried separately from the completed takeover.
     Complete { took: bool, marked: bool },
+    // A whole-store replacement has no takeover to authorize or record.
+    FoldersOnly,
     Refused,
     Cancelled { took: bool },
 }
 
 impl Work {
+    pub fn folders_only(
+        run: &str,
+        document_digest: &str,
+        agents: BTreeSet<String>,
+        projects: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            run: run.into(),
+            lost: String::new(),
+            fleet: String::new(),
+            confirmed: BTreeSet::new(),
+            projected: Vec::new(),
+            lived_there: Some(agents),
+            project_folders: Some(projects),
+            retire_names: BTreeMap::new(),
+            plan_digest: String::new(),
+            document_digest: document_digest.into(),
+            join_undo: None,
+            stage: Stage::FoldersOnly,
+        }
+    }
+
     pub fn read(data: &Path) -> io::Result<Option<Self>> {
         let path = data.join(STATE);
         match fs::symlink_metadata(&path) {
@@ -66,6 +90,10 @@ impl Work {
 
     pub fn write(&self, data: &Path) -> io::Result<()> {
         atomic_json(&data.join(STATE), self)
+    }
+
+    pub fn remove(data: &Path) -> io::Result<()> {
+        remove(data, STATE)
     }
 }
 

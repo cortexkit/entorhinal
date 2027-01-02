@@ -21,10 +21,10 @@ use cortexkit_restore::{
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use entorhinal_core::{
     store_restore::{
-        check_offline_restore_lease, inspect_offline_store_here,
+        check_offline_restore_lease, inspect_offline_store_here, replacement_placement,
         stage_and_adopt_backup_store_guarded, undo_restore_swap, LocalOriginCheck,
-        OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
-        RestoreFleet, RestoreInventory,
+        OfflineHereInspection, OfflineInspectError, OfflineRestoreError, ReplacementPlacement,
+        RestoreAdoption, RestoreFleet, RestoreInventory, UndoOutcome,
     },
     SCHEMA_VERSION,
 };
@@ -252,7 +252,11 @@ async fn execute_call(
                     return Ok(answer);
                 }
             }
-            undo_restore_swap(&data_dir, folder, &descriptor).map_err(restore_error)?;
+            let outcome =
+                undo_restore_swap(&data_dir, folder, &descriptor).map_err(restore_error)?;
+            if outcome == UndoOutcome::Undone || call.run.is_some() {
+                first_start::undo_replacement_watch(&data_dir, call.run.as_deref())?;
+            }
             let mut answer = Answer::new(AnswerResult::Undone, "The local restore was taken back.");
             answer.undo = Some(folder.clone());
             Ok(answer)
@@ -512,6 +516,27 @@ impl OfflineCall<'_> {
     ) -> Decision<Answer> {
         let step = self.verified.map(|(_, step)| step);
         let prepared = fleet::PreparedBackup::read(folder, self.verified)?;
+        if !check_only {
+            if let Some((run, undo)) = self.run.zip(step.and_then(|step| step.undo.as_deref())) {
+                if let Some(placed) = replacement_placement(&self.data_dir, undo, run) {
+                    if let Some(handoff_undo) = prepared.handoff.undo.as_deref() {
+                        require_same_folder(Some(undo), Path::new(handoff_undo))?;
+                    }
+                    let mut answer =
+                        Answer::new(AnswerResult::Placed, "The local store was restored.");
+                    answer.comes_back = comes_back(&prepared.inspection.inventory);
+                    answer.undo = Some(undo.to_owned());
+                    answer.needs_bytes = Some(0);
+                    self.replacement_folders(
+                        &prepared.inspection,
+                        &prepared.digest,
+                        matches!(placed, ReplacementPlacement::Started),
+                        &mut answer,
+                    );
+                    return Ok(answer);
+                }
+            }
+        }
         let db_path = self.data_dir.join("store.db");
         let here = inspect_offline_store_here(&db_path);
         let decision = self.placement(&prepared.inspection.fleet, &here);
@@ -605,6 +630,7 @@ impl OfflineCall<'_> {
                 return Err(error);
             }
             answer.needs_bytes = Some(0);
+            self.replacement_folders(&inspection, &document_sha256, false, &mut answer);
             answer
         };
         answer.comes_back = comes_back(&inspection.inventory);

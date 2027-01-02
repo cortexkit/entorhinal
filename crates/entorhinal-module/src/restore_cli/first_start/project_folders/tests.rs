@@ -6,6 +6,7 @@ use entorhinal_core::RegistryStore;
 use serde_json::json;
 
 use super::*;
+use crate::hub_residence::observe_restore_claim;
 use crate::restore_cli::{
     first_start::worker::drive,
     fleet_fixtures::{descriptor, folder_fixture, project_fixture},
@@ -73,6 +74,107 @@ fn registry(data: &Path) -> (Arc<ProjectsHandler>, RegistryStore) {
     let store = RegistryStore::open(&descriptor(data)).unwrap();
     *handler.store.lock().unwrap() = Some(store.clone());
     (handler, store)
+}
+
+fn replacement_work(data: &Path, store: &RegistryStore) {
+    project_fixture(
+        store,
+        "atlas",
+        "Atlas",
+        false,
+        Some(("atlas", json!("lost"))),
+    );
+    Work::folders_only(
+        RUN,
+        "backup",
+        ["atlas".into()].into(),
+        ["atlas".into()].into(),
+    )
+    .write(data)
+    .unwrap();
+}
+
+#[tokio::test]
+async fn restore_replacement_watch_waits_for_an_unclaimed_fonso_then_its_folder() {
+    let scratch = ScratchDir::new("restore-replacement-watch");
+    let data = scratch.path();
+    let service = FakeService::new();
+    let (handler, store) = registry(data);
+    replacement_work(data, &store);
+    // Adoption clears backup claims. Give the worker a ready view that does
+    // not yet have a claim for the restored Fonso.
+    store
+        .apply_entry("fixture.clear_claims", "{}", "test", None, |tx| {
+            tx.execute("DELETE FROM hub_kv_cache", [])?;
+            Ok(())
+        })
+        .unwrap();
+    observe_restore_claim(&handler, "another-fonso", true).await;
+
+    let worker = drive(Arc::downgrade(&handler), data, &service, Instant::now());
+    tokio::pin!(worker);
+    let check_wait = Duration::from_millis(100);
+    assert!(time::timeout(check_wait, &mut worker).await.is_err());
+    assert!(service.attempts.lock().unwrap().is_empty());
+    observe_restore_claim(&handler, "atlas", true).await;
+    assert!(time::timeout(check_wait, &mut worker).await.is_err());
+    assert!(service.attempts.lock().unwrap().is_empty());
+
+    let folder = data.join("atlas-folder");
+    std::fs::create_dir(&folder).unwrap();
+    folder_fixture(&store, "atlas", &folder);
+    handler.commits.notify_waiters();
+    time::timeout(Duration::from_secs(5), &mut worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Work::read(data).unwrap().is_none());
+    drive(Arc::downgrade(&handler), data, &service, Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(*service.attempts.lock().unwrap(), [Ok(true)]);
+}
+
+#[tokio::test]
+async fn restore_replacement_watch_ends_when_the_fonso_leaves_or_the_project_needs_no_folder() {
+    for (change, statements) in [
+        ("away", ""),
+        ("retired", "UPDATE agent SET terminal_reason='retired', terminal_at_ms=2 WHERE agent_id='atlas'"),
+        ("folderless", "UPDATE project SET rootless=1 WHERE project_id='atlas'"),
+        ("removed", "UPDATE agent SET role='assistant', project_id=NULL WHERE agent_id='atlas'; DELETE FROM project WHERE project_id='atlas'"),
+    ] {
+        let scratch = ScratchDir::new(change);
+        let data = scratch.path();
+        let service = FakeService::new();
+        let (handler, store) = registry(data);
+        replacement_work(data, &store);
+        store.apply_entry("fixture.project_changed", "{}", "test", None, |tx| {
+            tx.execute_batch("DELETE FROM hub_kv_cache")?;
+            tx.execute_batch(statements)
+        }).unwrap();
+        if change == "away" {
+            observe_restore_claim(&handler, "atlas", false).await;
+        }
+        time::timeout(Duration::from_secs(5), drive(Arc::downgrade(&handler), data, &service, Instant::now()))
+            .await.unwrap().unwrap_or_else(|error| panic!("{change}: {error}"));
+        assert!(Work::read(data).unwrap().is_none(), "{change}");
+        assert_eq!(*service.attempts.lock().unwrap(), [Ok(true)], "{change}");
+    }
+}
+
+#[tokio::test]
+async fn restore_replacement_watch_undo_leaves_nothing_for_the_worker_to_mark() {
+    let scratch = ScratchDir::new("restore-replacement-watch-undo");
+    let data = scratch.path();
+    let service = FakeService::new();
+    let (handler, store) = registry(data);
+    replacement_work(data, &store);
+    super::super::undo_replacement_watch(data, Some(RUN)).unwrap();
+    assert!(Work::read(data).unwrap().is_none());
+    drive(Arc::downgrade(&handler), data, &service, Instant::now())
+        .await
+        .unwrap();
+    assert!(service.attempts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

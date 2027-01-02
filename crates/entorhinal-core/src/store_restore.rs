@@ -477,6 +477,40 @@ pub enum UndoOutcome {
     Undone,
 }
 
+pub enum ReplacementPlacement {
+    AwaitingStart,
+    Started,
+}
+
+/// A retry must identify both the adopted store and the undo saved for it.
+/// Read without a writer lease so the same answer is available after startup.
+pub fn replacement_placement(data: &Path, undo: &Path, run: &str) -> Option<ReplacementPlacement> {
+    let undo = validate_undo_dir(data, undo).ok()?;
+    let (marker, _) = read_undo(&undo).ok()??;
+    if marker.restore_run.as_deref() != Some(run)
+        || !data.join("catalog").is_dir()
+        || entry_exists(&data.join(JOINS_STAGING)).ok()?
+    {
+        return None;
+    }
+    stopped_snapshot(&data.join("store.db"), |conn| {
+        conn.execute_batch("PRAGMA query_only = ON; BEGIN")?;
+        if adopting_run_on(&conn)?.as_deref() != Some(run) {
+            return Ok(None);
+        }
+        let started: bool =
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM store_origin)", [], |row| {
+                row.get(0)
+            })?;
+        Ok(Some(if started {
+            ReplacementPlacement::Started
+        } else {
+            ReplacementPlacement::AwaitingStart
+        }))
+    })
+    .ok()??
+}
+
 pub struct RestoreAdoption<'a> {
     pub source_machine_id: &'a str,
     pub preserve_fleet_for: Option<&'a str>,
@@ -979,6 +1013,10 @@ fn undo_held(
 /// the person from getting the earlier one back, so it counts as not known.
 fn adopting_run(path: &Path) -> Option<String> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
+    adopting_run_on(&conn).ok().flatten()
+}
+
+fn adopting_run_on(conn: &Connection) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT CASE WHEN json_type(payload_json, '$.restoreRun') = 'text'
                      THEN NULLIF(json_extract(payload_json, '$.restoreRun'), '') END
@@ -986,7 +1024,8 @@ fn adopting_run(path: &Path) -> Option<String> {
         [],
         |row| row.get(0),
     )
-    .ok()?
+    .optional()
+    .map(Option::flatten)
 }
 
 fn newly_placed_entry(entry: &str, marker: &UndoMarker, recorded: bool) -> bool {

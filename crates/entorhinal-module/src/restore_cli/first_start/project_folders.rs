@@ -103,6 +103,7 @@ pub(super) async fn after_take(
 pub(super) async fn wait_for_folders(
     handler: Weak<ProjectsHandler>,
     projects: Option<BTreeSet<String>>,
+    replaced_agents: Option<&BTreeSet<String>>,
 ) -> bool {
     let Some(projects) = projects else {
         return false;
@@ -120,7 +121,7 @@ pub(super) async fn wait_for_folders(
         let Some(active) = handler.upgrade() else {
             return false;
         };
-        match pending(&active, &projects).await {
+        match pending(&active, &projects, replaced_agents).await {
             Ok(false) => return true,
             Ok(true) => (),
             Err(error) => {
@@ -142,6 +143,7 @@ fn deadline() -> Instant {
 async fn pending(
     handler: &ProjectsHandler,
     projects: &BTreeSet<String>,
+    replaced_agents: Option<&BTreeSet<String>>,
 ) -> Result<bool, HandlerError> {
     let deadline = deadline();
     let projects = projects.clone();
@@ -151,7 +153,7 @@ async fn pending(
             Ok(store.restore_project_fonsos_and_folders(&projects)?)
         })
         .await?;
-    let agents = tokio::task::spawn_blocking(move || {
+    let mut agents = tokio::task::spawn_blocking(move || {
         found
             .into_iter()
             .filter(|project| {
@@ -165,6 +167,9 @@ async fn pending(
     })
     .await
     .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
+    if let Some(replaced_agents) = replaced_agents {
+        agents.retain(|agent| replaced_agents.contains(agent));
+    }
     if agents.is_empty() {
         return Ok(false);
     }
@@ -175,19 +180,39 @@ async fn pending(
             HandlerError::new("hub_not_ready", "Waiting for the fleet's Fonso locations.")
         })?;
     for agent in agents {
-        if residence.unmet_writer(&agent).is_some() {
+        if replaced_agents.is_none() && residence.unmet_writer(&agent).is_some() {
             // A computer that never paired with this one can't place a Fonso here.
             continue;
         }
-        if residence
-            .restore_claim(&agent, deadline)
-            .await?
-            .is_some_and(|(record, _)| record.computer() == Some(residence.box_id()))
-        {
+        let claim = residence.restore_claim(&agent, deadline).await?;
+        // A replacement may not have seeded claims for its live Fonsos yet.
+        // Only a verified placement elsewhere tells us one won't need a folder here.
+        if claim.map_or(replaced_agents.is_some(), |(record, _)| {
+            record.computer() == Some(residence.box_id())
+        }) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub(super) async fn finish_replacement(
+    data: &Path,
+    service: &dyn Service,
+    work: &Work,
+    handler: Weak<ProjectsHandler>,
+) -> io::Result<()> {
+    if wait_for_folders(
+        handler,
+        work.project_folders.clone(),
+        work.lived_there.as_ref(),
+    )
+    .await
+    {
+        mark(service, &work.run, FOLDERS_TODO).await;
+        Work::remove(data)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn finish(

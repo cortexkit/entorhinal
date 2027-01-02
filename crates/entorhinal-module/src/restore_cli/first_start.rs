@@ -11,7 +11,7 @@ use entorhinal_core::{
     restored_joins,
     store_restore::{
         lock_offline_restore, missing_restore_project_folders, validate_undo_dir,
-        OfflineHereInspection,
+        OfflineHereInspection, OfflineStoreInspection,
     },
 };
 use serde_json::{json, Map};
@@ -34,6 +34,63 @@ pub(crate) use worker::PendingTakeover;
 const TAKEOVER_TODO: &str = "fonsos_waiting_for_fleet";
 
 impl OfflineCall<'_> {
+    pub(super) fn replacement_folders(
+        &self,
+        inspection: &OfflineStoreInspection,
+        digest: &str,
+        started: bool,
+        answer: &mut Answer,
+    ) {
+        let saved = Work::read(&self.data_dir).ok().flatten();
+        let matching = saved.as_ref().filter(|work| {
+            matches!(work.stage, Stage::FoldersOnly)
+                && Some(work.run.as_str()) == self.run
+                && work.document_digest == digest
+        });
+        // The worker removes a finished watch. A retry after startup must not
+        // recreate it: a Fonso may have moved away without ever adding a folder.
+        if started && matching.is_none() {
+            return;
+        }
+        // A crash before watch publication can leave the previous restore's file.
+        if matching.is_none()
+            && saved
+                .as_ref()
+                .is_some_and(|work| matches!(work.stage, Stage::FoldersOnly))
+        {
+            if let Err(error) = Work::remove(&self.data_dir) {
+                tracing::warn!(%error, "could not discard the earlier restore folder watch");
+            }
+        }
+        let mut candidates = inspection.resident_folder_projects.clone();
+        if let Some(watched) = matching.and_then(|work| work.project_folders.as_ref()) {
+            candidates.retain(|id, _| watched.contains(id));
+        }
+        let projects =
+            match missing_restore_project_folders(&self.data_dir.join("store.db"), candidates) {
+                Ok(projects) => projects,
+                Err(error) => {
+                    tracing::warn!(%error, "could not inspect the restored project folders");
+                    return;
+                }
+            };
+        let watched = projects.keys().cloned().collect();
+        let Some((todo, sentence)) = project_folders::todo(projects) else {
+            return;
+        };
+        answer.extra.insert(
+            "todo_sentences".into(),
+            json!({(todo.code.clone()): sentence}),
+        );
+        answer.todo.push(todo);
+        if let Some(run) = self.run.filter(|_| matching.is_none()) {
+            let work = Work::folders_only(run, digest, inspection.lived_there.clone(), watched);
+            if let Err(error) = work.write(&self.data_dir) {
+                tracing::warn!(%error, "could not watch the restored project folders");
+            }
+        }
+    }
+
     pub(super) fn same_fleet(
         &self,
         backup: &PreparedBackup,
@@ -269,14 +326,14 @@ pub(super) fn undo(
     // The initial read lets whole-store undo handle runs without takeover work.
     if !Work::read(data)
         .map_err(state_error)?
-        .is_some_and(|work| work.run == run)
+        .is_some_and(|work| work.run == run && !matches!(work.stage, Stage::FoldersOnly))
     {
         return Ok(None);
     }
     let _lease = lock_offline_restore(data, descriptor).map_err(restore_error)?;
     let Some(mut work) = Work::read(data)
         .map_err(state_error)?
-        .filter(|work| work.run == run)
+        .filter(|work| work.run == run && !matches!(work.stage, Stage::FoldersOnly))
     else {
         return Ok(None);
     };
@@ -310,9 +367,20 @@ pub(super) fn undo(
 
 pub(super) fn end_folder_watch(data: &Path) -> Decision<()> {
     if let Some(mut work) = Work::read(data).map_err(state_error)? {
-        if work.project_folders.take().is_some() {
+        if matches!(work.stage, Stage::FoldersOnly) {
+            Work::remove(data).map_err(state_error)?;
+        } else if work.project_folders.take().is_some() {
             work.write(data).map_err(state_error)?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn undo_replacement_watch(data: &Path, run: Option<&str>) -> Decision<()> {
+    if Work::read(data).map_err(state_error)?.is_some_and(|work| {
+        matches!(work.stage, Stage::FoldersOnly) && run.is_none_or(|run| work.run == run)
+    }) {
+        Work::remove(data).map_err(state_error)?;
     }
     Ok(())
 }

@@ -87,7 +87,7 @@ impl PendingTakeover {
         let started = Instant::now();
         tokio::spawn(async move {
             if let Err(error) = drive(handler, &data, &module, started).await {
-                tracing::warn!(%error, "could not finish the pending restore takeover");
+                tracing::warn!(%error, "could not finish the pending restore work");
             }
         });
     }
@@ -106,6 +106,7 @@ pub(super) async fn drive(
     let mut work = match Work::read(data) {
         Ok(Some(work)) => work,
         Ok(None) if marker.is_none() => return Ok(()),
+        Err(error) if marker.is_none() => return Err(error),
         Ok(None) | Err(_) => {
             return refuse(
                 data,
@@ -117,6 +118,9 @@ pub(super) async fn drive(
             );
         }
     };
+    if matches!(work.stage, Stage::FoldersOnly) {
+        return project_folders::finish_replacement(data, service, &work, handler).await;
+    }
     if marker.as_ref().is_some_and(|marker| {
         marker.handoff.module != MODULE_ID
             || marker
@@ -292,7 +296,7 @@ pub(super) async fn drive(
     }
     if matches!(work.stage, Stage::Complete { .. }) {
         clear_marker(data, &mut marker)?;
-        let watch = project_folders::wait_for_folders(handler, work.project_folders.clone());
+        let watch = project_folders::wait_for_folders(handler, work.project_folders.clone(), None);
         project_folders::finish(data, service, &mut work, watch).await?;
     }
     Ok(())

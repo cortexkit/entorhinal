@@ -328,7 +328,12 @@ impl crate::hub_recovery::Proof for TestBackend {
 
 /// Install a ready read-side service over one claim already accepted by the watch.
 pub(crate) fn install_observed_claim(handler: &ProjectsHandler, agent: &str, holder: &str) {
-    install_observed_body(handler, agent, json!(Record::new(holder, 0, 1, false)));
+    install_observed_body(
+        handler,
+        agent,
+        json!(Record::new(holder, 0, 1, false)),
+        b"observed claim",
+    );
 }
 
 pub(crate) fn install_observed_archive(handler: &ProjectsHandler, agent: &str) {
@@ -339,10 +344,42 @@ pub(crate) fn install_observed_archive(handler: &ProjectsHandler, agent: &str) {
             "v":1,"holder":{"kind":"archive","archive_id":"de".repeat(16)},
             "gen":2,"writer":A,"forced":false,
         }),
+        b"observed claim",
     );
 }
 
-fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
+pub(crate) async fn observe_restore_claim(handler: &ProjectsHandler, agent: &str, here: bool) {
+    let holder = if here { A } else { B };
+    let body = json!(Record::new(holder, 0, 1, false));
+    let key = key(agent);
+    let keys = Arc::new(TestKeys::new());
+    let signer = ClaustrumCredentialResolver::with_target(keys.clone(), 0);
+    let header = Header {
+        kind: "residence".into(),
+        key: key.clone(),
+        writer: holder.into(),
+        writer_ep: 0,
+        entry_id: CREATE_ID.into(),
+    };
+    let bytes = crate::fleet_record::prepare(&signer, keys.as_ref(), &header, &body)
+        .await
+        .unwrap()
+        .into_bytes();
+    if let Some(residence) = handler.residence() {
+        handler
+            .with_store(|store| {
+                store.record_hub_kv(&key, 1, Some((&bytes, Some(&body))), (handler.clock)())?;
+                Ok(())
+            })
+            .unwrap();
+        residence.watched.write().unwrap().revisions.insert(key, 1);
+    } else {
+        install_observed_body(handler, agent, body, &bytes);
+    }
+    handler.commits.notify_waiters();
+}
+
+fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value, bytes: &[u8]) {
     let store = handler.with_store(|s| Ok(s.clone())).unwrap();
     store
         .apply_entry("fixture.hub_claim", "{}", "test", None, |tx| {
@@ -355,12 +392,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
         .unwrap();
     let key = key(agent);
     store
-        .record_hub_kv(
-            &key,
-            1,
-            Some((b"observed claim", Some(&body))),
-            (handler.clock)(),
-        )
+        .record_hub_kv(&key, 1, Some((bytes, Some(&body))), (handler.clock)())
         .unwrap();
     let service = Arc::new(Residence {
         backend: Arc::new(TestBackend {
