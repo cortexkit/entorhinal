@@ -1,0 +1,103 @@
+{
+  "method": "consent.request",
+  "params": {
+    "binding": {
+      "agent_id": "agent_0000000000000001",
+      "args_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "request_key": "example-1",
+      "tool": "catalog_install"
+    },
+    "card_picks": {
+      "sections": [
+        {
+          "key": "alfonsos",
+          "kind": "alfonso",
+          "label": "Which Fonsos may use Birch after this update? Access ends for anyone not picked.",
+          "max": 1,
+          "min": 0,
+          "options": [
+            {
+              "id": "agent_0123456789abcdef",
+              "label": "Birch"
+            }
+          ]
+        }
+      ]
+    },
+    "dedup_key": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
+    "default": "deny",
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Plugins (Service Connections)",
+        "value": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Trust this publisher for this install"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "picks_digest": "af5b1a6a11695073d14672bd66f4ab432fbd100c2b2c63224a233b2ac2c9a61e",
+    "prompt": "Example Fonso requests permission to install catalog packages @cortexkit/plugin-birch@2.0.0. Approve the disclosed outside publishers on this computer.",
+    "requester_ref": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
+    "require_presence": true,
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "fleet": true,
+        "operation": "install",
+        "target": {
+          "prepared": {
+            "checks": [
+              {
+                "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+                "display_name": "Service Connections",
+                "kinds": [
+                  "plugin"
+                ],
+                "module_id": "plexus"
+              }
+            ],
+            "connect_ref": "example-connect",
+            "moves": null,
+            "packages": [
+              {
+                "archive_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+                "capabilities": [],
+                "has_scripts": false,
+                "kind": "plugin",
+                "manifest_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "name": "@cortexkit/plugin-birch",
+                "publisher_fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+                "range": null,
+                "root": true,
+                "root_certified": true,
+                "trust": "first_party",
+                "version": "2.0.0"
+              }
+            ]
+          },
+          "publisher": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      }
+    },
+    "target": {
+      "kind": "catalog_plan",
+      "label": "@cortexkit/plugin-birch@2.0.0"
+    },
+    "title": "Example Fonso: install catalog packages @cortexkit/plugin-birch@2.0.0",
+    "urgency": "high"
+  }
+}

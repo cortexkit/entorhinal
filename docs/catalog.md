@@ -1714,6 +1714,18 @@ Fonso, carries its `review_id` in the card target, and on Approve runs the
 same rechecks as `catalog.review_apply`; a changed review refuses
 `review_changed` and installs nothing. The cutover is off in this build.
 
+For `catalog_install` only, when Approvals advertises `card-words/v1`, the
+check that prepares its card lists `card.words` in `accepts`. A consumer can
+then supply `card_section_words` beside its English `card_section`: a `lines`
+or `paragraphs` join, at most 32 parts per join and two levels deep. A pick
+section can supply `words` for its label and for row labels keyed by option ID;
+when `rows` is omitted, the row labels are shown as written. Phrases belong to
+the replying module. Entorhinal takes these fields out before checking the plan
+or hashing its picks. An older consumer that refuses the feature is checked
+again without it. Missing or invalid words leave the whole card in English,
+not the installation refused. App `catalog.review_prepare` checks and the
+checks that confirm a previously approved plan do not ask for card words.
+
 #### Install-card picks for automation packs
 
 Alongside `card_section` and `card_facts`, the flow consumer can offer `card_picks`

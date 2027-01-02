@@ -68,6 +68,7 @@ pub(crate) struct AcceptedPicks {
 pub(crate) struct AcceptedFeatures {
     pub picks: AcceptedPicks,
     pub template: TemplateWording,
+    pub card_words: bool,
 }
 
 /// Each consumer's whole reply, in canonical JSON.
@@ -101,6 +102,7 @@ pub(crate) enum Content {
 
 pub(crate) struct Section {
     pub module_id: String,
+    pub card_words: Option<crate::consent_words::ConsumerWords>,
     pub label: String,
     pub content: Content,
     /// Every package this consumer checked, as `(name, version)`.
@@ -149,7 +151,10 @@ async fn request<'a>(
     replacements: &Replacements,
     connect_ref: Option<&str>,
     accepted: AcceptedFeatures,
-) -> (Vec<&'a ReviewPackage<'a>>, Result<Value, HandlerError>) {
+) -> (
+    Vec<&'a ReviewPackage<'a>>,
+    Result<(Value, bool), HandlerError>,
+) {
     let required = dependency_closure(
         packages
             .iter()
@@ -195,27 +200,37 @@ async fn request<'a>(
     if let Some(connect_ref) = connect_ref {
         params["connect_ref"] = json!(connect_ref);
     }
+    let raw_limit = MAX_CONSUMER_REPLY + 4096;
+    let words_limit = raw_limit + crate::consent_words::MAX_WORDS;
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        consumer.route.call("catalog_consumer.check", params),
+        super::check_wire(consumer, params, accepted.card_words, words_limit),
     )
     .await;
     let reply = match response {
-        Ok(Ok(bytes)) => {
+        Ok((Ok(bytes), accepted_words)) => {
             // The transport includes an outer result envelope. Bound that before
             // allocating a JSON tree, then measure the result in canonical JSON.
-            if bytes.len() > MAX_CONSUMER_REPLY + 4096 {
+            let limit = if accepted_words {
+                words_limit
+            } else {
+                raw_limit
+            };
+            if bytes.len() > limit {
                 Err(too_large(&checked, &consumer.module))
             } else {
-                decode_reply(consumer, &bytes)
+                decode_reply(consumer, &bytes).map(|reply| (reply, accepted_words))
             }
         }
-        Ok(Err(TransportError::Refusal {
-            code,
-            message,
-            detail,
-            ..
-        })) => {
+        Ok((
+            Err(TransportError::Refusal {
+                code,
+                message,
+                detail,
+                ..
+            }),
+            _,
+        )) => {
             let size = jcs::to_string(&json!({"code":code,"message":message,"detail":detail}))
                 .map_or(usize::MAX, |response| response.len());
             if size > MAX_CONSUMER_REPLY {
@@ -238,7 +253,7 @@ async fn request<'a>(
                 ))
             }
         }
-        Ok(Err(error)) => Err(unavailable(&consumer.module, error)),
+        Ok((Err(error), _)) => Err(unavailable(&consumer.module, error)),
         Err(error) => Err(unavailable(&consumer.module, error)),
     };
     (checked, reply)
@@ -289,7 +304,9 @@ pub(crate) async fn check(
         if let Some(next) = remaining.next() {
             calls.push_back(request(next));
         }
-        let reply = reply?;
+        let (mut reply, accepted_words) = reply?;
+        let card_words =
+            crate::consent_words::take_consumer_words(&mut reply, &consumer.module, accepted_words);
         let size = check_size(&reply, &checked, &consumer.module)?;
         if reply["ok"] != true {
             return Err(check_refused(consumer, reply["refusals"].clone()));
@@ -312,7 +329,8 @@ pub(crate) async fn check(
             .into_iter()
             .filter(|pkg| !pkg.context_only())
             .collect();
-        let section = validate(consumer, &displayed, replacements, &reply, accepted.picks)?;
+        let mut section = validate(consumer, &displayed, replacements, &reply, accepted.picks)?;
+        section.card_words = card_words;
         if section.picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(violation(
                 &consumer.module,
@@ -605,6 +623,7 @@ fn validate(
     };
     Ok(Section {
         module_id: module.to_owned(),
+        card_words: None,
         label,
         content,
         packages: checked

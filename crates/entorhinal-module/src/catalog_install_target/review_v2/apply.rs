@@ -427,6 +427,7 @@ impl ProjectsHandler {
         let work = self.install_work();
         let connect_ref = review.internal["connect_ref"].as_str().unwrap_or_default();
         let options = CheckOptions {
+            card_words: false,
             connect_ref,
             require_known_kinds: false,
             picks: asked_picks(&review.internal),

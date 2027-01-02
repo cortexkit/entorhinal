@@ -101,19 +101,42 @@ pub(super) struct CardContext {
     pub approves_folder: bool,
     pub applies_to_every_computer: bool,
     pub everyday: bool,
+    pub words: bool,
+    pub consumer_words: crate::consent_words::Consumers,
     pub policy: CardPolicy,
 }
 
+#[cfg(test)]
 pub(super) fn render_card(
     row: &ConsentRequest,
     context: &CardContext,
 ) -> Result<Value, AgentMutationError> {
+    Ok(render_filing(row, context)?.english)
+}
+
+pub(super) fn render_filing(
+    row: &ConsentRequest,
+    context: &CardContext,
+) -> Result<crate::consent_words::Filing, AgentMutationError> {
+    use crate::consent_words::{CardText, Filing};
     let removing =
         row.identity.tool == "catalog_install" && context.target_scope["operation"] == "remove";
-    let action = match row.identity.tool.as_str() {
-        "projects_create_workspace" => "create workspace",
-        "projects_register" => "register project",
-        "catalog_install" => "install catalog packages",
+    let (action, title_code, prompt_code) = match row.identity.tool.as_str() {
+        "projects_create_workspace" => (
+            "create workspace",
+            "create_workspace_title",
+            "create_workspace_prompt",
+        ),
+        "projects_register" => (
+            "register project",
+            "register_project_title",
+            "register_project_prompt",
+        ),
+        "catalog_install" => (
+            "install catalog packages",
+            "install_packages_title",
+            "install_packages_prompt",
+        ),
         _ => {
             return Err(domain_error(
                 "invalid_request",
@@ -121,24 +144,41 @@ pub(super) fn render_card(
             ))
         }
     };
-    let approve_label = if context.policy == CardPolicy::PublisherCheck {
-        "Trust this publisher for this install"
+    let approve = if context.policy == CardPolicy::PublisherCheck {
+        CardText::literal(
+            "Trust this publisher for this install",
+            "trust_publisher_for_install",
+        )
     } else {
-        "Approve once"
+        CardText::literal("Approve once", "approve_once")
     };
-    let mut options = vec![json!({"id":"approve_once", "label":approve_label, "effect":"grant"})];
+    let mut options = vec![json!({"id":"approve_once", "label":approve.english, "effect":"grant"})];
+    let mut option_words = json!({"approve_once":{"label":approve.words}});
     if context.policy == CardPolicy::Standard && row.identity.tool == "projects_register" {
-        options.push(json!({"id":"approve_always_workspace", "label":"Approve always for this workspace", "effect":"grant"}));
+        let always = CardText::literal(
+            "Approve always for this workspace",
+            "always_approve_for_workspace",
+        );
+        options.push(
+            json!({"id":"approve_always_workspace", "label":always.english, "effect":"grant"}),
+        );
+        option_words["approve_always_workspace"] = json!({"label":always.words});
     }
-    options.push(json!({"id":"deny", "label":"Deny", "effect":"decline"}));
+    let deny = CardText::literal("Deny", "deny");
+    options.push(json!({"id":"deny", "label":deny.english, "effect":"decline"}));
+    option_words["deny"] = json!({"label":deny.words});
     let key = external_key(&row.identity);
-    let mut title = format!(
-        "{}: {} {}",
-        context.caller_label, action, context.target_label
+    let (caller, target) = (&context.caller_label, &context.target_label);
+    let values = json!({"caller":caller,"target":target});
+    let mut title = CardText::phrase(
+        format!("{caller}: {action} {target}"),
+        title_code,
+        values.clone(),
     );
-    let mut prompt = format!(
-        "{} requests permission to {} {}.",
-        context.caller_label, action, context.target_label
+    let mut prompt = CardText::phrase(
+        format!("{caller} requests permission to {action} {target}."),
+        prompt_code,
+        values,
     );
     if removing {
         use entorhinal_core::catalog_agent::{removal_summary, RemovedPackage};
@@ -147,23 +187,35 @@ pub(super) fn render_card(
             serde_json::from_value(context.target_scope["target"]["drops"].clone())
                 .map_err(|_| invalid())?;
         let subject = drops.first().ok_or_else(invalid)?;
-        title = format!("Remove {} from {}", subject.label(), context.caller_label);
-        prompt = removal_summary(&context.caller_label, &drops);
+        title.english = format!("Remove {} from {}", subject.label(), context.caller_label);
+        prompt.english = removal_summary(&context.caller_label, &drops);
     }
     if context.policy == CardPolicy::PublisherCheck {
-        if context.target_scope["fleet"] == true {
-            prompt.push_str(" Approve the disclosed outside publishers on this computer.");
+        let check = if context.target_scope["fleet"] == true {
+            CardText::literal(
+                "Approve the disclosed outside publishers on this computer.",
+                "approve_outside_publishers_here",
+            )
         } else {
-            prompt.push_str(" This install includes packages from an outside publisher without a covering grant.");
-        }
+            CardText::literal("This install includes packages from an outside publisher without a covering grant.", "install_has_unapproved_publisher")
+        };
+        prompt = CardText::join("sentences", " ", vec![prompt, check]);
     }
     if row.identity.tool == "projects_register" && context.approves_folder {
-        prompt.push_str(" The folder will be approved for Fonsos on this computer.");
+        let folder = CardText::literal(
+            "The folder will be approved for Fonsos on this computer.",
+            "approve_project_folder_here",
+        );
+        prompt = CardText::join("sentences", " ", vec![prompt, folder]);
     }
+    let mut complete = context.words && !removing && title.valid() && prompt.valid();
+    let mut words = json!({"title":title.words,"prompt":prompt.words,"target":{"label":"as_written"},"options":option_words});
+    let mut fact_words = Vec::new();
+    let mut fact_labels = Vec::new();
     let mut card = json!({
         "kind":"consent",
-        "title":title,
-        "prompt":prompt,
+        "title":title.english,
+        "prompt":prompt.english,
         "target":{"kind":context.target_kind, "label":context.target_label},
         "urgency":"high", "options":options, "default":"deny", "on_expiry":"deny",
         "material_damage":false, "late_execution":"notify_only", "expires_in_ms":CARD_LIFETIME_MS,
@@ -181,7 +233,13 @@ pub(super) fn render_card(
     }
     if row.identity.tool == "projects_register" {
         if let Some(domain) = context.target_scope["domain"].as_str() {
-            card["facts"] = json!([{"label":"Memory domain","value":domain}]);
+            let label = CardText::literal("Memory domain", "memory_domain");
+            card["facts"] = json!([{"label":label.english,"value":domain}]);
+            if !domain.is_empty() {
+                fact_words.push(json!({"label":label.words,"value":"as_written"}));
+            } else {
+                fact_words.push(json!({"label":label.words}));
+            }
         }
     }
     if row.identity.tool == "catalog_install" && !removing {
@@ -191,6 +249,21 @@ pub(super) fn render_card(
                     domain_error("consumer_contract_violation", "missing human card sections")
                 })?;
         card["facts"] = entorhinal_core::catalog_agent::catalog_facts(&checks)?;
+        if complete {
+            let mut in_order: Vec<_> = checks.iter().collect();
+            in_order.sort_by_key(|check| &check.module_id);
+            for (index, check) in in_order.into_iter().enumerate() {
+                if let Some((label, consumer)) = crate::consent_words::catalog_label(check)
+                    .zip(context.consumer_words.get(&check.module_id))
+                {
+                    fact_labels.push((index, label.english));
+                    fact_words.push(json!({"label":label.words,"value":consumer.section}));
+                } else {
+                    complete = false;
+                    break;
+                }
+            }
+        }
         let packages = &context.target_scope["target"]["prepared"]["packages"];
         if packages
             .as_array()
@@ -203,19 +276,35 @@ pub(super) fn render_card(
                         "invalid GitHub skill pins on consent card",
                     )
                 })?;
-            card["facts"]
+            let facts = card["facts"]
                 .as_array_mut()
-                .expect("catalog facts are an array")
-                .extend(entorhinal_core::catalog_agent::github_card_facts(
-                    &packages, None,
-                ));
+                .expect("catalog facts are an array");
+            for (label, value) in crate::consent_words::github_facts(&packages) {
+                complete &= value.valid();
+                facts.push(json!({"label":label.english,"value":value.english}));
+                fact_words.push(json!({"label":label.words,"value":value.words}));
+            }
         }
         add_catalog_picks(&mut card, &checks);
+        if let Some(check) = checks.iter().find(|check| check.picks.is_some()) {
+            if let Some(consumer) = context.consumer_words.get(&check.module_id) {
+                words["picks"] = json!(consumer.picks);
+            } else {
+                complete = false;
+            }
+        }
     }
     if row.identity.tool == "catalog_install" {
         check_catalog_card_size(&card)?;
     }
-    Ok(card)
+    if !fact_words.is_empty() {
+        words["facts"] = json!(fact_words);
+    }
+    Ok(Filing {
+        english: card,
+        words: complete.then_some(words),
+        fact_labels,
+    })
 }
 
 pub(super) const CARD_PICKS_CAPABILITY: &str = "consent-card-picks/v1";
@@ -357,7 +446,7 @@ impl ConsentCoordinator {
         plan: Option<&entorhinal_core::agent::consent::ConsentWrite>,
         lease: RequestLease,
     ) -> Result<ConsentAttempt, AgentMutationError> {
-        let card = render_card(row, context)?;
+        let card = render_filing(row, context)?;
         let saved_row = row.clone();
         let plan = plan.cloned();
         let (saved, inserted) = sql(&call.store, call.deadline, move |store| {
@@ -472,7 +561,7 @@ fn recorded_decision(row: &ConsentRequest, now: i64) -> Option<ConsentDecision> 
 async fn resolve(
     call: &ConsentCall<'_>,
     row: &ConsentRequest,
-    card: Value,
+    card: crate::consent_words::Filing,
     inserted: bool,
 ) -> Result<ConsentDecision, AgentMutationError> {
     if row.state != RequestState::Awaiting {
@@ -534,17 +623,33 @@ tokio::task_local! {
     pub(crate) static AFTER_ELICITATION_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>>;
 }
 
+pub(super) async fn file_card(
+    route: &dyn ConsentRoute,
+    card: crate::consent_words::Filing,
+    deadline: Instant,
+) -> Result<Value, ConsentError> {
+    if let Some(localized) = card.localized() {
+        match bounded_call(route, "consent.request", localized, deadline).await {
+            // A refusal leaves no card. A cancellation or unknown outcome can
+            // leave a real card, so never try another body in those cases.
+            Err(ConsentError::Refused(code)) if code != "cancelled" => (),
+            result => return result,
+        }
+    }
+    bounded_call(route, "consent.request", card.english, deadline).await
+}
+
 async fn resolve_on_route(
     call: &ConsentCall<'_>,
     row: &ConsentRequest,
-    mut card: Value,
+    mut card: crate::consent_words::Filing,
     inserted: bool,
     route: &dyn ConsentRoute,
     owner: &Owner,
 ) -> Result<ConsentDecision, AgentMutationError> {
     let mut current = row.clone();
     if inserted {
-        if !bound_card_lifetime(&mut card, (call.now_ms)()) {
+        if !bound_card_lifetime(&mut card.english, (call.now_ms)()) {
             // Forget the unsent card, so that a retry gets a new offer.
             let identity = row.identity.clone();
             sql(&call.store, call.deadline, move |store| {
@@ -553,7 +658,7 @@ async fn resolve_on_route(
             .await?;
             return Ok(ConsentDecision::Refused("consent_expired"));
         }
-        match bounded_call(route, "consent.request", card, call.deadline).await {
+        match file_card(route, card, call.deadline).await {
             Ok(reply) => {
                 let Some(id) = reply
                     .get("elicitation_id")

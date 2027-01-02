@@ -56,6 +56,7 @@ struct Card {
 #[derive(Default)]
 struct State {
     now: i64,
+    takes_card_words: bool,
     next_id: u64,
     cursor: i64,
     cards: BTreeMap<String, Card>,
@@ -79,6 +80,10 @@ pub(crate) struct FakeCingulate {
 }
 
 impl FakeCingulate {
+    pub fn take_card_words(&self) {
+        self.state.lock().unwrap().takes_card_words = true;
+    }
+
     pub fn new() -> Self {
         let fake = Self::default();
         fake.state.lock().unwrap().page_size = 100;
@@ -461,7 +466,7 @@ fn execute(
     s: &mut State,
     owner: &Owner,
     method: &str,
-    params: Value,
+    mut params: Value,
 ) -> Result<Value, ConsentError> {
     // Cards belong to a caller's scope; permissions come from the module itself.
     if (method == "fleet.record_publish") != (*owner == own_route()) {
@@ -470,7 +475,19 @@ fn execute(
     match method {
         "fleet.record_publish" => publish(s, &params),
         "consent.request" => {
-            let body = decoder::decode(params).map_err(refused)?;
+            // The English decoder predates card words. Keep them separately
+            // for the pending-card comparison and leave requester reads alone.
+            let words = if s.takes_card_words {
+                params
+                    .as_object_mut()
+                    .and_then(|params| params.remove("words"))
+            } else {
+                None
+            };
+            let mut body = decoder::decode(params).map_err(refused)?;
+            if let Some(words) = words {
+                body["words"] = words;
+            }
             let expires = s.now + body["expires_in_ms"].as_i64().unwrap_or(CARD_LIFETIME_MS);
             let key = body["dedup_key"].as_str();
             let matched = key.and_then(|key| {

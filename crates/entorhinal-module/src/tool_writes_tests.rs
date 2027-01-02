@@ -1754,3 +1754,94 @@ async fn projects_register_everyday_requires_cingulate_card_check_setting() {
     let workspace_card = capture("projects_create_workspace", true).await;
     assert!(workspace_card.get("everyday").is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn tool_writes_card_words_capability_never_replaces_an_open_project_card() {
+    for (tool, advertise_on_first_call) in [
+        ("projects_create_workspace", true),
+        ("projects_register", true),
+        ("projects_register", false),
+    ] {
+        let (mut f, fake) = fixture(0);
+        fake.take_card_words();
+        let consumers = crate::catalog_agent::tests::fixture_consumers(&store(&f));
+        f.handler.catalog_agent.consumers = consumers.clone();
+        let advertise = || {
+            consumers.listed.lock().unwrap().push(json!({
+                "module_id":"cingulate", "ready":true, "roles":[], "control_ops":[],
+                "capabilities":{"provides":[crate::consent_words::CAPABILITY],"requires":[]}
+            }))
+        };
+        if advertise_on_first_call {
+            advertise();
+        }
+        let args = if tool == "projects_register" {
+            register(&f, "example-card", "Example project")
+        } else {
+            workspace("example-ws", "Example workspace")
+        };
+        assert_eq!(
+            error_code(f.call(tool, args.clone()).await),
+            "consent_pending"
+        );
+        if advertise_on_first_call {
+            consumers.listed.lock().unwrap().clear();
+        } else {
+            advertise();
+        }
+        assert_eq!(error_code(f.call(tool, args).await), "consent_pending");
+        let filed: Vec<_> = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.method == "consent.request")
+            .collect();
+        assert_eq!(filed.len(), 1);
+        assert_eq!(fake.card_count(), 1);
+        assert_eq!(
+            filed[0].params.get("words").is_some(),
+            advertise_on_first_call
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_writes_card_words_refusal_retries_english_once_with_the_same_key() {
+    use crate::fake_cingulate::Effect;
+    for (effect, filings) in [
+        (Effect::Refuse("elicitation_invalid_request"), 2),
+        (Effect::LoseReply, 1),
+    ] {
+        let (mut f, fake) = fixture(0);
+        fake.take_card_words();
+        fake.script("consent.request", effect);
+        let consumers = crate::catalog_agent::tests::fixture_consumers(&store(&f));
+        consumers.listed.lock().unwrap().push(json!({
+            "module_id":"cingulate", "ready":true, "roles":[], "control_ops":[],
+            "capabilities":{"provides":[crate::consent_words::CAPABILITY],"requires":[]}
+        }));
+        f.handler.catalog_agent.consumers = consumers;
+        assert_eq!(
+            error_code(
+                f.call(
+                    "projects_create_workspace",
+                    workspace("example-ws", "Example workspace")
+                )
+                .await
+            ),
+            "consent_pending"
+        );
+        let filed: Vec<_> = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.method == "consent.request")
+            .map(|call| call.params)
+            .collect();
+        assert_eq!(filed.len(), filings);
+        let mut localized = filed[0].clone();
+        assert!(localized.as_object_mut().unwrap().remove("words").is_some());
+        if filings == 2 {
+            assert_eq!(filed[1], localized);
+        }
+        assert_eq!(fake.card_count(), 1);
+    }
+}

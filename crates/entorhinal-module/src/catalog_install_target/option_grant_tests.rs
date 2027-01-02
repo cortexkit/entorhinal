@@ -214,7 +214,10 @@ async fn option_grant_proposal_stamp_ignores_minted_fields_only() {
             clock(),
             None,
             Instant::now() + std::time::Duration::from_secs(30),
-            ReviewUse::TextCard { picks_grant },
+            ReviewUse::TextCard {
+                picks_grant,
+                words: false,
+            },
         )
     };
     let first = propose(true).await.unwrap();

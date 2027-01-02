@@ -400,6 +400,7 @@ async fn catalog_review_v2_several_plugins_only_an_app_accepts_packages() {
             serde_json::from_value(json!({"name":ROOT,"version":"1.0.0"})).unwrap(),
             "agent_5f00000000000009",
             "test-connect-ref",
+            false,
             tokio::time::Instant::now() + std::time::Duration::from_secs(60),
         )
         .await

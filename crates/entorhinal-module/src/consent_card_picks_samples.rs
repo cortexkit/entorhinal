@@ -65,6 +65,8 @@ fn install_card(picks: CardPicks) -> Value {
         approves_folder: false,
         applies_to_every_computer: false,
         everyday: false,
+        words: false,
+        consumer_words: Default::default(),
         policy: Default::default(),
     };
     render_card(&row, &context).unwrap()

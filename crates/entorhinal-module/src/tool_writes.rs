@@ -320,25 +320,30 @@ impl ProjectsHandler {
             // SQLite file open after the module closes the store. Open it again
             // once the card settles.
             drop(store);
-            // Only send `everyday: true` when Approvals advertises
-            // `card-check-setting/v1`; older builds refuse unknown fields.
-            let everyday = tool.name == "projects_register"
-                && row.elicitation_id.is_none()
-                && matches!(
-                    tokio::time::timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
-                        .await,
-                    Ok(Ok(catalog))
-                        if catalog
+            // Older Approvals builds refuse unknown card fields. An already
+            // filed card keeps the offer it had when it was first sent.
+            let capabilities = if saved.is_none() {
+                tokio::time::timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|catalog| {
+                        catalog
                             .modules
-                            .iter()
+                            .into_iter()
                             .find(|entry| entry.module_id == "cingulate")
-                            .and_then(|entry| entry.capabilities.as_ref())
-                            .is_some_and(|caps| {
-                                caps.provides
-                                    .iter()
-                                    .any(|name| name == crate::consent::CARD_CHECK_SETTING_CAPABILITY)
-                            })
-                );
+                            .and_then(|entry| entry.capabilities)
+                    })
+            } else {
+                None
+            };
+            let provides = |capability| {
+                capabilities
+                    .as_ref()
+                    .is_some_and(|caps| caps.provides.iter().any(|name| name == capability))
+            };
+            let everyday = tool.name == "projects_register"
+                && provides(crate::consent::CARD_CHECK_SETTING_CAPABILITY);
             let context = CardContext {
                 caller_label: caller_name,
                 target_kind: target_kind.into(),
@@ -347,6 +352,8 @@ impl ProjectsHandler {
                 approves_folder: plan.approves_folder(),
                 applies_to_every_computer: false,
                 everyday,
+                words: provides(crate::consent_words::CAPABILITY),
+                consumer_words: Default::default(),
                 policy: plan.card_policy,
             };
             let obtained = self

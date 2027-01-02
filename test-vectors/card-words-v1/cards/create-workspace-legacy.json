@@ -1,0 +1,46 @@
+{
+  "method": "consent.request",
+  "params": {
+    "binding": {
+      "agent_id": "agent_0000000000000001",
+      "args_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "request_key": "example-1",
+      "tool": "projects_create_workspace"
+    },
+    "dedup_key": "ent1:6d39eae48a887b80ef1426f529ce83c3969fcb593c633cb41d78054db74ec7ce",
+    "default": "deny",
+    "expires_in_ms": 600000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "prompt": "Example Fonso requests permission to create workspace Example workspace.",
+    "requester_ref": "ent1:6d39eae48a887b80ef1426f529ce83c3969fcb593c633cb41d78054db74ec7ce",
+    "scope": {
+      "action": "projects_create_workspace",
+      "target": {
+        "kind": "workspace",
+        "label": "Example workspace",
+        "workspace_id": "example-ws"
+      }
+    },
+    "target": {
+      "kind": "workspace",
+      "label": "Example workspace"
+    },
+    "title": "Example Fonso: create workspace Example workspace",
+    "urgency": "high"
+  }
+}

@@ -295,6 +295,7 @@ impl ProjectsHandler {
                 .is_some_and(|(_, write)| write.target["no_question"] == true);
         let saved = saved.filter(|_| !asks_now);
         let now = (self.clock)();
+        let mut consumer_words = Default::default();
         let (row, write, mut proposal, mut detail) = if let Some((row, write)) = saved {
             if row.args_digest != digest {
                 return Err(HandlerError::new(
@@ -318,6 +319,15 @@ impl ProjectsHandler {
             (row, write, proposal, detail)
         } else {
             let connect_ref = mint_connect_ref()?;
+            let card_words = timeout_at(
+                deadline,
+                crate::catalog_consumer::approvals_declares(
+                    self.catalog_agent.consumers.as_ref(),
+                    crate::consent_words::CAPABILITY,
+                ),
+            )
+            .await
+            .unwrap_or(false);
             let (review_id, mut proposal) = if self.legacy_review_retired {
                 let add = entorhinal_core::catalog_install_target::InstallAdd {
                     name: name.into(),
@@ -325,24 +335,33 @@ impl ProjectsHandler {
                     commit: commit.map(str::to_owned),
                     content_sha256: hash.map(str::to_owned),
                 };
-                let (id, proposal) =
-                    match Box::pin(self.prepare_tool_review(add, caller, &connect_ref, deadline))
-                        .await
-                    {
-                        Ok(review) => review,
-                        Err(error) if error.code == "catalog_timeout" => return preparing(),
-                        Err(error) => return Err(error),
-                    };
+                let (id, proposal, words) = match Box::pin(self.prepare_tool_review(
+                    add,
+                    caller,
+                    &connect_ref,
+                    card_words,
+                    deadline,
+                ))
+                .await
+                {
+                    Ok(review) => review,
+                    Err(error) if error.code == "catalog_timeout" => return preparing(),
+                    Err(error) => return Err(error),
+                };
+                consumer_words = words;
                 (Some(id), proposal)
             } else {
-                let proposal = match timeout_at(
+                let (proposal, facts) = match timeout_at(
                     deadline,
-                    work.propose(
+                    work.propose_detailed(
                         change.clone(),
                         now,
                         Some(&connect_ref),
                         deadline,
-                        super::ReviewUse::TextCard { picks_grant: true },
+                        super::ReviewUse::TextCard {
+                            picks_grant: true,
+                            words: card_words,
+                        },
                     ),
                 )
                 .await
@@ -351,6 +370,7 @@ impl ProjectsHandler {
                     Ok(Err(error)) if error.code != "catalog_timeout" => return Err(error),
                     _ => return preparing(),
                 };
+                consumer_words = facts.card_words;
                 (None, proposal)
             };
             if proposal.serializes_review() {
@@ -469,6 +489,7 @@ impl ProjectsHandler {
         } else {
             manual_lease = None;
             let mut applies_to_every_computer = false;
+            let mut words = false;
             if row.elicitation_id.is_none() {
                 let needs_picks = detail.picks().is_some();
                 let capabilities =
@@ -502,6 +523,7 @@ impl ProjectsHandler {
                     ));
                 }
                 applies_to_every_computer = provides(crate::consent::CARD_APPLIES_TO_CAPABILITY);
+                words = provides(crate::consent_words::CAPABILITY);
                 // Approvals may have been replaced since the consumer check.
                 if !provides(crate::catalog_consumer::APPROVALS_OPTION_GRANT) {
                     for picks in detail.checks.iter_mut().filter_map(|c| c.picks.as_mut()) {
@@ -530,6 +552,8 @@ impl ProjectsHandler {
                 approves_folder: false,
                 applies_to_every_computer,
                 everyday: false,
+                words,
+                consumer_words,
                 policy: write.card_policy,
             };
             if asks_now {

@@ -229,7 +229,22 @@ impl LogTransport for FakeConsumer {
             );
         }
         let result = match method {
-            "catalog_consumer.check" => self.check_reply.lock().unwrap().clone(),
+            "catalog_consumer.check" => {
+                let mut reply = self.check_reply.lock().unwrap().clone();
+                let refuses_words = reply
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("refuses_words")
+                    .is_some();
+                if refuses_words && accepts_card_words(&params) {
+                    return Err(TransportError::Refusal {
+                        code: "invalid_params".into(),
+                        message: Some("unknown feature in accepts".into()),
+                        detail: None,
+                    });
+                }
+                reply
+            }
             "catalog_consumer.prefetch" => match &*self.prefetch_refusals.lock().unwrap() {
                 Some(refusals) => json!({"ready":false,"refusals":refusals}),
                 None => json!({"ready":self.ready.load(Ordering::SeqCst)}),
@@ -238,6 +253,12 @@ impl LogTransport for FakeConsumer {
         };
         Ok(serde_json::to_vec(&json!({"result":result})).unwrap())
     }
+}
+
+fn accepts_card_words(params: &Value) -> bool {
+    params["accepts"]
+        .as_array()
+        .is_some_and(|accepts| accepts.iter().any(|a| a == crate::consent_words::ACCEPTS))
 }
 pub(crate) struct FakeConsumers {
     consumer: Arc<FakeConsumer>,
@@ -692,6 +713,106 @@ async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
         active
     );
     assert!(f.store().verify().unwrap().ok);
+}
+
+#[tokio::test]
+async fn catalog_consumer_card_words_are_negotiated_only_for_the_initial_install_card() {
+    for (v2, advertised, refuses, malformed) in [
+        (false, true, false, false),
+        (false, false, false, false),
+        (false, true, true, false),
+        (false, true, false, true),
+        (true, true, false, false),
+        (true, true, true, false),
+    ] {
+        let mut f = Fixture::new().await;
+        f.tools.handler.legacy_review_retired = v2;
+        if advertised {
+            f.consumers.listed.lock().unwrap().push(json!({
+                "module_id":"cingulate", "ready":true, "roles":[], "control_ops":[],
+                "capabilities":{"provides":[crate::consent_words::CAPABILITY],"requires":[]}
+            }));
+        }
+        f.cingulate.take_card_words();
+        let mut reply = json!({"ok":true,"card_section":"Verified skill section"});
+        if refuses {
+            reply["refuses_words"] = json!(true);
+        } else {
+            let module = if malformed {
+                "other-module"
+            } else {
+                crate::WRITER_MODULE
+            };
+            reply["card_section_words"] =
+                json!({"join":"lines","of":[{"module":module,"code":"sample_skill_text"}]});
+        }
+        *f.consumers.consumer.check_reply.lock().unwrap() = reply;
+        assert_eq!(
+            tool_result(f.install_package(NAME).await)["state"],
+            "waiting_for_approval"
+        );
+        let check_calls = || {
+            f.consumers
+                .consumer
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == "catalog_consumer.check")
+                .map(|(_, params)| params.clone())
+                .collect::<Vec<_>>()
+        };
+        let checks = check_calls();
+        assert_eq!(checks.len(), if refuses { 2 } else { 1 });
+        assert_eq!(accepts_card_words(&checks[0]), advertised);
+        if refuses {
+            let mut first = checks[0].clone();
+            first["accepts"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|accepts| accepts != crate::consent_words::ACCEPTS);
+            if first["accepts"].as_array().unwrap().is_empty() {
+                first.as_object_mut().unwrap().remove("accepts");
+            }
+            assert_eq!(first, checks[1]);
+        }
+        let card = f
+            .cingulate
+            .calls()
+            .into_iter()
+            .find(|call| call.method == "consent.request")
+            .unwrap()
+            .params;
+        assert_eq!(
+            card.get("words").is_some(),
+            advertised && !refuses && !malformed
+        );
+        assert!(card
+            .pointer("/scope/target/target/prepared/checks/0/card_section_words")
+            .is_none());
+
+        *f.consumers.consumer.check_reply.lock().unwrap() = json!({
+            "ok":true,"card_section":"Verified skill section",
+            "card_section_words":{"join":"lines","of":[{"code":"different_words"}]}
+        });
+        f.cingulate
+            .script("consent.await", Effect::AnswerWithPresence);
+        assert_eq!(
+            tool_result(f.install_package(NAME).await)["state"],
+            "installed"
+        );
+        assert_eq!(
+            f.cingulate
+                .calls()
+                .iter()
+                .filter(|call| call.method == "consent.request")
+                .count(),
+            1
+        );
+        assert!(check_calls()[checks.len()..]
+            .iter()
+            .all(|params| !accepts_card_words(params)));
+    }
 }
 
 #[tokio::test]

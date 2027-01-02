@@ -281,6 +281,8 @@ fn check_shown_by(review: &StoredReview, accepts: &Accepts) -> Result<(), Handle
 #[derive(Clone, Copy)]
 struct CheckOptions<'a> {
     connect_ref: &'a str,
+    /// Only the initial check for an Approvals card can ask for its words.
+    card_words: bool,
     /// Refuse when a stopped module's declared kinds are unknown.
     require_known_kinds: bool,
     /// What the app that prepared the review can show in its pick sections.
@@ -337,6 +339,7 @@ pub(crate) struct Built<T = super::Proposal> {
 /// are not part of what the person reads.
 pub(crate) struct UpdateReview {
     pub(crate) built: Built,
+    card_words: crate::consent_words::Consumers,
     pub(super) no_new_asks: BTreeSet<(String, String)>,
     pub(super) manual_needs: bool,
     pub(super) old: super::InstallSelection,
@@ -814,6 +817,7 @@ impl Work {
     ) -> Result<UpdateReview, HandlerError> {
         let options = CheckOptions {
             connect_ref,
+            card_words: false,
             require_known_kinds,
             picks: Default::default(),
             wording: Default::default(),
@@ -874,6 +878,7 @@ impl Work {
         let connect_ref = mint_connect_ref()?;
         let options = CheckOptions {
             connect_ref: &connect_ref,
+            card_words: false,
             require_known_kinds: true,
             picks: consumer_v2::AcceptedPicks {
                 packages: true,
@@ -914,6 +919,7 @@ impl Work {
     ) -> Result<UpdateReview, HandlerError> {
         let CheckOptions {
             connect_ref,
+            card_words,
             require_known_kinds,
             picks: asked,
             wording,
@@ -1062,6 +1068,7 @@ impl Work {
                 consumer_v2::AcceptedFeatures {
                     picks: asked,
                     template: wording.template,
+                    card_words,
                 },
                 signed_default,
             )
@@ -1069,7 +1076,12 @@ impl Work {
         if let Err(reason) = &sections {
             incomplete.add_all(requested.iter().map(|pkg| &pkg.pin), reason);
         }
-        let sections = sections.ok();
+        let mut sections = sections.ok();
+        let card_words = sections
+            .iter_mut()
+            .flatten()
+            .filter_map(|section| Some((section.module_id.clone(), section.card_words.take()?)))
+            .collect();
         complete &= sections.is_some();
         let mut asks = BTreeMap::new();
         for section in sections.iter().flatten() {
@@ -1198,6 +1210,7 @@ impl Work {
             internal["uses_by_package"] = json!(facts.uses_by_package);
         }
         Ok(UpdateReview {
+            card_words,
             built: Built {
                 body,
                 internal,
@@ -1552,6 +1565,7 @@ impl ProjectsHandler {
                         &change,
                         &binding,
                         CheckOptions {
+                            card_words: false,
                             connect_ref: &connect_ref,
                             require_known_kinds: false,
                             picks: accepts.picks(),
@@ -1806,8 +1820,9 @@ impl ProjectsHandler {
         add: InstallAdd,
         agent: &str,
         connect_ref: &str,
+        card_words: bool,
         deadline: Instant,
-    ) -> Result<(String, super::Proposal), HandlerError> {
+    ) -> Result<(String, super::Proposal, crate::consent_words::Consumers), HandlerError> {
         let change = ReviewChange::Add(add);
         let binding = Binding {
             requested_by: Some(agent.to_owned()),
@@ -1815,9 +1830,19 @@ impl ProjectsHandler {
         };
         let now = (self.clock)();
         let work = self.install_work().without_trust_writes();
-        let built = timeout_at(
+        let options = CheckOptions {
+            connect_ref,
+            card_words,
+            require_known_kinds: false,
+            picks: Default::default(),
+            wording: Default::default(),
+            changelog: false,
+        };
+        let UpdateReview {
+            built, card_words, ..
+        } = timeout_at(
             deadline,
-            work.build_review(&change, &binding, connect_ref, now, deadline),
+            work.build_review_with(&change, &binding, options, now, deadline),
         )
         .await
         .map_err(|_| crate::catalog_sql::expired("prepare install review"))??;
@@ -1829,7 +1854,7 @@ impl ProjectsHandler {
             Ok(store.catalog_review_v2_save(&stored, None, None, clock)?)
         })
         .await?;
-        Ok((id, built.proposal))
+        Ok((id, built.proposal, card_words))
     }
 
     /// The re-checks `catalog.review_apply` runs, for an approved card: the

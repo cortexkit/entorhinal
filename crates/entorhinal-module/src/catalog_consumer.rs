@@ -534,6 +534,43 @@ async fn call_bytes(
     .map_err(|e| unavailable(&consumer.module, e))
 }
 
+/// A check is read-only. An older consumer can refuse an unknown feature, or
+/// optional text can make its response unreadable. Retry without the feature
+/// in either case. Both checks share one transport time budget.
+async fn check_wire(
+    consumer: &Consumer,
+    params: Value,
+    words: bool,
+    raw_limit: usize,
+) -> (Result<Vec<u8>, TransportError>, bool) {
+    if words {
+        let mut offered = params.clone();
+        let offered_accepts = offered
+            .as_object_mut()
+            .expect("check parameters")
+            .entry("accepts")
+            .or_insert_with(|| json!([]));
+        let accepts = offered_accepts.as_array_mut().expect("accepts is an array");
+        accepts.push(json!(crate::consent_words::ACCEPTS));
+        accepts.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
+        let reply = consumer.route.call("catalog_consumer.check", offered).await;
+        match &reply {
+            Err(TransportError::Refusal { .. }) => (),
+            Ok(bytes) if bytes.len() > raw_limit => (),
+            Ok(bytes)
+                if serde_json::from_slice::<Value>(bytes)
+                    .ok()
+                    .and_then(|mut envelope| envelope.as_object_mut()?.remove("result"))
+                    .is_none_or(|value| value["ok"] == false) => {}
+            _ => return (reply, true),
+        }
+    }
+    (
+        consumer.route.call("catalog_consumer.check", params).await,
+        false,
+    )
+}
+
 fn decode_reply(consumer: &Consumer, bytes: &[u8]) -> Result<Value, HandlerError> {
     let mut value: Value =
         serde_json::from_slice(bytes).map_err(|e| unavailable(&consumer.module, e))?;
@@ -600,6 +637,7 @@ pub(super) struct CheckedFlowSection {
 #[derive(Default)]
 pub(super) struct ReviewChecks {
     pub checks: Vec<ConsumerCheck>,
+    pub card_words: crate::consent_words::Consumers,
     pub flows: BTreeMap<String, CheckedFlowSection>,
     pub module_off: ModuleOff,
 }
@@ -612,6 +650,7 @@ pub(super) struct ReviewContext<'a> {
     /// Ask consumers for a `grant` on their pick sections. Only for picks
     /// that go onto an Approvals card, when Approvals takes them.
     pub picks_grant: bool,
+    pub card_words: bool,
 }
 
 pub(super) async fn check_review(
@@ -644,7 +683,11 @@ async fn request_check<'a>(
     context: Option<&'a ReviewContext<'a>>,
     skip_codes: &[&str],
     picks_grant: bool,
-) -> (Vec<&'a PreparedPackage>, usize, Result<Value, HandlerError>) {
+) -> (
+    Vec<&'a PreparedPackage>,
+    usize,
+    Result<(Value, bool), HandlerError>,
+) {
     let mut checked = subset(consumer, packages);
     let added_count = checked.len();
     if let Some(context) = context {
@@ -684,13 +727,21 @@ async fn request_check<'a>(
     if picks_grant {
         params["accepts"] = json!([PICKS_GRANT]);
     }
-    let reply = call(
-        consumer,
-        "catalog_consumer.check",
-        params,
-        tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        check_wire(
+            consumer,
+            params,
+            context.is_some_and(|c| c.card_words),
+            usize::MAX,
+        ),
     )
-    .await;
+    .await
+    .map_err(|e| unavailable(&consumer.module, e))
+    .and_then(|(raw, words)| {
+        let raw = raw.map_err(|e| unavailable(&consumer.module, e))?;
+        Ok((decode_reply(consumer, &raw)?, words))
+    });
     (checked, added_count, reply)
 }
 
@@ -740,7 +791,9 @@ async fn check_details(
         if let Some(next) = remaining.next() {
             calls.push_back(request(next));
         }
-        let reply = reply?;
+        let (mut reply, accepted_words) = reply?;
+        let words =
+            crate::consent_words::take_consumer_words(&mut reply, &consumer.module, accepted_words);
         if reply["ok"] != true {
             return Err(check_refused(consumer, reply["refusals"].clone()));
         }
@@ -865,6 +918,9 @@ async fn check_details(
             review_flow,
             display_name,
         });
+        if let Some(words) = words {
+            result.card_words.insert(consumer.module.clone(), words);
+        }
     }
     Ok(result)
 }

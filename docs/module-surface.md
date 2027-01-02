@@ -995,6 +995,16 @@ the call deadline; identical arguments resume the same plan and card.
 See [catalog.md](catalog.md#fonso-tools-and-consumer-protocol)
 for schemas, consumer kinds, refusals, idempotence and capability-token declarations.
 
+When Approvals (`cingulate`) advertises `card-words/v1` in its provided
+capabilities, these tools send both the English card and a `words` description
+of its texts, so an app can display the card in the person's language. The card
+stays in English if any text cannot be described, the description exceeds
+262,144 JSON bytes, or the full request would exceed 1,310,720 bytes. A refusal
+of a filing with `words` is logged and retried once without `words` under the
+same `dedup_key`. Retries with an unknown outcome only look for the original card.
+The words are never part of the approval evidence, plan digests, or answers.
+See the [filing samples and phrases](../test-vectors/card-words-v1/).
+
 All Fonso tool replies use legacy JSON and are checked against the tool-provider
 limit of 65,536 model-visible bytes before sending. Oversized replies refuse with
 `tool_result_too_large`; they are never silently shortened. Refusals' messages obey

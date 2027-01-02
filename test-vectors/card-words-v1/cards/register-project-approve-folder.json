@@ -1,0 +1,112 @@
+{
+  "method": "consent.request",
+  "params": {
+    "binding": {
+      "agent_id": "agent_0000000000000001",
+      "args_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "request_key": "example-1",
+      "tool": "projects_register"
+    },
+    "dedup_key": "ent1:c51024dea5ad5f45be8b0ebed37c2c3c5affb9874484af2c42de13ac23dbd060",
+    "default": "deny",
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Memory domain",
+        "value": "example"
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "grant",
+        "id": "approve_always_workspace",
+        "label": "Approve always for this workspace"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "prompt": "Example Fonso requests permission to register project Example project. The folder will be approved for Fonsos on this computer.",
+    "requester_ref": "ent1:c51024dea5ad5f45be8b0ebed37c2c3c5affb9874484af2c42de13ac23dbd060",
+    "scope": {
+      "action": "projects_register",
+      "target": {
+        "dir": "/example/project",
+        "domain": "example",
+        "kind": "project",
+        "label": "Example project",
+        "workspace_id": "example-ws",
+        "workspace_label": "Example workspace"
+      }
+    },
+    "target": {
+      "kind": "project",
+      "label": "Example project"
+    },
+    "title": "Example Fonso: register project Example project",
+    "urgency": "high",
+    "words": {
+      "facts": [
+        {
+          "label": {
+            "code": "memory_domain"
+          },
+          "value": "as_written"
+        }
+      ],
+      "options": {
+        "approve_always_workspace": {
+          "label": {
+            "code": "always_approve_for_workspace"
+          }
+        },
+        "approve_once": {
+          "label": {
+            "code": "approve_once"
+          }
+        },
+        "deny": {
+          "label": {
+            "code": "deny"
+          }
+        }
+      },
+      "prompt": {
+        "join": "sentences",
+        "of": [
+          {
+            "code": "register_project_prompt",
+            "values": {
+              "caller": "Example Fonso",
+              "target": "Example project"
+            }
+          },
+          {
+            "code": "approve_project_folder_here"
+          }
+        ]
+      },
+      "target": {
+        "label": "as_written"
+      },
+      "title": {
+        "code": "register_project_title",
+        "values": {
+          "caller": "Example Fonso",
+          "target": "Example project"
+        }
+      }
+    }
+  }
+}

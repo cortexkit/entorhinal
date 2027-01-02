@@ -184,6 +184,7 @@ impl Confirmed {
         } else {
             ReviewUse::TextCard {
                 picks_grant: approved.picks_grant,
+                words: false,
             }
         };
         let mut latest = self

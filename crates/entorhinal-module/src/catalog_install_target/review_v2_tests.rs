@@ -2461,6 +2461,33 @@ async fn catalog_review_v2_rejects_signed_non_executable_source() {
 }
 
 #[tokio::test]
+async fn catalog_consumer_card_words_are_not_requested_by_app_reviews() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    modules.listed.lock().unwrap().push(json!({
+        "module_id":"cingulate", "ready":true, "roles":[], "control_ops":[],
+        "capabilities":{"provides":[crate::consent_words::CAPABILITY],"requires":[]}
+    }));
+    let first = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            reply["card_section_words"] =
+                json!({"join":"lines","of":[{"code":"not_for_app_reviews"}]});
+        }),
+    );
+    let second = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    assert_eq!(first["review_digest"], second["review_digest"]);
+    let checks = modules.checks("basal");
+    assert_eq!(checks.len(), 2);
+    for check in checks {
+        assert!(!check["accepts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(crate::consent_words::ACCEPTS)));
+    }
+}
+
+#[tokio::test]
 async fn catalog_review_v2_source_references_are_review_local() {
     let V2 { f, .. } = v2_fixture().await;
     let first = result(app(&f, PREPARE, add(BOARD_TIDY)).await);

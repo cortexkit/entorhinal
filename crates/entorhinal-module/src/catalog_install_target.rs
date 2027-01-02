@@ -83,6 +83,7 @@ pub(super) enum ReviewUse {
     /// as long as Approvals can put them on the card.
     TextCard {
         picks_grant: bool,
+        words: bool,
     },
     V2,
     V2Hire,
@@ -1619,6 +1620,7 @@ impl Proposal {
 /// resolved package's verified record and manifest, the direct dependencies of
 /// every package in the new closure, and which packages this computer applies.
 pub(super) struct ProposeFacts {
+    pub card_words: crate::consent_words::Consumers,
     pub old: InstallSelection,
     pub candidates: Candidates,
     pub requires: BTreeMap<String, Vec<String>>,
@@ -1988,12 +1990,18 @@ impl Work {
                     .map(|before| (pin.kind, before))
             })
             .collect();
-        let picks_grant = matches!(review_use, ReviewUse::TextCard { picks_grant: true })
-            && catalog_consumer::approvals_declares(
-                self.daemon.as_ref(),
-                catalog_consumer::APPROVALS_OPTION_GRANT,
-            )
-            .await;
+        let picks_grant = matches!(
+            review_use,
+            ReviewUse::TextCard {
+                picks_grant: true,
+                ..
+            }
+        ) && catalog_consumer::approvals_declares(
+            self.daemon.as_ref(),
+            catalog_consumer::APPROVALS_OPTION_GRANT,
+        )
+        .await;
+        let card_words = matches!(review_use, ReviewUse::TextCard { words: true, .. });
         let whole_check = if v2 || applicable.is_empty() {
             ReviewChecks::default()
         } else {
@@ -2011,6 +2019,7 @@ impl Work {
                     requires: &requires,
                     persona_flows: (share_checks && persona.is_some()).then_some(&[]),
                     picks_grant,
+                    card_words: share_checks && card_words,
                 },
                 if share_checks { connect_ref } else { None },
             )
@@ -2042,9 +2051,13 @@ impl Work {
         }
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
+        let mut words = Default::default();
         let review_detail = if let Some(subject) = change.review_subject().filter(|_| !v2) {
             let ReviewChecks {
-                mut checks, flows, ..
+                mut checks,
+                flows,
+                card_words: review_words,
+                ..
             } = if share_checks {
                 whole_check
             } else if added.is_empty() && present_flows.is_empty() {
@@ -2074,11 +2087,13 @@ impl Work {
                         requires: &requires,
                         persona_flows: persona.is_some().then_some(&present_flows),
                         picks_grant,
+                        card_words,
                     },
                     connect_ref,
                 )
                 .await?
             };
+            words = review_words;
             let subject = packages.iter().find(|package| package.pin.name == subject);
             for check in &mut checks {
                 if subject
@@ -2130,6 +2145,7 @@ impl Work {
         Ok((
             proposal,
             ProposeFacts {
+                card_words: words,
                 old,
                 candidates,
                 requires,

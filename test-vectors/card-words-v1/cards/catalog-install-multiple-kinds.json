@@ -1,0 +1,234 @@
+{
+  "method": "consent.request",
+  "params": {
+    "binding": {
+      "agent_id": "agent_0000000000000001",
+      "args_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "request_key": "example-1",
+      "tool": "catalog_install"
+    },
+    "dedup_key": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
+    "default": "deny",
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Service Connections · Plugins · Skills",
+        "value": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "prompt": "Example Fonso requests permission to install catalog packages @cortexkit/plugin-birch@2.0.0.",
+    "requester_ref": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "fleet": true,
+        "operation": "install",
+        "target": {
+          "prepared": {
+            "checks": [
+              {
+                "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+                "display_name": "Service Connections",
+                "kinds": [
+                  "plugin",
+                  "skill"
+                ],
+                "module_id": "plexus"
+              }
+            ],
+            "connect_ref": "example-connect",
+            "moves": null,
+            "packages": [
+              {
+                "archive_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+                "capabilities": [],
+                "has_scripts": false,
+                "kind": "plugin",
+                "manifest_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "name": "@cortexkit/plugin-birch",
+                "publisher_fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+                "range": null,
+                "root": true,
+                "root_certified": true,
+                "trust": "first_party",
+                "version": "2.0.0"
+              }
+            ]
+          },
+          "publisher": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      }
+    },
+    "target": {
+      "kind": "catalog_plan",
+      "label": "@cortexkit/plugin-birch@2.0.0"
+    },
+    "title": "Example Fonso: install catalog packages @cortexkit/plugin-birch@2.0.0",
+    "urgency": "high",
+    "words": {
+      "facts": [
+        {
+          "label": {
+            "join": "dots",
+            "of": [
+              {
+                "written": "Service Connections"
+              },
+              {
+                "code": "catalog_kind",
+                "values": {
+                  "kind": "plugin"
+                }
+              },
+              {
+                "code": "catalog_kind",
+                "values": {
+                  "kind": "skill"
+                }
+              }
+            ]
+          },
+          "value": {
+            "join": "paragraphs",
+            "of": [
+              {
+                "join": "lines",
+                "of": [
+                  {
+                    "written": "Birch"
+                  },
+                  {
+                    "code": "calls_service",
+                    "module": "plexus",
+                    "values": {
+                      "host": "birch.example.com"
+                    }
+                  },
+                  {
+                    "code": "sign_in_with",
+                    "module": "plexus",
+                    "values": {
+                      "how": "oauth",
+                      "profile": "mcp"
+                    }
+                  },
+                  {
+                    "code": "server_tools_ask_first",
+                    "module": "plexus"
+                  }
+                ]
+              },
+              {
+                "join": "lines",
+                "of": [
+                  {
+                    "written": "Cedar"
+                  },
+                  {
+                    "code": "calls_service",
+                    "module": "plexus",
+                    "values": {
+                      "host": "cedar.example.com"
+                    }
+                  },
+                  {
+                    "code": "sign_in_with",
+                    "module": "plexus",
+                    "values": {
+                      "how": "oauth",
+                      "profile": "mcp"
+                    }
+                  },
+                  {
+                    "code": "server_tools_with_exceptions",
+                    "module": "plexus",
+                    "values": {
+                      "tools": {
+                        "names": [
+                          "Create draft"
+                        ],
+                        "total": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "join": "lines",
+                "of": [
+                  {
+                    "written": "Fir"
+                  },
+                  {
+                    "code": "calls_service",
+                    "module": "plexus",
+                    "values": {
+                      "host": "fir.example.com"
+                    }
+                  },
+                  {
+                    "code": "sign_in_with",
+                    "module": "plexus",
+                    "values": {
+                      "how": "oauth",
+                      "profile": "mcp"
+                    }
+                  },
+                  {
+                    "code": "server_tools_ask_first",
+                    "module": "plexus"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "options": {
+        "approve_once": {
+          "label": {
+            "code": "approve_once"
+          }
+        },
+        "deny": {
+          "label": {
+            "code": "deny"
+          }
+        }
+      },
+      "prompt": {
+        "code": "install_packages_prompt",
+        "values": {
+          "caller": "Example Fonso",
+          "target": "@cortexkit/plugin-birch@2.0.0"
+        }
+      },
+      "target": {
+        "label": "as_written"
+      },
+      "title": {
+        "code": "install_packages_title",
+        "values": {
+          "caller": "Example Fonso",
+          "target": "@cortexkit/plugin-birch@2.0.0"
+        }
+      }
+    }
+  }
+}

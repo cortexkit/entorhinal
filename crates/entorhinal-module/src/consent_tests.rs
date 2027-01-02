@@ -120,6 +120,8 @@ fn context() -> CardContext {
         approves_folder: false,
         applies_to_every_computer: false,
         everyday: false,
+        words: false,
+        consumer_words: Default::default(),
         policy: Default::default(),
     }
 }

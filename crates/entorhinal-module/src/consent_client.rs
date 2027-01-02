@@ -267,6 +267,14 @@ impl ConsentRoute for SubcConsentRoute {
             )
             .await
             .map_err(|error| {
+                if method == "consent.request" && params.get("words").is_some() {
+                    if let CallError::Module(body) = &error {
+                        if body.code != "cancelled" {
+                            // Approvals includes the invalid field path in its message.
+                            tracing::warn!(code = %body.code, message = ?body.message, "Approvals refused localized card; filing in English");
+                        }
+                    }
+                }
                 crate::log_client::warn_call_error(
                     "cingulate",
                     "management_surface",

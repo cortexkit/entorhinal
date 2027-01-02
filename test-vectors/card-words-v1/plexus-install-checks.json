@@ -1,0 +1,583 @@
+[
+  {
+    "result": {
+      "card_picks": {
+        "sections": [
+          {
+            "key": "alfonsos",
+            "kind": "alfonso",
+            "label": "Which Fonsos may use Cedar and Fir?",
+            "max": 1,
+            "min": 0,
+            "options": [
+              {
+                "id": "agent_0123456789abcdef",
+                "label": "Birch"
+              }
+            ],
+            "packages": [
+              {
+                "package": "@cortexkit/plugin-cedar",
+                "version": "1.0.0"
+              },
+              {
+                "package": "@cortexkit/plugin-fir",
+                "version": "1.0.0"
+              }
+            ],
+            "words": {
+              "label": {
+                "code": "which_fonsos_may_use",
+                "module": "plexus",
+                "values": {
+                  "plugins": {
+                    "names": [
+                      "Cedar",
+                      "Fir"
+                    ],
+                    "total": 2
+                  }
+                }
+              }
+            }
+          },
+          {
+            "key": "alfonsos-2",
+            "kind": "alfonso",
+            "label": "Which Fonsos may use Birch after this update? Access ends for anyone not picked.",
+            "max": 1,
+            "min": 0,
+            "options": [
+              {
+                "id": "agent_0123456789abcdef",
+                "label": "Birch"
+              }
+            ],
+            "package": "@cortexkit/plugin-birch",
+            "version": "2.0.0",
+            "words": {
+              "label": {
+                "code": "which_fonsos_after_update",
+                "module": "plexus",
+                "values": {
+                  "plugins": {
+                    "names": [
+                      "Birch"
+                    ],
+                    "total": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section_words": {
+        "join": "paragraphs",
+        "of": [
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Birch"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "birch.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_ask_first",
+                "module": "plexus"
+              }
+            ]
+          },
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Cedar"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "cedar.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_with_exceptions",
+                "module": "plexus",
+                "values": {
+                  "tools": {
+                    "names": [
+                      "Create draft"
+                    ],
+                    "total": 1
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Fir"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "fir.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_ask_first",
+                "module": "plexus"
+              }
+            ]
+          }
+        ]
+      },
+      "facts": [
+        {
+          "choices": [],
+          "connector": {
+            "name": "Birch",
+            "tools": "from_server",
+            "url": "https://birch.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://birch.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-birch",
+          "update": {
+            "from_version": "1.0.0",
+            "keeps_access": false,
+            "rows": [
+              {
+                "after": "https://birch.example.com/mcp",
+                "before": "https://old.example.com/mcp",
+                "change": "changed",
+                "label": "url"
+              },
+              {
+                "after": {
+                  "provider": "mcp",
+                  "resource": "https://birch.example.com/mcp"
+                },
+                "before": {
+                  "provider": "mcp",
+                  "resource": "https://old.example.com/mcp"
+                },
+                "change": "changed",
+                "label": "sign_in"
+              }
+            ]
+          },
+          "version": "2.0.0",
+          "warnings": []
+        },
+        {
+          "choices": [],
+          "connector": {
+            "name": "Cedar",
+            "tools": "from_server",
+            "url": "https://cedar.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://cedar.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-cedar",
+          "update": null,
+          "version": "1.0.0",
+          "warnings": [
+            "Some tools run without asking you when the service marks them as ordinary changes: Create draft."
+          ]
+        },
+        {
+          "choices": [],
+          "connector": {
+            "name": "Fir",
+            "tools": "from_server",
+            "url": "https://fir.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://fir.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-fir",
+          "update": null,
+          "version": "1.0.0",
+          "warnings": []
+        }
+      ],
+      "needs": [
+        {
+          "provider": "mcp",
+          "resource": "https://birch.example.com/mcp"
+        },
+        {
+          "provider": "mcp",
+          "resource": "https://cedar.example.com/mcp"
+        },
+        {
+          "provider": "mcp",
+          "resource": "https://fir.example.com/mcp"
+        }
+      ],
+      "ok": true,
+      "picks_digest": "34d9eced6d70d96a01f72108e2ac3b73f4eab1edb4ef779ed83d97c982c9d07a"
+    }
+  },
+  {
+    "result": {
+      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section_words": {
+        "join": "paragraphs",
+        "of": [
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Birch"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "birch.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_ask_first",
+                "module": "plexus"
+              }
+            ]
+          },
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Cedar"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "cedar.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_with_exceptions",
+                "module": "plexus",
+                "values": {
+                  "tools": {
+                    "names": [
+                      "Create draft"
+                    ],
+                    "total": 1
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Fir"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "fir.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_ask_first",
+                "module": "plexus"
+              }
+            ]
+          }
+        ]
+      },
+      "facts": [
+        {
+          "choices": [],
+          "connector": {
+            "name": "Birch",
+            "tools": "from_server",
+            "url": "https://birch.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://birch.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-birch",
+          "update": {
+            "from_version": "1.0.0",
+            "keeps_access": false,
+            "rows": [
+              {
+                "after": "https://birch.example.com/mcp",
+                "before": "https://old.example.com/mcp",
+                "change": "changed",
+                "label": "url"
+              },
+              {
+                "after": {
+                  "provider": "mcp",
+                  "resource": "https://birch.example.com/mcp"
+                },
+                "before": {
+                  "provider": "mcp",
+                  "resource": "https://old.example.com/mcp"
+                },
+                "change": "changed",
+                "label": "sign_in"
+              }
+            ]
+          },
+          "version": "2.0.0",
+          "warnings": []
+        },
+        {
+          "choices": [],
+          "connector": {
+            "name": "Cedar",
+            "tools": "from_server",
+            "url": "https://cedar.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://cedar.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-cedar",
+          "update": null,
+          "version": "1.0.0",
+          "warnings": [
+            "Some tools run without asking you when the service marks them as ordinary changes: Create draft."
+          ]
+        },
+        {
+          "choices": [],
+          "connector": {
+            "name": "Fir",
+            "tools": "from_server",
+            "url": "https://fir.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://fir.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-fir",
+          "update": null,
+          "version": "1.0.0",
+          "warnings": []
+        }
+      ],
+      "needs": [
+        {
+          "provider": "mcp",
+          "resource": "https://birch.example.com/mcp"
+        },
+        {
+          "provider": "mcp",
+          "resource": "https://cedar.example.com/mcp"
+        },
+        {
+          "provider": "mcp",
+          "resource": "https://fir.example.com/mcp"
+        }
+      ],
+      "ok": true
+    }
+  },
+  {
+    "result": {
+      "card_picks": {
+        "sections": [
+          {
+            "key": "alfonsos",
+            "kind": "alfonso",
+            "label": "Which Fonsos may use Birch after this update? Access ends for anyone not picked.",
+            "max": 1,
+            "min": 0,
+            "options": [
+              {
+                "id": "agent_0123456789abcdef",
+                "label": "Birch"
+              }
+            ],
+            "words": {
+              "label": {
+                "code": "which_fonsos_after_update",
+                "module": "plexus",
+                "values": {
+                  "plugins": {
+                    "names": [
+                      "Birch"
+                    ],
+                    "total": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section_words": {
+        "join": "paragraphs",
+        "of": [
+          {
+            "join": "lines",
+            "of": [
+              {
+                "written": "Birch"
+              },
+              {
+                "code": "calls_service",
+                "module": "plexus",
+                "values": {
+                  "host": "birch.example.com"
+                }
+              },
+              {
+                "code": "sign_in_with",
+                "module": "plexus",
+                "values": {
+                  "how": "oauth",
+                  "profile": "mcp"
+                }
+              },
+              {
+                "code": "server_tools_ask_first",
+                "module": "plexus"
+              }
+            ]
+          }
+        ]
+      },
+      "facts": [
+        {
+          "choices": [],
+          "connector": {
+            "name": "Birch",
+            "tools": "from_server",
+            "url": "https://birch.example.com/mcp"
+          },
+          "needs": [
+            {
+              "provider": "mcp",
+              "resource": "https://birch.example.com/mcp"
+            }
+          ],
+          "package": "@cortexkit/plugin-birch",
+          "update": {
+            "from_version": "1.0.0",
+            "keeps_access": false,
+            "rows": [
+              {
+                "after": "https://birch.example.com/mcp",
+                "before": "https://old.example.com/mcp",
+                "change": "changed",
+                "label": "url"
+              },
+              {
+                "after": {
+                  "provider": "mcp",
+                  "resource": "https://birch.example.com/mcp"
+                },
+                "before": {
+                  "provider": "mcp",
+                  "resource": "https://old.example.com/mcp"
+                },
+                "change": "changed",
+                "label": "sign_in"
+              }
+            ]
+          },
+          "version": "2.0.0",
+          "warnings": []
+        }
+      ],
+      "needs": [
+        {
+          "provider": "mcp",
+          "resource": "https://birch.example.com/mcp"
+        }
+      ],
+      "ok": true,
+      "picks_digest": "af5b1a6a11695073d14672bd66f4ab432fbd100c2b2c63224a233b2ac2c9a61e"
+    }
+  }
+]
