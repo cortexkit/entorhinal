@@ -446,8 +446,39 @@ pub(crate) async fn execute_computer_edit(
                 format!("review_changed: {message}; rerun the command to continue"),
             ))
         }
-        other => other.map_err(CallFailure::display),
+        other => {
+            let result = other.map_err(CallFailure::display)?;
+            if result["state"] == "applied" {
+                if let Some(plugin) = new_plugin(&review) {
+                    writeln!(
+                        output,
+                        "No Fonso can use {plugin} yet. Open it in Alfonso under Connections and choose the Fonsos."
+                    )
+                    .map_err(print_error)?;
+                }
+            }
+            Ok(result)
+        }
     }
+}
+
+/// The plugin that this review brings to the computer for the first time. It
+/// belongs to no Fonso until a person chooses some, which only the app offers.
+/// After an update the Fonsos keep the access they had.
+fn new_plugin(review: &Value) -> Option<String> {
+    let subject = &review["subject"];
+    if subject["kind"] != "plugin" {
+        return None;
+    }
+    let row = review["packages"]
+        .as_array()?
+        .iter()
+        .find(|row| row["name"] == subject["name"] && row["status"] == "added")?;
+    let title = row
+        .get("title")
+        .or_else(|| subject.get("title"))
+        .unwrap_or(&row["name"]);
+    Some(single_line(&super::text(title)))
 }
 
 /// Reads each flow script a review names through `catalog.review_source` and
@@ -1350,6 +1381,30 @@ mod tests {
                 other => panic!("unexpected method {other}"),
             }
         }
+    }
+
+    #[test]
+    fn new_plugin_is_named_only_when_a_review_adds_it() {
+        let review = |kind: &str, status: &str, title: Option<&str>| {
+            let mut row = json!({"name":"@example/plugin-wiki","status":status});
+            if let Some(title) = title {
+                row["title"] = json!(title);
+            }
+            json!({
+                "subject":{"name":"@example/plugin-wiki","kind":kind},
+                "packages":[{"name":"@example/lib","status":"added"}, row],
+            })
+        };
+        assert_eq!(
+            new_plugin(&review("plugin", "added", Some("Wiki\u{1b}[2K"))).as_deref(),
+            Some("Wiki[2K")
+        );
+        assert_eq!(
+            new_plugin(&review("plugin", "added", None)).as_deref(),
+            Some("@example/plugin-wiki")
+        );
+        assert_eq!(new_plugin(&review("plugin", "updated", None)), None);
+        assert_eq!(new_plugin(&review("flow", "added", None)), None);
     }
 
     #[tokio::test]
