@@ -334,6 +334,53 @@ fn hub_store_attempt_reseal_keeps_the_original_send_across_restarts() {
 }
 
 #[test]
+fn hub_store_keeps_role_renewals_for_an_hour_and_drops_interrupted_ones() {
+    let f = Fixture::new("hub-renewals");
+    let store = RegistryStore::open(&descriptor(&f, "attempt.db")).unwrap();
+    let now = 1_700_000_000_000;
+    let hour = 60 * 60 * 1_000;
+    let renew = |id: &str, role: &str, expected, landed_at: Option<i64>| {
+        let row = HubAttemptWrite {
+            key: format!("role.{role}"),
+            expected,
+            step: "role.renew".into(),
+            ..write(id)
+        };
+        let sent = send(id, 10, "process");
+        assert!(store.persist_hub_attempt(&row, &sent, None).unwrap());
+        if let Some(recorded_at_ms) = landed_at {
+            let outcome = HubAttemptOutcome {
+                op_id: id.into(),
+                value: json!({"status": "landed"}),
+                recorded_at_ms,
+            };
+            assert!(store.record_hub_attempt_outcome(&row, &outcome).unwrap());
+        }
+    };
+    renew("interrupted", "one", 5, None);
+    renew("old", "one", 6, Some(now - hour));
+    renew("recent", "one", 7, Some(now - hour + 1));
+    renew("under way", "one", 8, None);
+    // No later renewal of this role has landed, so it still might.
+    renew("other role", "two", 1, None);
+    let other = write("other write");
+    let sent = send("other write", 10, "process");
+    assert!(store.persist_hub_attempt(&other, &sent, None).unwrap());
+    let outcome = HubAttemptOutcome {
+        op_id: sent.op_id,
+        value: json!({"status": "landed"}),
+        recorded_at_ms: now - hour,
+    };
+    assert!(store.record_hub_attempt_outcome(&other, &outcome).unwrap());
+
+    assert_eq!(store.prune_hub_attempts(now).unwrap(), 2);
+    let kept = |id| store.hub_attempt(id).unwrap().is_some();
+    assert!(!kept("interrupted") && !kept("old"));
+    assert!(kept("recent") && kept("under way") && kept("other role"));
+    assert!(kept("other write"));
+}
+
+#[test]
 fn hub_store_attempt_retention_is_seven_days_after_the_first_outcome() {
     let f = Fixture::new("hub-retention");
     let path = descriptor(&f, "attempt.db");

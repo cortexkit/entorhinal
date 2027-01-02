@@ -153,6 +153,12 @@ CREATE TABLE removed_project (
 );";
 
 const ATTEMPT_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// A held role is renewed every 20 seconds, and no caller asks for an old
+/// renewal's result again. Kept for a week, they were most of this table.
+const RENEWAL_RETENTION_MS: i64 = 60 * 60 * 1_000;
+/// Bounds the write transaction of one pass over a table that has collected
+/// a week of renewals.
+const RENEWALS_PER_PRUNE: i64 = 2_000;
 
 pub(crate) const V30_HUB_MOVE: &str = r#"
 CREATE TABLE hub_log_entry (
@@ -1458,19 +1464,39 @@ impl RegistryStore {
             .map_err(RegistryError::Store)
     }
 
-    /// Prune concluded requests whose outcomes are at least seven days old.
-    /// Open attempts never expire, regardless of when they were sent.
+    /// Prune concluded requests whose outcomes are at least seven days old, and
+    /// lease renewals after an hour. Open attempts never expire, regardless of
+    /// when they were sent, except a renewal that a stop interrupted: once a
+    /// later one of the same role has landed, it can't land any more.
     pub fn prune_hub_attempts(&self, now_ms: i64) -> Result<usize, RegistryError> {
         let Some(cutoff) = now_ms.checked_sub(ATTEMPT_RETENTION_MS) else {
             return Ok(0);
         };
         self.db
             .with_conn_fenced(|tx| {
-                tx.execute(
+                let renewals = now_ms.saturating_sub(RENEWAL_RETENTION_MS);
+                let mut pruned = tx.execute(
+                    "DELETE FROM hub_attempt WHERE rowid IN (
+                       SELECT rowid FROM hub_attempt
+                        WHERE outcome_at_ms <= ?1 AND step = 'role.renew'
+                        ORDER BY outcome_at_ms LIMIT ?2)",
+                    [renewals, RENEWALS_PER_PRUNE],
+                )?;
+                pruned += tx.execute(
+                    "DELETE FROM hub_attempt WHERE outcome IS NULL AND step = 'role.renew'
+                       AND EXISTS (SELECT 1 FROM hub_attempt later
+                        WHERE later.outcome_at_ms > ?1 AND later.step = 'role.renew'
+                          AND later.key = hub_attempt.key
+                          AND later.expected > hub_attempt.expected
+                          AND json_extract(later.outcome, '$.status') = 'landed')",
+                    [renewals],
+                )?;
+                pruned += tx.execute(
                     "DELETE FROM hub_attempt WHERE outcome_at_ms <= ?1 AND NOT (
                        request_key GLOB 'hub.reconcile:*' AND EXISTS (SELECT 1 FROM pending_reconcile))",
                     [cutoff],
-                )
+                )?;
+                Ok(pruned)
             })
             .map_err(RegistryError::Store)
     }
