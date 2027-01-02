@@ -187,10 +187,11 @@ struct Reader<'a> {
 #[cfg(feature = "test-fixtures")]
 impl ReadConnection {
     pub(crate) fn benchmark_readers(&self) -> rusqlite::Result<Vec<[i32; 3]>> {
-        self.readers()
-            .idle
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .map(|(_, conn)| crate::memory_benchmark::sqlite_memory(conn))
+            .map(crate::memory_benchmark::sqlite_memory)
             .collect()
     }
 }
