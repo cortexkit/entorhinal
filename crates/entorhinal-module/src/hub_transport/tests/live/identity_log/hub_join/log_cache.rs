@@ -213,12 +213,14 @@ async fn hub_join_report_drops_a_rewound_or_replaced_prefix() {
     let replaced = preview.report().await;
     assert_eq!(replaced["fleet_computers"], json!(["New branch"]));
     assert_ne!(replaced["report_digest"], original["report_digest"]);
-    assert_eq!(
-        preview.requests(),
-        std::iter::once(short_head)
-            .chain(1..=short_head)
-            .collect::<Vec<_>>()
-    );
+    // The reader that looks for keys in the background may find the changed tip
+    // at the same moment and read the entries, too. So don't count the reads.
+    let mut reads = preview.requests();
+    assert_eq!(reads.first(), Some(&short_head));
+    reads.remove(0);
+    reads.sort_unstable();
+    reads.dedup();
+    assert_eq!(reads, (1..=short_head).collect::<Vec<_>>());
     preview.forget_prefix();
     assert_eq!(preview.report().await, replaced);
 }
