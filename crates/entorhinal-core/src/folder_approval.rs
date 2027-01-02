@@ -104,6 +104,8 @@ pub struct Checkout {
     git_folder: Option<crate::workspace_approval::FolderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason_code: Option<binding::IdentityReason>,
+    #[serde(skip)]
+    timed_out: bool,
 }
 
 impl Checkout {
@@ -121,6 +123,7 @@ impl Checkout {
             folder: None,
             git_folder: None,
             reason_code: Some(failure.reason),
+            timed_out: failure.timed_out,
         })
     }
 
@@ -135,6 +138,7 @@ impl Checkout {
             folder: None,
             git_folder: None,
             reason_code: None,
+            timed_out: false,
         };
         let common = match binding::root_location_now(root) {
             Ok(binding::RootLocation::Git(common)) => common,
@@ -293,7 +297,11 @@ impl RootSnapshot {
                 .reason_code
                 .clone()
                 .zip(self.checkout.reason.clone())
-                .map(|(reason, message)| binding::IdentityFailure::new(reason, message))
+                .map(|(reason, message)| binding::IdentityFailure {
+                    reason,
+                    message,
+                    timed_out: self.checkout.timed_out,
+                })
         }
     }
 
@@ -1103,9 +1111,7 @@ impl ApproveProjectsRequest {
         for project in projects {
             for root in &project.roots {
                 if let Some(failure) = root.identity_failure() {
-                    detail.get_or_insert_with(
-                        || json!({"reason": failure.reason, "root": root.root}),
-                    );
+                    detail.get_or_insert_with(|| failure.detail(&root.root));
                     refused.push(format!(
                         "{} is unverifiable: {}",
                         quote_folder(&root.root),
@@ -1389,6 +1395,88 @@ mod tests {
     use crate::remote_apply::RemoteEntry;
     use crate::{HubContinuation, HubRoots};
     use std::rc::Rc;
+
+    #[test]
+    fn binding_reports_timed_out_only_when_the_folder_read_expires() {
+        let f = Fixture::new("folder-timed-out");
+        let readable = f.dir("readable");
+        let unreadable = f.dir("unreadable");
+        f.store
+            .register(RegisterRequest {
+                project_id: Some("pj-folders".into()),
+                name: "Folders".into(),
+                roots: vec![readable.clone(), unreadable.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        f.store.bind_root(&readable, "test").unwrap();
+        std::fs::remove_dir(&unreadable).unwrap();
+        std::fs::write(&unreadable, b"not a folder").unwrap();
+
+        let project = FolderWrite::Approve {
+            path: readable.clone(),
+            actor: "test".into(),
+            project: true,
+        };
+        let batch = FolderWrite::ApproveProjects(ApproveProjectsRequest {
+            canonical_roots: vec![readable.clone()],
+            expected: BTreeSet::new(),
+            request_key: None,
+            actor: None,
+        });
+        let check = |expected_timeout| {
+            let listing = serde_json::to_value(f.store.enumerate(None).unwrap()).unwrap();
+            let resolved = serde_json::to_value(f.store.resolve(&readable).unwrap()).unwrap();
+            for records in [
+                &listing["projects"][0]["rootRecords"],
+                &resolved["rootRecords"],
+            ] {
+                let record = records
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|record| record["root"] == unreadable)
+                    .unwrap();
+                assert_eq!(record["identity"], "unverifiable");
+                assert_eq!(record.get("timedOut"), expected_timeout);
+            }
+            for request in [&project, &batch] {
+                let Err(RegistryError::Domain {
+                    code,
+                    detail: Some(detail),
+                    ..
+                }) = request.precheck(&f.store, 1)
+                else {
+                    panic!("approval should refuse an unreadable root");
+                };
+                assert_eq!(code, "root_not_bound");
+                assert_eq!(detail["reason"], "folder_unreadable");
+                assert_eq!(detail["root"], unreadable);
+                assert_eq!(detail.get("timed_out"), expected_timeout);
+            }
+        };
+
+        check(None);
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        RegistryStore::before_root_read(unreadable.clone(), move || {
+            let _ = stalled.recv();
+        });
+        check(Some(&json!(true)));
+        let Err(RegistryError::Domain {
+            code,
+            detail: Some(detail),
+            ..
+        }) = f.store.resolve(&unreadable)
+        else {
+            panic!("resolving the stalled folder itself should fail");
+        };
+        assert_eq!(code, "root_identity_unverifiable");
+        assert_eq!(
+            detail,
+            json!({"reason":"folder_unreadable", "root":unreadable, "timed_out":true})
+        );
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn folder_approval_accepts_an_in_place_git_upgrade_after_precheck() {
