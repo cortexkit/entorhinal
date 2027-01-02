@@ -263,6 +263,14 @@
     {
       "base": "good/minimum",
       "limit": "fragment or raster data picture",
+      "name": "svg-url-comment",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-url-comment/background-light.svg",
+      "rule": "theme_svg_style_url"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "fragment or raster data picture",
       "name": "svg-address",
       "path": "background-light.svg",
       "replacement": "bad/svg-address/background-light.svg",
@@ -406,7 +414,7 @@
           {
             "bytes": 1297,
             "path": "ck.json",
-            "sha256": "4b2f9460de761d9553b6120442e77c4248bf53a8d3d2212ae77fb51536be118a"
+            "sha256": "1bcd43fc020ce8eef35a1a05b6cca860f685c56333abaf397f8a30c06adb0f2a"
           },
           {
             "bytes": 18,
@@ -414,9 +422,9 @@
             "sha256": "4b28e740f5052fe27edd3df355a9e737347fcc96c007cad4c8d86e5fd12e118e"
           },
           {
-            "bytes": 220,
+            "bytes": 438,
             "path": "theme.json",
-            "sha256": "3bb0b4cf4315ec2caacda799564a6d5d49c80a393845facb4005c84612f35302"
+            "sha256": "5d65e490aa0a8d8de279f34452f0f1de1a4717073a799524a59dd45c277012cb"
           }
         ],
         "modes": [

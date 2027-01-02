@@ -5,10 +5,26 @@
       "program": "pattern.wasm"
     }
   },
+  "later": [
+    true,
+    -0.5
+  ],
   "light": {
+    "colors": {
+      "ink": "#171513",
+      "link": null
+    },
     "ground": {
-      "file": "background-light.jpg"
+      "file": "background-light.jpg",
+      "kind": "picture",
+      "veil": 0.28
     }
   },
-  "schema": "alfonso.theme/v1"
+  "schema": "alfonso.theme/v1",
+  "shape": {
+    "card": 16
+  },
+  "space": {
+    "inside": 1.15
+  }
 }

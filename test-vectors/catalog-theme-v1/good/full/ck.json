@@ -31,9 +31,9 @@
       "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22"
     },
     {
-      "bytes": 220,
+      "bytes": 438,
       "path": "theme.json",
-      "sha256": "3bb0b4cf4315ec2caacda799564a6d5d49c80a393845facb4005c84612f35302"
+      "sha256": "5d65e490aa0a8d8de279f34452f0f1de1a4717073a799524a59dd45c277012cb"
     }
   ],
   "kind": "theme",
