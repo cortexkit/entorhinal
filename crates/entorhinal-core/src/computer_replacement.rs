@@ -415,6 +415,7 @@ impl RegistryStore {
                          rejoin_roots = NULL, rejoin_target_position = NULL WHERE id = 1",
                     [],
                 )?;
+                crate::restored_joins::clear_for_adoption(self.store_folder())?;
                 row.kept_handled = true;
                 Ok(Some(row))
             })
@@ -540,6 +541,8 @@ mod tests {
         for table in volatile.into_iter().chain(deferred) {
             assert_eq!(count(table), 1, "fixture did not populate {table}");
         }
+        let restored_joins = store.store_folder().join(crate::restored_joins::FILE);
+        std::fs::write(&restored_joins, b"prior restore history").unwrap();
         store
             .record_replacement_notice(notice("keep", 20, ReplacementState::Kept))
             .unwrap();
@@ -549,6 +552,7 @@ mod tests {
                 .unwrap()
                 .applied
         );
+        assert!(!restored_joins.exists());
         for table in volatile {
             assert_eq!(count(table), 0, "keep left rows in volatile {table}");
         }

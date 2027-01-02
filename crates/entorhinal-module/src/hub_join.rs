@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use entorhinal_core::{
     agent::OPERATOR_SUMMARY_LIMIT,
     hub_join::{JoinPlan, PendingJoin},
-    RegistryStore,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -312,10 +311,30 @@ impl ProjectsHandler {
         crate::encode_result(result)
     }
 
-    pub(super) fn hub_join_history(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+    pub(super) fn hub_join_history(&self, mut params: Value) -> Result<Vec<u8>, HandlerError> {
+        let restored_from = params
+            .as_object_mut()
+            .and_then(|map| map.remove("restored_from"));
+        // Check the remaining request the same way as before so unknown
+        // members still get the same refusal as hub.join_status.
         let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
-        let joins = self.with_store(RegistryStore::hub_join_history)?;
-        crate::encode_result(json!({"joins":joins,"incarnation":self.incarnation}))
+        let restored_from: bool =
+            serde_json::from_value(restored_from.unwrap_or(Value::Bool(false)))
+                .map_err(crate::invalid_params)?;
+        let result = self.with_store(|store| {
+            let joins = store.hub_join_history()?;
+            let mut result = json!({"joins":joins,"incarnation":self.incarnation});
+            if restored_from {
+                let entries = entorhinal_core::restored_joins::read(store.store_folder())
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "could not read restored-joins.json");
+                        Vec::new()
+                    });
+                result["restored_from"] = json!(entries);
+            }
+            Ok(result)
+        })?;
+        crate::encode_result(result)
     }
 
     pub(super) async fn hub_join_report(

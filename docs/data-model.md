@@ -2,7 +2,7 @@
 
 A Fonso is your long-lived AI partner.
 
-entorhinal keeps everything in one SQLite database per machine: the registry
+entorhinal keeps its registry in one SQLite database per machine: the registry
 journal, the tables derived from it, and machine-local operational state. This
 document lists the tables, says which are shared through the hub's identity log and
 which stay on the machine, and describes the journal and migrations.
@@ -41,6 +41,16 @@ Code: `crates/entorhinal-core/src/lib.rs` (opening, migrations 1, 2, 5 and 8),
   if the object is too large, computers are dropped from the end without
   shortening names. Backup and Restore captures it after the database and uses
   it only for the preview. It never places the backed-up file in the live store.
+- **Restored join history.** The private `restored-joins.json` beside the
+  database lets Magic Context catch up on project ID changes from a restored
+  computer. Its versioned JSON contains `v: 1` and `restored_from`, with the
+  eight most recently restored source computers, newest first. Each entry has
+  a `machine_id` and that backup's completed `joins` in sequence order. Restore
+  replaces the entry for a source computer, and undo restores the prior file.
+  An own-backup restore that keeps its group and its database join history
+  needs no new entry. The file is not part of the backup catalog. Joining or
+  leaving a group keeps it; foreign-store adoption and computer replacement
+  clear it when they also clear the database join history.
 
 Tests: `open_retries_while_a_predecessor_still_holds_the_lease`,
 `open_gives_up_on_a_lease_held_past_the_budget`,

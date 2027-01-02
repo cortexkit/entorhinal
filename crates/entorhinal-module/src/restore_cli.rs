@@ -589,7 +589,11 @@ impl OfflineCall<'_> {
             let mut answer = Answer::new(AnswerResult::Placed, "The local store was restored.");
             answer.here_now = under_lease?;
             placement.map_err(restore_error)?;
-            first_start::end_folder_watch(&self.data_dir)?;
+            if let Err(error) = first_start::end_folder_watch(&self.data_dir) {
+                undo_restore_swap(&self.data_dir, undo_dir, &self.descriptor)
+                    .map_err(restore_error)?;
+                return Err(error);
+            }
             answer.needs_bytes = Some(0);
             answer
         };

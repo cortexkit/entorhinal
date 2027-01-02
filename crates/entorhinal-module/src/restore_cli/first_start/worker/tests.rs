@@ -48,6 +48,7 @@ impl FakeService {
             retire_names: Default::default(),
             plan_digest: self.reply.plan_sha256.clone().unwrap(),
             document_digest: "1".repeat(64),
+            join_undo: None,
             stage,
         }
     }

@@ -36,6 +36,11 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
   project in succession, read before and after a module restart. Use join
   history to catch up on every completed join, and join status to see a join in
   progress.
+- `join-history-restored.json` shows the opt-in `restored_from: true` replies
+  after a whole-store takeover, a restore within the same group, and an own
+  backup that keeps its group. The requests with `{}` still omit the field.
+  Treat each restored computer's joins as a separate history, keyed by its
+  `machine_id`; its sequence numbers are not from this computer's store.
 - `join-status-agent-names.json` shows two completed joins. The first has a
   project ID remap, a Fonso ID remap, and an `agent_name` change. The second
   has only an `agent_name` change. In each join the target fleet claimed the

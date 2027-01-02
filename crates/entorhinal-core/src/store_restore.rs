@@ -22,7 +22,8 @@ use rusqlite::{params, Connection, OpenFlags, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    check_schema_compatibility, open_immutable_store, RegistryError, RegistryStore, SCHEMA_VERSION,
+    check_schema_compatibility, open_immutable_store, restored_joins, RegistryError, RegistryStore,
+    SCHEMA_VERSION,
 };
 
 mod fleet;
@@ -405,15 +406,18 @@ const LIVE_ENTRIES: &[&str] = &[
     "catalog",
     "engram-catalog.json",
     PLAN_FACTS_FOLDER,
+    restored_joins::FILE,
     "session-moves",
 ];
 const STAGING: &str = "store.db.restore-staging";
+const JOINS_STAGING: &str = "restored-joins.json.restore-staging";
 const STAGING_ENTRIES: &[&str] = &[
     STAGING,
     "store.db.restore-staging-wal",
     "store.db.restore-staging-shm",
     "store.db.restore-staging-journal",
     "store.db.restore-staging.lease",
+    JOINS_STAGING,
 ];
 const UNDO_MARKER: &str = "undo-marker.json";
 const UNDO_MARKER_TEMP: &str = "undo-marker.json.tmp";
@@ -509,7 +513,7 @@ fn remove_staging(data_dir: &Path, include_db: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
@@ -517,7 +521,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn create_private_file(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -556,7 +560,7 @@ fn validate_layout(
     Ok(())
 }
 
-fn validate_undo_dir(data_dir: &Path, undo_dir: &Path) -> Result<PathBuf, OfflineRestoreError> {
+pub fn validate_undo_dir(data_dir: &Path, undo_dir: &Path) -> Result<PathBuf, OfflineRestoreError> {
     let undo_dir = undo_dir.canonicalize()?;
     let data_dir = data_dir.canonicalize()?;
     if undo_dir == data_dir
@@ -577,6 +581,15 @@ fn live_lease(descriptor: &StorageDescriptor) -> Result<StoreLease, OfflineResto
         StoreError::Lease(cortexkit_lease::LeaseError::Held { .. }) => OfflineRestoreError::InUse,
         error => OfflineRestoreError::Store(RegistryError::Store(error)),
     })
+}
+
+/// Hold the writer lease while placing or undoing files beside the stopped store.
+pub fn lock_offline_restore(
+    data_dir: &Path,
+    descriptor: &StorageDescriptor,
+) -> Result<StoreLease, OfflineRestoreError> {
+    validate_layout(descriptor, data_dir)?;
+    live_lease(descriptor)
 }
 
 /// Probe the writer's advisory lock without opening the database or advancing
@@ -735,11 +748,13 @@ fn stage_and_adopt_backup_store_inner(
         ));
     }
     let staging = data_dir.join(STAGING);
+    let staging_joins = data_dir.join(JOINS_STAGING);
     let result = (|| {
         remove_staging(data_dir, true)?;
         copy_staging(&resolved_backup, &staging, inspection.file_bytes, progress)?;
         let store = RegistryStore::open_restore_staging(descriptor, &staging, &lease)?;
         let staged_fleet = store.restore_fleet()?;
+        let mut backup_joins = None;
         let inventory = if staged_fleet.id.is_some()
             && adoption.preserve_fleet_for.is_some()
             && adoption.preserve_fleet_for == staged_fleet.origin.as_deref()
@@ -747,6 +762,9 @@ fn stage_and_adopt_backup_store_inner(
             floors::preserve(&store, &data_dir.join("store.db"), &staged_fleet)?;
             store.restore_inventory()?
         } else {
+            if restored_joins::is_machine_id(adoption.source_machine_id) {
+                backup_joins = Some(store.hub_join_history()?);
+            }
             store.apply_replacement_restore(
                 adoption.source_machine_id,
                 adoption.restore_run,
@@ -768,6 +786,17 @@ fn stage_and_adopt_backup_store_inner(
         }
         drop(store);
         remove_staging(data_dir, false)?;
+        if let Some(joins) = backup_joins {
+            let mut entries = restored_joins::read(data_dir).unwrap_or_default();
+            restored_joins::remember(&mut entries, adoption.source_machine_id, joins);
+            restored_joins::write(&staging_joins, entries)?;
+        } else if let Some(previous) =
+            restored_joins::read_bytes(&data_dir.join(restored_joins::FILE))?
+        {
+            // Keeping the database's own history does not add a restored entry.
+            // Keep any entries from other restores, and let undo save the original file.
+            restored_joins::replace_bytes(&staging_joins, &previous)?;
+        }
         refuse_live_sidecars(data_dir)?;
         let mut moved = Vec::new();
         for &entry in LIVE_ENTRIES {
@@ -792,6 +821,9 @@ fn stage_and_adopt_backup_store_inner(
         sync_dir(data_dir)?;
         fs::rename(&staging, data_dir.join("store.db"))?;
         fs::create_dir(data_dir.join("catalog"))?;
+        if entry_exists(&staging_joins)? {
+            fs::rename(&staging_joins, data_dir.join(restored_joins::FILE))?;
+        }
         sync_dir(data_dir)?;
         Ok(inventory)
     })();

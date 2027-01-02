@@ -153,7 +153,10 @@ fn adopt_store_clears_local_state_keeps_shared() {
     let journal = snapshot(&f.store, "registry_journal");
     let generation = f.store.generation().unwrap();
     let waiting_revision = f.store.agent_waiting_revision().unwrap();
+    let restored_joins = f.store.store_folder().join(crate::restored_joins::FILE);
+    std::fs::write(&restored_joins, b"prior restore history").unwrap();
     f.store.adopt_store(NEW, false, 3).unwrap();
+    assert!(!restored_joins.exists());
     // This independent list makes omitting any cleared table observable.
     for table in [
         "self_identity",
@@ -286,7 +289,10 @@ fn adopt_store_same_machine_changes_only_origin() {
     seed_local(&f.store);
     let tables = f.store.read(|c| c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT IN ('store_origin','cortexkit_fence') ORDER BY name")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()).unwrap();
     let before: Vec<_> = tables.iter().map(|t| snapshot(&f.store, t)).collect();
+    let restored_joins = f.store.store_folder().join(crate::restored_joins::FILE);
+    std::fs::write(&restored_joins, b"prior restore history").unwrap();
     f.store.adopt_store(NEW, true, 3).unwrap();
+    assert_eq!(std::fs::read(restored_joins).unwrap(), b"prior restore history");
     for (table, rows) in tables.iter().zip(before) {
         assert_eq!(snapshot(&f.store, table), rows, "same-machine kept {table}");
     }

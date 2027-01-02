@@ -7,8 +7,12 @@ use cortexkit_restore::{
     What,
 };
 use cortexkit_store_types::StorageDescriptor;
-use entorhinal_core::store_restore::{
-    check_offline_restore_lease, missing_restore_project_folders, OfflineHereInspection,
+use entorhinal_core::{
+    restored_joins,
+    store_restore::{
+        lock_offline_restore, missing_restore_project_folders, validate_undo_dir,
+        OfflineHereInspection,
+    },
 };
 use serde_json::{json, Map};
 
@@ -19,6 +23,7 @@ use super::{
 use crate::restore_ops::{comes_back_fonsos, confirmed_retire_ids};
 
 mod authority;
+mod join_undo;
 mod project_folders;
 mod state;
 mod worker;
@@ -35,7 +40,7 @@ impl OfflineCall<'_> {
         here: OfflineHereInspection,
         check_only: bool,
     ) -> Decision<Answer> {
-        let ((plan, _), run) = self
+        let ((plan, step), run) = self
             .verified
             .zip(self.run)
             .ok_or_else(|| joined_refusal(codes::RUN_UNKNOWN, None))?;
@@ -76,13 +81,14 @@ impl OfflineCall<'_> {
                 format!("{subject} can be brought back from the fleet."),
             )
         } else {
-            check_offline_restore_lease(&self.data_dir, &self.descriptor).map_err(restore_error)?;
+            let _lease =
+                lock_offline_restore(&self.data_dir, &self.descriptor).map_err(restore_error)?;
             let projects = missing_restore_project_folders(
                 &self.data_dir.join("store.db"),
                 backup.inspection.resident_folder_projects.clone(),
             )
             .map_err(state_error)?;
-            let work = Work {
+            let mut work = Work {
                 run: run.into(),
                 lost: lost.into(),
                 fleet: backup
@@ -100,6 +106,7 @@ impl OfflineCall<'_> {
                     .canonical_digest()
                     .map_err(|_| joined_refusal(codes::RUN_UNKNOWN, None))?,
                 document_digest: backup.digest.clone(),
+                join_undo: None,
                 stage: Stage::Prepared,
             };
             let mut todo = Cause::new(TAKEOVER_TODO, Group::WAIT);
@@ -140,7 +147,7 @@ impl OfflineCall<'_> {
             answer
                 .extra
                 .insert("todo_sentences".into(), sentences.into());
-            publish(&self.data_dir, &work, backup)?;
+            publish(&self.data_dir, &mut work, backup, step.undo.as_deref())?;
             answer
         };
         answer.here_now = here_now;
@@ -149,14 +156,18 @@ impl OfflineCall<'_> {
     }
 }
 
-fn publish(data: &Path, work: &Work, backup: &PreparedBackup) -> Decision<()> {
+fn publish(
+    data: &Path,
+    work: &mut Work,
+    backup: &PreparedBackup,
+    undo: Option<&Path>,
+) -> Decision<()> {
     let restored = Restored::take(data).map_err(folder_error)?;
-    if let Some(previous) = Work::read(data).map_err(state_error)? {
-        if previous.run == work.run
+    if let Some(mut previous) = Work::read(data).map_err(state_error)? {
+        let same_run = previous.run == work.run
             && previous.plan_digest == work.plan_digest
-            && previous.document_digest == work.document_digest
-            && (restored.is_some() || !matches!(previous.stage, Stage::Prepared))
-        {
+            && previous.document_digest == work.document_digest;
+        if same_run && (restored.is_some() || !matches!(previous.stage, Stage::Prepared)) {
             if matches!(previous.stage, Stage::Cancelled { .. } | Stage::Refused) {
                 return Err(joined_refusal(codes::RUN_UNKNOWN, None));
             }
@@ -173,6 +184,15 @@ fn publish(data: &Path, work: &Work, backup: &PreparedBackup) -> Decision<()> {
                 "An earlier Fonso restore is still waiting to finish.",
             ));
         }
+        if matches!(previous.stage, Stage::Prepared) {
+            // If publication stopped after writing the work file, reuse its
+            // snapshot, not the live file which may already contain the new entry.
+            if same_run {
+                work.join_undo = previous.join_undo.take();
+            } else if let Some(snapshot) = previous.join_undo {
+                snapshot.restore(data).map_err(state_error)?;
+            }
+        }
     } else if restored.is_some() {
         return Err(refused(
             codes::IN_USE,
@@ -187,10 +207,52 @@ fn publish(data: &Path, work: &Work, backup: &PreparedBackup) -> Decision<()> {
     {
         return Err(joined_refusal(codes::RUN_UNKNOWN, None));
     }
+    let entries = if restored_joins::is_machine_id(&work.lost) {
+        let undo = undo.ok_or_else(|| joined_refusal(codes::RUN_UNKNOWN, None))?;
+        let undo = validate_undo_dir(data, undo).map_err(restore_error)?;
+        let previous = if let Some(snapshot) = &work.join_undo {
+            snapshot.previous().map_err(state_error)?
+        } else {
+            let previous = restored_joins::read_bytes(&data.join(restored_joins::FILE))
+                .map_err(state_error)?;
+            work.join_undo =
+                Some(join_undo::JoinUndo::save(undo, previous.as_deref()).map_err(state_error)?);
+            previous
+        };
+        let mut entries = previous.as_deref().map_or_else(Vec::new, |bytes| {
+            restored_joins::decode(bytes).unwrap_or_default()
+        });
+        let joins = restored_joins::read_backup(&backup.path).map_err(|error| {
+            super::backup_error(
+                entorhinal_core::store_restore::OfflineInspectError::Corrupt(error.to_string()),
+            )
+        })?;
+        restored_joins::remember(&mut entries, &work.lost, joins);
+        Some(entries)
+    } else {
+        None
+    };
     remove(data, REFUSED_NAME).map_err(state_error)?;
     remove(data, PROGRESS_NAME).map_err(state_error)?;
     work.write(data).map_err(state_error)?;
-    Restored::write(data, &backup.handoff, crate::unix_millis() as u64).map_err(folder_error)
+    let placed = (|| {
+        if let Some(entries) = entries {
+            restored_joins::write(&data.join(restored_joins::FILE), entries)
+                .map_err(state_error)?;
+        }
+        Restored::write(data, &backup.handoff, crate::unix_millis() as u64).map_err(folder_error)
+    })();
+    if placed.is_err() {
+        if let Some(snapshot) = &work.join_undo {
+            snapshot.restore(data).map_err(state_error)?;
+        }
+        remove(data, RESTORED_NAME).map_err(state_error)?;
+        if work.join_undo.take().is_some() {
+            // The service can discard the undo folder after a failed placement.
+            work.write(data).map_err(state_error)?;
+        }
+    }
+    placed
 }
 
 pub(super) fn undo(
@@ -198,19 +260,31 @@ pub(super) fn undo(
     descriptor: &StorageDescriptor,
     run: &str,
 ) -> Decision<Option<Answer>> {
+    // The initial read lets whole-store undo handle runs without takeover work.
+    if !Work::read(data)
+        .map_err(state_error)?
+        .is_some_and(|work| work.run == run)
+    {
+        return Ok(None);
+    }
+    let _lease = lock_offline_restore(data, descriptor).map_err(restore_error)?;
     let Some(mut work) = Work::read(data)
         .map_err(state_error)?
         .filter(|work| work.run == run)
     else {
         return Ok(None);
     };
-    check_offline_restore_lease(data, descriptor).map_err(restore_error)?;
     let took = match work.stage {
         Stage::Complete { took, .. } | Stage::Cancelled { took } => took,
         Stage::Prepared => false,
         _ => entorhinal_core::store_restore::restore_take_recorded(&data.join("store.db"), run)
             .map_err(state_error)?,
     };
+    if !matches!(work.stage, Stage::Cancelled { .. }) {
+        if let Some(snapshot) = &work.join_undo {
+            snapshot.restore(data).map_err(state_error)?;
+        }
+    }
     work.stage = Stage::Cancelled { took };
     work.project_folders = None;
     work.confirmed.clear();

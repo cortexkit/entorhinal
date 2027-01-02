@@ -13,6 +13,8 @@ use cortexkit_restore::{
 use cortexkit_test_support::{ckdev_binary, ScratchDir};
 use entorhinal_core::RegistryStore;
 
+#[path = "restore_cli/restored_joins.rs"]
+mod restored_joins;
 #[path = "../src/restore_cli/test_support.rs"]
 mod support;
 
@@ -370,7 +372,8 @@ fn restore_cli_binary_run_authorizes_check_place_and_undo_over_local_socket() {
     drop(live);
     let original = fs::read(data.join("store.db")).unwrap();
 
-    let sock_path = root.join("s.sock");
+    // Use the per-process scratch root directly to fit macOS's Unix socket path limit.
+    let sock_path = cortexkit_test_support::scratch_root().join("r");
     let conn_path = root.join("subc.json");
     let info = ConnectionInfo {
         schema: SCHEMA_VERSION,
@@ -612,7 +615,7 @@ fn restore_cli_binary_run_authorizes_check_place_and_undo_over_local_socket() {
         Some(&conn_path),
         [
             "--undo".into(),
-            undo.into_os_string(),
+            undo.as_os_str().into(),
             "--run".into(),
             "rr_local_ok".into(),
             "--json".into(),
@@ -641,6 +644,21 @@ fn restore_cli_binary_run_authorizes_check_place_and_undo_over_local_socket() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(old_service.answer.code, codes::RUN_UNKNOWN);
 
+    restored_joins::verified_group_restores(root, &conn_path, |step, own| {
+        let mut reply = build_reply("rr_join_history", step.phase, vec![]);
+        reply.step = Some(step);
+        let plan = reply.plan.as_mut().unwrap();
+        plan.here.machine_id = THIS_BOX.into();
+        plan.this_computer = own;
+        plan.lost = (!own).then(|| cortexkit_restore::plan::LostComputer {
+            machine_id: PEER_BOX.into(),
+            ..Default::default()
+        });
+        reply.plan_sha256 = Some(plan.canonical_digest().unwrap());
+        *current_response.lock().unwrap() = (FrameType::Response, json!(reply));
+    });
+
     let _ = stop_tx.send(());
     server_thread.join().unwrap();
+    fs::remove_file(sock_path).unwrap();
 }

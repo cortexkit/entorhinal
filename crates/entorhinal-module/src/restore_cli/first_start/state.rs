@@ -27,6 +27,8 @@ pub(super) struct Work {
     pub retire_names: BTreeMap<String, BTreeSet<String>>,
     pub plan_digest: String,
     pub document_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_undo: Option<super::join_undo::JoinUndo>,
     pub stage: Stage,
 }
 

@@ -60,6 +60,7 @@ fn saved_work(projects: &[&str]) -> Work {
         retire_names: BTreeMap::new(),
         plan_digest: "1".repeat(64),
         document_digest: "2".repeat(64),
+        join_undo: None,
         stage: Stage::Complete {
             took: true,
             marked: true,

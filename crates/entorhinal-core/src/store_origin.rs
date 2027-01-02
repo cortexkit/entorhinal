@@ -312,6 +312,9 @@ impl RegistryStore {
             tx.execute("DELETE FROM store_origin", [])?;
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;
             refresh.apply(tx, now)?;
+            if !same_machine {
+                crate::restored_joins::clear_for_adoption(self.store_folder())?;
+            }
             Ok(true)
         }).map_err(RegistryError::Store)?;
         if !adopted {
