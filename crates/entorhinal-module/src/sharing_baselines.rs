@@ -1957,9 +1957,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=90)
-                    .chain([i64::from(entorhinal_core::SCHEMA_VERSION)])
-                    .collect::<Vec<_>>(),
+                (28..=i64::from(entorhinal_core::SCHEMA_VERSION)).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }

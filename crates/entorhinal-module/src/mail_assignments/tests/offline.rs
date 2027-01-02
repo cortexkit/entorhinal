@@ -279,6 +279,11 @@ pub(super) async fn record_offline_and_unverified(records: &mut BTreeMap<&'stati
             "operator_declined",
         ),
         (
+            "commit-not-verified-just-cancelled.json",
+            &f.prompt.declined_recently,
+            "operator_declined",
+        ),
+        (
             "commit-not-verified-not-shown.json",
             &f.prompt.unavailable,
             "operator_presence_unavailable",

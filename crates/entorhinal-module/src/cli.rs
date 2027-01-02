@@ -1519,7 +1519,10 @@ impl CallFailure {
                     }
                     _ => "",
                 };
-                let message = if code == "operator_presence_unavailable" {
+                let message = if matches!(
+                    code.as_str(),
+                    "operator_presence_unavailable" | "operator_declined"
+                ) {
                     match message.split_once("\n  detail:") {
                         Some((head, _)) => head,
                         None if message.starts_with("detail:") => "",

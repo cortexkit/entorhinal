@@ -2082,6 +2082,11 @@ mod tests {
             "catalog.check_updates",
             "catalog.installed_watch",
             "catalog.read_blob",
+            crate::themes::AVAILABLE,
+            crate::themes::PREVIEW,
+            crate::themes::READ,
+            crate::themes::INSTALLED,
+            crate::themes::PUBLISHED,
             "catalog.publishable_scopes",
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.read_member",
@@ -2296,6 +2301,8 @@ mod tests {
             "mail.prepare",
             "mail.commit",
             "mail.restriction_ack",
+            crate::themes::INSTALL,
+            crate::themes::REMOVE,
         ];
         for (kind, names) in [
             ("query", expected_queries.as_slice()),
@@ -2364,6 +2371,7 @@ mod tests {
                 "catalog-review-picks-grant/v1",
                 "catalog-review-flow-template-text/v1",
                 "catalog-review-flow-template-words/v1",
+                crate::themes::CAPABILITY,
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
                 "agent-data-refs/v1",
