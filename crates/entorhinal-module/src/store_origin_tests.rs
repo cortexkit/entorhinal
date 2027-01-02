@@ -30,6 +30,17 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned();
+        // A retired Fonso keeps its row, and no question may count it.
+        let body = store.agent_mutation("agent.create",json!({"role":"assistant","workspace_id":null,"name":"Bob","tag":"retired","request_key":"bob"}),1).unwrap();
+        let retired =
+            &serde_json::from_slice::<Value>(&body).unwrap()["result"]["agent"]["agent_id"];
+        store
+            .agent_mutation(
+                "agent.dispose",
+                json!({"agent_id":retired,"request_key":"retire-bob"}),
+                1,
+            )
+            .unwrap();
         for i in 0..projects {
             store
                 .register(entorhinal_core::RegisterRequest {

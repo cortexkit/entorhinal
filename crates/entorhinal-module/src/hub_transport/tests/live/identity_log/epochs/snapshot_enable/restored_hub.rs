@@ -413,8 +413,8 @@ impl Machine {
 
 fn vault(rig: &IdentityRig, own: &str) -> ScopedVault {
     let fleet = Arc::new(Fleet::default());
-    // Another computer of the account is paired, but follows its own list. It
-    // never says here what it can read, so it must not hold up this one.
+    // Another computer of the account is paired, but hasn't joined this shared
+    // list. It never says here what it can read, so it must not hold it up.
     let other = if own == A { B } else { A };
     roster(&fleet, rig, &[own, other]);
     ScopedVault {
@@ -593,7 +593,7 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
     let restored_fleet = crate::hub_identity_log::fleet_id(&installed).unwrap();
     let pending = vault
         .keys
-        .mint(&[format!("fed-computer:{A}")], &[])
+        .mint(&[A, B].map(|id| format!("fed-computer:{id}")), &[])
         .await
         .unwrap();
 
