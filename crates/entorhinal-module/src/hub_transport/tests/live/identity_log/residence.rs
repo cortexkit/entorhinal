@@ -242,9 +242,13 @@ async fn role_claims_v1_hub_read_reports_only_live_peer_holder() {
     })
     .await;
     let _lease = owner.role_leases.baseline_lease(role, 1);
-    let own = role_read(owner, role);
-    assert_eq!(own["held_here"], true);
-    assert_eq!(own["held_elsewhere"], false);
+    // The owner hears of the second record on its own; while it takes it in,
+    // it isn't ready and claims nothing.
+    until(|| {
+        let own = role_read(owner, role);
+        own["held_here"] == true && own["held_elsewhere"] == false
+    })
+    .await;
 
     handler.health.hub.mark_bucket_reset();
     let stale = role_read(handler, role);
