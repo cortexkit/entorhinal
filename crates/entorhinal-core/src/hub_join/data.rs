@@ -1087,10 +1087,15 @@ impl JoinPlan {
             summary.push("Your name and details come from your other computers.".into());
         }
         let (dropped_pins, dropped_packages) = losses.packages(&living_carried, &mut summary);
+        // A computer that was in this group before is still one of its members.
+        // The person is asked which others it goes with, so leave it out.
         let mut fleet_computers: Vec<_> = b
             .rows("member_name")
             .iter()
-            .filter(|row| fleet.living_members.contains(text(row, "author")))
+            .filter(|row| {
+                let author = text(row, "author");
+                author != own_box && fleet.living_members.contains(author)
+            })
             .map(|row| {
                 text(row, "display_name")
                     .split(|ch: char| ch.is_whitespace() && !crate::prompt_text::is_invisible(ch))
@@ -1412,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn hub_join_reports_only_living_fleet_computers() {
+    fn hub_join_reports_only_the_other_living_computers() {
         let local = Fixture::new("join-living-local");
         let fleet = Fixture::new("join-living-fleet");
         fleet
@@ -1424,14 +1429,15 @@ mod tests {
             .db
             .with_conn_fenced(|tx| {
                 tx.execute_batch(
-                    "UPDATE identity_log_state SET last_applied_position=3;
+                    "UPDATE identity_log_state SET last_applied_position=4;
                  INSERT INTO member_name(author,display_name) VALUES
-                    ('box-b','Kitchen table'),('box-c','Old computer');",
+                    ('box-a','Workshop'),('box-b','Kitchen table'),('box-c','Old computer');",
                 )?;
                 for (position, kind, id) in [
                     (1, "member.key", "box-b"),
                     (2, "member.admitted", "box-c"),
                     (3, "member.removed", "box-c"),
+                    (4, "member.key", "box-a"),
                 ] {
                     crate::hub_store::replay_membership(
                         tx,
