@@ -149,6 +149,16 @@ fn locked(reply: &Value) -> BTreeMap<&str, &str> {
         .collect()
 }
 
+/// The kept releases of `catalog.installed` with the tokens they wait for.
+fn held_for(inventory: &Value) -> BTreeMap<&str, Value> {
+    inventory["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| Some((row["name"].as_str()?, row.get("held_for")?.clone())))
+        .collect()
+}
+
 #[tokio::test]
 async fn catalog_install_target_capability_missing_holds_active_release_without_blocking_other_changes(
 ) {
@@ -274,6 +284,13 @@ async fn catalog_install_target_capability_missing_holds_active_release_without_
     assert_eq!(locked(&generation)[CRON_FLOW], "1".repeat(32));
     assert!(generation["active"].get("skipped").is_none());
 
+    let inventory = result(f.op(Principal::Direct, INSTALLED, json!({})).await);
+    let tokens = json!(["cap/basal.cron@1"]);
+    assert_eq!(
+        held_for(&inventory),
+        BTreeMap::from([(CRON_FLOW, tokens.clone()), (DEPENDENCY, tokens)])
+    );
+
     result(
         f.op(
             Principal::Direct,
@@ -294,6 +311,10 @@ async fn catalog_install_target_capability_missing_holds_active_release_without_
             .version,
         NEW
     );
+    // The active generation was made for the selection before this edit, so it
+    // can't tell whether the release still stays.
+    let inventory = result(f.op(Principal::Direct, INSTALLED, json!({})).await);
+    assert_eq!(held_for(&inventory), BTreeMap::new());
     let edited = result(f.op(consumer.clone(), GENERATION, json!({})).await);
     assert_eq!(locked(&edited)[DEPENDENCY], "1".repeat(32));
     assert!(!locked(&edited).contains_key(ADDED));

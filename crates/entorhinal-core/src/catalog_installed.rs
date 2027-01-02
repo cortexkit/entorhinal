@@ -14,7 +14,10 @@ use crate::{
     catalog_agent::CatalogPin,
     catalog_blob::read_verified,
     catalog_install_target::approval::{local_approval_needed, selected_requires_root},
-    catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
+    catalog_install_target::{
+        root_kind_name, InstallPin, InstallSelection, InstallSkipReason, SkipReasonReply,
+        SkippedInstallPackage,
+    },
     catalog_updates::{read_updates, InstalledUpdate, UpdateCheckStatus},
     catalog_use::Membership,
     project_pack::PackIdentity,
@@ -122,6 +125,14 @@ struct InstalledPackage {
     #[serde(skip_serializing_if = "Option::is_none")]
     required_by: Option<BTreeSet<String>>,
     here: Here,
+    /// Only on a skipped row.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    skipped: Option<SkipReasonReply>,
+    /// The missing capabilities that keep this release here although the
+    /// install set names another one, or none. Without it, an active release
+    /// that isn't pinned is on its way out, or a change is still being prepared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_for: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_here: Option<ApprovalHere>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +357,7 @@ struct GenerationFacts {
     connect_refs: BTreeMap<String, String>,
     skipped: BTreeMap<String, SkippedInstallPackage>,
     skipped_pins: Vec<CatalogPin>,
+    held: BTreeMap<String, Vec<String>>,
 }
 
 struct Generation {
@@ -511,12 +523,7 @@ impl<'a> Readiness<'a> {
         if self.ready.is_some_and(|g| g.includes(pin)) {
             return (Here::Waiting, Some(self.waiting_for.clone()));
         }
-        if self
-            .ready
-            .into_iter()
-            .chain(self.active)
-            .any(|g| g.skips(pin, &self.selection_digest))
-        {
+        if self.skip_reason(pin).is_some() {
             return (Here::Skipped, None);
         }
         if self
@@ -529,14 +536,29 @@ impl<'a> Readiness<'a> {
         (Here::Unknown, None)
     }
 
+    /// Why this release is left out here. The generation that waits to take
+    /// effect knows better than the active one.
+    fn skip_reason(&self, pin: &CatalogPin) -> Option<&'a InstallSkipReason> {
+        self.ready
+            .into_iter()
+            .chain(self.active)
+            .filter(|g| g.skips(pin, &self.selection_digest))
+            .find_map(|g| g.facts.skipped.get(&pin.name))
+            .map(|skip| &skip.reason)
+    }
+
+    /// Only the generation made for the current selection can say that a release
+    /// stays. An older one may hold what has been removed since.
+    fn held_for(&self, pin: &CatalogPin) -> Option<Vec<String>> {
+        self.ready
+            .or(self.active)
+            .filter(|g| g.digest == self.selection_digest && g.includes(pin))
+            .and_then(|g| g.facts.held.get(&pin.name).cloned())
+    }
+
     fn waits_for_capability(&self, pin: &CatalogPin) -> bool {
-        self.ready.into_iter().chain(self.active).any(|g| {
-            g.facts
-                .skipped
-                .get(&pin.name)
-                .is_some_and(|skip| skip.reason.tokens().is_some())
-                && g.skips(pin, &self.selection_digest)
-        })
+        self.skip_reason(pin)
+            .is_some_and(|reason| reason.tokens().is_some())
     }
 }
 
@@ -607,6 +629,12 @@ fn read_installed(
         .into_iter()
         .map(|((_, _, kind), (pin, pinned))| {
             let (here, waiting_for) = readiness.here(pin);
+            let skipped = (here == Here::Skipped)
+                .then(|| readiness.skip_reason(pin).map(SkipReasonReply::from))
+                .flatten();
+            let held_for = (here == Here::Active && !pinned)
+                .then(|| readiness.held_for(pin))
+                .flatten();
             let source = pin.source.catalog();
             let publisher =
                 source.map(|_| certified_set.publisher(&PackIdentity::from_pin(pin), kind));
@@ -641,6 +669,8 @@ fn read_installed(
                     None
                 },
                 here,
+                skipped,
+                held_for,
                 approval_here,
                 update: pinned.then(|| offers.remove(&pin.name)).flatten(),
                 updated_automatically: if pinned {

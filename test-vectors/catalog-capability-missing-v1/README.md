@@ -28,14 +28,16 @@ vectors in `crates/entorhinal-catalog/tests/vectors/ck-catalog-v1/`) and
 `installed.json` records `catalog.installed`:
 
 - `installed-with-capability-missing`: the cron flow shows `here: "skipped"`,
-  the same as other skips. It has no reason member.
+  and, from 0.1.192 on, the same `reason` and `tokens` as
+  `catalog.install_status`.
 - `installed-after-capability-provided`: after the new generation is
   acknowledged, both flows are `here: "active"`.
 
 `held-install-status.json`, `held-installed.json` and `held-install-generation.json`
 record the receiving computer with `@example/cron-flow@1.0.0` already active
 when the shared set names `2.0.0`, which needs the cron token. Install status
-lists `2.0.0` as skipped, installed shows it alongside active `1.0.0`, and the
+lists `2.0.0` as skipped, installed shows it alongside active `1.0.0` with the
+token in `held_for` on both kept releases, and the
 consumer's generation contains only `1.0.0` of that flow. A dependency no
 longer in the shared set is still in the closure and `locked` while `1.0.0`
 needs it. After the module update, `2.0.0` is active, with no skip, separate

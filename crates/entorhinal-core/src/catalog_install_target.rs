@@ -1279,6 +1279,27 @@ impl InstallSkipReason {
     }
 }
 
+/// The reason as `catalog.install_status` and `catalog.installed` tell it, so
+/// that both say the same about one package. Not the stored form below.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkipReasonReply {
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<Vec<String>>,
+}
+
+impl From<&InstallSkipReason> for SkipReasonReply {
+    fn from(reason: &InstallSkipReason) -> Self {
+        Self {
+            reason: reason.code(),
+            module: reason.module().map(str::to_owned),
+            tokens: reason.tokens().map(<[String]>::to_vec),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredSkip", into = "StoredSkip")]
 pub struct SkippedInstallPackage {

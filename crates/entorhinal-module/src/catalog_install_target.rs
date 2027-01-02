@@ -17,7 +17,7 @@ use entorhinal_core::catalog_agent::{
 use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstallEdit, InstallGenerationFacts,
     InstallGenerationGraph, InstallPin, InstallSelection, InstallSkipReason, InstallUpdate,
-    InstalledBy, SkippedInstallPackage, LEGACY_INCARNATION,
+    InstalledBy, SkipReasonReply, SkippedInstallPackage, LEGACY_INCARNATION,
 };
 use entorhinal_core::catalog_pin_source::PREFIX as GITHUB;
 use entorhinal_core::RegistryStore;
@@ -3121,16 +3121,16 @@ impl ProjectsHandler {
         let mut active = Value::Null;
         let mut ready = Vec::new();
         for (generation, facts) in snapshot.generations {
-            let skipped: Vec<_> = facts.skipped.iter().map(|(name, package)| {
-                let mut row = json!({"name":name,"version":package.version,"reason":package.reason.code()});
-                if let Some(module) = package.reason.module() {
-                    row["module"] = json!(module);
-                }
-                if let Some(tokens) = package.reason.tokens() {
-                    row["tokens"] = json!(tokens);
-                }
-                row
-            }).collect();
+            let skipped: Vec<_> = facts
+                .skipped
+                .iter()
+                .map(|(name, package)| {
+                    let mut row = json!(SkipReasonReply::from(&package.reason));
+                    row["name"] = json!(name);
+                    row["version"] = json!(package.version);
+                    row
+                })
+                .collect();
             let summary = json!({"generation_id":generation.generation_id,"state":generation.state,"skipped":skipped});
             if matches!(generation.state.as_str(), "active" | "degraded") {
                 active = summary;

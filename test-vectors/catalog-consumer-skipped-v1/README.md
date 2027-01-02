@@ -48,7 +48,8 @@ and detail `{module_id, field: "skipped"}`, like other malformed replies.
   generation holds only the ability; packages reached only through a skipped
   package are listed as `dependent_skipped`.
 - `installed-with-module-off`: `catalog.installed` reports the flow with
-  `here: "skipped"`, the same as a `no_consumer` skip. It has no reason member.
+  `here: "skipped"` and, from 0.1.192 on, the same `reason` and `module` as
+  `catalog.install_status`.
 - `ready-after-module-on`: once the daemon no longer lists Service Connections
   as turned off, the next pass prepares a new generation. The consumer checks
   the flow again, and the new ready generation skips nothing.
