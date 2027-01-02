@@ -713,9 +713,10 @@ async fn identity_watches_share_one_fleet_build_per_generation() {
     }
     assert_eq!(
         builds(),
-        1,
-        "watches opened at one generation share its fleet"
+        4,
+        "sequential openings do not retain a fleet between calls"
     );
+    assert!(!f.handler.watches.has_fleet_reply());
     for receiver in &mut receivers {
         assert_eq!(notice(receiver)["kind"], "resync");
     }
@@ -725,13 +726,31 @@ async fn identity_watches_share_one_fleet_build_per_generation() {
         json!({"agent_id":HEAD,"name":"Shared","request_key":"rename"}),
     )
     .await;
-    for watch in &mut watches {
+    for (index, watch) in watches.iter_mut().enumerate() {
         debounce(watch.as_mut()).await;
+        assert_eq!(f.handler.watches.has_fleet_reply(), index < 3);
     }
-    assert_eq!(builds(), 2, "one commit costs one build, not one per watch");
+    assert_eq!(builds(), 5, "one commit costs one build, not one per watch");
     let notices = receivers.iter_mut().map(notice).collect::<Vec<_>>();
     assert_eq!(notices[0]["agents"][0]["displayName"], "Shared");
     assert!(notices.iter().all(|changed| changed == &notices[0]));
+
+    f.success(
+        CORE,
+        "agent.rename",
+        json!({"agent_id":HEAD,"name":"Shared again","request_key":"rename-again"}),
+    )
+    .await;
+    let cancelled = watches.pop().unwrap();
+    for watch in &mut watches {
+        debounce(watch.as_mut()).await;
+    }
+    assert!(f.handler.watches.has_fleet_reply());
+    sinks.last().unwrap().cancel.send_replace(true);
+    assert!(matches!(cancelled.await, HandlerOutcome::Streamed));
+    assert!(!f.handler.watches.has_fleet_reply());
+    assert_eq!(builds(), 6);
+
     for (sink, watch) in sinks.iter().zip(watches) {
         sink.cancel.send_replace(true);
         assert!(matches!(watch.await, HandlerOutcome::Streamed));
