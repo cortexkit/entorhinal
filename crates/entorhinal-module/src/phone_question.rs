@@ -2,7 +2,6 @@
 
 use entorhinal_core::{agent::OPERATOR_SUMMARY_LIMIT, prompt_text::quote_untrusted, CrossingLink};
 use serde_json::{json, Map, Value};
-use std::cmp::Reverse;
 
 /// For questions that grow in another language: French needs up to 20 letters
 /// more than English, and the phone shows no more than the service allows.
@@ -106,43 +105,28 @@ impl PhoneQuestion {
         question
     }
 
-    /// Cut the longest name first, each in its middle, and never the sentence. The
-    /// service refuses a longer question without showing it.
+    /// Shorten the longest names to one common length, each in its middle, and
+    /// never the sentence. The service refuses a longer question without showing it.
     fn fit(&mut self, limit: usize) {
-        let mut excess = self.summary().chars().count().saturating_sub(limit);
-        let mut fields: Vec<_> = self.names.iter_mut().map(|(_, value)| value).collect();
+        let whole: Vec<_> = self.names.iter().map(|(_, name)| name.clone()).collect();
         // Count the escaped names as shown, not the lengths in the store.
-        fields.sort_by_cached_key(|field| Reverse(quoted_len(field)));
-        for field in &mut fields {
-            if excess == 0 {
-                break;
-            }
-            let before = quoted_len(field);
-            // Leave room for both ends even if one character needs an escape.
-            let edge = field
-                .chars()
-                .next()
-                .into_iter()
-                .chain(field.chars().next_back())
-                .map(|ch| quoted_len(&ch.to_string()) - 2)
-                .max()
-                .unwrap_or(0);
-            let limit = before.saturating_sub(excess).max(3 + 2 * edge);
-            if limit < before {
-                **field = cut_name(field, limit);
-                excess = excess.saturating_sub(before - quoted_len(field));
-            }
-        }
-        // A question with several names can exceed the limit even after cutting
-        // the middle out of each one, if the letters at both ends need escapes.
-        for field in fields {
-            if excess == 0 {
-                break;
-            }
-            let before = quoted_len(field);
-            if before > 3 {
-                *field = cut_name(field, before.saturating_sub(excess).max(3));
-                excess = excess.saturating_sub(before - quoted_len(field));
+        let longest = whole.iter().map(|name| quoted_len(name)).max().unwrap_or(0);
+        // First leave every name both of its ends, even if those letters need an
+        // escape. Only if that isn't enough, cut further.
+        for keep_ends in [true, false] {
+            for length in (3..=longest).rev() {
+                if self.summary().chars().count() <= limit {
+                    return;
+                }
+                for ((_, name), whole) in self.names.iter_mut().zip(&whole) {
+                    let least = if keep_ends { shortest(whole) } else { 3 };
+                    let length = length.max(least);
+                    *name = if length < quoted_len(whole) {
+                        cut_name(whole, length)
+                    } else {
+                        whole.clone()
+                    };
+                }
             }
         }
     }
@@ -188,6 +172,19 @@ impl PhoneQuestion {
 
 fn quoted_len(raw: &str) -> usize {
     quote_untrusted(raw).chars().count()
+}
+
+/// The quoted length of a name of which only the first and last letter are left.
+fn shortest(name: &str) -> usize {
+    let edge = name
+        .chars()
+        .next()
+        .into_iter()
+        .chain(name.chars().next_back())
+        .map(|ch| quoted_len(&ch.to_string()) - 2)
+        .max()
+        .unwrap_or(0);
+    3 + 2 * edge
 }
 
 fn cut_name(raw: &str, limit: usize) -> String {
