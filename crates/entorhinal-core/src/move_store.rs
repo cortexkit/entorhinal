@@ -2617,6 +2617,7 @@ mod tests {
                     own: Some(HERE),
                     target_must_be_member: false,
                     hub_offline: false,
+                    own_lists: None,
                 },
                 0,
                 None,

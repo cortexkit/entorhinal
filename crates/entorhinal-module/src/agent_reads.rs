@@ -2370,6 +2370,7 @@ mod tests {
                 "hub-admit-target/v1",
                 "hub-admit-member/v1",
                 "hub-leave/v1",
+                "hub-own-lists/v1",
                 "permission-recovery/v1",
                 "mail-assignments/v1",
                 "mail-assignments-phone/v1",

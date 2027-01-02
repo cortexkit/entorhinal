@@ -79,6 +79,14 @@ back to the earlier list. If the restore already made a new list on this
 computer's hub, taking it back may set that list aside and fill an empty hub
 from the earlier store before sharing resumes.
 
+### After unpairing your other computers
+
+If this computer followed another one and no other computer is paired here,
+you can make this one your main computer. It keeps its projects, folders and
+Fonsos. Fonsos that ran somewhere else stay marked that way, and archived
+Fonsos stay archived. If you pair the computers again later, they can join
+normally.
+
 ## Join from another machine
 
 A machine can join without a review only with an **empty** registry: no

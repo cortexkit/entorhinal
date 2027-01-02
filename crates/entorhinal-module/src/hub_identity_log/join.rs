@@ -242,7 +242,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let sql = &runtime.sql;
         let Some(saved) = sql
             .run(deadline, "pending_hub_join", |s| {
-                if s.hub_leave_reserved()? {
+                if s.hub_leave_reserved()? || s.hub_own_start_held()? {
                     return Err(crate::hub_leave::held());
                 }
                 Ok(s.pending_hub_join()?)

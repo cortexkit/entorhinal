@@ -23,6 +23,8 @@ struct HubFixture {
     aliases: Vec<(String, String)>,
 }
 
+mod own_start;
+
 impl HubFixture {
     async fn new(name: &str) -> Self {
         Self::with_hubs(

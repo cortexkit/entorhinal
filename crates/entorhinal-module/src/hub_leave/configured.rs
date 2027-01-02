@@ -33,7 +33,7 @@ pub(super) fn check_origin(
 }
 
 impl ProjectsHandler {
-    pub(super) async fn leave_configured_hub(&self) -> Result<HubRef, HandlerError> {
+    pub(crate) async fn leave_configured_hub(&self) -> Result<HubRef, HandlerError> {
         #[cfg(test)]
         if let Some(status) = self
             .health
@@ -53,7 +53,7 @@ impl ProjectsHandler {
             .await
     }
 
-    pub(super) fn leave_selection(&self, configured: &HubRef) -> SelectedHub {
+    pub(crate) fn leave_selection(&self, configured: &HubRef) -> SelectedHub {
         SelectedHub {
             id: configured.id.clone(),
             generation: configured.generation,

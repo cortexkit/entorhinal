@@ -140,6 +140,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "hub_seed_epoch_marker",
     "hub_move_admission",
     "hub_move_committed_hold",
+    "hub_own_start",
     "hub_move_receipt",
     "hub_leave_reservation",
     "hub_leave_receipt",

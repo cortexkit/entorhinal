@@ -307,6 +307,7 @@ impl Split {
                         own: Some(B),
                         target_must_be_member: false,
                         hub_offline: false,
+                        own_lists: None,
                     },
                     700,
                     Some(vec![])

@@ -40,6 +40,13 @@ pub struct MoveRequest<'a> {
     pub own: Option<&'a str>,
     pub target_must_be_member: bool,
     pub hub_offline: bool,
+    pub own_lists: Option<OwnLists<'a>>,
+}
+
+pub struct OwnLists<'a> {
+    pub join_id: Option<&'a str>,
+    pub selected: Option<&'a crate::hub_leave::SelectedHub>,
+    pub observed: bool,
 }
 
 impl<'a> From<&'a str> for MoveRequest<'a> {
@@ -50,12 +57,25 @@ impl<'a> From<&'a str> for MoveRequest<'a> {
             own: None,
             target_must_be_member: false,
             hub_offline: false,
+            own_lists: None,
         }
     }
 }
 
 impl MoveRequest<'_> {
     fn target_key(&self) -> Cow<'_, str> {
+        if let Some(own) = &self.own_lists {
+            let mut key = format!(
+                "{}{}",
+                crate::hub_own_start::PREFIX,
+                self.target.flatten().unwrap_or_default()
+            );
+            if let Some(join_id) = own.join_id {
+                key.push(':');
+                key.push_str(join_id);
+            }
+            return key.into();
+        }
         match self.target {
             None => "".into(),
             Some(None) if self.target_must_be_member => "member:null".into(),
@@ -143,7 +163,8 @@ pub(crate) fn clear_committed_hold(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn observe_switch(conn: &Connection, target: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM hub_move_committed_hold WHERE request_key IN (
-             SELECT request_key FROM hub_move_receipt WHERE target_hub_id=?1)",
+             SELECT request_key FROM hub_move_receipt WHERE target_hub_id=?1)
+           AND request_key NOT IN (SELECT request_key FROM hub_own_start)",
         [target],
     )?;
     Ok(())
@@ -181,7 +202,7 @@ fn recovery_open(
     conn: &Connection,
     request: &MoveRequest<'_>,
 ) -> rusqlite::Result<Option<HubMoveAdmission>> {
-    if request.hub_offline {
+    if request.hub_offline && request.own_lists.is_none() {
         return Ok(None);
     }
     let Some(hub) = installed_id(conn)? else {
@@ -228,6 +249,7 @@ impl RegistryStore {
         now_ms: i64,
     ) -> Result<Option<HubMoveAdmission>, RegistryError> {
         let request = request.into();
+        self.check_own_start_request(&request)?;
         self.read(
             |conn| match target_member::precheck(conn, &request, now_ms)? {
                 Ok(None) => Ok(Ok(recovery_open(conn, &request)?)),
@@ -243,6 +265,7 @@ impl RegistryStore {
         live: Option<Vec<String>>,
     ) -> Result<HubMoveAdmission, RegistryError> {
         let request = request.into();
+        self.check_own_start_request(&request)?;
         self.db.with_conn_fenced(|tx| {
             match target_member::precheck(tx, &request, now_ms)? {
                 Ok(None) => (),
@@ -264,7 +287,11 @@ impl RegistryStore {
             if let Some(refusal) = recovery_open(tx, &request)? {
                 return Ok(Ok(refusal));
             }
-            if !readiness(tx)? {
+            if let Some(own) = &request.own_lists {
+                if let Err(error) = crate::hub_own_start::check_admission(tx, request.own, own.join_id, own.selected, own.observed)? {
+                    return Ok(Err(error));
+                }
+            } else if !readiness(tx)? {
                 return Ok(Ok(HubMoveAdmission::BackfillIncomplete));
             }
             let own = request.own.filter(|own| crate::member_box::valid_id(own));
@@ -283,7 +310,7 @@ impl RegistryStore {
                     return Ok(Err(e));
                 }
             }
-            let persistent = cross_fleet || committed_hold(tx)?;
+            let persistent = request.own_lists.is_some() || cross_fleet || committed_hold(tx)?;
             let until = now_ms.saturating_add(HOLD_MS);
             tx.execute(
                 "UPDATE identity_log_state SET hub_move_hold_until_ms=?1, hub_move_hold_key=?2,
@@ -295,6 +322,36 @@ impl RegistryStore {
         }).map_err(RegistryError::Store)?
     }
 
+    fn check_own_start_request(&self, request: &MoveRequest<'_>) -> Result<(), RegistryError> {
+        if request.own_lists.is_none() {
+            return Ok(());
+        }
+        if request.target.flatten() != request.own
+            || request.target.flatten().is_none()
+            || request.target_must_be_member
+            || !request.own.is_some_and(crate::member_box::valid_id)
+        {
+            return Err(crate::mutations::domain(
+                "invalid_request",
+                "Choose this computer as your main computer.",
+            ));
+        }
+        if let Some(fence) = self.fence() {
+            return Err(fence.refusal());
+        }
+        if self.pending_restore_hub_start()?.is_some()
+            || crate::store_restore::read_restore_undone(self.store_folder())
+                .map_err(|error| RegistryError::Database(error.to_string()))?
+                .is_some()
+        {
+            return Err(crate::mutations::domain(
+                "recovery_open",
+                "Let this computer finish taking back the restore first.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn cancel_hub_move(
         &self,
         now_ms: i64,
@@ -303,6 +360,20 @@ impl RegistryStore {
     ) -> Result<bool, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
+                if let Some(key) = expected_key {
+                    if let Some(start) = crate::hub_own_start::pending(tx)?.filter(|start| start.request_key == key) {
+                        if !callosum {
+                            return Ok(Err(crate::hub_leave::held()));
+                        }
+                        if start.step != crate::hub_own_start::WAITING {
+                            return Ok(Err(crate::hub_leave::not_cancellable()));
+                        }
+                        tx.execute("DELETE FROM hub_own_start WHERE request_key=?1", [key])?;
+                        tx.execute("DELETE FROM hub_move_committed_hold WHERE request_key=?1", [key])?;
+                        tx.execute("UPDATE hub_move_receipt SET committed=0,target_hub_id=NULL WHERE request_key=?1", [key])?;
+                        return Ok(Ok(true));
+                    }
+                }
                 if callosum {
                     if let Some(key) = expected_key {
                         if move_receipt(tx, key)?.is_some_and(|(committed, _)| committed) {
@@ -344,6 +415,7 @@ impl RegistryStore {
         join_target: Option<&str>,
     ) -> Result<(), RegistryError> {
         self.db.with_conn_fenced(|tx| {
+            let own_lists = own_start_key(tx, key)?;
             match move_receipt(tx, key)? {
                 Some((false, _)) => return Ok(Err(crate::hub_leave::reused())),
                 Some((true, Some(saved))) if target != Some(saved.as_str()) => return Ok(Err(crate::hub_leave::reused())),
@@ -366,7 +438,13 @@ impl RegistryStore {
                         [key],
                     )?;
                     clear_hold(tx)?;
+                    if own_lists {
+                        crate::hub_own_start::commit(tx, key)?;
+                    }
                 }
+            }
+            if own_lists {
+                return Ok(Ok(()));
             }
             if let Some(target) = target {
                 let matched = join_target == Some(target)
@@ -528,6 +606,11 @@ fn existing_admission(
     request: &MoveRequest<'_>,
     now_ms: i64,
 ) -> rusqlite::Result<Result<Option<HubMoveAdmission>, RegistryError>> {
+    if request.own_lists.is_some() {
+        if let Some(fence) = crate::computer_replacement::read_fence(conn)? {
+            return Ok(Err(fence.refusal()));
+        }
+    }
     if crate::hub_leave::reserved(conn)? {
         return Ok(Err(crate::hub_leave::held()));
     }
@@ -553,7 +636,9 @@ fn existing_admission(
                 "SELECT EXISTS(SELECT 1 FROM hub_move_committed_hold WHERE request_key=?1)",
                 [key],
                 |r| r.get::<_, bool>(0),
-            )?;
+            )?
+            || (request.own_lists.is_some()
+                && move_receipt(conn, key)?.is_some_and(|(committed, _)| committed));
         return Ok(Ok(Some(
             if still_held && saved_target == request.target_key().as_ref() {
                 if was_persistent {
@@ -566,10 +651,17 @@ fn existing_admission(
             },
         )));
     }
-    if persistent.is_some() {
+    if persistent.is_some() || crate::hub_own_start::held(conn)? {
         return Ok(Err(crate::hub_leave::held()));
     }
     Ok(Ok(live.map(|(until, _)| HubMoveAdmission::Held(until))))
+}
+
+pub(crate) fn own_start_key(conn: &Connection, key: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hub_move_admission WHERE request_key=?1 AND target GLOB 'own-lists:*')",
+        [key], |r| r.get(0),
+    )
 }
 
 fn move_receipt(conn: &Connection, key: &str) -> rusqlite::Result<Option<(bool, Option<String>)>> {

@@ -2354,6 +2354,12 @@ pub(crate) fn replay_journal(
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         crate::placement::replay_facts(tx, &value)?;
         let request = value.get("request").cloned().unwrap_or(value);
+        if op == "hub.own_start" {
+            crate::hub_own_start::clear_old_projection(tx)?;
+            enabled = false;
+            first_history = false;
+            continue;
+        }
         if op == "store.adopt" {
             match request["restoreMode"].as_str() {
                 Some("last_computer") => {

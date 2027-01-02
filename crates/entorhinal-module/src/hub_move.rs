@@ -383,7 +383,14 @@ struct Admit {
     target_machine_id: Option<Option<String>>,
     #[serde(default)]
     target_must_be_member: bool,
+    #[serde(default)]
+    own_lists: bool,
+    #[serde(default)]
+    join_id: Option<String>,
 }
+
+mod own_start;
+pub(super) use own_start::plain_refusal as own_start_refusal;
 
 impl Admit {
     fn for_store<'a>(&'a self, handler: &'a ProjectsHandler) -> MoveRequest<'a> {
@@ -393,6 +400,13 @@ impl Admit {
             own: handler.health.origin.daemon_id(),
             target_must_be_member: self.target_must_be_member,
             hub_offline: handler.health.hub.explicitly_offline(),
+            own_lists: self
+                .own_lists
+                .then_some(entorhinal_core::hub_move::OwnLists {
+                    join_id: self.join_id.as_deref(),
+                    selected: None,
+                    observed: false,
+                }),
         }
     }
 }
@@ -439,20 +453,28 @@ impl ProjectsHandler {
             if let Some(target) = &request.target_hub_id {
                 crate::hub_leave::check_hex(target, 64, "target_hub_id")?;
             }
-            self.move_sql(received, move |handler| {
-                handler.with_store(|store| {
-                    let now = handler.hub_move_clock_ms(store)?;
-                    handler.health.hub.movement.with_join_target(|target| {
-                        store.commit_hub_move(
-                            &request.request_key,
-                            request.target_hub_id.as_deref(),
-                            now,
-                            target,
-                        )
+            let own = self
+                .move_sql(received, move |handler| {
+                    handler.with_store(|store| {
+                        let now = handler.hub_move_clock_ms(store)?;
+                        handler.health.hub.movement.with_join_target(|target| {
+                            store.commit_hub_move(
+                                &request.request_key,
+                                request.target_hub_id.as_deref(),
+                                now,
+                                target,
+                            )
+                        })?;
+                        Ok(store
+                            .pending_hub_own_start()?
+                            .is_some_and(|start| start.request_key == request.request_key))
                     })
                 })
-            })
-            .await?;
+                .await?;
+            if own {
+                self.health.hub.movement.set_join_target(None)?;
+                self.wake_after_own_move();
+            }
             return crate::encode_result(json!({}));
         }
         if method == CANCEL {
@@ -470,23 +492,51 @@ impl ProjectsHandler {
                     "request_key is required for callosum hub.cancel_move",
                 ));
             }
-            let cleared = self
+            let (cleared, own) = self
                 .move_sql(received, move |handler| {
                     handler.with_store(|store| {
                         let now = handler.hub_move_clock_ms(store)?;
-                        store.cancel_hub_move(now, request.request_key.as_deref(), callosum)
+                        let own = store.hub_own_start_held()?;
+                        Ok((
+                            store.cancel_hub_move(now, request.request_key.as_deref(), callosum)?,
+                            own,
+                        ))
                     })
                 })
                 .await?;
+            if cleared && own {
+                self.wake_after_own_move();
+            }
             return crate::encode_result(json!({"cleared": cleared}));
         }
         let targeting = params.get("target_machine_id").is_some()
-            || params.get("target_must_be_member").is_some();
+            || params.get("target_must_be_member").is_some()
+            || params.get("own_lists").is_some()
+            || params.get("join_id").is_some();
+        let member_flag = params.get("target_must_be_member").is_some();
         let request: Admit = if targeting {
             crate::hub_leave::parse(params)?
         } else {
             serde_json::from_value(params).map_err(crate::invalid_params)?
         };
+        if request.own_lists {
+            if member_flag {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "Choose this computer as your main computer.",
+                ));
+            }
+            return self
+                .admit_own_start(std::sync::Arc::new(request), received)
+                .await
+                .map_err(own_start_refusal);
+        }
+        if request.join_id.is_some() {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "The join review is only for starting on this computer.",
+            ));
+        }
         if request.request_key.is_empty() {
             return Err(HandlerError::new(
                 "invalid_request",
@@ -514,6 +564,19 @@ impl ProjectsHandler {
         {
             return admission_reply(self, result).await;
         }
+        let live = self.open_moves_for_hub_admission(received).await;
+        let result = self
+            .move_sql(received, move |handler| {
+                handler.with_store(|store| {
+                    let now = handler.hub_move_clock_ms(store)?;
+                    store.admit_hub_move(request.for_store(handler), now, live)
+                })
+            })
+            .await?;
+        admission_reply(self, result).await
+    }
+
+    async fn open_moves_for_hub_admission(&self, received: Instant) -> Option<Vec<String>> {
         let shared = self.hub_shared_log.lock().unwrap().clone();
         let live = if let Some(log) = shared {
             let deadline = received + std::time::Duration::from_secs(3);
@@ -542,15 +605,7 @@ impl ProjectsHandler {
             },
             "checking for open fleet moves before hub admission"
         );
-        let result = self
-            .move_sql(received, move |handler| {
-                handler.with_store(|store| {
-                    let now = handler.hub_move_clock_ms(store)?;
-                    store.admit_hub_move(request.for_store(handler), now, live)
-                })
-            })
-            .await?;
-        admission_reply(self, result).await
+        live
     }
 
     pub(super) fn hub_move_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {

@@ -1454,6 +1454,22 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     ]);
     expected_schema.push(vec![
         json!("table"),
+        json!("hub_own_start"),
+        json!("hub_own_start"),
+        json!(concat!(
+            "CREATE TABLE hub_own_start (\n",
+            "    id INTEGER PRIMARY KEY CHECK(id=1),\n",
+            "    request_key TEXT NOT NULL,\n",
+            "    step INTEGER NOT NULL CHECK(step BETWEEN 0 AND 3),\n",
+            "    old_hub_id TEXT,\n",
+            "    old_fleet_id TEXT,\n",
+            "    renewing_hub_id TEXT,\n",
+            "    new_hub_id TEXT\n",
+            ")"
+        )),
+    ]);
+    expected_schema.push(vec![
+        json!("table"),
         json!("computer_removal"),
         json!("computer_removal"),
         json!(concat!(

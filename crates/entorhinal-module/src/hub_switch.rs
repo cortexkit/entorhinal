@@ -264,7 +264,7 @@ impl Switch {
 
     /// A session on the hub this computer has chosen. The connection can still
     /// name the hub from before its renewal.
-    async fn restore_session(
+    pub(super) async fn restore_session(
         &self,
         expected: &crate::hub_move::HubRef,
         deadline: Instant,

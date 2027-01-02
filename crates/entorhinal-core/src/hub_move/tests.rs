@@ -191,6 +191,7 @@ fn targeted<'a>(key: &'a str, target: Option<&'a str>) -> MoveRequest<'a> {
         own: Some(OWN),
         target_must_be_member: false,
         hub_offline: false,
+        own_lists: None,
     }
 }
 

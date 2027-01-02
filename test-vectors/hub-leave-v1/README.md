@@ -20,3 +20,14 @@ A named but unreachable target can be canceled without a
 
 Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_leave`.
 Verify with `sha256sum -c SHA256SUMS` from this directory.
+
+`own-start.json` covers the preview and admission for an unfinished join that
+can be called off without changing the other computers' main computer. The old
+group has three members. The recording includes missing and changed bindings,
+repeat admission, commit with a null pin, and cancellation before setup begins.
+Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_own_start_leave_served_vectors`.
+
+`own-start-cancel-admission.json` covers cancel before commitment. The
+unfinished join remains available to resume fetching its keys. An admission
+after the join starts applying is refused. Regenerate with the
+`hub_own_start_cancelled_admission_leaves_the_join_for_key_fetch` filter.

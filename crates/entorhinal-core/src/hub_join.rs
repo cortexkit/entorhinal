@@ -45,6 +45,7 @@ pub struct PendingJoin {
 }
 
 pub enum HubStartup {
+    OwnStart(crate::hub_own_start::OwnStart),
     Reconcile(crate::hub_reconcile::Incident, Option<i64>),
     Join(PendingJoin),
     Normal,
@@ -141,6 +142,9 @@ impl RegistryStore {
     /// precedence without an extra store read on every catch-up retry.
     pub fn hub_startup_checkpoint(&self) -> Result<HubStartup, RegistryError> {
         self.read(|conn| {
+            if let Some(start) = crate::hub_own_start::pending(conn)? {
+                return Ok(HubStartup::OwnStart(start));
+            }
             if let Some(incident) = crate::hub_reconcile::incident(conn)? {
                 let base = conn.query_row(
                     "SELECT hub_log_base FROM identity_log_state WHERE id=1",
@@ -149,7 +153,7 @@ impl RegistryStore {
                 )?;
                 return Ok(HubStartup::Reconcile(incident, base));
             }
-            if crate::hub_leave::reserved(conn)? {
+            if crate::hub_leave::reserved(conn)? || crate::hub_own_start::held(conn)? {
                 return Ok(HubStartup::Normal);
             }
             Ok(pending_join(conn)?.map_or(HubStartup::Normal, HubStartup::Join))
@@ -188,7 +192,7 @@ impl RegistryStore {
         let join_id = crate::hub_leave::new_id()?;
         self.db
             .with_conn_fenced(|tx| {
-                if crate::hub_leave::reserved(tx)? {
+                if crate::hub_leave::reserved(tx)? || crate::hub_own_start::held(tx)? {
                     return Ok(Err(crate::hub_leave::held()));
                 }
                 let count = pending_writes(tx)?;
@@ -225,7 +229,7 @@ impl RegistryStore {
     pub fn cancel_hub_join(&self) -> Result<bool, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
-                if crate::hub_leave::reserved(tx)? {
+                if crate::hub_leave::reserved(tx)? || crate::hub_own_start::held(tx)? {
                     return Ok(Err(crate::hub_leave::held()));
                 }
                 Ok(Ok(tx.execute(

@@ -317,7 +317,10 @@ impl RegistryStore {
         hub_head: Option<u64>,
     ) -> Result<Option<Incident>, RegistryError> {
         self.with_reconcile_changes(|tx| {
-            if installed_log(tx)?.as_ref() != Some(expected) || crate::hub_leave::reserved(tx)? {
+            if installed_log(tx)?.as_ref() != Some(expected)
+                || crate::hub_leave::reserved(tx)?
+                || crate::hub_own_start::held(tx)?
+            {
                 return Ok(None);
             }
             if let Some(open) = incident(tx)? {
@@ -454,7 +457,15 @@ impl RegistryStore {
         let path = self
             .store_folder()
             .join(format!("store.db.pre-reconcile-{now}-{}", &digest[..8]));
-        let text = unicode_path(&path)?;
+        self.preserve_local_database_copy(&path)?;
+        Ok(path)
+    }
+
+    pub(crate) fn preserve_local_database_copy(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(), RegistryError> {
+        let text = unicode_path(path)?;
         self.db
             .with_conn(|conn| conn.execute("VACUUM INTO ?1", [text]))
             .map_err(RegistryError::Store)?;
@@ -464,14 +475,14 @@ impl RegistryStore {
         std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&path)
+            .open(path)
             .and_then(|file| file.sync_all())
             .map_err(backup_io)?;
         #[cfg(unix)]
         std::fs::File::open(self.store_folder())
             .and_then(|folder| folder.sync_all())
             .map_err(backup_io)?;
-        Ok(path)
+        Ok(())
     }
 
     pub fn pending_hub_reconcile(&self) -> Result<Option<PendingReconcile>, RegistryError> {
@@ -650,7 +661,7 @@ fn unicode_path(path: &std::path::Path) -> Result<&str, RegistryError> {
         .ok_or_else(|| RegistryError::Database("reconcile backup path is not valid UTF-8".into()))
 }
 
-fn backup_io(error: std::io::Error) -> RegistryError {
+pub(crate) fn backup_io(error: std::io::Error) -> RegistryError {
     RegistryError::Database(format!("could not sync reconcile backup: {error}"))
 }
 

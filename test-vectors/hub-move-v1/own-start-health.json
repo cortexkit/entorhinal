@@ -1,0 +1,7 @@
+[
+  {"detail":"hub_seeding","summary":"Getting this computer ready to sync on its own."},
+  {"detail":"own_start_bus_update","summary":"Update CortexKit to use this as your main computer."},
+  {"detail":"own_start_vault_update","summary":"Update Credential Vault to use this as your main computer."},
+  {"detail":"hub_in_use","summary":"Your other computers are still using this main computer."},
+  {"detail":"fleet_epoch_capacity","summary":"Credential Vault has no room to keep the previous keys."}
+]

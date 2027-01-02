@@ -231,6 +231,55 @@ impl Worker {
                 })
                 .await
             {
+                Ok(HubStartup::OwnStart(_)) => {
+                    self.health.hub_membership.store(1, Ordering::Release);
+                    let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
+                        back_off(&mut hub_retry, &mut backoff);
+                        continue;
+                    };
+                    let result = async {
+                        let start = sql
+                            .run(deadline, "pending_hub_own_start", |store| {
+                                if let Some(fence) = store.fence() {
+                                    return Err(fence.refusal().into());
+                                }
+                                Ok(store.pending_hub_own_start()?)
+                            })
+                            .await?;
+                        if let Some(start) = start {
+                            self.hub_runtime.stop_for_join().await;
+                            self.health.hub.movement.set_join_target(None)?;
+                            Box::pin(hub_restore::start_own(
+                                &self.hub_switch,
+                                &self.hub_runtime,
+                                start,
+                                deadline,
+                            ))
+                            .await?;
+                        }
+                        Ok::<_, HandlerError>(())
+                    }
+                    .await;
+                    if let Err(error) = &result {
+                        if matches!(
+                            error.code.as_str(),
+                            "computer_removed" | "computer_replaced"
+                        ) {
+                            hub_restore::clear(&self.health);
+                        } else {
+                            hub_restore::observe_own(&self.health, Some(error));
+                        }
+                        if error.code != hub_restore::RENEWING {
+                            log_switch_result(&mut gate_error, &result);
+                        }
+                        back_off(&mut hub_retry, &mut backoff);
+                    } else {
+                        hub_restore::clear(&self.health);
+                        hub_retry = Some(Instant::now());
+                        self.wake.notify_one();
+                    }
+                    continue;
+                }
                 Ok(HubStartup::Reconcile(_, _)) => {
                     let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
                         back_off(&mut hub_retry, &mut backoff);
@@ -389,6 +438,9 @@ impl Worker {
                     back_off(&mut hub_retry, &mut backoff);
                     continue;
                 }
+            }
+            if hub_restore::observing_own(&self.health) {
+                hub_restore::clear(&self.health);
             }
             let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
                 hub_retry = Some(Instant::now() + backoff);
