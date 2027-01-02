@@ -390,10 +390,28 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value, by
             Ok(())
         })
         .unwrap();
-    let key = key(agent);
     store
-        .record_hub_kv(&key, 1, Some((bytes, Some(&body))), (handler.clock)())
+        .record_hub_kv(
+            &key(agent),
+            1,
+            Some((bytes, Some(&body))),
+            (handler.clock)(),
+        )
         .unwrap();
+    attach_observed_claims(handler, &[agent]);
+}
+
+/// Attach a caught-up read service without rewriting its accepted claims.
+pub(crate) fn attach_observed_claims(handler: &ProjectsHandler, agents: &[&str]) {
+    let store = handler.with_store(|s| Ok(s.clone())).unwrap();
+    let revisions = agents
+        .iter()
+        .map(|agent| {
+            let key = key(agent);
+            let revision = store.hub_kv_cached(&key).unwrap().unwrap().revision;
+            (key, revision)
+        })
+        .collect();
     let service = Arc::new(Residence {
         backend: Arc::new(TestBackend {
             keys: Arc::new(TestKeys::new()),
@@ -419,7 +437,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value, by
         recovery_wake: Notify::new(),
         watched: RwLock::new(Watched {
             initial: true,
-            revisions: [(key, 1)].into(),
+            revisions,
             ..Watched::default()
         }),
         node_overflow: Mutex::default(),

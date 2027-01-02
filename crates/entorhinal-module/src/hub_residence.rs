@@ -46,7 +46,8 @@ pub(super) use moves::{Position as MovePosition, RestoreTransfer, Transfer as Mo
 use role_control::role_key_name;
 #[cfg(test)]
 pub(super) use tests::{
-    install_observed_archive, install_observed_claim, install_observed_node, observe_restore_claim,
+    attach_observed_claims, install_observed_archive, install_observed_claim,
+    install_observed_node, observe_restore_claim,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
