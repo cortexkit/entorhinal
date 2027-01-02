@@ -272,16 +272,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 }
             }
             wake = retry
-                .wait(async {
-                    tokio::select! {
-                        _ = changed => Wake::Evidence,
-                        _ = pending => Wake::Pending,
-                        _ = membership.changed() => Wake::Membership,
-                        _ = committed => Wake::Registry,
-                        _ = self.sql.recovery_maintenance().notified() => Wake::Maintenance,
-                        _ = at_status(status_due) => Wake::Status,
-                    }
-                })
+                .wait(next_signal(
+                    pending,
+                    changed,
+                    async {
+                        tokio::select! {
+                            _ = membership.changed() => Wake::Membership,
+                            _ = self.sql.recovery_maintenance().notified() => Wake::Maintenance,
+                            _ = at_status(status_due) => Wake::Status,
+                        }
+                    },
+                    committed,
+                ))
                 .await;
         }
     }
@@ -597,6 +599,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     }
 }
 
+/// New evidence comes first and a registry commit last. Saving evidence signals
+/// both, and a pass woken by a commit alone is skipped if the snapshot is the
+/// same. Choosing the commit would drop the evidence signal with that pass.
+async fn next_signal(
+    pending: impl Future<Output = ()>,
+    changed: impl Future<Output = ()>,
+    other: impl Future<Output = Wake>,
+    committed: impl Future<Output = ()>,
+) -> Wake {
+    tokio::select! {
+        biased;
+        () = pending => Wake::Pending,
+        () = changed => Wake::Evidence,
+        wake = other => wake,
+        () = committed => Wake::Registry,
+    }
+}
+
 async fn at_status(due: Option<Instant>) {
     match due {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -639,6 +659,27 @@ mod tests {
         assert!(matches!(counted.recv().await, Some(Wake::Pending)));
         task.abort();
         let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn hub_recovery_evidence_is_never_dropped_for_a_commit_that_arrives_with_it() {
+        let (pending, committed) = (Notify::new(), Notify::new());
+        for _ in 0..64 {
+            pending.notify_one();
+            committed.notify_one();
+            let evidence = pending.notified();
+            tokio::pin!(evidence);
+            // As in the worker, which takes the permit before its pass.
+            evidence.as_mut().enable();
+            let wake = next_signal(
+                evidence,
+                std::future::pending(),
+                std::future::pending(),
+                committed.notified(),
+            )
+            .await;
+            assert!(matches!(wake, Wake::Pending));
+        }
     }
 
     #[test]
