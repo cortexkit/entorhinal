@@ -153,13 +153,13 @@
     {
       "code": "approve_outside_publishers_here",
       "as": "sentence",
-      "about": "Asks to trust the listed outside publishers for the current package install on this computer.",
+      "about": "With a yes, this computer also trusts the outside publishers that the card names. It holds for the releases in this installation only, not for later ones.",
       "values": []
     },
     {
       "code": "approve_project_folder_here",
       "as": "sentence",
-      "about": "Registering the project also lets Fonsos use its folder on this computer.",
+      "about": "Adding the project also lets every Fonso on this computer use its folder.",
       "values": []
     },
     {
@@ -466,7 +466,7 @@
     {
       "code": "github_skill_not_checked",
       "as": "sentence",
-      "about": "Warns that CortexKit neither checks nor revokes a skill installed from GitHub.",
+      "about": "Warns that CortexKit has not checked a skill installed from GitHub, and can't withdraw it later if it turns out to be harmful.",
       "values": []
     },
     {
@@ -506,15 +506,15 @@
       ]
     },
     {
-      "code": "memory_domain",
+      "code": "project_kind",
       "as": "label",
-      "about": "Labels the memory domain the registered project will use.",
+      "about": "Labels what kind of work a new project is for, such as Software. Its Fonsos remember things in the way that fits this kind.",
       "values": []
     },
     {
       "code": "register_project_prompt",
       "as": "sentence",
-      "about": "A Fonso asks to register the named project.",
+      "about": "A Fonso asks to add the named project, so that Fonsos can work in it.",
       "values": [
         {
           "name": "caller",
@@ -529,7 +529,7 @@
     {
       "code": "register_project_title",
       "as": "title",
-      "about": "Shows the Fonso and project in a project registration request.",
+      "about": "Shows the Fonso and the project that it wants to add.",
       "values": [
         {
           "name": "caller",

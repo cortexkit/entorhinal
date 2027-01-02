@@ -12,8 +12,8 @@
     "expires_in_ms": 600000,
     "facts": [
       {
-        "label": "Memory domain",
-        "value": "example"
+        "label": "Kind of project",
+        "value": "Software"
       }
     ],
     "kind": "consent",
@@ -24,15 +24,15 @@
       {
         "effect": "grant",
         "id": "approve_once",
-        "label": "Approve once"
+        "label": "Allow once"
       },
       {
         "effect": "decline",
         "id": "deny",
-        "label": "Deny"
+        "label": "Don't allow"
       }
     ],
-    "prompt": "Example Fonso requests permission to register project Example project.",
+    "prompt": "Example Fonso wants to add the project \"Example project\".",
     "requester_ref": "ent1:c51024dea5ad5f45be8b0ebed37c2c3c5affb9874484af2c42de13ac23dbd060",
     "require_presence": true,
     "scope": {
@@ -50,13 +50,13 @@
       "kind": "project",
       "label": "Example project"
     },
-    "title": "Example Fonso: register project Example project",
+    "title": "Example Fonso: add project Example project",
     "urgency": "high",
     "words": {
       "facts": [
         {
           "label": {
-            "code": "memory_domain"
+            "code": "project_kind"
           },
           "value": "as_written"
         }

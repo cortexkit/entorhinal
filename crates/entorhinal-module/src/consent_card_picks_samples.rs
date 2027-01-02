@@ -67,6 +67,7 @@ fn install_card(picks: CardPicks) -> Value {
         everyday: false,
         words: false,
         consumer_words: Default::default(),
+        kind_title: None,
         policy: Default::default(),
     };
     render_card(&row, &context).unwrap()

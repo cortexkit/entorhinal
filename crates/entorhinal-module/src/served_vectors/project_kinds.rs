@@ -159,6 +159,9 @@ async fn project_kind_samples_with_display_text() {
         held.unwrap().canonical,
         accepted["canonical"].as_str().unwrap()
     );
+    let title = |domain| store.project_kind_title(domain).unwrap();
+    assert_eq!(title(SOFTWARE).as_deref(), Some("Software engineering"));
+    assert_eq!(title(RESEARCH), None);
 
     sample(
         &f,

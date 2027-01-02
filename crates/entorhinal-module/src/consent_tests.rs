@@ -122,6 +122,7 @@ fn context() -> CardContext {
         everyday: false,
         words: false,
         consumer_words: Default::default(),
+        kind_title: None,
         policy: Default::default(),
     }
 }

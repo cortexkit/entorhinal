@@ -12,8 +12,8 @@
     "expires_in_ms": 600000,
     "facts": [
       {
-        "label": "Memory domain",
-        "value": "example"
+        "label": "Kind of project",
+        "value": "Software"
       }
     ],
     "kind": "consent",
@@ -24,20 +24,20 @@
       {
         "effect": "grant",
         "id": "approve_once",
-        "label": "Approve once"
+        "label": "Allow once"
       },
       {
         "effect": "grant",
         "id": "approve_always_workspace",
-        "label": "Approve always for this workspace"
+        "label": "Always allow for this workspace"
       },
       {
         "effect": "decline",
         "id": "deny",
-        "label": "Deny"
+        "label": "Don't allow"
       }
     ],
-    "prompt": "Example Fonso requests permission to register project Example project. The folder will be approved for Fonsos on this computer.",
+    "prompt": "Example Fonso wants to add the project \"Example project\". Fonsos may then use the project's folder on this computer.",
     "requester_ref": "ent1:c51024dea5ad5f45be8b0ebed37c2c3c5affb9874484af2c42de13ac23dbd060",
     "scope": {
       "action": "projects_register",
@@ -54,7 +54,7 @@
       "kind": "project",
       "label": "Example project"
     },
-    "title": "Example Fonso: register project Example project",
+    "title": "Example Fonso: add project Example project",
     "urgency": "high"
   }
 }

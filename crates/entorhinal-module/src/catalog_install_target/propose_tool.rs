@@ -554,6 +554,7 @@ impl ProjectsHandler {
                 everyday: false,
                 words,
                 consumer_words,
+                kind_title: None,
                 policy: write.card_policy,
             };
             if asks_now {

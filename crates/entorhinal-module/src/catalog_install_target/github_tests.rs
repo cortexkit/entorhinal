@@ -146,7 +146,7 @@ async fn github_skills_served_install_review_and_hash_gate() {
     assert!(review.get("publisher").is_none());
     assert!(review["sections"]
         .to_string()
-        .contains("From GitHub. CortexKit doesn't check or revoke it."));
+        .contains("From GitHub. CortexKit doesn't check it and can't take it back."));
     result(
         call(
             &f,
@@ -452,7 +452,7 @@ async fn github_skills_alfonso_proposes_even_in_no_question_mode() {
     assert!(!card.to_string().contains("approve_always_publisher"));
     assert!(card
         .to_string()
-        .contains("From GitHub. CortexKit doesn't check or revoke it."));
+        .contains("From GitHub. CortexKit doesn't check it and can't take it back."));
     f.cingulate.answer(&card_id, "approve_once");
     let installed = tool_result(f.tools.call("catalog_install", request.clone()).await);
     assert_eq!(installed["state"], "installed");

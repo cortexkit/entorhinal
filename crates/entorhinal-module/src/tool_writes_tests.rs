@@ -1629,7 +1629,7 @@ async fn memory_register_domain_is_visible_and_bound_to_tool_consent() {
         .params;
     assert_eq!(
         card["facts"][0],
-        json!({"label":"Memory domain","value":"@example/software"})
+        json!({"label":"Kind of project","value":"@example/software"})
     );
     assert_eq!(card["scope"]["target"]["domain"], "@example/software");
     assert!(!card["prompt"]
@@ -1709,7 +1709,7 @@ async fn folder_presence_tool_register_approves_fresh_cards_but_not_standing_gra
         assert!(card.params["prompt"]
             .as_str()
             .unwrap()
-            .ends_with(" The folder will be approved for Fonsos on this computer."));
+            .ends_with(" Fonsos may then use the project's folder on this computer."));
     }
     assert!(store.verify().unwrap().ok);
 }

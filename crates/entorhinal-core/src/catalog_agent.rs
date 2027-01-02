@@ -229,7 +229,7 @@ pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -
                 );
             Some(
                 json!({"label":"GitHub skill (Fonsos and Projects)","value":format!(
-            "{} — {}\n{commits}\nSHA-256: {}\nFrom GitHub. CortexKit doesn't check or revoke it.",
+            "{} — {}\n{commits}\nSHA-256: {}\nFrom GitHub. CortexKit doesn't check it and can't take it back.",
             skill.repository, skill.skill, skill.content_sha256)}),
             )
         })

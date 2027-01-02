@@ -24,15 +24,15 @@
       {
         "effect": "grant",
         "id": "approve_once",
-        "label": "Approve once"
+        "label": "Allow once"
       },
       {
         "effect": "decline",
         "id": "deny",
-        "label": "Deny"
+        "label": "Don't allow"
       }
     ],
-    "prompt": "Example Fonso requests permission to install catalog packages @cortexkit/plugin-birch@2.0.0.",
+    "prompt": "Example Fonso wants to install @cortexkit/plugin-birch@2.0.0.",
     "requester_ref": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
     "scope": {
       "action": "catalog_install",
@@ -79,7 +79,7 @@
       "kind": "catalog_plan",
       "label": "@cortexkit/plugin-birch@2.0.0"
     },
-    "title": "Example Fonso: install catalog packages @cortexkit/plugin-birch@2.0.0",
+    "title": "Example Fonso: install @cortexkit/plugin-birch@2.0.0",
     "urgency": "high",
     "words": {
       "facts": [

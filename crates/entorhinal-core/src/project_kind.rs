@@ -41,6 +41,24 @@ impl RegistryStore {
         .ok_or_else(|| crate::mutations::domain("project_unknown", id))
     }
 
+    /// What the signed defaults call a kind of project.
+    pub fn project_kind_title(&self, domain: &str) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| {
+            let held = catalog_defaults::selected_registry(conn)?
+                .map(|url| catalog_defaults::held(conn, &url))
+                .transpose()?
+                .flatten();
+            held.map(|held| {
+                Ok(held_defaults(&held.canonical)
+                    .map_err(decode_error)?
+                    .titles
+                    .remove(domain))
+            })
+            .transpose()
+            .map(Option::flatten)
+        })
+    }
+
     /// Recorded packs contribute kinds only when their local manifest matches
     /// the package identity. A name-only project assignment takes that
     /// identity from the install lock. Unrecorded downloads do not count.

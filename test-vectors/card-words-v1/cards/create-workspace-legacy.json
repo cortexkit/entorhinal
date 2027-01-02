@@ -18,15 +18,15 @@
       {
         "effect": "grant",
         "id": "approve_once",
-        "label": "Approve once"
+        "label": "Allow once"
       },
       {
         "effect": "decline",
         "id": "deny",
-        "label": "Deny"
+        "label": "Don't allow"
       }
     ],
-    "prompt": "Example Fonso requests permission to create workspace Example workspace.",
+    "prompt": "Example Fonso wants to create the workspace \"Example workspace\".",
     "requester_ref": "ent1:6d39eae48a887b80ef1426f529ce83c3969fcb593c633cb41d78054db74ec7ce",
     "scope": {
       "action": "projects_create_workspace",

@@ -46,11 +46,11 @@
       {
         "effect": "decline",
         "id": "deny",
-        "label": "Deny"
+        "label": "Don't allow"
       }
     ],
     "picks_digest": "af5b1a6a11695073d14672bd66f4ab432fbd100c2b2c63224a233b2ac2c9a61e",
-    "prompt": "Example Fonso requests permission to install catalog packages @cortexkit/plugin-birch@2.0.0. Approve the disclosed outside publishers on this computer.",
+    "prompt": "Example Fonso wants to install @cortexkit/plugin-birch@2.0.0. If you allow it, this computer also trusts the outside publishers named here, for this installation only.",
     "requester_ref": "ent1:fbb0e306cefead22228986a8fe09c3354ea5dc4b1acb4c1b369e6a0ea01396cc",
     "require_presence": true,
     "scope": {
@@ -97,7 +97,7 @@
       "kind": "catalog_plan",
       "label": "@cortexkit/plugin-birch@2.0.0"
     },
-    "title": "Example Fonso: install catalog packages @cortexkit/plugin-birch@2.0.0",
+    "title": "Example Fonso: install @cortexkit/plugin-birch@2.0.0",
     "urgency": "high",
     "words": {
       "facts": [

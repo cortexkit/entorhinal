@@ -103,6 +103,9 @@ pub(super) struct CardContext {
     pub everyday: bool,
     pub words: bool,
     pub consumer_words: crate::consent_words::Consumers,
+    /// What the Catalog calls the kind of a new project, such as "Software".
+    /// Without it the card shows the kind's identifier.
+    pub kind_title: Option<String>,
     pub policy: CardPolicy,
 }
 
@@ -119,19 +122,23 @@ pub(super) fn render_filing(
     context: &CardContext,
 ) -> Result<crate::consent_words::Filing, AgentMutationError> {
     use crate::consent_words::{CardText, Filing};
-    let (action, title_code, prompt_code) = match row.identity.tool.as_str() {
+    let (caller, target) = (&context.caller_label, &context.target_label);
+    let (action, prompt, title_code, prompt_code) = match row.identity.tool.as_str() {
         "projects_create_workspace" => (
             "create workspace",
+            format!("{caller} wants to create the workspace \"{target}\"."),
             "create_workspace_title",
             "create_workspace_prompt",
         ),
         "projects_register" => (
-            "register project",
+            "add project",
+            format!("{caller} wants to add the project \"{target}\"."),
             "register_project_title",
             "register_project_prompt",
         ),
         "catalog_install" if context.target_scope["operation"] == "install" => (
-            "install catalog packages",
+            "install",
+            format!("{caller} wants to install {target}."),
             "install_packages_title",
             "install_packages_prompt",
         ),
@@ -148,13 +155,13 @@ pub(super) fn render_filing(
             "trust_publisher_for_install",
         )
     } else {
-        CardText::literal("Approve once", "approve_once")
+        CardText::literal("Allow once", "approve_once")
     };
     let mut options = vec![json!({"id":"approve_once", "label":approve.english, "effect":"grant"})];
     let mut option_words = json!({"approve_once":{"label":approve.words}});
     if context.policy == CardPolicy::Standard && row.identity.tool == "projects_register" {
         let always = CardText::literal(
-            "Approve always for this workspace",
+            "Always allow for this workspace",
             "always_approve_for_workspace",
         );
         options.push(
@@ -162,36 +169,34 @@ pub(super) fn render_filing(
         );
         option_words["approve_always_workspace"] = json!({"label":always.words});
     }
-    let deny = CardText::literal("Deny", "deny");
+    let deny = CardText::literal("Don't allow", "deny");
     options.push(json!({"id":"deny", "label":deny.english, "effect":"decline"}));
     option_words["deny"] = json!({"label":deny.words});
     let key = external_key(&row.identity);
-    let (caller, target) = (&context.caller_label, &context.target_label);
     let values = json!({"caller":caller,"target":target});
     let title = CardText::phrase(
         format!("{caller}: {action} {target}"),
         title_code,
         values.clone(),
     );
-    let mut prompt = CardText::phrase(
-        format!("{caller} requests permission to {action} {target}."),
-        prompt_code,
-        values,
-    );
+    let mut prompt = CardText::phrase(prompt, prompt_code, values);
     if context.policy == CardPolicy::PublisherCheck {
         let check = if context.target_scope["fleet"] == true {
             CardText::literal(
-                "Approve the disclosed outside publishers on this computer.",
+                "If you allow it, this computer also trusts the outside publishers named here, for this installation only.",
                 "approve_outside_publishers_here",
             )
         } else {
-            CardText::literal("This install includes packages from an outside publisher without a covering grant.", "install_has_unapproved_publisher")
+            CardText::literal(
+                "It includes packages from an outside publisher that you haven't approved yet.",
+                "install_has_unapproved_publisher",
+            )
         };
         prompt = CardText::join("sentences", " ", vec![prompt, check]);
     }
     if row.identity.tool == "projects_register" && context.approves_folder {
         let folder = CardText::literal(
-            "The folder will be approved for Fonsos on this computer.",
+            "Fonsos may then use the project's folder on this computer.",
             "approve_project_folder_here",
         );
         prompt = CardText::join("sentences", " ", vec![prompt, folder]);
@@ -199,7 +204,6 @@ pub(super) fn render_filing(
     let mut complete = context.words && title.valid() && prompt.valid();
     let mut words = json!({"title":title.words,"prompt":prompt.words,"target":{"label":"as_written"},"options":option_words});
     let mut fact_words = Vec::new();
-    let mut fact_labels = Vec::new();
     let mut card = json!({
         "kind":"consent",
         "title":title.english,
@@ -221,7 +225,8 @@ pub(super) fn render_filing(
     }
     if row.identity.tool == "projects_register" {
         if let Some(domain) = context.target_scope["domain"].as_str() {
-            let label = CardText::literal("Memory domain", "memory_domain");
+            let label = CardText::literal("Kind of project", "project_kind");
+            let domain = context.kind_title.as_deref().unwrap_or(domain);
             card["facts"] = json!([{"label":label.english,"value":domain}]);
             if !domain.is_empty() {
                 fact_words.push(json!({"label":label.words,"value":"as_written"}));
@@ -237,19 +242,19 @@ pub(super) fn render_filing(
                     domain_error("consumer_contract_violation", "missing human card sections")
                 })?;
         card["facts"] = entorhinal_core::catalog_agent::catalog_facts(&checks)?;
-        if complete {
-            let mut in_order: Vec<_> = checks.iter().collect();
-            in_order.sort_by_key(|check| &check.module_id);
-            for (index, check) in in_order.into_iter().enumerate() {
-                if let Some((label, consumer)) = crate::consent_words::catalog_label(check)
-                    .zip(context.consumer_words.get(&check.module_id))
-                {
-                    fact_labels.push((index, label.english));
-                    fact_words.push(json!({"label":label.words,"value":consumer.section}));
-                } else {
-                    complete = false;
-                    break;
-                }
+        let mut in_order: Vec<_> = checks.iter().collect();
+        in_order.sort_by_key(|check| &check.module_id);
+        for (index, check) in in_order.into_iter().enumerate() {
+            let Some(label) = crate::consent_words::catalog_label(check) else {
+                complete = false;
+                continue;
+            };
+            complete &= label.valid();
+            card["facts"][index]["label"] = json!(label.english);
+            if let Some(consumer) = context.consumer_words.get(&check.module_id) {
+                fact_words.push(json!({"label":label.words,"value":consumer.section}));
+            } else {
+                complete = false;
             }
         }
         let packages = &context.target_scope["target"]["prepared"]["packages"];
@@ -291,7 +296,6 @@ pub(super) fn render_filing(
     Ok(Filing {
         english: card,
         words: complete.then_some(words),
-        fact_labels,
     })
 }
 

@@ -10,9 +10,8 @@ without the folder approval sentence. Registration always has one folder.
 Connections (`plexus`). The option labels have no words from the consumer and
 stay as written. `catalog-install-consumer-words-missing` has the same picks
 but shows the whole card in English. `catalog-install-multiple-kinds` shows
-the one approved wording change: the localized filing labels the section
-`Service Connections · Plugins · Skills`. An English-only filing of the
-same plan keeps `Plugins, Skills (Service Connections)`.
+a label for a consumer of several kinds: `Service Connections · Plugins · Skills`.
+A card says the same in English with and without `words`.
 
 `plexus-install-checks.json` contains the three Service Connections replies
 from `install_checks` in its card-words interoperability recording. Their

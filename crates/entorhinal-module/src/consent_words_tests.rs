@@ -56,6 +56,7 @@ fn project(tool: &str, approves_folder: bool, policy: CardPolicy, words: bool) -
         everyday: false,
         words,
         consumer_words: Consumers::new(),
+        kind_title: (!workspace).then(|| "Software".into()),
         policy,
     };
     render_filing(&row(tool), &context).unwrap()
@@ -100,6 +101,7 @@ fn catalog(
             .into_iter()
             .map(|words| ("plexus".into(), words))
             .collect(),
+        kind_title: None,
         policy,
     };
     render_filing(&row("catalog_install"), &context).unwrap()
@@ -206,7 +208,7 @@ fn consent_card_words_served_vectors_record_the_whole_filing() {
     );
     assert_eq!(
         multiple.english["facts"][0]["label"],
-        "Plugins, Skills (Service Connections)"
+        "Service Connections · Plugins · Skills"
     );
     record("catalog-install-multiple-kinds", &localized);
     verify_card(&localized, &mut BTreeSet::new());

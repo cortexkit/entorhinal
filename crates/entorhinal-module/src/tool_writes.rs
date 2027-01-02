@@ -314,6 +314,10 @@ impl ProjectsHandler {
                 .agent_row(caller)?
                 .ok_or_else(|| consent_lost("requesting Fonso row disappeared before consent"))?
                 .name;
+            let kind_title = match plan.target["domain"].as_str() {
+                Some(domain) => store.project_kind_title(domain)?,
+                None => None,
+            };
             let slot = std::sync::Arc::downgrade(&self.store);
             // Hold no store handle while checking capabilities or waiting on
             // the card: the wait can last minutes, and a handle would keep the
@@ -354,6 +358,7 @@ impl ProjectsHandler {
                 everyday,
                 words: provides(crate::consent_words::CAPABILITY),
                 consumer_words: Default::default(),
+                kind_title,
                 policy: plan.card_policy,
             };
             let obtained = self

@@ -64,18 +64,12 @@ impl CardText {
 pub(super) struct Filing {
     pub english: Value,
     pub words: Option<Value>,
-    /// Multi-kind labels on localized cards use the reader's translated list
-    /// separators. The English-only filing keeps its historical punctuation.
-    pub fact_labels: Vec<(usize, String)>,
 }
 
 impl Filing {
     pub(super) fn localized(&self) -> Option<Value> {
         let words = self.words.as_ref().filter(|words| is_small(words))?;
         let mut card = self.english.clone();
-        for (index, label) in &self.fact_labels {
-            card["facts"][*index]["label"] = json!(label);
-        }
         card["words"] = words.clone();
         super::consent::check_catalog_card_size(&card)
             .ok()
@@ -97,7 +91,7 @@ pub(super) fn catalog_label(
         .iter()
         .map(|kind| match kind {
             Kind::Ability => ("Abilities", "ability"),
-            Kind::Flow => ("Flows", "flow"),
+            Kind::Flow => ("Automations", "flow"),
             Kind::MemoryProfile => ("Memory profiles", "memory_profile"),
             Kind::Persona => ("Personas", "persona"),
             Kind::Plugin => ("Plugins", "plugin"),
@@ -109,6 +103,10 @@ pub(super) fn catalog_label(
     kinds.dedup();
     let label = match kinds.as_slice() {
         [] => return None,
+        // The part that runs automations has the same name as what it runs.
+        [(english, kind)] if *english == name => {
+            CardText::phrase(name, "catalog_kind", json!({"kind":kind}))
+        }
         [(english, kind)] => CardText::phrase(
             format!("{english} ({name})"),
             "catalog_module_kind",
@@ -126,7 +124,7 @@ pub(super) fn catalog_label(
             CardText::join("dots", " · ", parts)
         }
     };
-    label.valid().then_some(label)
+    Some(label)
 }
 
 pub(super) fn github_facts(
@@ -154,7 +152,7 @@ pub(super) fn github_facts(
                 json!({"hash":hash}),
             ),
             CardText::literal(
-                "From GitHub. CortexKit doesn't check or revoke it.",
+                "From GitHub. CortexKit doesn't check it and can't take it back.",
                 "github_skill_not_checked",
             ),
         ];
