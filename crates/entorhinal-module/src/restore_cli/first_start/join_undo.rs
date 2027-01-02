@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use entorhinal_core::restored_joins::{self, FILE};
+use entorhinal_core::restored_joins;
 use serde::{Deserialize, Serialize};
 
 const SNAPSHOT: &str = "restore-takeover-joins.previous";
@@ -42,9 +42,43 @@ impl JoinUndo {
     }
 
     pub(super) fn restore(&self, data: &Path) -> io::Result<()> {
-        match self.previous()? {
-            Some(bytes) => restored_joins::replace_bytes(&data.join(FILE), &bytes),
-            None => restored_joins::remove(data),
+        match self.previous() {
+            Ok(previous) => restored_joins::put_back(data, previous.as_deref()),
+            // The service removes a run's undo folder when it is done with the
+            // run. Then the list stays as it is, because failing here would
+            // stop every later restore on this computer.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    "the earlier list of restored joins is gone, so the current one stays"
+                );
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn restore_join_undo_keeps_the_list_when_its_snapshot_is_gone() {
+        let scratch = cortexkit_test_support::ScratchDir::new("join-undo-gone");
+        let (data, undo) = (scratch.path().join("data"), scratch.path().join("undo"));
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&undo).unwrap();
+        let live = data.join(restored_joins::FILE);
+        let snapshot = JoinUndo::save(undo.clone(), Some(b"before")).unwrap();
+        fs::write(&live, b"after").unwrap();
+
+        snapshot.restore(&data).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"before");
+
+        fs::write(&live, b"after").unwrap();
+        fs::remove_dir_all(undo).unwrap();
+        snapshot.restore(&data).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"after");
     }
 }

@@ -138,7 +138,15 @@ pub fn replace_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     )
 }
 
-pub fn remove(data: &Path) -> io::Result<()> {
+/// Make the file what it was before a placement, which can be absent.
+pub fn put_back(data: &Path, previous: Option<&[u8]>) -> io::Result<()> {
+    match previous {
+        Some(bytes) => replace_bytes(&data.join(FILE), bytes),
+        None => remove(data),
+    }
+}
+
+fn remove(data: &Path) -> io::Result<()> {
     match fs::remove_file(data.join(FILE)) {
         Ok(()) => sync_dir(data),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

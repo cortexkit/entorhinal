@@ -231,8 +231,12 @@ pub(super) fn verified_group_restores(
 ) {
     use cortexkit_restore::run::{Phase, Step};
 
-    for own in [false, true] {
-        let case = root.join(if own { "own-group" } else { "same-group" });
+    for (name, own, can_undo) in [
+        ("same-group", false, true),
+        ("own-group", true, true),
+        ("no-undo", false, false),
+    ] {
+        let case = root.join(name);
         let data = case.join("data");
         let folder = case.join("handoff");
         let undo_folder = case.join("undo");
@@ -252,13 +256,17 @@ pub(super) fn verified_group_restores(
         let id = if own { THIS_BOX } else { PEER_BOX };
         let source = joined_store(&case.join("source"), id);
         let backed_up_join = history(&source, 2, 100);
-        let handoff = snapshot(source, &folder, &undo_folder, id, own);
+        let mut handoff = snapshot(source, &folder, &undo_folder, id, own);
+        if !can_undo {
+            handoff.undo = None;
+            handoff.write(&folder).unwrap();
+        }
         let step = |phase| Step {
             phase,
             module: "entorhinal".into(),
             storage: Some(json!(descriptor)),
             folder: Some(folder.canonicalize().unwrap()),
-            undo: Some(undo_folder.canonicalize().unwrap()),
+            undo: can_undo.then(|| undo_folder.canonicalize().unwrap()),
             document_sha256: Some(handoff.document_sha256().unwrap()),
             ..Default::default()
         };
@@ -304,6 +312,10 @@ pub(super) fn verified_group_restores(
         );
         drop(store);
 
+        if !can_undo {
+            assert_eq!(fs::read_dir(&undo_folder).unwrap().count(), 0);
+            continue;
+        }
         prepare(step(Phase::Undo), own);
         let undo = || {
             invoke_with_conn(

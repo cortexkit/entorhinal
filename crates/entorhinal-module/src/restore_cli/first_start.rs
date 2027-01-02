@@ -207,16 +207,21 @@ fn publish(
     {
         return Err(joined_refusal(codes::RUN_UNKNOWN, None));
     }
+    let mut previous = None;
     let entries = if restored_joins::is_machine_id(&work.lost) {
-        let undo = undo.ok_or_else(|| joined_refusal(codes::RUN_UNKNOWN, None))?;
-        let undo = validate_undo_dir(data, undo).map_err(restore_error)?;
-        let previous = if let Some(snapshot) = &work.join_undo {
+        previous = if let Some(snapshot) = &work.join_undo {
             snapshot.previous().map_err(state_error)?
         } else {
             let previous = restored_joins::read_bytes(&data.join(restored_joins::FILE))
                 .map_err(state_error)?;
-            work.join_undo =
-                Some(join_undo::JoinUndo::save(undo, previous.as_deref()).map_err(state_error)?);
+            // A plan without an undo folder can't be undone, so it has no use
+            // for a snapshot and must not be refused for the lack of one.
+            if let Some(undo) = undo {
+                let undo = validate_undo_dir(data, undo).map_err(restore_error)?;
+                work.join_undo = Some(
+                    join_undo::JoinUndo::save(undo, previous.as_deref()).map_err(state_error)?,
+                );
+            }
             previous
         };
         let mut entries = previous.as_deref().map_or_else(Vec::new, |bytes| {
@@ -235,6 +240,7 @@ fn publish(
     remove(data, REFUSED_NAME).map_err(state_error)?;
     remove(data, PROGRESS_NAME).map_err(state_error)?;
     work.write(data).map_err(state_error)?;
+    let wrote_entries = entries.is_some();
     let placed = (|| {
         if let Some(entries) = entries {
             restored_joins::write(&data.join(restored_joins::FILE), entries)
@@ -243,8 +249,8 @@ fn publish(
         Restored::write(data, &backup.handoff, crate::unix_millis() as u64).map_err(folder_error)
     })();
     if placed.is_err() {
-        if let Some(snapshot) = &work.join_undo {
-            snapshot.restore(data).map_err(state_error)?;
+        if wrote_entries {
+            restored_joins::put_back(data, previous.as_deref()).map_err(state_error)?;
         }
         remove(data, RESTORED_NAME).map_err(state_error)?;
         if work.join_undo.take().is_some() {
