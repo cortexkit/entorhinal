@@ -303,7 +303,7 @@ fn report_naming(fleet: &str, error: &HandlerError) {
 /// Fleet ids are the hub log's first entry id. The vault accepts 32 to 64
 /// lowercase hex characters, so anything else would only come back as
 /// `invalid_params`, which this source reads as an older vault.
-fn check_fleet(fleet: &str) -> Result<(), HandlerError> {
+pub(super) fn check_fleet(fleet: &str) -> Result<(), HandlerError> {
     if (32..=64).contains(&fleet.len())
         && fleet
             .bytes()

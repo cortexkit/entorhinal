@@ -191,7 +191,7 @@ impl crate::hub_restore::RestoreVault for SubcEpochVault {
             .current
             .iter()
             .chain(held.iter())
-            .any(|id| !entorhinal_catalog::is_hex(id, 64))
+            .any(|id| super::join_keys::check_fleet(id).is_err())
         {
             return Err(invalid_reply("invalid fleet name"));
         }
