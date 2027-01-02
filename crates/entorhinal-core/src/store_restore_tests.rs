@@ -1840,6 +1840,36 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
 }
 
 #[test]
+fn store_restore_undo_knows_a_restore_that_an_older_version_made() {
+    let p = populated_shared_store("restore-older-undo", false, false);
+    let backup = backup_store(&p);
+    for readable in [true, false] {
+        let data = p._fixture.root.join(format!("older-data-{readable}"));
+        let undo = p._fixture.root.join(format!("older-undo-{readable}"));
+        fs::create_dir(&undo).unwrap();
+        let descriptor = descriptor_at(&p.store, &data);
+        drop(RegistryStore::open(&descriptor).unwrap());
+        stage_and_adopt_backup_store(&backup, &data, &undo, &descriptor, adoption(false), None)
+            .unwrap();
+        let marker = undo.join("undo-marker.json");
+        let mut written: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        written.as_object_mut().unwrap().remove("restore_run");
+        fs::write(&marker, written.to_string()).unwrap();
+        if !readable {
+            fs::write(data.join("store.db"), b"damaged").unwrap();
+        }
+        assert_eq!(
+            undo_restore_swap(&data, &undo, &descriptor).unwrap(),
+            UndoOutcome::Undone
+        );
+        assert_eq!(
+            read_restore_undone(&data).unwrap().as_deref(),
+            readable.then_some(adoption(false).restore_run)
+        );
+    }
+}
+
+#[test]
 fn store_restore_undo_leaves_empty_and_unmoved_crash_entries_alone() {
     let fixture = Fixture::new("restore-crash");
     let data = fixture.root.join("data");

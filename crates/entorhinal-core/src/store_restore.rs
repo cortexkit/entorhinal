@@ -908,7 +908,7 @@ fn copy_staging(
     destination.sync_all()
 }
 
-/// Reverse placement without opening any database. Unmarked, partially saved
+/// Reverse placement. Unmarked, partially saved
 /// directories only authorize restoring entries actually present in them.
 pub fn undo_restore_swap(
     data_dir: &Path,
@@ -948,7 +948,13 @@ fn undo_held(
         }
     }
     if explicit && marker.moved.iter().any(|entry| entry == "store.db") {
-        if let Some(run) = &marker.restore_run {
+        // Versions before 0.1.192 didn't note the run, but the restored store
+        // can have started its own list since, with a newer version.
+        let run = marker
+            .restore_run
+            .clone()
+            .or_else(|| adopting_run(&undo_dir.join(TAKEN_BACK).join("store.db")));
+        if let Some(run) = run {
             // The old store cannot resume sharing without knowing that it may
             // find the hub that the restored store started in its place.
             write_marker(
@@ -957,7 +963,7 @@ fn undo_held(
                 RESTORE_UNDONE,
                 &RestoreUndone {
                     v: 1,
-                    restore_run: run.clone(),
+                    restore_run: run,
                 },
             )?;
         }
@@ -967,6 +973,20 @@ fn undo_held(
     sync_dir(undo_dir)?;
     marker.undone = true;
     write_undo_marker(undo_dir, &marker)
+}
+
+/// The restore that made the store at `path`. An unreadable store must not keep
+/// the person from getting the earlier one back, so it counts as not known.
+fn adopting_run(path: &Path) -> Option<String> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
+    conn.query_row(
+        "SELECT CASE WHEN json_type(payload_json, '$.restoreRun') = 'text'
+                     THEN NULLIF(json_extract(payload_json, '$.restoreRun'), '') END
+         FROM registry_journal WHERE op = 'store.adopt' ORDER BY seq DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )
+    .ok()?
 }
 
 fn newly_placed_entry(entry: &str, marker: &UndoMarker, recorded: bool) -> bool {
