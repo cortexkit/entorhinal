@@ -87,8 +87,12 @@ def main():
     minimum = {"theme.json": encoded(schema), "preview-light.png": png(1280, 800, 180)}
     full = {
         **minimum,
-        "theme.json": encoded({**schema, "light": {"ground": {"file": "background-light.jpg"}},
-                               "dark": {"ground": {"file": "background-dark.svg", "program": "pattern.wasm"}}}),
+        # Unlike ck.json, a theme may hold fractions and members that no reader knows yet.
+        "theme.json": encoded({**schema,
+                               "light": {"colors": {"ink": "#171513", "link": None},
+                                         "ground": {"kind": "picture", "file": "background-light.jpg", "veil": 0.28}},
+                               "dark": {"ground": {"file": "background-dark.svg", "program": "pattern.wasm"}},
+                               "shape": {"card": 16}, "space": {"inside": 1.15}, "later": [True, -0.5]}),
         "preview-dark.png": png(1280, 800, 30),
         "background-light.jpg": jpeg(),
         "background-dark.svg": b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
@@ -150,6 +154,8 @@ def main():
         ("handler", "theme_svg_event_handler", "no event handlers", b'<svg OnLoAd=""/>'),
         ("doctype", "theme_svg_doctype", "no document type", b"<!DOCTYPE svg><svg/>"),
         ("instruction", "theme_svg_processing_instruction", "XML declaration only", b"<?example sample?><svg/>"),
+        # Inside url(), /**/ is part of the address and not a comment.
+        ("url-comment", "theme_svg_style_url", "fragment or raster data picture", b'<svg><rect fill="url(/**/#a)"/></svg>'),
         ("address", "theme_svg_address", "fragment or raster data picture", b'<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="&#47;sample"/></svg>'),
         ("at-rule", "theme_svg_css_at_rule", "no CSS at-rules", b'<svg><style><![CDATA[@media all {}]]></style></svg>'),
         ("css-function", "theme_svg_css_function", "no image-set(), image() or src()", b'<svg fill="image-set(sample)"/>'),
