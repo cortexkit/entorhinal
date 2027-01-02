@@ -20,6 +20,7 @@ pub(super) struct Broker {
     race: Mutex<Option<Arc<Race>>>,
     pub(super) fail_fence: Mutex<Option<(&'static str, String)>>,
     pub(super) log_head: Gates,
+    pub(super) offline_log: watch::Sender<Option<&'static str>>,
     pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
     /// Holds one computer's watch just before it delivers a move record.
@@ -252,6 +253,9 @@ pub(super) struct LinkTransport(pub Arc<Broker>, pub Arc<HealthGauges>, pub &'st
 impl Transport for LinkTransport {
     async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
         self.0.log_head.pause(self.2).await;
+        if *self.0.offline_log.borrow() == Some(self.2) {
+            return Err(HandlerError::new("hub_unavailable", "hub log is offline"));
+        }
         Ok(*self.0.journal_changed.borrow() as u64)
     }
 
@@ -369,19 +373,26 @@ impl Transport for LinkTransport {
 impl LogTransport for LinkTransport {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
         let broker = self.0.clone();
+        let computer = self.2;
         test_tail_feed(self.1.clone(), applied, move |cursor| {
             stream::unfold(
-                (broker.clone(), broker.journal_changed.subscribe(), cursor),
-                |(broker, mut progress, cursor)| async move {
-                    progress
-                        .wait_for(|count| *count as u64 > cursor)
-                        .await
-                        .ok()?;
+                (
+                    broker.clone(),
+                    broker.journal_changed.subscribe(),
+                    broker.offline_log.subscribe(),
+                    cursor,
+                ),
+                move |(broker, mut progress, mut offline, cursor)| async move {
+                    tokio::select! {
+                        biased;
+                        _ = offline.wait_for(|id| *id == Some(computer)) => return None,
+                        result = progress.wait_for(|count| *count as u64 > cursor) => { result.ok()?; }
+                    }
                     let bytes = broker.journal.lock().unwrap()[cursor as usize].clone();
                     let sequence = cursor + 1;
                     Some((
                         Some(LogDelivery { sequence, bytes }),
-                        (broker, progress, sequence),
+                        (broker, progress, offline, sequence),
                     ))
                 },
             )

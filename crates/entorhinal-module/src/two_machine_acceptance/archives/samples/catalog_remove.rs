@@ -9,6 +9,7 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_install_target::{
     InstallPin, InstallSelection, InstalledBy, CUTOVER, INSTALL_SET,
 };
+use std::sync::atomic::Ordering;
 
 const PERSONA: &str = "@example/fleet-persona";
 const STAMP: &str = "fixture-incarnation-1";
@@ -98,6 +99,205 @@ fn record(
     };
     records.push(format!("  {record}"));
     value
+}
+
+async fn fleet_with_persona() -> (World, ArchiveMachine) {
+    let world = World::new().await;
+    world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+    let machine = world.machine(A, &[]);
+    machine.enable_catalog_log();
+    machine.publish_node().await;
+    machine
+        .append_catalog_fixture("persona", selection_body())
+        .await;
+    machine.wait_for_membership_ready().await;
+    machine.residence_caught_up().await;
+    (world, machine)
+}
+
+async fn catalog_read(machine: &ArchiveMachine, method: &str, params: &Value) -> HandlerOutcome {
+    // ArchiveMachine::call waits until it can resolve which computer holds
+    // each agent. These reads must answer even when that hub view is offline.
+    Box::pin(
+        machine
+            .machine
+            .handler
+            .handle_served_request(&body(method, params.clone()), DIRECT),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn catalog_remove_from_all_preview_requires_reachable_ready_hub() {
+    let (world, machine) = fleet_with_persona().await;
+    let params = json!({"package":PERSONA});
+    let mut records = Vec::new();
+    let movement = &machine.machine.handler.health.hub.movement;
+
+    world.broker.offline_log.send_replace(Some(A));
+    record(
+        &mut records,
+        "hub_offline",
+        PREVIEW,
+        &params,
+        catalog_read(&machine, PREVIEW, &params).await,
+        Some("hub_unavailable"),
+    );
+    world.broker.offline_log.send_replace(None);
+
+    movement.join_applying.store(true, Ordering::Release);
+    record(
+        &mut records,
+        "join_applying",
+        PREVIEW,
+        &params,
+        catalog_read(&machine, PREVIEW, &params).await,
+        Some("hub_not_ready"),
+    );
+    movement.join_applying.store(false, Ordering::Release);
+
+    let connection = movement.connection();
+    let installed = movement.installed_id();
+    let mut moving = connection.clone();
+    moving.hub = Some(crate::hub_move::HubRef {
+        id: "fixture-next-hub".into(),
+        generation: 1,
+    });
+    movement.set_installed(Some("fixture-previous-hub".into()));
+    movement.observe(moving);
+    assert!(movement.seeding());
+    record(
+        &mut records,
+        "seeding",
+        PREVIEW,
+        &params,
+        catalog_read(&machine, PREVIEW, &params).await,
+        Some("hub_not_ready"),
+    );
+    movement.observe(connection);
+    movement.set_installed(installed);
+
+    record(
+        &mut records,
+        "hub_recovered",
+        PREVIEW,
+        &params,
+        catalog_read(&machine, PREVIEW, &params).await,
+        None,
+    );
+    published_file("catalog-remove-v1", "preview-link.json", records);
+    ArchiveMachine::close_all([machine]).await;
+}
+
+#[tokio::test]
+async fn catalog_use_used_by_marks_the_disconnected_copy() {
+    let (world, machine) = fleet_with_persona().await;
+    let mut records = Vec::new();
+    let params = json!({"package":PERSONA});
+    let online = record(
+        &mut records,
+        "linked",
+        USED_BY,
+        &params,
+        catalog_read(&machine, USED_BY, &params).await,
+        None,
+    );
+    assert_eq!(online, json!({"package":PERSONA,"users":[]}));
+
+    world.broker.offline_log.send_replace(Some(A));
+    until(|| async {
+        machine
+            .machine
+            .handler
+            .health
+            .hub_membership
+            .load(Ordering::Acquire)
+            != 2
+    })
+    .await;
+    let offline = record(
+        &mut records,
+        "disconnected",
+        USED_BY,
+        &params,
+        catalog_read(&machine, USED_BY, &params).await,
+        None,
+    );
+    assert_eq!(
+        offline,
+        json!({"package":PERSONA,"users":[],"uses_behind":true})
+    );
+
+    published_file("catalog-use-v1", "used-by-link.json", records);
+    ArchiveMachine::close_all([machine]).await;
+}
+
+#[tokio::test]
+async fn catalog_installed_watch_notices_when_the_local_copy_goes_behind_and_recovers() {
+    use crate::{catalog_installed::METHOD, watches::CATALOG_INSTALLED};
+
+    let (world, machine) = fleet_with_persona().await;
+    let handler = &machine.machine.handler;
+    // Without agent residence tracking the auto-update setting is absent
+    // throughout, so a change to that setting cannot mask a missing notice.
+    handler.stop_hub_residence().await;
+    let request = body(CATALOG_INSTALLED, json!({}));
+    let (send, mut received) = mpsc::unbounded_channel();
+    let wire = Wire(send, Mutex::new(None));
+    let stream = handler.serve_watch(&wire, &request, DIRECT);
+    let client = async {
+        let mut records = Vec::new();
+        let params = json!({});
+        let mut inventories = Vec::new();
+        for (seq, (case, offline)) in [
+            ("linked", None),
+            ("disconnected", Some(A)),
+            ("reconnected", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            world.broker.offline_log.send_replace(offline);
+            let frame = received.recv().await.unwrap();
+            assert_eq!(
+                frame,
+                json!({"kind":"resync","cursor":{"incarnation":handler.incarnation,"seq":seq}})
+            );
+            records.push(format!("  {}", json!({
+                "case":case, "principal":Principal::Direct, "request_bytes":std::str::from_utf8(&request).unwrap(),
+                "outcome":"notice", "notice": {"kind":"resync","cursor":{"incarnation":"fixture-incarnation","seq":seq}}
+            })));
+            let inventory = record(
+                &mut records,
+                case,
+                METHOD,
+                &params,
+                catalog_read(&machine, METHOD, &params).await,
+                None,
+            );
+            assert_eq!(
+                inventory.get("uses_behind"),
+                offline.map(|_| &Value::Bool(true))
+            );
+            inventories.push(inventory);
+        }
+        assert_eq!(inventories[0], inventories[2]);
+        inventories[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("uses_behind");
+        assert_eq!(inventories[0], inventories[1]);
+        published_file("catalog-installed-v1", "uses-behind.json", records);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::select! {
+            () = client => {},
+            outcome = stream => panic!("installed watch ended: {outcome:?}"),
+        }
+    })
+    .await
+    .expect("installed watch must notice both connection changes");
+    ArchiveMachine::close_all([machine]).await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -7,6 +7,10 @@ is blocked while a computer runs a build that cannot apply fleet removals. A use
 report racing removal makes confirmation stale; fresh confirmation removes the
 persona and its use on both computers.
 
+`preview-link.json` records refusals when the hub log is unreachable or the
+computer is still joining or moving hubs. Once the hub is ready and the local
+copy can catch up, the same request returns a removal plan.
+
 `project-resets.json` records a project memory profile's install review, the
 refusals for base and Fonso roots, and removal previews that either reset to the
 domain's signed default pack or leave the project unset. A pack used as a

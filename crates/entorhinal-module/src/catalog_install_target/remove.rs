@@ -1,5 +1,5 @@
 use super::{dependencies, InstallMembership, Work};
-use crate::hub_identity_log::TargetAppend;
+use crate::hub_identity_log::{SharedLog, TargetAppend};
 use crate::hub_write::{new_op_id, params_digest, Replanned};
 use crate::shared_write::{preview_local, HubPreview};
 use crate::{catalog_sql, encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
@@ -8,6 +8,7 @@ use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallEdit, InstallSelection, InstalledBy,
 };
 use entorhinal_core::catalog_remove::{require_root, Checked, Inputs, Plan, Request, Reset};
+use entorhinal_core::hub_store::HubAttempt;
 use entorhinal_core::RegistryStore;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -230,6 +231,39 @@ fn prompt_text_catalog_fleet_remove_escapes_package_name() {
 }
 
 impl ProjectsHandler {
+    async fn prepare_fleet_removal(
+        &self,
+        shared: bool,
+        request_key: Option<&str>,
+        deadline: Instant,
+    ) -> Result<(Option<Arc<dyn SharedLog>>, Option<HubAttempt>), HandlerError> {
+        self.health.hub.require_not_seeding()?;
+        if self
+            .health
+            .hub
+            .movement
+            .join_applying
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(HandlerError::new("hub_not_ready", "joining another hub"));
+        }
+        if !shared {
+            return Ok((None, None));
+        }
+        let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+            HandlerError::new("hub_not_ready", "hub identity writer is not installed")
+        })?;
+        let attempt = match request_key {
+            Some(key) => self.served_hub_sql().attempt(key, deadline).await?,
+            None => None,
+        };
+        // A saved attempt already has a plan; only new plans need a fresh head.
+        if attempt.is_none() {
+            log.catch_up(deadline).await?;
+        }
+        Ok((Some(log), attempt))
+    }
+
     pub(crate) async fn serve_remove_from_all(
         &self,
         method: &str,
@@ -252,6 +286,16 @@ impl ProjectsHandler {
         if preview {
             let Read { package } = serde_json::from_value(params).map_err(invalid_params)?;
             validate_name(&package)?;
+            let shared = self
+                .served_hub_sql()
+                .run(deadline, PREVIEW, |store| {
+                    Ok(store.hub_log_base()?.is_some())
+                })
+                .await?;
+            if shared {
+                self.prepare_fleet_removal(true, None, Instant::now() + Duration::from_secs(8))
+                    .await?;
+            }
             let now = (self.clock)();
             let planned = timeout_at(deadline, work.plan_remove(&package, now, deadline))
                 .await
@@ -294,32 +338,10 @@ impl ProjectsHandler {
         if let Some(reply) = cached {
             return Ok(reply);
         }
-        self.health.hub.require_not_seeding()?;
-        if self
-            .health
-            .hub
-            .movement
-            .join_applying
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(HandlerError::new("hub_not_ready", "joining another hub"));
-        }
-        let log = if hub {
-            Some(self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
-                HandlerError::new("hub_not_ready", "hub identity writer is not installed")
-            })?)
-        } else {
-            None
-        };
-        let attempt = if hub {
-            sql.attempt(&request_key, deadline).await?
-        } else {
-            None
-        };
+        let (log, attempt) = self
+            .prepare_fleet_removal(hub, Some(&request_key), deadline)
+            .await?;
         let guard = if attempt.is_none() {
-            if let Some(log) = &log {
-                log.catch_up(deadline).await?;
-            }
             let now = (self.clock)();
             let planned = timeout_at(deadline, work.plan_remove(&request.package, now, deadline))
                 .await

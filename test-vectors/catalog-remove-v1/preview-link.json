@@ -1,0 +1,6 @@
+[
+  {"case":"hub_offline","error":{"code":"hub_unavailable","detail":null,"message":"hub log is offline"},"outcome":"error","principal":{"kind":"direct"},"request_bytes":"{\"method\":\"catalog.remove_from_all_preview\",\"params\":{\"package\":\"@example/fleet-persona\"}}"},
+  {"case":"join_applying","error":{"code":"hub_not_ready","detail":null,"message":"joining another hub"},"outcome":"error","principal":{"kind":"direct"},"request_bytes":"{\"method\":\"catalog.remove_from_all_preview\",\"params\":{\"package\":\"@example/fleet-persona\"}}"},
+  {"case":"seeding","error":{"code":"hub_not_ready","detail":null,"message":"hub is moving"},"outcome":"error","principal":{"kind":"direct"},"request_bytes":"{\"method\":\"catalog.remove_from_all_preview\",\"params\":{\"package\":\"@example/fleet-persona\"}}"},
+  {"case":"hub_recovered","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"leaving\":[{\"incarnation\":\"fixture-incarnation-1\",\"name\":\"@example/fleet-persona\",\"version\":\"1.0.0\"}],\"plan_digest\":\"198ae36c35b4df95b8d4fb49f08768c53292fc95e41ec051dbc4531948a356b7\",\"project_resets\":[],\"uses\":[]}}","request_bytes":"{\"method\":\"catalog.remove_from_all_preview\",\"params\":{\"package\":\"@example/fleet-persona\"}}"}
+]

@@ -11,6 +11,10 @@ Changed and unchanged writes both return `{generation, incarnation, noop}`.
 A retry of a successful request returns its recorded reply. `used_by` returns
 the package and its current users sorted by user kind, user id and owner.
 
+`used-by-link.json` records that same read with and without a hub connection.
+The disconnected computer returns its local users with `uses_behind: true`.
+Omitting the flag does not mean every computer has reported its uses.
+
 Basal and Prefrontal can report a Fonso only on the computer that holds it.
 A Fonso move first settles those owners' saved reports and refuses new ones
 until the transfer completes. Plexus and Cerebellum can report Fonsos held on
@@ -19,5 +23,5 @@ For every owner, a `computer` row must name the reporting computer.
 `plexus-remote-sync` records such a report, and `plexus-remote-used-by` shows
 it on the peer. The `wrong-residence` case shows Basal refused for that Fonso.
 
-Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_use_wire_and_disjoint_reports_replan`,
+Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_use_wire_and_disjoint_reports_replan catalog_use_used_by_marks_the_disconnected_copy`,
 then update `SHA256SUMS`.

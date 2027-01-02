@@ -31,6 +31,8 @@ pub struct CatalogInstalled {
     /// Present only while this computer's last install-set build failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_error: Option<PendingError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uses_behind: Option<bool>,
 }
 
 /// Why this computer's install set is not ready, with the same code
@@ -79,6 +81,10 @@ impl PendingError {
 }
 
 impl CatalogInstalled {
+    pub fn mark_uses_behind(&mut self) {
+        self.uses_behind = Some(true);
+    }
+
     /// Name the module behind the failure, only when `code` is the code this
     /// inventory was read with. A module recorded for another code is stale
     /// and is left out.
@@ -641,6 +647,7 @@ fn read_installed(
         updates,
         auto_updates: crate::catalog_auto_updates::read_current(conn, hub_ready),
         pending_error: crate::catalog_install_target::reported_pending_error(conn, &selection)?,
+        uses_behind: None,
     })
 }
 

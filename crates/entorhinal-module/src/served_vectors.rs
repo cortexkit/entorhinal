@@ -926,7 +926,10 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
     // Historical inventories describe the wire before the automatic update
     // members. The dedicated current samples assert the additional bytes.
     let current = directory == "catalog-installed-v1"
-        && matches!(name, "pending-error.json" | "many-packages.json");
+        && matches!(
+            name,
+            "pending-error.json" | "many-packages.json" | "uses-behind.json"
+        );
     if !current {
         for record in &mut records {
             catalog_installed::preserve_before_pending_error(record);
@@ -959,6 +962,7 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             | "dependency-updates.json"
             | "pending-error.json"
             | "many-packages.json"
+            | "uses-behind.json"
     ) {
         for record in &mut records {
             catalog_installed::preserve_before_structure(record);

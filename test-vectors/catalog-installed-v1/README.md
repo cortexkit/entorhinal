@@ -20,6 +20,11 @@ a notice for a `used_by` change. The historical `empty.json`, `mixed.json` and
 `r4.json` keep their original bytes; the latter two comparisons omit the newly
 added readiness fields.
 
+`uses-behind.json` records an installed inventory and its watch across a hub
+disconnect and reconnect, with no change to the packages or their uses. The
+disconnected read adds `uses_behind: true`. The watch sends a cursor-only notice
+when this flag appears and another when it clears.
+
 `approval-here.json` records a selected third-party persona that requires the
 board-tidy flow (`@example/persona-cto` → `@example/flow-board-tidy`). Initially
 both need approval; then the parent is approved but the dependency still needs
@@ -148,12 +153,16 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- cat
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_many_packages_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_watch_notices_when_the_local_copy_goes_behind_and_recovers
 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
 cargo test --workspace --all-targets --locked -- catalog_installed_many_packages_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
+cargo test --workspace --all-targets --locked -- catalog_installed_watch_notices_when_the_local_copy_goes_behind_and_recovers
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
 
-The first four runs write the samples and `SHA256SUMS`. The next four compare the
-real handler replies with the published samples. The last verifies the hashes.
+The first five runs write the samples. Refresh `SHA256SUMS` with
+`(cd test-vectors/catalog-installed-v1 && shasum -a 256 README.md *.json > SHA256SUMS)`.
+The next five runs compare the real handler replies with the published samples.
+The last verifies the hashes.

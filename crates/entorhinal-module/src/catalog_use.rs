@@ -170,21 +170,26 @@ impl ProjectsHandler {
             } else {
                 None
             };
-            return sql
+            let (shared, mut result) = sql
                 .run(deadline, "catalog_used_by", move |store| {
                     let members = |position| {
                         residence
                             .as_ref()
                             .map_or_else(BTreeSet::new, |r| r.use_member_ids(position))
                     };
-                    let membership = if store.hub_log_base()?.is_some() {
+                    let shared = store.hub_log_base()?.is_some();
+                    let membership = if shared {
                         Membership::Shared(&members)
                     } else {
                         Membership::Local(local_box.as_deref())
                     };
-                    encode_result(store.catalog_used_by(&package, membership)?)
+                    Ok((shared, store.catalog_used_by(&package, membership)?))
                 })
-                .await;
+                .await?;
+            if shared && self.catalog_uses_behind() {
+                result["uses_behind"] = json!(true);
+            }
+            return encode_result(result);
         }
 
         if !admission.is_unscoped_local() {
@@ -326,6 +331,17 @@ impl ProjectsHandler {
         };
         self.commits.notify_waiters();
         self.record_mutation(Ok(reply))
+    }
+
+    pub(super) fn catalog_uses_behind(&self) -> bool {
+        // The tail is linked only once it has applied the head it saw on
+        // connection. This does not tell us whether every peer has reported.
+        !self
+            .hub_shared_log
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|log| log.linked())
     }
 
     pub(super) async fn catalog_use_local_box(&self, deadline: Instant) -> Option<String> {

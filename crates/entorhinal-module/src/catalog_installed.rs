@@ -30,7 +30,7 @@ impl ProjectsHandler {
         } else {
             None
         };
-        let ((revision, inventory), folder) = self
+        let ((revision, mut inventory), folder, shared) = self
             .served_hub_sql()
             .run(deadline, METHOD, move |store| {
                 let members = |position| {
@@ -50,6 +50,7 @@ impl ProjectsHandler {
                 Ok((
                     store.catalog_installed_snapshot(membership, ready)?,
                     store.store_folder().to_path_buf(),
+                    shared,
                 ))
             })
             .await?;
@@ -61,7 +62,11 @@ impl ProjectsHandler {
             .lock()
             .unwrap()
             .clone();
-        let mut inventory = inventory;
+        if shared && self.catalog_uses_behind() {
+            // Link changes wake the installed watch through the identity
+            // log's commit signal, even when the local rows did not change.
+            inventory.mark_uses_behind();
+        }
         if let Some((code, context)) = held {
             inventory.name_pending_error_module(
                 &code,

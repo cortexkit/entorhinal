@@ -1,0 +1,4 @@
+[
+  {"case":"linked","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"package\":\"@example/fleet-persona\",\"users\":[]}}","request_bytes":"{\"method\":\"catalog.used_by\",\"params\":{\"package\":\"@example/fleet-persona\"}}"},
+  {"case":"disconnected","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"package\":\"@example/fleet-persona\",\"users\":[],\"uses_behind\":true}}","request_bytes":"{\"method\":\"catalog.used_by\",\"params\":{\"package\":\"@example/fleet-persona\"}}"}
+]
