@@ -141,6 +141,9 @@ pub struct RootRecord {
     /// `retired`: a worktree whose container was attached under a binding that
     /// has since been retired.
     pub identity: &'static str,
+    /// True only when the folder read ran out of time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
     pub approval: Approval,
     /// The folder's file-system identity, read from disk at request time; see
     /// [`crate::file_id`]. Only `enumerate` fills it, and it is omitted when the
@@ -230,7 +233,7 @@ pub(crate) enum IdentityReason {
 pub(crate) struct IdentityFailure {
     pub(crate) reason: IdentityReason,
     pub(crate) message: String,
-    timed_out: bool,
+    pub(crate) timed_out: bool,
 }
 
 impl IdentityFailure {
@@ -259,11 +262,19 @@ impl IdentityFailure {
         )
     }
 
+    pub(crate) fn detail(&self, root: &str) -> serde_json::Value {
+        let mut detail = json!({"reason": self.reason, "root": root});
+        if self.timed_out {
+            detail["timed_out"] = json!(true);
+        }
+        detail
+    }
+
     pub(crate) fn refusal(self, root: &str) -> RegistryError {
         RegistryError::Domain {
             code: "root_identity_unverifiable".into(),
             message: format!("{root}: {}", self.message),
-            detail: Some(json!({"reason": self.reason, "root": root})),
+            detail: Some(self.detail(root)),
         }
     }
 
@@ -271,7 +282,7 @@ impl IdentityFailure {
         RegistryError::Domain {
             code: "root_not_bound".into(),
             message: format!("{root}: {}; nothing is approved", self.message),
-            detail: Some(json!({"reason": self.reason, "root": root})),
+            detail: Some(self.detail(root)),
         }
     }
 }
@@ -1198,6 +1209,7 @@ fn root_record(
     let needs_git_upgrade = !checkouts.exact_folder_ids
         && binding.as_ref().is_some_and(|bound| bound.folder.is_some())
         && matches!(disk, DiskIdentity::NoToken(_) | DiskIdentity::Token(..));
+    let timed_out = matches!(&disk, DiskIdentity::Unverifiable(failure) if failure.timed_out);
     Ok(RootRecord {
         root: root.to_string(),
         replaced_roots: crate::relocate_root::replaced_roots(conn, root)?,
@@ -1212,6 +1224,7 @@ fn root_record(
         registration_epoch: binding.map(|bound| bound.epoch),
         registration_revision: None,
         identity,
+        timed_out,
         approval,
         file_id: None,
         needs_git_upgrade,
@@ -1254,7 +1267,7 @@ fn worktree_record(
     for remote in &mut remotes {
         remote.owned = names.contains(&remote.name);
     }
-    let none = |identity| RootRecord {
+    let none = |identity, timed_out| RootRecord {
         root: worktree.to_string(),
         replaced_roots: Vec::new(),
         remotes: remotes.clone(),
@@ -1265,23 +1278,26 @@ fn worktree_record(
         registration_epoch: None,
         registration_revision: None,
         identity,
+        timed_out,
         approval: unapproved(),
         file_id: None,
         needs_git_upgrade: false,
     };
     let (Some(source), Some(epoch)) = (source_root, attached_epoch) else {
-        return Ok(none("unbound"));
+        return Ok(none("unbound", false));
     };
     let Some(bound) = active_binding(conn, source)? else {
-        return Ok(none("retired"));
+        return Ok(none("retired", false));
     };
     if bound.epoch != epoch {
-        return Ok(none("retired"));
+        return Ok(none("retired", false));
     }
     match checkouts.identity(worktree) {
         DiskIdentity::Token(token, _) if bound.folder.is_none() && token == bound.incarnation => {}
-        DiskIdentity::Unverifiable(_) => return Ok(none("unverifiable")),
-        _ => return Ok(none("replaced")),
+        DiskIdentity::Unverifiable(failure) => {
+            return Ok(none("unverifiable", failure.timed_out));
+        }
+        _ => return Ok(none("replaced", false)),
     }
     let approval = approval_for(conn, &bound.epoch)?;
     Ok(RootRecord {
@@ -1298,6 +1314,7 @@ fn worktree_record(
         registration_epoch: Some(bound.epoch),
         registration_revision: None,
         identity: "bound",
+        timed_out: false,
         approval,
         file_id: None,
         needs_git_upgrade: false,

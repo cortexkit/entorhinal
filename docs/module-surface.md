@@ -389,6 +389,7 @@ unverifiable folder keeps `root_not_bound` and provides `detail: {reason, root}`
 (for the first unverifiable folder in a batch). Reasons include `folder_missing`,
 `folder_unreadable`, `folder_path_changed`, `not_repository_root`,
 `not_a_git_repository`, and `git_identity_unavailable`.
+With `reason: "folder_unreadable"`, `detail.timed_out: true` means the folder read ran out of time, which can happen when macOS asks for access or a disk is slow or missing; the field is omitted otherwise.
 
 `approve_projects` takes `{canonicalRoots, expected: [{projectId, root}], requestKey?, actor?}`
 and resolves those paths to distinct projects. `expected` is the exact set of
@@ -637,6 +638,7 @@ old folder, set up those watches again for the new folder.
 | --- | --- | --- |
 | `replacedRoots` | optional string array | Previous registered paths on this computer, oldest first, with no duplicates or current path. At most 16 entries; omitted when empty. |
 | `registrationRevision` | string, `enumerate` only | Opaque revision of this registration, including missing or unbound folders. Use it as `expectedRegistrationRevision`; it is not the binding's `registrationEpoch`. |
+| `timedOut` | optional boolean | `true` beside `identity: "unverifiable"` when the folder read ran out of time, which can happen when macOS asks for access or a disk is slow or missing; omitted otherwise. |
 
 Project folder jobs are available only on unclaimed Direct and paired desktop
 routes, never on a flow, a paired phone, or a Fonso tool. Local Alfonso Desktop
