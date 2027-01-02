@@ -129,6 +129,46 @@ fn method(name: &str) -> &'static str {
 }
 
 #[tokio::test]
+async fn restore_vault_preserves_the_pending_refusal_and_discards_the_selected_mint() {
+    use crate::{fleet_record::vault::SubcEpochVault, hub_restore::RestoreVault};
+
+    let script = Script::new(vec![
+        ("fleet.adopt", refusal("fleet_epoch_pending", "transient")),
+        (
+            "fleet.epoch_status",
+            Ok(
+                json!({"current":1,"held":[1],"pending":{"epoch":2,"mint_id":"mint-2"},
+                "sealing_blocked_by":[]}),
+            ),
+        ),
+        (
+            "fleet.epoch_discard",
+            Ok(json!({"epoch":2,"state":"discarded"})),
+        ),
+    ]);
+    let vault = SubcEpochVault::with_call(script.clone());
+
+    assert_eq!(
+        vault.adopt(A).await.unwrap_err().code,
+        "fleet_epoch_pending"
+    );
+    vault.discard_pending(B).await.unwrap();
+    let sent: Vec<Value> = script
+        .sent()
+        .into_iter()
+        .map(|(_, request)| serde_json::from_str(&request).unwrap())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"method":"fleet.adopt","params":{"fleet":A}}),
+            json!({"method":"fleet.epoch_status","params":{"fleet":B}}),
+            json!({"method":"fleet.epoch_discard","params":{"epoch":2,"mint_id":"mint-2"}}),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn restore_vault_replays_begin_and_undo_producer_recordings() {
     use crate::{fleet_record::vault::SubcEpochVault, hub_restore::RestoreVault};
 

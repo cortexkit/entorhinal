@@ -79,6 +79,7 @@ pub(super) trait RestoreVault: Send + Sync {
     async fn begin(&self, expected: &str, key: &str) -> Result<(), HandlerError>;
     async fn drop_held(&self, fleet: &str) -> Result<(), HandlerError>;
     async fn adopt(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn discard_pending(&self, fleet: &str) -> Result<(), HandlerError>;
 }
 
 pub(super) struct Undo {
@@ -224,14 +225,9 @@ impl Attempt {
                 )
             })?;
             let vault = switch.restore_vault(deadline).await?;
-            timeout_at(deadline, async {
-                if vault.fleets().await?.current.as_deref() != Some(fleet) {
-                    vault.adopt(fleet).await?;
-                }
-                Ok::<_, HandlerError>(())
-            })
-            .await
-            .map_err(|_| vault_timeout())??;
+            timeout_at(deadline, adopt_for_undo(vault.as_ref(), fleet))
+                .await
+                .map_err(|_| vault_timeout())??;
             switch
                 .restore_undo_seed(runtime, base, old, &hub, deadline)
                 .await?;
@@ -389,6 +385,27 @@ async fn begin_vault(
         // saved image and recovers the first key before adding list entries.
         Err(error) if error.code == "fleet_unnamed" && vault.fleets().await?.current.is_none() => {
             Ok(())
+        }
+        result => result,
+    }
+}
+
+async fn adopt_for_undo(vault: &dyn RestoreVault, fleet: &str) -> Result<(), HandlerError> {
+    let fleets = vault.fleets().await?;
+    if fleets.current.as_deref() == Some(fleet) {
+        return Ok(());
+    }
+    match vault.adopt(fleet).await {
+        Err(error)
+            if error.code == "fleet_epoch_pending" && fleets.held.as_deref() == Some(fleet) =>
+        {
+            let Some(abandoned) = fleets.current.as_deref() else {
+                return Err(error);
+            };
+            // Undo seeds the returning fleet, leaving the other fleet's rotation
+            // unfinished. Select that fleet explicitly when checking for a pending key.
+            vault.discard_pending(abandoned).await?;
+            vault.adopt(fleet).await
         }
         result => result,
     }

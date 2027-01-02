@@ -78,14 +78,15 @@ impl VaultJoinKeys {
         &self,
         method: &'static str,
         params: impl Serialize + Copy,
+        map_error: fn(Failure) -> HandlerError,
     ) -> Result<T, HandlerError> {
         match self.send(method, params).await {
             Err(Failure::Refused { code, .. })
                 if code == "fleet_unnamed" && self.rename().await =>
             {
-                self.send(method, params).await.map_err(join_error)
+                self.send(method, params).await.map_err(map_error)
             }
-            other => other.map_err(join_error),
+            other => other.map_err(map_error),
         }
     }
 
@@ -105,8 +106,41 @@ impl VaultJoinKeys {
     /// that fleet.
     pub(crate) async fn import(&self, fleet: &str, wrap: &Value) -> Result<Imported, HandlerError> {
         check_fleet(fleet)?;
-        self.send_named("fleet.epoch_import", ImportParams { fleet, wrap })
+        self.send_named(
+            "fleet.epoch_import",
+            ImportParams { fleet, wrap },
+            join_error,
+        )
+        .await
+    }
+
+    pub(super) async fn epoch_status(&self, fleet: &str) -> Result<EpochStatus, HandlerError> {
+        check_fleet(fleet)?;
+        self.send("fleet.epoch_status", FleetParams { fleet })
             .await
+            .map_err(join_error)
+    }
+
+    pub(super) async fn adopt_for_restore(&self, fleet: &str) -> Result<(), HandlerError> {
+        self.adopt_fleet(fleet, |failure| match failure {
+            Failure::Refused { code, .. } if code == "fleet_epoch_pending" => {
+                HandlerError::new(&code, "the current fleet has a pending epoch")
+            }
+            other => join_error(other),
+        })
+        .await
+    }
+
+    async fn adopt_fleet(
+        &self,
+        fleet: &str,
+        map_error: fn(Failure) -> HandlerError,
+    ) -> Result<(), HandlerError> {
+        check_fleet(fleet)?;
+        let reply: Adopted = self
+            .send_named("fleet.adopt", FleetParams { fleet }, map_error)
+            .await?;
+        same_fleet(&reply.fleet, fleet)
     }
 }
 
@@ -153,12 +187,7 @@ impl JoinKeys for VaultJoinKeys {
     }
 
     async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError> {
-        check_fleet(fleet)?;
-        let status: EpochStatus = self
-            .send("fleet.epoch_status", FleetParams { fleet })
-            .await
-            .map_err(join_error)?;
-        Ok(status.held)
+        Ok(self.epoch_status(fleet).await?.held)
     }
 
     async fn import(&self, fleet: &str, wrap: &Value) -> Result<(), HandlerError> {
@@ -204,11 +233,7 @@ impl JoinKeys for VaultJoinKeys {
     }
 
     async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
-        check_fleet(fleet)?;
-        let reply: Adopted = self
-            .send_named("fleet.adopt", FleetParams { fleet })
-            .await?;
-        same_fleet(&reply.fleet, fleet)
+        self.adopt_fleet(fleet, join_error).await
     }
 
     async fn drop(&self, fleet: &str) -> Result<(), HandlerError> {

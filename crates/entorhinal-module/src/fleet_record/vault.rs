@@ -222,7 +222,16 @@ impl crate::hub_restore::RestoreVault for SubcEpochVault {
     }
 
     async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
-        crate::hub_join::JoinKeys::adopt(&self.join_keys(), fleet).await
+        self.join_keys().adopt_for_restore(fleet).await
+    }
+
+    async fn discard_pending(&self, fleet: &str) -> Result<(), HandlerError> {
+        if let Some(mint) = self.join_keys().epoch_status(fleet).await?.pending {
+            // Discard only the exact pending mint; the vault rejects a stale
+            // mint if the current fleet or its pending epoch has changed.
+            self.discard(&mint).await?;
+        }
+        Ok(())
     }
 }
 

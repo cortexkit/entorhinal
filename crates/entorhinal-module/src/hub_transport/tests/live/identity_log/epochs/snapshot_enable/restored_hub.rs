@@ -151,12 +151,27 @@ impl RestoreVault for ScopedVault {
 
     async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
         let mut scope = self.scope.lock().unwrap();
+        let mut current = self.keys.state.lock().unwrap();
+        if scope.name.is_some() && current.pending.is_some() {
+            return Err(HandlerError::new(
+                "fleet_epoch_pending",
+                "Fixture epoch mint is pending.",
+            ));
+        }
         let (id, keys) = scope.held.take().unwrap();
         assert_eq!(id, fleet);
-        let previous = std::mem::replace(&mut *self.keys.state.lock().unwrap(), keys);
+        let previous = std::mem::replace(&mut *current, keys);
         let new_name = scope.name.replace(id);
         scope.held = new_name.map(|name| (name, previous));
         scope.adopts.push(fleet.into());
+        Ok(())
+    }
+
+    async fn discard_pending(&self, fleet: &str) -> Result<(), HandlerError> {
+        assert_eq!(self.scope.lock().unwrap().name.as_deref(), Some(fleet));
+        if let Some(mint) = self.keys.status().await?.pending {
+            self.keys.discard(&mint).await?;
+        }
         Ok(())
     }
 }
@@ -572,6 +587,13 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
     .await;
     third.stop().await;
 
+    let restored_fleet = crate::hub_identity_log::fleet_id(&installed).unwrap();
+    let pending = vault
+        .keys
+        .mint(&[format!("fed-computer:{A}")], &[])
+        .await
+        .unwrap();
+
     let mut undo_hub = super::super::super::hub_move::Replacement::new().await;
     let final_leaf = undo_hub.leaf(&rig.a, "undo-restore", A).await;
     let mut leaves = leaves;
@@ -599,7 +621,20 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
         final_leaf.log_entry(1, deadline()).await.unwrap(),
         Some(prior)
     );
-    assert_eq!(vault.scope.lock().unwrap().adopts, [former_fleet]);
+    {
+        let scope = vault.scope.lock().unwrap();
+        assert_eq!(scope.adopts.as_slice(), std::slice::from_ref(&former_fleet));
+        assert_eq!(scope.name.as_deref(), Some(former_fleet.as_str()));
+        let (held_fleet, held_keys) = scope.held.as_ref().unwrap();
+        assert_eq!(held_fleet, &restored_fleet);
+        assert!(held_keys.pending.is_none());
+        assert_eq!(held_keys.discards, [pending.mint_id]);
+        assert_eq!(held_keys.held, BTreeSet::from([1]));
+        let keys = vault.keys.state.lock().unwrap();
+        assert_eq!(keys.held, BTreeSet::from([1]));
+        assert_eq!(keys.commits, [1]);
+        assert!(keys.discards.is_empty());
+    }
     // Asking again with the same key is harmless, so only the renewals count.
     assert_eq!(bus.requests.lock().unwrap().len(), 2);
     undone.stop().await;
