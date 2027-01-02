@@ -1,0 +1,8 @@
+{
+  "light": {
+    "ground": {
+      "file": "preview-light.png"
+    }
+  },
+  "schema": "alfonso.theme/v1"
+}

@@ -1,0 +1,8 @@
+{
+  "dark": {
+    "ground": {
+      "program": "pattern.js"
+    }
+  },
+  "schema": "alfonso.theme/v1"
+}

@@ -17,6 +17,7 @@ pub mod resolver;
 pub mod semver;
 pub mod statements;
 pub mod status;
+pub mod theme;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -303,4 +304,5 @@ pub enum Kind {
     Skill,
     Flow,
     MemoryProfile,
+    Theme,
 }

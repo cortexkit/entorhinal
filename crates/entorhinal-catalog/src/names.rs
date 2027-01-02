@@ -131,6 +131,7 @@ pub fn check_publish_kind_prefix(
         Kind::Skill => "skill-",
         Kind::Flow => "flow-",
         Kind::MemoryProfile => "memory-",
+        Kind::Theme => "theme-",
     };
     if first_publish && !name.name.starts_with(prefix) {
         return Err(Refusal::field(RefusalCode::NameKindMismatch, "name"));

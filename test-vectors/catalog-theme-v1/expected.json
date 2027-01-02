@@ -1,0 +1,440 @@
+{
+  "bad": [
+    {
+      "base": "good/minimum",
+      "limit": "ck-package/v1 theme",
+      "name": "manifest",
+      "path": "ck.json",
+      "replacement": "bad/manifest/ck.json",
+      "rule": "theme_manifest"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 0,
+      "name": "body",
+      "path": "ck.json",
+      "replacement": "bad/body/ck.json",
+      "rule": "theme_body"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 0,
+      "name": "requires",
+      "path": "ck.json",
+      "replacement": "bad/requires/ck.json",
+      "rule": "theme_requires"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "theme-",
+      "name": "prefix",
+      "path": "ck.json",
+      "replacement": "bad/prefix/ck.json",
+      "rule": "theme_name_prefix"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 64,
+      "name": "title",
+      "path": "ck.json",
+      "replacement": "bad/title/ck.json",
+      "rule": "theme_title"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no @, :// or www.",
+      "name": "title-address",
+      "path": "ck.json",
+      "replacement": "bad/title-address/ck.json",
+      "rule": "theme_title_address"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no @, :// or www.",
+      "name": "summary-address",
+      "path": "ck.json",
+      "replacement": "bad/summary-address/ck.json",
+      "rule": "theme_summary_address"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "CC-BY-4.0",
+      "name": "license",
+      "path": "ck.json",
+      "replacement": "bad/license/ck.json",
+      "rule": "theme_license"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1,
+      "name": "required-json",
+      "path": "theme.json",
+      "remove": "theme.json",
+      "rule": "theme_json_required"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1,
+      "name": "required-preview",
+      "path": "preview-light.png",
+      "remove": "preview-light.png",
+      "rule": "theme_preview_required"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 0,
+      "name": "unexpected",
+      "path": "extra.txt",
+      "replacement": "bad/unexpected/extra.txt",
+      "rule": "theme_unexpected_file"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "alfonso.theme/v1",
+      "name": "schema",
+      "path": "theme.json",
+      "replacement": "bad/schema/theme.json",
+      "rule": "theme_json_schema"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1,
+      "name": "duplicate-json",
+      "path": "theme.json",
+      "replacement": "bad/duplicate-json/theme.json",
+      "rule": "theme_json_duplicate_key"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "preview-light.png",
+      "name": "ground-file",
+      "path": "theme.json",
+      "replacement": "bad/ground-file/theme.json",
+      "rule": "theme_ground_file"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "pattern.js",
+      "name": "ground-program",
+      "path": "theme.json",
+      "replacement": "bad/ground-program/theme.json",
+      "rule": "theme_ground_program"
+    },
+    {
+      "base": "good/minimum",
+      "limit": {
+        "height": 800,
+        "width": 1280
+      },
+      "name": "preview-size",
+      "path": "preview-light.png",
+      "replacement": "bad/preview-size/preview-light.png",
+      "rule": "theme_preview_dimensions"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "PNG IHDR",
+      "name": "png-header",
+      "path": "preview-light.png",
+      "replacement": "bad/png-header/preview-light.png",
+      "rule": "theme_png_header"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "JPEG SOF",
+      "name": "jpeg-header",
+      "path": "background-light.jpg",
+      "replacement": "bad/jpeg-header/background-light.jpg",
+      "rule": "theme_jpeg_header"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 8192,
+      "name": "background-side",
+      "path": "background-light.png",
+      "replacement": "bad/background-side/background-light.png",
+      "rule": "theme_background_side"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 50000000,
+      "name": "background-pixels",
+      "path": "background-light.png",
+      "replacement": "bad/background-pixels/background-light.png",
+      "rule": "theme_background_pixels"
+    },
+    {
+      "base": "good/full",
+      "limit": 1,
+      "name": "background-count",
+      "path": "background-light.png",
+      "replacement": "bad/background-count/background-light.png",
+      "rule": "theme_background_count"
+    },
+    {
+      "base": "good/full",
+      "limit": 1,
+      "member": "pattern.js",
+      "name": "pattern-count",
+      "path": "pattern.wasm",
+      "replacement": "bad/pattern-count/pattern.js",
+      "rule": "theme_pattern_count"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1,
+      "name": "wasm-header",
+      "path": "pattern.wasm",
+      "replacement": "bad/wasm-header/pattern.wasm",
+      "rule": "theme_wasm_header"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "bounded v1 section",
+      "name": "wasm-section",
+      "path": "pattern.wasm",
+      "replacement": "bad/wasm-section/pattern.wasm",
+      "rule": "theme_wasm_section"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 0,
+      "name": "wasm-import",
+      "path": "pattern.wasm",
+      "replacement": "bad/wasm-import/pattern.wasm",
+      "rule": "theme_wasm_imports"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1,
+      "name": "wasm-duplicate",
+      "path": "pattern.wasm",
+      "replacement": "bad/wasm-duplicate/pattern.wasm",
+      "rule": "theme_wasm_duplicate_section"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "well-formed UTF-8 SVG",
+      "name": "svg-xml",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-xml/background-light.svg",
+      "rule": "theme_svg_xml"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "SVG element allowlist",
+      "name": "svg-element",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-element/background-light.svg",
+      "rule": "theme_svg_element"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no base, srcset, ping, action, formaction, poster or data",
+      "name": "svg-attribute",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-attribute/background-light.svg",
+      "rule": "theme_svg_attribute"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no event handlers",
+      "name": "svg-handler",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-handler/background-light.svg",
+      "rule": "theme_svg_event_handler"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no document type",
+      "name": "svg-doctype",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-doctype/background-light.svg",
+      "rule": "theme_svg_doctype"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "XML declaration only",
+      "name": "svg-instruction",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-instruction/background-light.svg",
+      "rule": "theme_svg_processing_instruction"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "fragment or raster data picture",
+      "name": "svg-address",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-address/background-light.svg",
+      "rule": "theme_svg_address"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no CSS at-rules",
+      "name": "svg-at-rule",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-at-rule/background-light.svg",
+      "rule": "theme_svg_css_at_rule"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no image-set(), image() or src()",
+      "name": "svg-css-function",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-css-function/background-light.svg",
+      "rule": "theme_svg_css_function"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "no backslash",
+      "name": "svg-css-escape",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-css-escape/background-light.svg",
+      "rule": "theme_svg_css_escape"
+    },
+    {
+      "base": "good/minimum",
+      "limit": "fragment or raster data picture",
+      "name": "svg-style-url",
+      "path": "background-light.svg",
+      "replacement": "bad/svg-style-url/background-light.svg",
+      "rule": "theme_svg_style_url"
+    },
+    {
+      "base": "good/minimum",
+      "limit": 65536,
+      "name": "bytes-theme.json",
+      "path": "theme.json",
+      "rule": "theme_bytes",
+      "size": {
+        "build": "spaces",
+        "bytes": 65537
+      }
+    },
+    {
+      "base": "good/minimum",
+      "limit": 614400,
+      "name": "bytes-preview-light.png",
+      "path": "preview-light.png",
+      "rule": "theme_bytes",
+      "size": {
+        "build": "zero_padding",
+        "bytes": 614401
+      }
+    },
+    {
+      "base": "good/full",
+      "limit": 4194304,
+      "name": "bytes-background-light.jpg",
+      "path": "background-light.jpg",
+      "rule": "theme_bytes",
+      "size": {
+        "build": "zero_padding",
+        "bytes": 4194305
+      }
+    },
+    {
+      "base": "good/minimum",
+      "limit": 1048576,
+      "name": "bytes-pattern.wasm",
+      "path": "pattern.wasm",
+      "rule": "theme_bytes",
+      "size": {
+        "build": "wasm_custom_section",
+        "bytes": 1048577
+      }
+    },
+    {
+      "base": "good/minimum",
+      "limit": 262144,
+      "name": "bytes-pattern.js",
+      "path": "pattern.js",
+      "rule": "theme_bytes",
+      "size": {
+        "build": "spaces",
+        "bytes": 262145
+      }
+    }
+  ],
+  "good": [
+    {
+      "directory": "good/minimum",
+      "facts": {
+        "files": [
+          {
+            "bytes": 548,
+            "path": "ck.json",
+            "sha256": "bf24920987b65a5831c63039ff3f80630c90192816e786367f5fa4071d0b22c2"
+          },
+          {
+            "bytes": 35,
+            "path": "theme.json",
+            "sha256": "18a4cee88602254a8d8e2b3be040caf72eee5615273721e32756cb33314c377b"
+          }
+        ],
+        "modes": [
+          "light"
+        ],
+        "previews": {
+          "light": {
+            "bytes": 2087,
+            "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22"
+          }
+        },
+        "title": "Grid"
+      }
+    },
+    {
+      "directory": "good/full",
+      "facts": {
+        "files": [
+          {
+            "bytes": 28,
+            "path": "CHANGELOG.md",
+            "sha256": "b9d24d4b8fc5f9c8752d926d85f876223376a12b2d2fa0aeaccda59289a3db62"
+          },
+          {
+            "bytes": 108,
+            "path": "background-dark.svg",
+            "sha256": "dc0a6bcfa8b224dadda57c997ec68bf786c1d2a6d479c958b52c12b8c0b44135"
+          },
+          {
+            "bytes": 137,
+            "path": "background-light.jpg",
+            "sha256": "9c2cd5b056a60ad9c094ae985cff6151124767e505907d81d8e28c211a6b9b95"
+          },
+          {
+            "bytes": 1297,
+            "path": "ck.json",
+            "sha256": "4b2f9460de761d9553b6120442e77c4248bf53a8d3d2212ae77fb51536be118a"
+          },
+          {
+            "bytes": 18,
+            "path": "pattern.wasm",
+            "sha256": "4b28e740f5052fe27edd3df355a9e737347fcc96c007cad4c8d86e5fd12e118e"
+          },
+          {
+            "bytes": 220,
+            "path": "theme.json",
+            "sha256": "3bb0b4cf4315ec2caacda799564a6d5d49c80a393845facb4005c84612f35302"
+          }
+        ],
+        "modes": [
+          "light",
+          "dark"
+        ],
+        "previews": {
+          "dark": {
+            "bytes": 2087,
+            "sha256": "96c47a869f3ca34d07a05d2b16061687eca0c1245fad26c110ea1a048589df38"
+          },
+          "light": {
+            "bytes": 2087,
+            "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22"
+          }
+        },
+        "title": "Grid"
+      }
+    }
+  ]
+}
