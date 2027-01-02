@@ -258,9 +258,10 @@ fn create_assistant(store: &RegistryStore, name: &str, key: &str, now: i64) -> S
 }
 
 fn install_catalog_pin(store: &RegistryStore, now: i64) {
+    use crate::catalog_default_install::History;
     use crate::catalog_install_target::{InstallPin, InstallPinSet, InstallSelection, InstalledBy};
     use crate::catalog_pin_source::{CatalogDigests, PinSource};
-    use entorhinal_catalog::Kind;
+    use entorhinal_catalog::{defaults::InstallEntry, Kind};
 
     let pin = InstallPin {
         name: "@example/toolkit".to_string(),
@@ -276,17 +277,30 @@ fn install_catalog_pin(store: &RegistryStore, now: i64) {
         card_id: None,
         set_at_ms: now,
     };
-    let closure_pin = pin.exact_pin();
+    // Every registry created by a current version starts with signed defaults.
+    let default = InstallPin {
+        name: "@cortexkit/starter".to_string(),
+        installed_by: InstalledBy::Default,
+        ..pin.clone()
+    };
+    let applied = InstallEntry {
+        name: default.name.clone(),
+        version: default.version.clone(),
+    };
+    let closure = vec![default.exact_pin(), pin.exact_pin()];
     let set = InstallPinSet {
         op: crate::catalog_install_target::SET_OP.to_string(),
         selection: InstallSelection {
-            pins: vec![pin],
-            closure: vec![closure_pin],
+            pins: vec![default, pin],
+            closure,
             ..Default::default()
         },
         edit: None,
         base_pin_digest: None,
-        default_install: None,
+        default_install: Some(History {
+            applied: Some(applied),
+            removed: Vec::new(),
+        }),
         automatic_audit: Vec::new(),
         automatic_tried: Vec::new(),
     };
@@ -723,7 +737,7 @@ fn store_restore_inventory_counts_live_fonsos_and_entities() {
         projects: 3,
         folder_backed_projects: 3,
         workspaces: 2,
-        packages: 1,
+        packages: 2,
     };
 
     let generation = p.store.generation().unwrap();
@@ -813,7 +827,7 @@ fn store_restore_last_computer_clears_paths_and_preserves_shared_ids() {
             projects: 3,
             folder_backed_projects: 3,
             workspaces: 2,
-            packages: 1,
+            packages: 2,
         }
     );
     assert_eq!(store.restore_inventory().unwrap(), inventory);

@@ -43,6 +43,23 @@ pub(crate) fn seed_replay(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Seed eligibility from an install entry that records a default install, for
+/// a store that lost its creation mark. Restoring a backup, adopting a store
+/// and taking a replaced computer back all remove the mark but keep the journal
+/// from before. Such an entry is only ever written by an eligible registry, so
+/// it proves what the mark said. `entry` is the entry itself or a payload
+/// that wraps it.
+pub(crate) fn seed_from_entry(tx: &Transaction<'_>, entry: &Value) -> rusqlite::Result<()> {
+    let entry = entry.get("entry").unwrap_or(entry);
+    if entry["default_install"].is_object() {
+        tx.execute(
+            "INSERT OR IGNORE INTO catalog_default_install_fleet VALUES(1)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn snapshot_table(table: &str) -> bool {
     matches!(table, FLEET_TABLE | RECORD_TABLE)
 }

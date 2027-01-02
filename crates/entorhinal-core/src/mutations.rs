@@ -2313,6 +2313,9 @@ pub(crate) fn replay_journal(
     // `identity_log_state` instead would replay rows written before enabling
     // under the wrong rules. Replay never writes `identity_log_state`.
     let mut enabled = false;
+    // Until the store is adopted or takes over a fleet's snapshot, its rows are
+    // the history of the registry that was created here.
+    let mut first_history = true;
     for (seq, op, payload, now, stream, origin, entry, position) in rows {
         let before = if observer.is_some() {
             Some(crate::placement::placements(tx)?)
@@ -2348,6 +2351,7 @@ pub(crate) fn replay_journal(
                 )?,
             }
             enabled = false;
+            first_history = false;
             continue;
         }
         if op == "identity_log.enable" {
@@ -2362,6 +2366,9 @@ pub(crate) fn replay_journal(
             && op != "shared.snapshot"
             && !mail_from_shared_log
         {
+            if first_history {
+                crate::catalog_default_install::seed_from_entry(tx, &request)?;
+            }
             if op == crate::folder_presence::OP {
                 crate::folder_presence::replay(tx, request)?;
             } else if op == crate::pending::HUB_LOCAL {
@@ -2385,6 +2392,9 @@ pub(crate) fn replay_journal(
             })?;
             let image: Value =
                 serde_json::from_slice(&bytes).map_err(super::shared_entry::decode_error)?;
+            if first_history {
+                crate::catalog_default_install::seed_from_entry(tx, &image)?;
+            }
             // A carry's or the correction's shared row holds a `project.shared`
             // entry with the agents' after-images, also when the row itself is
             // an `agent.set_namespace` row (the correction's last one).
@@ -2398,6 +2408,7 @@ pub(crate) fn replay_journal(
                 let snapshot =
                     serde_json::from_value(image).map_err(super::shared_entry::decode_error)?;
                 crate::enable_state::replay_hub_snapshot(tx, &snapshot, seq)?;
+                first_history = false;
             } else if crate::hub_store::MEMBERSHIP_OPS.contains(&op.as_str()) {
                 let position = position.ok_or_else(|| {
                     domain(

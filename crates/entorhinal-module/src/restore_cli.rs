@@ -358,16 +358,26 @@ fn backup_error(error: OfflineInspectError) -> Box<Answer> {
 
 fn restore_error(error: OfflineRestoreError) -> Box<Answer> {
     tracing::warn!(%error, "offline restore could not finish");
+    let reason = error.to_string();
     match error {
         OfflineRestoreError::InUse => refused(
             codes::IN_USE,
             "The local store is in use. Stop the running module before trying again.",
         ),
-        OfflineRestoreError::Backup(error) => backup_error(error),
+        OfflineRestoreError::Store(_) | OfflineRestoreError::ReplayMismatch => {
+            // The run keeps what a part writes here. The answer itself has no
+            // place for a cause that only a developer can use.
+            eprintln!("The saved list could not be brought back: {reason}");
+            refused(
+                "backup_not_restorable",
+                "Fonsos and Projects could not bring the saved list of Fonsos and projects back. Nothing was changed.",
+            )
+        }
         OfflineRestoreError::Io(error) if error.kind() == io::ErrorKind::StorageFull => refused(
             codes::NO_ROOM,
             "There is not enough room to restore the store.",
         ),
+        OfflineRestoreError::Backup(error) => backup_error(error),
         _ => refused(
             codes::FOLDER_UNREADABLE,
             "The local store or restore folder could not be used.",
