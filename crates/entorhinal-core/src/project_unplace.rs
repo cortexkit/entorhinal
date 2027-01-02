@@ -11,6 +11,7 @@ use crate::{
     },
     causes::causes_only,
     mutations::{append, domain, Action},
+    project_move::ProjectPlacement,
     AssignWorkspaceRequest, JournalWriter, RegistryError, RegistryStore,
 };
 
@@ -27,8 +28,106 @@ pub struct WorkspaceAssignmentRequest {
     workspace_name: Option<String>,
     pub request_key: Option<String>,
     actor: Option<String>,
+    #[serde(flatten)]
+    options: MoveOptions,
     #[serde(skip)]
     phone_digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MoveOptions {
+    #[serde(default, deserialize_with = "present")]
+    crossing_links: Option<EndLinks>,
+    #[serde(default, deserialize_with = "present")]
+    pub(crate) plan_digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EndLinks {
+    End,
+}
+
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl MoveOptions {
+    pub(crate) fn ends_links(&self) -> bool {
+        self.crossing_links.is_some()
+    }
+
+    fn validate(&self, workspace_id: Option<&str>) -> Result<(), RegistryError> {
+        if self.ends_links() && self.plan_digest.is_none() {
+            return Err(domain(
+                "invalid_params",
+                "crossingLinks requires planDigest",
+            ));
+        }
+        if let Some(digest) = &self.plan_digest {
+            if workspace_id.is_none() {
+                return Err(domain(
+                    "invalid_params",
+                    "planDigest requires a destination workspace",
+                ));
+            }
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(domain(
+                    "invalid_params",
+                    "planDigest must be 64 hexadecimal digits",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record(&self, payload: &mut Value) {
+        if let Some(digest) = &self.plan_digest {
+            payload["planDigest"] = json!(digest);
+        }
+        if self.ends_links() {
+            payload["crossingLinks"] = json!("end");
+        }
+    }
+}
+
+pub(crate) fn check_move_key(
+    conn: &Connection,
+    key: &str,
+    request: &Value,
+) -> Result<(), RegistryError> {
+    let payload: String = conn.query_row(
+        "SELECT payload_json FROM registry_journal WHERE request_key=?1",
+        [key],
+        |r| r.get(0),
+    )?;
+    let saved: Value =
+        serde_json::from_str(&payload).map_err(|e| domain("storage_error", e.to_string()))?;
+    // Older assignments only checked the operation. Do not let that loose
+    // comparison silently replay a request with new approval arguments.
+    if (saved.get("planDigest").is_some()
+        || request.get("planDigest").is_some()
+        || request.get("crossingLinks").is_some())
+        && [
+            "projectId",
+            "workspaceId",
+            "workspaceName",
+            "actor",
+            "crossingLinks",
+            "planDigest",
+        ]
+        .iter()
+        .any(|field| saved[*field] != request[*field])
+    {
+        return Err(domain(
+            "request_key_conflict",
+            "request key has different assignment arguments",
+        ));
+    }
+    Ok(())
 }
 
 fn required_workspace<'de, D: serde::Deserializer<'de>>(
@@ -57,8 +156,28 @@ impl WorkspaceAssignmentRequest {
         {
             store.phone_creation_cache(self.journal_op(), key, digest)
         } else {
-            store.shared_request_cache(self.journal_op(), self.request_key.as_deref())
+            let reply =
+                store.shared_request_cache(self.journal_op(), self.request_key.as_deref())?;
+            if let Some(key) = self
+                .request_key
+                .as_deref()
+                .filter(|_| reply.is_some() && self.workspace_id.is_some())
+            {
+                let mut payload = json!({
+                    "projectId": self.project_id,
+                    "workspaceId": self.workspace_id.as_deref().map(crate::mutations::validate_workspace_id).transpose()?,
+                    "workspaceName": self.workspace_name,
+                    "actor": self.actor,
+                });
+                self.options.record(&mut payload);
+                store.read(|conn| Ok(check_move_key(conn, key, &payload)))??;
+            }
+            Ok(reply)
         }
+    }
+
+    pub fn uses_move_preview(&self) -> bool {
+        self.options.plan_digest.is_some() || self.options.ends_links()
     }
 
     pub fn journal_op(&self) -> &'static str {
@@ -92,7 +211,7 @@ impl WorkspaceAssignmentRequest {
                 .destination
                 .as_ref()
                 .filter(|workspace| workspace.created_at.is_some())
-                .ok_or_else(|| domain("unknown_workspace", "workspace must already exist"))?;
+                .ok_or_else(unknown_workspace)?;
             if state.source.as_ref() == Some(destination) {
                 return Err(domain(
                     "already_placed",
@@ -108,7 +227,11 @@ impl WorkspaceAssignmentRequest {
             }
         }
         summary.push_str(suffix);
-        if self.phone_digest.is_none() && summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
+        if state.links.is_empty()
+            && self.phone_digest.is_none()
+            && (!self.uses_move_preview() || !suffix.is_empty())
+            && summary.chars().count() > OPERATOR_SUMMARY_LIMIT
+        {
             return Err(domain(
                 "operator_summary_too_long",
                 "project and workspace do not fit in one presence prompt",
@@ -169,6 +292,14 @@ impl WorkspaceAssignmentPlan {
         &self.summary
     }
 
+    pub fn links(&self) -> &[crate::CrossingLink] {
+        &self.state.links
+    }
+
+    pub fn carry_summary(&self) -> Option<&str> {
+        self.placement.as_ref().map(|plan| plan.summary.as_str())
+    }
+
     pub fn removes_placement(&self) -> bool {
         self.state.source.is_some() && self.state.destination.is_none()
     }
@@ -181,16 +312,26 @@ pub(crate) struct AssignmentState {
     created_at: i64,
     source: Option<AssignmentWorkspace>,
     destination: Option<AssignmentWorkspace>,
+    links: Vec<crate::CrossingLink>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AssignmentWorkspace {
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     created_at: Option<i64>,
 }
 
 impl AssignmentWorkspace {
+    pub(crate) fn existing(conn: &Connection, id: &str) -> Result<Self, RegistryError> {
+        let workspace = Self::read(conn, id, None)?;
+        workspace
+            .created_at
+            .is_some()
+            .then_some(workspace)
+            .ok_or_else(unknown_workspace)
+    }
+
     pub(crate) fn read(conn: &Connection, id: &str, name: Option<&str>) -> rusqlite::Result<Self> {
         let row: Option<(String, i64)> = conn
             .query_row(
@@ -252,6 +393,7 @@ fn prompt_text_assignment_escapes_project_and_workspace() {
                     name: name.into(),
                     created_at: Some(1),
                 }),
+                links: Vec::new(),
             }
             .summary()
         },
@@ -276,27 +418,26 @@ impl AssignmentCheck<'_> {
         &self,
         conn: &Connection,
         project_id: &str,
-        current: Option<&str>,
+        placement: &ProjectPlacement,
         target: Option<(&str, Option<&str>)>,
+        links: &[crate::CrossingLink],
     ) -> Result<(), RegistryError> {
         if matches!(self, Self::None) {
             return Ok(());
         }
-        let (project_name, created_at) = conn.query_row(
-            "SELECT name,created_at FROM project WHERE project_id=?1",
-            [project_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
         let state = AssignmentState {
             project_id: project_id.into(),
-            project_name,
-            created_at,
-            source: current
+            project_name: placement.name.clone(),
+            created_at: placement.created_at,
+            source: placement
+                .workspace
+                .as_deref()
                 .map(|id| AssignmentWorkspace::read(conn, id, None))
                 .transpose()?,
             destination: target
                 .map(|(id, name)| AssignmentWorkspace::read(conn, id, name))
                 .transpose()?,
+            links: links.to_vec(),
         };
         match self {
             Self::Probe(probe) => *probe.borrow_mut() = Some(state),
@@ -304,6 +445,10 @@ impl AssignmentCheck<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn is_reviewed(&self) -> bool {
+        !matches!(self, Self::None)
     }
 
     pub(crate) fn verify<T>(&self, result: Result<T, RegistryError>) -> Result<T, RegistryError> {
@@ -328,7 +473,11 @@ impl AssignmentCheck<'_> {
     }
 }
 
-fn stale(detail: Option<Value>) -> RegistryError {
+fn unknown_workspace() -> RegistryError {
+    domain("unknown_workspace", "workspace must already exist")
+}
+
+pub(crate) fn stale(detail: Option<Value>) -> RegistryError {
     RegistryError::Domain {
         code: "operator_approval_stale".into(),
         message: "the project or workspace placement changed after operator confirmation".into(),
@@ -358,6 +507,7 @@ impl JournalWriter<'_> {
         now: i64,
         check: AssignmentCheck<'_>,
     ) -> Result<Vec<u8>, RegistryError> {
+        req.options.validate(req.workspace_id.as_deref())?;
         if let Some(workspace_id) = req.workspace_id {
             return self.assign_workspace_at_checked(
                 AssignWorkspaceRequest {
@@ -369,6 +519,7 @@ impl JournalWriter<'_> {
                 },
                 now,
                 check,
+                req.options,
             );
         }
 
@@ -376,21 +527,26 @@ impl JournalWriter<'_> {
         let key = req.request_key.as_deref();
         let actor = req.actor.as_deref().unwrap_or("module");
         self.mutation(UNPLACE_PROJECT_OP, key, |tx| {
-            let current: Option<String> = check.verify(tx
-                .query_row(
-                    "SELECT pw.workspace_id FROM project p LEFT JOIN project_workspace pw USING(project_id) WHERE p.project_id=?1",
-                    [&project_id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| domain("not_found", &project_id)))?;
-            check.review(tx, &project_id, current.as_deref(), None)?;
-            check.verify(self.admit_unplace(tx, &project_id, current.as_deref()).map_err(Into::into))?;
+            let placement = check.verify(ProjectPlacement::read(tx, &project_id))?;
+            let current = placement.workspace.as_deref();
+            check.review(tx, &project_id, &placement, None, &[])?;
+            check.verify(
+                self.admit_unplace(tx, &project_id, current)
+                    .map_err(Into::into),
+            )?;
 
             let payload = json!({"projectId":project_id});
             let value = json!({"projectId":project_id,"workspaceId":null});
             let seq = if current.is_some() {
-                let seq = append(tx, UNPLACE_PROJECT_OP, &payload, actor, key, now, self.principal)?;
+                let seq = append(
+                    tx,
+                    UNPLACE_PROJECT_OP,
+                    &payload,
+                    actor,
+                    key,
+                    now,
+                    self.principal,
+                )?;
                 delete_placement(tx, &project_id)?;
                 Some(seq)
             } else {

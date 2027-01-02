@@ -1,6 +1,6 @@
 //! Questions that a paired phone answers, also as phrases for the person's language.
 
-use entorhinal_core::{agent::OPERATOR_SUMMARY_LIMIT, prompt_text::quote_untrusted};
+use entorhinal_core::{agent::OPERATOR_SUMMARY_LIMIT, prompt_text::quote_untrusted, CrossingLink};
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
 
@@ -11,8 +11,9 @@ use std::cmp::Reverse;
 pub(super) struct PhoneQuestion {
     code: &'static str,
     /// The sentence, with each name's place as `{name}`.
-    sentence: &'static str,
+    sentence: String,
     names: Vec<(&'static str, String)>,
+    more: Option<usize>,
 }
 
 impl PhoneQuestion {
@@ -23,11 +24,65 @@ impl PhoneQuestion {
     ) -> Self {
         let mut question = Self {
             code,
-            sentence,
+            sentence: sentence.to_owned(),
             names: names
                 .iter()
                 .map(|(name, value)| (*name, (*value).to_owned()))
                 .collect(),
+            more: None,
+        };
+        question.fit();
+        question
+    }
+
+    pub(super) fn end_links(
+        project: &str,
+        destination: &str,
+        computer: Option<&str>,
+        links: &[CrossingLink],
+    ) -> Self {
+        let mut sentence = "Move project {name} into the workspace {workspace}".to_owned();
+        let mut names = vec![("name", project.into()), ("workspace", destination.into())];
+        if let Some(computer) = computer {
+            sentence.push_str(" on {computer}");
+            names.push(("computer", computer.into()));
+        }
+        sentence.push('?');
+        for (link, (fonso, supervisor, workspace)) in links.iter().zip([
+            ("fonso", "supervisor", "report_workspace"),
+            ("fonso_2", "supervisor_2", "report_workspace_2"),
+        ]) {
+            use std::fmt::Write;
+            write!(
+                sentence,
+                " {{{fonso}}} then no longer reports to {{{supervisor}}}"
+            )
+            .unwrap();
+            names.push((fonso, link.fonso.clone()));
+            names.push((supervisor, link.supervisor.clone()));
+            if let Some(name) = link
+                .workspace
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+            {
+                write!(sentence, " ({{{workspace}}})").unwrap();
+                names.push((workspace, name.into()));
+            }
+            sentence.push('.');
+        }
+        let more = (links.len() > 2).then(|| links.len() - 2);
+        if let Some(more) = more {
+            sentence.push_str(if more == 1 {
+                " One more link ends."
+            } else {
+                " {more} more links end."
+            });
+        }
+        let mut question = Self {
+            code: "ask_move_project_and_end_links",
+            sentence,
+            names,
+            more,
         };
         question.fit();
         question
@@ -44,7 +99,7 @@ impl PhoneQuestion {
         let mut fields: Vec<_> = self.names.iter_mut().map(|(_, value)| value).collect();
         // Count the escaped names as shown, not the lengths in the store.
         fields.sort_by_cached_key(|field| Reverse(quoted_len(field)));
-        for field in fields {
+        for field in &mut fields {
             if excess == 0 {
                 break;
             }
@@ -60,7 +115,19 @@ impl PhoneQuestion {
                 .unwrap_or(0);
             let limit = before.saturating_sub(excess).max(3 + 2 * edge);
             if limit < before {
-                *field = cut_name(field, limit);
+                **field = cut_name(field, limit);
+                excess = excess.saturating_sub(before - quoted_len(field));
+            }
+        }
+        // A question with several names can exceed the limit even after cutting
+        // the middle out of each one, if the letters at both ends need escapes.
+        for field in fields {
+            if excess == 0 {
+                break;
+            }
+            let before = quoted_len(field);
+            if before > 3 {
+                *field = cut_name(field, before.saturating_sub(excess).max(3));
                 excess = excess.saturating_sub(before - quoted_len(field));
             }
         }
@@ -68,17 +135,21 @@ impl PhoneQuestion {
 
     pub(super) fn summary(&self) -> String {
         let mut text = String::new();
-        let mut rest = self.sentence;
+        let mut rest = self.sentence.as_str();
         // One pass over the sentence, so that braces in a name stay letters.
         while let Some((before, after)) = rest.split_once('{') {
             let (place, after) = after.split_once('}').expect("a closed place");
-            let (_, value) = self
-                .names
-                .iter()
-                .find(|(name, _)| *name == place)
-                .expect("a place has its name");
             text.push_str(before);
-            text.push_str(&quote_untrusted(value));
+            if place == "more" {
+                text.push_str(&self.more.expect("a count for more links").to_string());
+            } else {
+                let (_, value) = self
+                    .names
+                    .iter()
+                    .find(|(name, _)| *name == place)
+                    .expect("a place has its name");
+                text.push_str(&quote_untrusted(value));
+            }
             rest = after;
         }
         text + rest
@@ -86,7 +157,7 @@ impl PhoneQuestion {
 
     /// The phrase of `cortexkit-causes` with the names exactly as the summary has them.
     pub(super) fn words(&self) -> Value {
-        let values: Map<_, _> = self
+        let mut values: Map<_, _> = self
             .names
             .iter()
             .map(|(name, value)| {
@@ -94,6 +165,9 @@ impl PhoneQuestion {
                 ((*name).to_owned(), json!(quoted[1..quoted.len() - 1]))
             })
             .collect();
+        if let Some(more) = self.more {
+            values.insert("more".into(), json!(more));
+        }
         json!({"module": crate::MODULE_ID, "code": self.code, "values": values})
     }
 }
@@ -125,9 +199,23 @@ fn cut_name(raw: &str, limit: usize) -> String {
 /// Every question in both forms, held against the published list.
 #[cfg(test)]
 pub(super) fn assert_listed(question: &PhoneQuestion) {
+    let words = question.words();
+    assert_words_listed(&words);
+    let mut text = question.sentence.to_owned();
+    for (name, value) in words["values"].as_object().unwrap() {
+        let rendered = value
+            .as_str()
+            .map_or_else(|| value.to_string(), |name| format!("\"{name}\""));
+        text = text.replace(&format!("{{{name}}}"), &rendered);
+    }
+    assert_eq!(text, question.summary());
+    assert!(question.summary().chars().count() <= OPERATOR_SUMMARY_LIMIT);
+}
+
+#[cfg(test)]
+pub(super) fn assert_words_listed(words: &Value) {
     let list: Value =
         serde_json::from_str(include_str!("../../../causes-entorhinal.json")).unwrap();
-    let words = question.words();
     let phrase = list["phrases"]
         .as_array()
         .unwrap()
@@ -138,7 +226,10 @@ pub(super) fn assert_listed(question: &PhoneQuestion) {
         .as_array()
         .unwrap()
         .iter()
-        .map(|value| value["name"].as_str().unwrap())
+        .filter_map(|value| {
+            let name = value["name"].as_str().unwrap();
+            (value["optional"] != true || words["values"].get(name).is_some()).then_some(name)
+        })
         .collect();
     listed.sort_unstable();
     let sent: Vec<_> = words["values"]
@@ -148,15 +239,6 @@ pub(super) fn assert_listed(question: &PhoneQuestion) {
         .map(String::as_str)
         .collect();
     assert_eq!(sent, listed, "{}", words["code"]);
-    let mut text = question.sentence.to_owned();
-    for (name, value) in words["values"].as_object().unwrap() {
-        text = text.replace(
-            &format!("{{{name}}}"),
-            &format!("\"{}\"", value.as_str().unwrap()),
-        );
-    }
-    assert_eq!(text, question.summary());
-    assert!(question.summary().chars().count() <= OPERATOR_SUMMARY_LIMIT);
 }
 
 #[test]
@@ -246,8 +328,8 @@ fn phone_questions_match_the_list_and_their_published_file() {
         .unwrap()
         .iter()
         .map(|phrase| phrase["code"].as_str().unwrap().to_owned())
-        // The other phrases belong to the approval cards.
-        .filter(|code| code.starts_with("ask_"))
+        // Move questions that end links have their own served recordings.
+        .filter(|code| code.starts_with("ask_") && code != "ask_move_project_and_end_links")
         .collect();
     assert_eq!(codes, listed);
     crate::served_vectors::published_file("phone-questions-v1", "questions.json", records);

@@ -27,7 +27,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app"],
             title: "Add a root folder",
-            description: "Add and approve a local project root after Verify it's you.",
+            description: "Add and approve after Verify it's you.",
         },
     ),
     (
@@ -35,7 +35,15 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Assign a project to a workspace",
-            description: "Place a project after Verify it's you.",
+            description: "Move after Verify it's you.",
+        },
+    ),
+    (
+        record_creation::MOVE_PREVIEW,
+        PhoneOperationDetails {
+            audience: &["app", "phone"],
+            title: "Preview a project move",
+            description: "See who moves and which reporting links end.",
         },
     ),
     (
@@ -219,7 +227,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Approve a project",
-            description: "Approve every folder of a project after Verify it's you.",
+            description: "Approve all its folders after Verify it's you.",
         },
     ),
     (
@@ -227,7 +235,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Approve several projects",
-            description: "Approve folders of up to 100 projects with one Verify it's you.",
+            description: "Up to 100 projects with one Verify it's you.",
         },
     ),
     (
@@ -235,7 +243,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Approve a project folder",
-            description: "Approve a project folder for autonomous work after Verify it's you.",
+            description: "Verify it's you, then let Fonsos work on their own there.",
         },
     ),
     (
@@ -243,7 +251,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Confirm and approve a project folder",
-            description: "Approve a project folder after Verify it's you if unchanged.",
+            description: "If unchanged, approve after Verify it's you.",
         },
     ),
     (
@@ -251,7 +259,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Approve a workspace folder",
-            description: "Approve a workspace's folder after Verify it's you.",
+            description: "Approve after Verify it's you.",
         },
     ),
     (
@@ -259,7 +267,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Confirm and approve a workspace folder",
-            description: "Approve a workspace folder after Verify it's you if unchanged.",
+            description: "If unchanged, approve after Verify it's you.",
         },
     ),
     (
@@ -267,7 +275,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Attach a folder to a project",
-            description: "Attach and approve a project folder after Verify it's you.",
+            description: "Approve the folder after Verify it's you.",
         },
     ),
     (
@@ -411,7 +419,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "List projects and workspaces",
-            description: "List registered projects, their workspaces and tags.",
+            description: "See placements and tags.",
         },
     ),
     (
@@ -419,7 +427,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "List computers with project folders",
-            description: "See where project and workspace folders are held.",
+            description: "Includes workspace folders.",
         },
     ),
     (
@@ -427,7 +435,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app", "phone"],
             title: "Follow project computer changes",
-            description: "Follow changes to project and workspace computers live.",
+            description: "Live updates on workspace computers too.",
         },
     ),
     (
@@ -475,7 +483,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app"],
             title: "Create or clone a project folder",
-            description: "Create or clone a folder in an approved workspace after Verify it's you.",
+            description: "In an approved workspace, after Verify it's you.",
         },
     ),
     (
@@ -483,7 +491,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app"],
             title: "Check a project folder task",
-            description: "Read folder creation or cloning progress and results.",
+            description: "See the progress and result.",
         },
     ),
     (
@@ -491,7 +499,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app"],
             title: "Follow project folder tasks",
-            description: "Follow local project folder tasks live.",
+            description: "Live updates on this computer.",
         },
     ),
     (
@@ -499,7 +507,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["app"],
             title: "Cancel a project folder task",
-            description: "Cancel folder creation or cloning and clear temporary files.",
+            description: "Stop the task and clear temporary files.",
         },
     ),
     (
@@ -507,7 +515,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Clear a project's memory pack",
-            description: "Remove a project's recorded memory pack after Verify it's you.",
+            description: "Clear the record after Verify it's you.",
         },
     ),
     (
@@ -515,7 +523,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Read a project's kind",
-            description: "Read a project's recorded kind, or null if it has no kind set.",
+            description: "See its kind, if set.",
         },
     ),
     (
@@ -523,7 +531,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Read a project's memory pack",
-            description: "Read a project's memory pack and whether it is available here.",
+            description: "See if the pack is available here.",
         },
     ),
     (
@@ -531,7 +539,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "List project kinds",
-            description: "List project kinds with their default memory packs.",
+            description: "Includes default memory packs.",
         },
     ),
     (
@@ -539,7 +547,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Preview a memory pack change",
-            description: "See how many memories upkeep would skip with a new pack.",
+            description: "See how many memories upkeep would skip.",
         },
     ),
     (
@@ -547,7 +555,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Set a project's kind",
-            description: "Set or clear a project's kind after Verify it's you.",
+            description: "Set or clear it after Verify it's you.",
         },
     ),
     (
@@ -555,7 +563,7 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         PhoneOperationDetails {
             audience: &["phone"],
             title: "Set a project's memory pack",
-            description: "Assign an installed memory pack to a project after Verify it's you.",
+            description: "Set an installed pack after Verify it's you.",
         },
     ),
     (

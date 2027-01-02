@@ -1759,6 +1759,9 @@ impl ProjectsHandler {
         if method == catalog_install_target::UPDATE_PREVIEW {
             catalog_install_target::admit_preview(&admission)?;
         }
+        if method == record_creation::MOVE_PREVIEW {
+            admission.admit_move_preview()?;
+        }
         if project_remove::write(method) {
             project_remove::admit_write(method, &admission)?;
             return Err(HandlerError::new(
@@ -3131,6 +3134,7 @@ impl ProjectsHandler {
             "enumerate" => self.enumerate(request.params),
             "journal_tail" => self.journal_tail(request.params),
             "assign_workspace" => self.assign_workspace(request.params, &principal),
+            record_creation::MOVE_PREVIEW => self.project_move_preview(request.params),
             "set_workspace_root" => self.set_workspace_root(request.params, &principal),
             workspace_approval::UNAPPROVE => {
                 self.unapprove_workspace_root(request.params, &principal)
@@ -4100,6 +4104,7 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Mutate,
                     "Move a project to a workspace or clear its placement. Paired desktops ask for Verify it's you on the asking computer.",
                 ),
+                management_operation(record_creation::MOVE_PREVIEW, ManagementOperationKind::Query, "See who moves with a project, which reporting links end, and what would stop the move."),
                 management_operation(
                     "set_workspace_root",
                     ManagementOperationKind::Mutate,
@@ -7588,6 +7593,7 @@ mod tests {
                 project_folder::JOB,
                 project_folder::WATCH,
                 project_folder::CANCEL,
+                record_creation::MOVE_PREVIEW,
                 project_remove::PROJECT,
                 project_remove::PROJECT_PREVIEW,
                 project_remove::MERGE,
@@ -7669,6 +7675,7 @@ mod tests {
                 "project.kinds",
                 "project.merge",
                 "project.merge_preview",
+                record_creation::MOVE_PREVIEW,
                 "project.pack_change_preview",
                 "project.remove",
                 "project.remove_preview",

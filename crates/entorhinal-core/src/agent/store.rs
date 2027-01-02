@@ -2162,6 +2162,26 @@ mod tests {
     }
 
     #[test]
+    fn agent_supervisor_rejects_another_projects_head_in_the_same_workspace() {
+        let f = fixture("project-head-as-supervisor");
+        placed(&f, "pj-P", "W");
+        placed(&f, "pj-Q", "W");
+        let head = |project, name| {
+            call(&f, "agent.create", json!({
+                "role":"head", "name":name, "tag":"Lead", "project_id":project, "request_key":name,
+            }), 20)["agent"]["agent_id"].clone()
+        };
+        let cedar = head("pj-P", "Cedar");
+        let juniper = head("pj-Q", "Juniper");
+        refuse(
+            &f,
+            super::super::SET_SUPERVISOR_OP,
+            json!({"agent_id":juniper,"supervisor_agent_id":cedar,"request_key":"link"}),
+            "invalid_supervisor",
+        );
+    }
+
+    #[test]
     fn agent_supervisor_project_placement_checks_the_current_workspace() {
         let f = fixture("supervisor-placement");
         placed(&f, "pj-P", "W");

@@ -150,37 +150,72 @@ pub(super) fn ensure_no_live_reports(
     Ok(())
 }
 
-pub(crate) fn ensure_project_links_stay_in_workspace(
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CrossingLink {
+    pub agent_id: String,
+    pub supervisor_agent_id: String,
+    pub(crate) workspace_id: Option<String>,
+    pub fonso: String,
+    pub supervisor: String,
+    pub workspace: Option<String>,
+}
+
+impl CrossingLink {
+    pub(crate) fn reply(&self) -> serde_json::Value {
+        let mut reply =
+            json!({"fonso": fit_name(&self.fonso), "supervisor": fit_name(&self.supervisor)});
+        if let Some(workspace) = self
+            .workspace
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            reply["workspace"] = json!(fit_name(workspace));
+        }
+        reply
+    }
+}
+
+pub(crate) fn project_crossing_links(
     conn: &Connection,
     project_id: &str,
     workspace_id: &str,
-) -> Result<(), RegistryError> {
+) -> rusqlite::Result<Vec<CrossingLink>> {
     let mut query = conn.prepare(
-        "SELECT report.agent_id, report.name, supervisor.name, workspace.name FROM agent report
+        "SELECT report.agent_id, supervisor.agent_id, supervisor.workspace_id,
+                report.name, supervisor.name, workspace.name FROM agent report
          JOIN agent supervisor ON supervisor.agent_id=report.supervisor_agent_id
          LEFT JOIN workspace ON workspace.workspace_id=supervisor.workspace_id
          WHERE report.project_id=?1 AND report.role='head' AND report.terminal_reason IS NULL
          AND supervisor.workspace_id IS NOT ?2 ORDER BY report.agent_id",
     )?;
-    let mut rows = query.query([project_id, workspace_id])?;
-    let mut links = Vec::<String>::new();
-    let mut causes = Vec::new();
+    let rows = query.query_map([project_id, workspace_id], |row| {
+        Ok(CrossingLink {
+            agent_id: row.get(0)?,
+            supervisor_agent_id: row.get(1)?,
+            workspace_id: row.get(2)?,
+            fonso: row.get(3)?,
+            supervisor: row.get(4)?,
+            workspace: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub(crate) fn crossing_link_causes(links: &[CrossingLink]) -> Vec<cortexkit_causes::Cause> {
     const NAMED_LINKS: usize = 2;
-    while let Some(row) = rows.next()? {
-        links.push(row.get(0)?);
-        // Keep every link ID for callers, but bound the names shown to the user.
-        if links.len() <= NAMED_LINKS {
-            let report: String = row.get(1)?;
-            let supervisor: String = row.get(2)?;
-            let workspace: Option<String> = row.get(3)?;
-            let mut cause = settings("reports_across_workspaces")
-                .with_value("fonso", CauseValue::name(fit_name(&report)))
-                .with_value("supervisor", CauseValue::name(fit_name(&supervisor)));
-            if let Some(workspace) = workspace.filter(|name| !name.trim().is_empty()) {
-                cause = cause.with_value("workspace", CauseValue::name(fit_name(&workspace)));
-            }
-            causes.push(cause);
+    let mut causes = Vec::new();
+    for link in links.iter().take(NAMED_LINKS) {
+        let mut cause = settings("reports_across_workspaces")
+            .with_value("fonso", CauseValue::name(fit_name(&link.fonso)))
+            .with_value("supervisor", CauseValue::name(fit_name(&link.supervisor)));
+        if let Some(workspace) = link
+            .workspace
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            cause = cause.with_value("workspace", CauseValue::name(fit_name(workspace)));
         }
+        causes.push(cause);
     }
     if links.len() > NAMED_LINKS {
         causes.push(settings("more_reports_across_workspaces").with_value(
@@ -188,14 +223,17 @@ pub(crate) fn ensure_project_links_stay_in_workspace(
             CauseValue::count((links.len() - NAMED_LINKS) as u64),
         ));
     }
-    if !links.is_empty() {
-        return Err(RegistryError::Domain {
-            code: "invalid_supervisor".into(),
-            message: "project move would leave a supervisor in another workspace".into(),
-            detail: Some(json!({"reason":CROSSING_WORKSPACE_LINK,"links":links,"causes":causes})),
-        });
+    causes
+}
+
+pub(crate) fn crossing_link_refusal(links: &[CrossingLink]) -> RegistryError {
+    let causes = crossing_link_causes(links);
+    let ids = links.iter().map(|link| &link.agent_id).collect::<Vec<_>>();
+    RegistryError::Domain {
+        code: "invalid_supervisor".into(),
+        message: "project move would leave a supervisor in another workspace".into(),
+        detail: Some(json!({"reason":CROSSING_WORKSPACE_LINK,"links":ids,"causes":causes})),
     }
-    Ok(())
 }
 
 impl RegistryStore {

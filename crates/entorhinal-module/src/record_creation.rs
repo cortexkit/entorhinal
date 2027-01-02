@@ -17,6 +17,7 @@ use crate::{
 
 pub(super) use entorhinal_core::record_creation::WORKSPACE;
 pub(super) const ASSIGN: &str = "assign_workspace";
+pub(super) const MOVE_PREVIEW: &str = "project.move_preview";
 
 pub(super) fn phone(admission: &RouteAdmission) -> bool {
     admission
@@ -139,6 +140,59 @@ pub(super) fn assignment_question(name: &str, workspace: &str, computer: &str) -
             ("computer", computer),
         ],
     )
+}
+
+pub(super) fn assignment_phone_question(
+    plan: &entorhinal_core::WorkspaceAssignmentPlan,
+    computer: &str,
+) -> PhoneQuestion {
+    let (name, workspace) = plan
+        .named_destination()
+        .expect("phone placement names an existing workspace");
+    if plan.links().is_empty() {
+        assignment_question(name, workspace, computer)
+    } else {
+        PhoneQuestion::end_links(name, workspace, Some(computer), plan.links())
+    }
+}
+
+pub(super) fn assignment_prompt(
+    plan: &entorhinal_core::WorkspaceAssignmentPlan,
+    computer: Option<&str>,
+    phone: bool,
+    suffix: Option<&str>,
+) -> AgentPrecheck {
+    let summary = if phone {
+        assignment_phone_question(plan, computer.expect("phone placement names the computer"))
+            .summary()
+    } else if !plan.links().is_empty() {
+        let (name, workspace) = plan
+            .named_destination()
+            .expect("ending links requires a destination");
+        PhoneQuestion::end_links(name, workspace, computer, plan.links()).summary()
+    } else if suffix.is_some() {
+        plan.summary().to_owned()
+    } else if let Some(summary) = plan.carry_summary() {
+        summary.to_owned()
+    } else {
+        return AgentPrecheck::NoPrompt;
+    };
+    AgentPrecheck::Ready(summary)
+}
+
+impl ProjectsHandler {
+    pub(super) fn project_move_preview(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        #[derive(serde::Deserialize)]
+        struct Request {
+            project_id: String,
+            workspace_id: String,
+        }
+        let request: Request = serde_json::from_value(params).map_err(invalid_params)?;
+        let preview = self.with_store(|store| {
+            store.project_move_preview(&request.project_id, &request.workspace_id)
+        })?;
+        crate::encode_result(preview)
+    }
 }
 
 pub(super) struct PhoneReplay {
