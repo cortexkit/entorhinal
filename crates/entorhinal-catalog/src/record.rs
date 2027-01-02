@@ -69,6 +69,7 @@ pub struct Manifest {
     pub source: String,
     pub requires: Requires,
     pub files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub body: Value,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,7 +317,7 @@ pub fn verify_record(
         bundled_skills,
     })
 }
-fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
+pub(crate) fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
     let text = std::str::from_utf8(bytes).map_err(|_| manifest_invalid("json"))?;
     let value = jcs::parse(text)
         .or_else(|_| jcs::parse_with_overflow_markers(text))
@@ -402,6 +403,7 @@ fn manifest_references_changelog(m: &Manifest) -> Option<&'static str> {
             ("/capability/guide", "body.capability.guide"),
         ],
         Kind::MemoryProfile => &[("/definition_file", "body.definition_file")],
+        Kind::Theme => &[],
     };
     if let Some((_, field)) = paths.iter().find(|(pointer, _)| {
         m.body.pointer(pointer).and_then(Value::as_str) == Some(CHANGELOG_FILE)
@@ -462,37 +464,26 @@ fn manifest_field<T: DeserializeOwned>(value: &Value, field: &str) -> Result<T, 
 }
 
 fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
+    let theme = value["kind"] == "theme";
+    let required = [
+        "schema", "name", "version", "kind", "summary", "license", "source", "files", "requires",
+        "body",
+    ];
     let m = closed_object(
         &value,
         "",
-        &[
-            "schema", "name", "version", "kind", "summary", "license", "source", "requires",
-            "files", "body",
-        ],
+        if theme { &required[..8] } else { &required },
         &["title", "forked_from"],
     )?;
-    let requires = closed_object(
-        &m["requires"],
-        "requires",
-        &["capabilities", "packages"],
-        &[],
-    )?;
-    let capabilities = requires["capabilities"]
-        .as_array()
-        .ok_or_else(|| manifest_invalid("requires.capabilities"))?
-        .iter()
-        .map(|v| manifest_field(v, "requires.capabilities[]"))
-        .collect::<Result<_, _>>()?;
-    let packages = requires["packages"]
-        .as_object()
-        .ok_or_else(|| manifest_invalid("requires.packages"))?
-        .iter()
-        .map(|(key, v)| {
-            let range = String::deserialize(v)
-                .map_err(|_| manifest_invalid(format!("requires.packages.{key}")))?;
-            Ok((key.clone(), range))
-        })
-        .collect::<Result<_, Refusal>>()?;
+    let kind = manifest_field(&m["kind"], "kind")?;
+    let requires = if theme {
+        Requires {
+            capabilities: Vec::new(),
+            packages: BTreeMap::new(),
+        }
+    } else {
+        decode_requires(&m["requires"])?
+    };
 
     let files = m["files"]
         .as_array()
@@ -512,9 +503,6 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
         })
         .collect::<Result<_, Refusal>>()?;
 
-    if !m["kind"].is_string() {
-        return Err(manifest_invalid("kind"));
-    }
     let title = m
         .get("title")
         .map(|value| {
@@ -525,6 +513,9 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
                 .ok_or_else(|| manifest_invalid("title"))
         })
         .transpose()?;
+    if kind == Kind::Theme && title.is_none() {
+        return Err(manifest_invalid("title"));
+    }
     let forked_from = match m.get("forked_from") {
         None => None,
         Some(value) => Some(validate_forked_from(value)?),
@@ -533,18 +524,39 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
         schema: manifest_field(&m["schema"], "schema")?,
         name: manifest_field(&m["name"], "name")?,
         version: manifest_field(&m["version"], "version")?,
-        kind: manifest_field(&m["kind"], "kind")?,
+        kind,
         title,
         forked_from,
         summary: manifest_field(&m["summary"], "summary")?,
         license: manifest_field(&m["license"], "license")?,
         source: manifest_field(&m["source"], "source")?,
-        requires: Requires {
-            capabilities,
-            packages,
-        },
+        requires,
         files,
-        body: value["body"].take(),
+        body: value.get_mut("body").map(Value::take).unwrap_or_default(),
+    })
+}
+
+fn decode_requires(value: &Value) -> Result<Requires, Refusal> {
+    let requires = closed_object(value, "requires", &["capabilities", "packages"], &[])?;
+    let capabilities = requires["capabilities"]
+        .as_array()
+        .ok_or_else(|| manifest_invalid("requires.capabilities"))?
+        .iter()
+        .map(|v| manifest_field(v, "requires.capabilities[]"))
+        .collect::<Result<_, _>>()?;
+    let packages = requires["packages"]
+        .as_object()
+        .ok_or_else(|| manifest_invalid("requires.packages"))?
+        .iter()
+        .map(|(key, v)| {
+            let range = String::deserialize(v)
+                .map_err(|_| manifest_invalid(format!("requires.packages.{key}")))?;
+            Ok((key.clone(), range))
+        })
+        .collect::<Result<_, Refusal>>()?;
+    Ok(Requires {
+        capabilities,
+        packages,
     })
 }
 
@@ -629,6 +641,18 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
             return Err(err("files"));
         }
     }
+    if m.kind == Kind::Theme {
+        if m.license != crate::theme::LICENSE {
+            return Err(err("license"));
+        }
+        if m.title.as_deref().is_some_and(crate::theme::has_address) {
+            return Err(err("title"));
+        }
+        if crate::theme::has_address(&m.summary) {
+            return Err(err("summary"));
+        }
+        return Ok(m);
+    }
     let body = m.body.as_object().ok_or_else(|| err("body"))?;
     if publishing {
         if let Some(field) = manifest_references_changelog(&m) {
@@ -679,6 +703,7 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
             m.memory_profile()?;
             return Ok(m);
         }
+        Kind::Theme => &[],
     };
     if let Some(key) = body.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(manifest_invalid(format!("body.{key}")));
@@ -738,7 +763,7 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
             validate_plugin_dependencies(&m, body)?;
         }
         Kind::Ability => validate_ability(&m)?,
-        Kind::MemoryProfile => {}
+        Kind::MemoryProfile | Kind::Theme => {}
     }
     Ok(m)
 }

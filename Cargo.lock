@@ -1073,6 +1073,7 @@ version = "0.1.0"
 dependencies = [
  "cortexkit-trust",
  "ed25519-dalek",
+ "quick-xml",
  "serde",
  "serde-saphyr",
  "serde_json",

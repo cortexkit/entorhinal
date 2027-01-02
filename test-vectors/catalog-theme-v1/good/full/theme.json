@@ -1,0 +1,14 @@
+{
+  "dark": {
+    "ground": {
+      "file": "background-dark.svg",
+      "program": "pattern.wasm"
+    }
+  },
+  "light": {
+    "ground": {
+      "file": "background-light.jpg"
+    }
+  },
+  "schema": "alfonso.theme/v1"
+}

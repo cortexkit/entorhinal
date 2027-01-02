@@ -1,0 +1,21 @@
+{
+  "op": "catalog.install_target_set",
+  "package": "good/minimum",
+  "refusal": {
+    "code": "kind_not_allowed",
+    "detail": {
+      "field": "add",
+      "name": "@fixture/theme-grid"
+    }
+  },
+  "request": {
+    "add": [
+      {
+        "name": "@fixture/theme-grid",
+        "version": "1.0.0"
+      }
+    ],
+    "remove": [],
+    "request_key": "fixture-theme"
+  }
+}

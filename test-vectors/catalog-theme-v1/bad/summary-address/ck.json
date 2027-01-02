@@ -1,0 +1,22 @@
+{
+  "files": [
+    {
+      "bytes": 2087,
+      "path": "preview-light.png",
+      "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22"
+    },
+    {
+      "bytes": 35,
+      "path": "theme.json",
+      "sha256": "18a4cee88602254a8d8e2b3be040caf72eee5615273721e32756cb33314c377b"
+    }
+  ],
+  "kind": "theme",
+  "license": "CC-BY-4.0",
+  "name": "@fixture/theme-grid",
+  "schema": "ck-package/v1",
+  "source": "https://example.invalid/theme",
+  "summary": "Grid @sample",
+  "title": "Grid",
+  "version": "1.0.0"
+}
