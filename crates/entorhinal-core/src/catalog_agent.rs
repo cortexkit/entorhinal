@@ -158,19 +158,22 @@ fn display_name(check: &ConsumerCheck) -> &str {
 pub fn section_label<'a>(kinds: impl IntoIterator<Item = &'a Kind>, part: &str) -> String {
     let mut kinds: Vec<_> = kinds
         .into_iter()
-        .map(|kind| match kind {
-            Kind::Skill => "Skills",
-            Kind::Persona => "Personas",
-            Kind::Role => "Roles",
-            Kind::Plugin => "Plugins",
-            Kind::Ability => "Abilities",
-            Kind::Flow => "Automations",
-            Kind::MemoryProfile => "Memory profiles",
+        .filter_map(|kind| {
+            Some(match kind {
+                Kind::Skill => "Skills",
+                Kind::Persona => "Personas",
+                Kind::Role => "Roles",
+                Kind::Plugin => "Plugins",
+                Kind::Ability => "Abilities",
+                Kind::Flow => "Automations",
+                Kind::MemoryProfile => "Memory profiles",
+                Kind::Theme => return None,
+            })
         })
         .collect();
     kinds.sort_unstable();
     kinds.dedup();
-    if kinds == [part] {
+    if kinds.is_empty() || kinds == [part] {
         return part.to_owned();
     }
     format!("{} ({part})", kinds.join(", "))
@@ -417,14 +420,15 @@ fn invalid(message: &str) -> rusqlite::Error {
 }
 
 /// Validate shared pins with one set of rules for local writes, remote apply,
-/// replay and verification. Pins can describe any catalog package kind. The
-/// agent install and app install plan paths check supported kinds separately.
+/// replay and verification. Themes are never pinned. Agent and app install
+/// plans apply additional kind checks to their own roots.
 pub fn validate_pins(pins: &[CatalogPin]) -> rusqlite::Result<()> {
     let mut seen = BTreeSet::new();
     for pin in pins {
         let valid = match &pin.source {
             PinSource::Catalog(digests) => {
-                names::map_name(&pin.name).is_ok_and(|n| n.canonical == pin.name)
+                pin.kind != Kind::Theme
+                    && names::map_name(&pin.name).is_ok_and(|n| n.canonical == pin.name)
                     && pin.version.parse::<semver::Version>().is_ok()
                     && is_hex(&digests.manifest_sha256, 64)
                     && is_hex(&digests.archive_sha256, 64)

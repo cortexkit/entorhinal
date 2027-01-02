@@ -303,6 +303,25 @@ fn check_packed_package(archive: Vec<u8>, scope: &str) -> Result<CheckedPackage,
                 }
                 error
             }
+            catalog::publish::PublisherRefusal::Theme {
+                package,
+                mut problems,
+            } => {
+                problems.truncate(50);
+                let message = problems.first().map_or_else(
+                    || "The theme package is invalid.".into(),
+                    |problem| format!("In {:?}, {}.", problem.file, problem.description()),
+                );
+                let mut detail = json!({"problems": problems});
+                if let Some(package) = package {
+                    detail["package"] = json!(package);
+                }
+                HandlerError {
+                    code: "manifest_invalid".into(),
+                    message,
+                    detail: Some(detail),
+                }
+            }
         })?;
     Ok(CheckedPackage {
         archive,

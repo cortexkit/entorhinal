@@ -212,6 +212,14 @@ pub enum ResolveError {
         expected: Kind,
         found: Kind,
     },
+    #[serde(rename = "kind_mismatch")]
+    DependencyKindMismatch {
+        package: String,
+        field: &'static str,
+        #[serde(rename = "ref")]
+        reference: String,
+        found: Kind,
+    },
     RoleMismatch {
         detail: RoleMismatch,
     },
@@ -554,6 +562,25 @@ fn resolve_with_agent_roots<'a>(
                     found,
                 });
             }
+        }
+    }
+    for (pkg, pick) in &picks {
+        // Multi-root callers use a synthetic package with a NUL in its name.
+        // Its edges are selections, not dependencies declared by a package.
+        if pkg == &root.package && pkg.starts_with('\0') {
+            continue;
+        }
+        if let Some(dep) = pick.requires.packages.keys().find(|dep| {
+            picks
+                .get(*dep)
+                .is_some_and(|candidate| candidate.kind == Kind::Theme)
+        }) {
+            return Err(ResolveError::DependencyKindMismatch {
+                package: pkg.clone(),
+                field: "requires.packages",
+                reference: dep.clone(),
+                found: Kind::Theme,
+            });
         }
     }
     check_memory_roles(&picks, agent_roots)?;

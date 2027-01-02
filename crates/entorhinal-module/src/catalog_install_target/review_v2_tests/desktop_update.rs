@@ -111,6 +111,7 @@ fn release(
                 },
             )
         }
+        Kind::Theme => panic!("themes do not participate in install-target updates"),
     };
     let packages: serde_json::Map<_, _> = requires
         .iter()

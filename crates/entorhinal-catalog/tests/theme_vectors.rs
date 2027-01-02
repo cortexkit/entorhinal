@@ -1,4 +1,4 @@
-use entorhinal_catalog::{record, sha256_hex, theme, Kind};
+use entorhinal_catalog::{record, resolver, sha256_hex, theme, Kind};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -102,7 +102,7 @@ fn theme_vectors_good_facts_and_checksums() {
         let (hash, path) = line.split_once("  ").unwrap();
         assert_eq!(
             hash,
-            sha256_hex(&fs::read(vectors().join(path)).unwrap()),
+            sha256_hex(fs::read(vectors().join(path)).unwrap()),
             "{path}"
         );
     }
@@ -172,6 +172,12 @@ fn theme_hostile_headers_and_truncations() {
             &full["preview-light.png"][..bytes],
             bytes == 33,
         );
+    }
+    let mut background = full["preview-light.png"][..33].to_vec();
+    for (width, height) in [(8192_u32, 1_u32), (6250, 8000)] {
+        background[16..20].copy_from_slice(&width.to_be_bytes());
+        background[20..24].copy_from_slice(&height.to_be_bytes());
+        set("background-light.png", &background, true);
     }
     let jpeg = &full["background-light.jpg"];
     let end_of_frame = 2 + 69 + 13;
@@ -353,5 +359,40 @@ fn theme_collects_and_sorts_independent_faults() {
             ("ck.json", "theme_title_address"),
             ("preview-light.png", "theme_preview_required"),
         ]
+    );
+}
+
+#[test]
+fn theme_dependencies_use_kind_mismatch_with_or_without_a_body_reference() {
+    let subject = "@fixture/persona-root";
+    let dependency = "@fixture/theme-grid";
+    let root = resolver::Root {
+        package: subject.into(),
+        range: "^1".into(),
+    };
+    let mut registry: BTreeMap<String, Vec<resolver::RegistryVersion>> = serde_json::from_value(json!({
+        (subject): [{"version": "1.0.0", "kind": "persona", "status": "available", "requires": {"capabilities": [], "packages": {(dependency): "^1"}}}],
+        (dependency): [{"version": "1.0.0", "kind": "theme", "status": "available", "requires": {"capabilities": [], "packages": {}}}],
+    })).unwrap();
+    let failure = |registry: &BTreeMap<_, _>| {
+        serde_json::to_value(resolver::resolve(registry, &root, &[], None).unwrap_err()).unwrap()
+    };
+    assert_eq!(
+        failure(&registry),
+        json!({
+            "code": "kind_mismatch", "package": subject, "field": "requires.packages", "ref": dependency, "found": "theme",
+        })
+    );
+    registry.get_mut(subject).unwrap()[0]
+        .refs
+        .push(resolver::BodyRef {
+            field: resolver::RefField::Skills,
+            package: dependency.into(),
+        });
+    assert_eq!(
+        failure(&registry),
+        json!({
+            "code": "kind_mismatch", "package": subject, "field": "body.skills", "ref": dependency, "expected": "skill", "found": "theme",
+        })
     );
 }

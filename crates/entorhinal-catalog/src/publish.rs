@@ -1,5 +1,7 @@
 //! Unsigned package checks used before asking a publisher to authorize signing.
-use crate::{archive, changelog, jcs, names, record, sha256_hex, Kind, Refusal, RefusalCode};
+use crate::{
+    archive, changelog, jcs, names, record, sha256_hex, theme, Kind, Refusal, RefusalCode,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +23,10 @@ pub enum PublisherRefusal {
     /// A plugin or skill package. The refusal's `document`, `field` and `reason`
     /// are the registry's whole error detail, which does not repeat `code`.
     Plugin(Refusal),
+    Theme {
+        package: Option<String>,
+        problems: Vec<theme::Problem>,
+    },
 }
 
 /// Verify the catalog and review any command declaration using the same archive members.
@@ -47,6 +53,10 @@ pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusa
     let members = archive_members(archive_bytes)?;
     check_members(archive_bytes, scope, &members).map_err(|error| match error {
         PublisherRefusal::Catalog(error) | PublisherRefusal::Plugin(error) => error,
+        PublisherRefusal::Theme { problems, .. } => problems.first().map_or_else(
+            || Refusal::new(RefusalCode::ManifestInvalid),
+            |problem| Refusal::field(RefusalCode::ManifestInvalid, &problem.file),
+        ),
         PublisherRefusal::Ability(_) => unreachable!("ability commands are checked separately"),
     })
 }
@@ -72,14 +82,20 @@ fn check_members(
     let manifest_bytes = members
         .get("ck.json")
         .ok_or_else(|| Refusal::field(RefusalCode::ManifestInvalid, "ck.json"))?;
-    let manifest =
-        record::parse_manifest_for_publish(manifest_bytes).map_err(|(error, agent_format)| {
-            if agent_format {
-                PublisherRefusal::Plugin(error)
-            } else {
-                PublisherRefusal::Catalog(error)
-            }
+    let value = record::manifest_value(manifest_bytes)?;
+    if value["kind"] == "theme" {
+        theme::check_members(&value, members).map_err(|problems| PublisherRefusal::Theme {
+            package: value["name"].as_str().map(str::to_owned),
+            problems,
         })?;
+    }
+    let manifest = record::parse_manifest_for_publish(value).map_err(|(error, agent_format)| {
+        if agent_format {
+            PublisherRefusal::Plugin(error)
+        } else {
+            PublisherRefusal::Catalog(error)
+        }
+    })?;
     let mapped = names::map_name(&manifest.name).map_err(|e| Refusal::new(e.code))?;
     if format!("@{}", mapped.scope) != scope {
         return Err(Refusal::field(RefusalCode::RecordMismatch, "scope").into());

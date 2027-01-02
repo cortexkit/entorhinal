@@ -335,6 +335,13 @@ fn verify_with(
                 published_at: Some(&metadata.status.record().published_at),
             },
         )?;
+        if package.manifest.kind == crate::Kind::Theme {
+            return Err(BundleError::Member {
+                code: RefusalCode::KindNotAllowed,
+                field: "kind",
+                member: entry.record.clone(),
+            });
+        }
         let text = |bytes: &[u8]| {
             std::str::from_utf8(bytes)
                 .map(str::to_owned)

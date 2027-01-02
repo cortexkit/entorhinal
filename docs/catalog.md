@@ -18,17 +18,19 @@ flows, and Prefrontal serves personas. Standalone Fonso memory-profile installs
 are not supported.
 
 The catalog recognizes `skill`, `flow`, `persona`, `memory-profile`, `role`,
-`plugin`, and `ability` packages. An ability lists its Wasm module, its
+`plugin`, `ability`, and `theme` packages. An ability lists its Wasm module, its
 `ability.json` manifest, its read and action counts, and the platforms it supports.
 Entorhinal checks the catalog metadata and files but does not parse `ability.json`.
 
-An optional top-level `title` in `ck.json` is display text for any package kind.
+The top-level `title` in `ck.json` is display text, required for themes and
+optional for every other package kind.
 It must be a UTF-8 string of 1–64 bytes with no leading or trailing whitespace.
 The same characters as in defaults display text are refused: U+0000–U+001F,
 U+007F–U+009F, U+2028, U+2029, and the bidirectional controls U+061C, U+200E,
 U+200F, U+202A–U+202E, and U+2066–U+2069. Manifest verification and the publish
-and release preview checks refuse an invalid title with `manifest_invalid` at
-`title`. Titles are not unique and do not determine package identity or trust.
+and release preview checks refuse an invalid title with `manifest_invalid`.
+Themes use the structured rules below; other packages report the `title` field.
+Titles are not unique and do not determine package identity or trust.
 Apps use the package name when the title is absent and show the scope alongside
 a title for packages outside `@cortexkit`.
 
@@ -112,6 +114,65 @@ registry's online feed and key verification path, so it must reach
 using a starter bundle's stored proof of initial package status. The offline
 starter-proof path is reached only after the operator removes the built-in
 registry and no other registry maps that scope.
+
+## Themes
+
+Alfonso themes are catalog packages with `kind: "theme"` and a name such as
+`@example/theme-grid`. In `ck.json`, set `title` and `license: "CC-BY-4.0"`, and
+omit `body` and `requires` entirely. `title` and `summary` cannot contain `@`,
+`://`, or `www.`, regardless of ASCII case. A theme has no separate logo; its
+available modes and pictures come from its previews. `forked_from` and
+`CHANGELOG.md` work as for other packages.
+
+| Root member | Rules |
+| --- | --- |
+| `theme.json` | Required; ≤ 65,536 bytes; a JSON object with `schema: "alfonso.theme/v1"`. No duplicate member names in any object. In `light.ground` and `dark.ground`, a string `file` must name a background in the package, and a string `program` must name its pattern. Other members are unchecked. |
+| `preview-light.png`, `preview-dark.png` | At least one; each is a PNG of exactly 1280 × 800 pixels and ≤ 614,400 bytes. |
+| `background-light.png` / `.jpg` / `.svg`, `background-dark.png` / `.jpg` / `.svg` | At most one background per mode, each ≤ 4,194,304 bytes. A PNG or JPEG background is at most 8,192 pixels per side and 50,000,000 pixels in total. |
+| `pattern.wasm` or `pattern.js` | At most one pattern; ≤ 1,048,576 bytes for Wasm or ≤ 262,144 bytes for JS. |
+
+Besides these files, only `ck.json` and `CHANGELOG.md` are allowed. The archive's
+own limits also apply. PNGs are checked through their image header (IHDR),
+and JPEGs through the first frame header. The checker does not decode images.
+Wasm must have the version 1
+header, bounded section lengths, no duplicate non-custom sections and no imports.
+
+SVG must be well-formed UTF-8 XML without a document type or processing
+instructions other than the initial XML declaration. The root must be `svg`.
+Only elements in the SVG namespace are allowed: `svg`, `g`, `defs`, `symbol`,
+`use`, `title`, `desc`, `style`, `image`, `path`, `rect`, `circle`, `ellipse`,
+`line`, `polyline`, `polygon`, `text`, `tspan`, `textPath`, `linearGradient`,
+`radialGradient`, `stop`, `pattern`, `clipPath`, `mask`, `marker`, `filter` and
+the SVG filter primitives. The checker uses local attribute names and decoded
+values. It refuses `on*`, `base`, `srcset`, `ping`, `action`, `formaction`,
+`poster`, and `data`. `href` and `src` must be a `#fragment`, or on an `image`
+element, a base64 `data:image/png` or `data:image/jpeg` URL. In style elements
+and any attribute value, `url()` is limited to those fragments and raster data
+URLs; `image-set()`, `image()`, `src()` and backslashes are refused. At-rules are
+refused in style elements and style attributes.
+
+`catalog.preview_release` checks theme folders and `catalog.publish_release`
+checks them again before asking for a signature. A theme cannot enter the
+ordinary install target, defaults, or a starter bundle, and it cannot be pinned
+to a Fonso or carried in a Fonso move.
+A dependency on a theme is refused with `kind_mismatch`.
+
+Theme rule failures use `manifest_invalid` with `detail.problems`, a list of
+`{file, rule, limit}` objects sorted by file and then by rule, capped at 50 for
+the first failing package. `detail.package` names that package when available.
+The message describes the first problem. The rule codes are:
+
+| Area | Codes |
+| --- | --- |
+| Manifest | `theme_manifest`, `theme_name_prefix`, `theme_body`, `theme_requires`, `theme_title`, `theme_title_address`, `theme_summary_address`, `theme_license` |
+| Definition | `theme_json_required`, `theme_json_schema`, `theme_json_duplicate_key`, `theme_ground_file`, `theme_ground_program` |
+| Members and size | `theme_preview_required`, `theme_background_count`, `theme_pattern_count`, `theme_unexpected_file`, `theme_bytes` |
+| Raster headers | `theme_png_header`, `theme_jpeg_header`, `theme_preview_dimensions`, `theme_background_side`, `theme_background_pixels` |
+| Wasm | `theme_wasm_header`, `theme_wasm_section`, `theme_wasm_duplicate_section`, `theme_wasm_imports` |
+| SVG | `theme_svg_xml`, `theme_svg_doctype`, `theme_svg_processing_instruction`, `theme_svg_element`, `theme_svg_event_handler`, `theme_svg_attribute`, `theme_svg_address`, `theme_svg_style_url`, `theme_svg_css_at_rule`, `theme_svg_css_function`, `theme_svg_css_escape` |
+
+See [the theme vectors](../test-vectors/catalog-theme-v1/README.md) for rule
+limits and examples, including the refusal from the ordinary install target.
 
 ## Offline starter bundle
 

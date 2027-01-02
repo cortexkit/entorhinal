@@ -52,6 +52,54 @@ pub struct Problem {
     pub limit: Value,
 }
 
+impl Problem {
+    /// The fault as a clause, for clients that can only show a single message.
+    pub fn description(&self) -> &'static str {
+        match self.rule {
+            "theme_body" => "the manifest has a body member",
+            "theme_requires" => "the manifest has a requires member",
+            "theme_name_prefix" => "the package name does not start with theme- after the scope",
+            "theme_title" => "the manifest is missing a valid display title",
+            "theme_title_address" => "the title contains an address",
+            "theme_summary_address" => "the summary contains an address",
+            "theme_license" => "the license must be CC-BY-4.0",
+            "theme_json_required" => "the theme definition is missing",
+            "theme_json_schema" => {
+                "the theme definition is not a JSON object with the expected schema"
+            }
+            "theme_json_duplicate_key" => "the theme definition has a duplicate member name",
+            "theme_ground_file" => "a ground file does not name a background in this package",
+            "theme_ground_program" => "a ground program does not name a pattern in this package",
+            "theme_preview_required" => "at least one preview is required",
+            "theme_unexpected_file" => "this member does not belong in a theme",
+            "theme_background_count" => "this mode already has a background",
+            "theme_pattern_count" => "the package already has a pattern",
+            "theme_bytes" => "the file exceeds its byte limit",
+            "theme_png_header" => "the PNG header is invalid",
+            "theme_jpeg_header" => "the JPEG frame header is missing or invalid",
+            "theme_preview_dimensions" => "the preview must measure 1280 by 800 pixels",
+            "theme_background_side" => "the background exceeds the side length limit",
+            "theme_background_pixels" => "the background exceeds the pixel count limit",
+            "theme_wasm_header" => "the file does not have a WebAssembly version 1 header",
+            "theme_wasm_section" => "the file has a malformed WebAssembly section",
+            "theme_wasm_duplicate_section" => "a non-custom WebAssembly section appears twice",
+            "theme_wasm_imports" => "the WebAssembly module imports something",
+            "theme_svg_xml" => "the SVG is not well-formed UTF-8 XML",
+            "theme_svg_doctype" => "the SVG contains a document type",
+            "theme_svg_processing_instruction" => "the SVG contains a processing instruction",
+            "theme_svg_element" => "the SVG contains an element that is not allowed",
+            "theme_svg_event_handler" => "the SVG contains an event handler attribute",
+            "theme_svg_attribute" => "the SVG contains an attribute that is not allowed",
+            "theme_svg_address" => "an SVG address is not a fragment or permitted raster picture",
+            "theme_svg_style_url" => "an SVG CSS URL is not a fragment or permitted raster picture",
+            "theme_svg_css_at_rule" => "the SVG contains a CSS at-rule",
+            "theme_svg_css_function" => "the SVG uses a CSS function that is not allowed",
+            "theme_svg_css_escape" => "the SVG contains a backslash in a style or attribute value",
+            _ => "the theme manifest is invalid",
+        }
+    }
+}
+
 /// Check the exact archive members, including `ck.json`, after the catalog has
 /// verified the package. This doesn't authenticate an archive or its manifest.
 pub fn check(members: &BTreeMap<String, &[u8]>) -> Result<Theme, Vec<Problem>> {

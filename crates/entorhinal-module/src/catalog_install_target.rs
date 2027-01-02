@@ -7,7 +7,11 @@ use crate::catalog_consumer::{
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, HealthGauges, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
-    key_fingerprint, names, record::VerifiedPackage, resolver, semver, status::State, Kind,
+    key_fingerprint, names,
+    record::{Manifest, MemoryRole, VerifiedPackage},
+    resolver, semver,
+    status::State,
+    Kind,
 };
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
 use entorhinal_core::catalog_agent::{
@@ -1008,10 +1012,10 @@ pub(super) fn package_pin(
 ) -> Result<CatalogPin, HandlerError> {
     let record = &candidate.record;
     let manifest = &candidate.manifest;
-    let role = manifest
-        .memory_profile()
-        .map_err(crate::catalog_blob::CatalogError::from)?
-        .map(|p| p.role);
+    if manifest.kind == Kind::Theme {
+        return Err(kind_refusal(&record.name, "add", Kind::Theme));
+    }
+    let role = package_memory_role(manifest)?;
     Ok(CatalogPin {
         name: record.name.clone(),
         version: record.version.clone(),
@@ -1030,12 +1034,130 @@ pub(super) fn package_pin(
     })
 }
 
-fn kind_refusal(name: &str, field: &str) -> HandlerError {
+fn package_memory_role(manifest: &Manifest) -> Result<Option<MemoryRole>, HandlerError> {
+    Ok(manifest
+        .memory_profile()
+        .map_err(crate::catalog_blob::CatalogError::from)?
+        .map(|p| p.role))
+}
+
+fn kind_refusal(name: &str, field: &str, kind: Kind) -> HandlerError {
+    let message = if kind == Kind::Theme {
+        "themes cannot be installed in the catalog install target"
+    } else {
+        "base memory profiles and memory profiles for Fonsos can only be installed as dependencies"
+    };
     HandlerError {
         code: "kind_not_allowed".into(),
-        message: "base memory profiles and memory profiles for Fonsos can only be installed as dependencies".into(),
+        message: message.into(),
         detail: Some(json!({"field":field,"name":name})),
     }
+}
+
+#[test]
+fn theme_install_target_refuses_the_sample_request_before_creating_a_pin() {
+    use entorhinal_core::catalog_pin_source::{CatalogDigests, PinSource};
+
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors/catalog-theme-v1");
+    let sample: Value =
+        serde_json::from_slice(&std::fs::read(vectors.join("install-target.json")).unwrap())
+            .unwrap();
+    assert_eq!(sample["op"], SET);
+    let manifest = entorhinal_catalog::record::parse_manifest(
+        &std::fs::read(
+            vectors
+                .join(sample["package"].as_str().unwrap())
+                .join("ck.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let name = manifest.name.clone();
+    let version = manifest.version.clone();
+    assert_eq!(
+        sample["request"]["add"][0],
+        json!({"name": name, "version": version})
+    );
+    let record = entorhinal_catalog::record::Record {
+        schema: "ck-record/v1".into(),
+        name: name.clone(),
+        version: version.clone(),
+        manifest_sha256: "a".repeat(64),
+        archive_sha256: "b".repeat(64),
+        archive_bytes: 4096,
+        public_key: String::new(),
+        log_head: Value::Null,
+        flow_version: None,
+    };
+    let verified = VerifiedPackage {
+        record,
+        manifest,
+        canonical_record: String::new(),
+        bundled_skills: Vec::new(),
+    };
+    let error = package_pin(&verified, true).unwrap_err();
+    assert_eq!(
+        json!({"code": error.code, "detail": error.detail}),
+        sample["refusal"]
+    );
+    assert!(!entorhinal_core::catalog_install_target::is_root_kind(
+        Kind::Theme,
+        None
+    ));
+
+    let subject = "@fixture/persona-root";
+    let mut persona = verified.clone();
+    persona.record.name = subject.into();
+    persona.manifest.name = subject.into();
+    persona.manifest.kind = Kind::Persona;
+    persona
+        .manifest
+        .requires
+        .packages
+        .insert(name.clone(), "^1".into());
+    let candidates = BTreeMap::from([
+        ((name.clone(), version.clone()), (verified, false)),
+        ((subject.into(), version.clone()), (persona, false)),
+    ]);
+    let resolve_error = |root: &str| {
+        resolve(
+            &BTreeMap::from([(root.into(), "^1".into())]),
+            &candidates,
+            &[],
+            &[],
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            "macos",
+            false,
+        )
+        .unwrap_err()
+    };
+    assert_eq!(resolve_error(&name).code, "kind_not_allowed");
+    let dependency = resolve_error(subject);
+    assert_eq!(dependency.code, "kind_mismatch");
+    let detail = dependency.detail.unwrap();
+    assert_eq!(detail["field"], "requires.packages");
+    assert_eq!(detail["ref"], name);
+
+    let mut pin = CatalogPin {
+        name,
+        version,
+        kind: Kind::Theme,
+        role: None,
+        root: false,
+        range: None,
+        source: PinSource::Catalog(CatalogDigests {
+            manifest_sha256: "a".repeat(64),
+            archive_sha256: "b".repeat(64),
+            publisher_fingerprint: "c".repeat(64),
+        }),
+    };
+    assert!(entorhinal_core::catalog_agent::validate_pins(std::slice::from_ref(&pin)).is_err());
+    pin.kind = Kind::Skill;
+    assert!(entorhinal_core::catalog_agent::validate_pins(&[pin]).is_ok());
 }
 
 fn dependencies(
@@ -1261,7 +1383,7 @@ fn resolve(
             .push(resolver::RegistryVersion {
                 version: version.clone(),
                 kind: manifest.kind,
-                role: package_pin(package, false)?.role,
+                role: package_memory_role(manifest)?,
                 status: state,
                 requires,
                 refs: entorhinal_core::catalog_resolution::persona_refs(manifest),
@@ -1301,7 +1423,7 @@ fn resolve(
             if pin.root
                 && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind, pin.role)
             {
-                return Err(kind_refusal(name, "add"));
+                return Err(kind_refusal(name, "add", pin.kind));
             }
             Ok(pin)
         })
@@ -1783,6 +1905,9 @@ impl Work {
     async fn statuses(&self, candidates: &Candidates) -> Result<Vec<Value>, HandlerError> {
         let pins = candidates
             .values()
+            // Themes never become pins. Keep them in the resolver's input so
+            // it can tell a forbidden dependency from a missing package.
+            .filter(|(package, _)| package.manifest.kind != Kind::Theme)
             .map(|(package, _)| package_pin(package, false))
             .collect::<Result<Vec<_>, _>>()?;
         self.db(move |store| Ok(store.catalog_pin_statuses(&pins)?))
@@ -2216,11 +2341,11 @@ impl Work {
             .map(|p| (p.name.clone(), format!("={}", p.version)))
             .collect();
         for remove in &change.remove {
-            if old.closure.iter().any(|pin| {
+            if let Some(pin) = old.closure.iter().find(|pin| {
                 pin.name == *remove
                     && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind, pin.role)
             }) {
-                return Err(kind_refusal(remove, "remove"));
+                return Err(kind_refusal(remove, "remove", pin.kind));
             }
             roots.remove(remove);
         }

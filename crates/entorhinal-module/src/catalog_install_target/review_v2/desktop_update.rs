@@ -102,6 +102,7 @@ impl UpdateReview {
             // These grant nothing themselves. The packages they bring in are
             // changed packages too, so each one is checked on its own.
             Kind::Persona | Kind::Role | Kind::Skill => true,
+            Kind::Theme => false,
         }
     }
 

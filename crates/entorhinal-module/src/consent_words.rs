@@ -89,14 +89,17 @@ pub(super) fn catalog_label(
     let mut kinds: Vec<_> = check
         .kinds
         .iter()
-        .map(|kind| match kind {
-            Kind::Ability => ("Abilities", "ability"),
-            Kind::Flow => ("Automations", "flow"),
-            Kind::MemoryProfile => ("Memory profiles", "memory_profile"),
-            Kind::Persona => ("Personas", "persona"),
-            Kind::Plugin => ("Plugins", "plugin"),
-            Kind::Role => ("Roles", "role"),
-            Kind::Skill => ("Skills", "skill"),
+        .filter_map(|kind| {
+            Some(match kind {
+                Kind::Ability => ("Abilities", "ability"),
+                Kind::Flow => ("Automations", "flow"),
+                Kind::MemoryProfile => ("Memory profiles", "memory_profile"),
+                Kind::Persona => ("Personas", "persona"),
+                Kind::Plugin => ("Plugins", "plugin"),
+                Kind::Role => ("Roles", "role"),
+                Kind::Skill => ("Skills", "skill"),
+                Kind::Theme => return None,
+            })
         })
         .collect();
     kinds.sort_unstable();
