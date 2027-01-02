@@ -221,7 +221,7 @@ pub(super) async fn record_lift_limit(records: &mut BTreeMap<&'static str, Value
         }})
     );
     assert_eq!(f.prompt.calls.lock().unwrap().last().unwrap().1,
-        "Allow Mail owner to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers.");
+        "Allow Mail owner to use all mail again through Gmail and Apple Mail wherever permitted on all your computers.");
     let result = record(
         &f,
         records,

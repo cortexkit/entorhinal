@@ -3,7 +3,8 @@ use super::*;
 use cortexkit_bus_client::HubUnavailableReason;
 use std::sync::Mutex;
 
-const QUESTION: &str = "Start the shared list of Fonsos and projects on this computer?";
+const QUESTION: &str =
+    "Start syncing this computer's Fonsos and projects with your other computers?";
 
 struct Prompt {
     answer: Result<(), OperatorConfirmError>,

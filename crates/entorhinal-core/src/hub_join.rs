@@ -360,7 +360,7 @@ fn check_mail_restrictions(
 fn mail_restricted_agents_refusal(agent_ids: Vec<String>) -> Option<RegistryError> {
     (!agent_ids.is_empty()).then(|| RegistryError::Domain {
         code: "join_mail_restricted_agents_present".into(),
-        message: "Joining would carry Fonsos whose mail restrictions cannot be transferred".into(),
+        message: "Some of this computer's Fonsos can read assigned mail only, and syncing can't carry that limit over.".into(),
         detail: Some(serde_json::json!({"agent_ids":agent_ids})),
     })
 }

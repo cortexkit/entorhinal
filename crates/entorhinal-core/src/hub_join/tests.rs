@@ -383,7 +383,7 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     );
     assert_eq!(
         plan.report["summary"][0],
-        "Let this computer share your Fonsos and projects with your other computers? 1 Fonso stays in the old group."
+        "Sync this computer with your other computers? 1 Fonso stays in the old group."
     );
 }
 
@@ -439,7 +439,7 @@ fn hub_join_carries_agents_held_here_and_refuses_archived_or_unknown_residence()
     residence(&local, "agent_0000000000000002", 2, archived("box-a"));
     let expected = (
         "join_archived_agents_present".to_owned(),
-        "Sparrow is archived on this computer. Restore Sparrow first, then join.".to_owned(),
+        "Sparrow is archived on this computer. Restore Sparrow first, then sync.".to_owned(),
     );
     assert_eq!(refusal(build()), expected);
     let refused = capture().require_no_locally_archived_agents("box-a");
@@ -529,15 +529,15 @@ fn hub_join_archive_refusals_name_every_agent_in_name_order() {
     for (agents, message) in [
         (
             &agents[..1],
-            "Wren is archived on the computers you are joining. Restore Wren on one of them first, then join.",
+            "Wren is archived on the computers you want to sync with. Restore Wren on one of them first, then sync.",
         ),
         (
             &agents[..2],
-            "Sparrow and Wren are archived on the computers you are joining. Restore them on one of those computers first, then join.",
+            "Sparrow and Wren are archived on the computers you want to sync with. Restore them on one of those computers first, then sync.",
         ),
         (
             &agents[..],
-            "Robin, Sparrow, and Wren are archived on the computers you are joining. Restore them on one of those computers first, then join.",
+            "Robin, Sparrow, and Wren are archived on the computers you want to sync with. Restore them on one of those computers first, then sync.",
         ),
     ] {
         assert_eq!(
@@ -553,15 +553,15 @@ fn hub_join_archive_refusals_name_every_agent_in_name_order() {
     for (agent, message) in [
         (
             agents[0],
-            "Wren is archived on this computer. Restore Wren first, then join.",
+            "Wren is archived on this computer. Restore Wren first, then sync.",
         ),
         (
             agents[1],
-            "Sparrow and Wren are archived on this computer. Restore them first, then join.",
+            "Sparrow and Wren are archived on this computer. Restore them first, then sync.",
         ),
         (
             agents[2],
-            "Robin, Sparrow, and Wren are archived on this computer. Restore them first, then join.",
+            "Robin, Sparrow, and Wren are archived on this computer. Restore them first, then sync.",
         ),
     ] {
         residence(&local, agent, 2, archived("box-a"));

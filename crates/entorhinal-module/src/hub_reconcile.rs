@@ -138,7 +138,7 @@ struct Apply {
 pub(super) fn not_needed() -> HandlerError {
     HandlerError::new(
         "reconcile_not_needed",
-        "No split in the installed hub history needs reconciliation",
+        "This computer and your main computer haven't gone separate ways, so there is nothing to sync again.",
     )
 }
 
@@ -201,7 +201,7 @@ impl ProjectsHandler {
         self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
             HandlerError::new(
                 "hub_unavailable",
-                "Wait for the installed hub connection before reviewing its history",
+                "Wait until this computer can reach your main computer, then review its changes again.",
             )
         })
     }

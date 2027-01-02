@@ -672,7 +672,7 @@ async fn adopt_shared_store_with_proof_reads_before_and_after_the_counted_questi
     assert_eq!(probe.unwrap().reads.load(Ordering::Relaxed), 2);
     assert_eq!(
         confirm.summaries.lock().unwrap().as_slice(),
-        ["Use the copied database on this computer? 2 projects and 1 Fonso come back from your shared list. Folder links, approvals and permissions of the other computer are removed."]
+        ["Use the copied database on this computer? 2 projects and 1 Fonso come back from your other computers. Folder links, approvals and permissions of the other computer are removed."]
     );
     assert_eq!(
         f.handler
@@ -687,9 +687,14 @@ async fn adopt_shared_store_with_proof_reads_before_and_after_the_counted_questi
 fn adopt_store_question_omits_zero_counts_and_agrees_with_singular_counts() {
     for (sharing, projects, fonsos, count_text) in [
         (true, 0, 0, ""),
-        (true, 1, 0, "1 project comes back from your shared list. "),
-        (true, 0, 1, "1 Fonso comes back from your shared list. "),
-        (true, 0, 5, "5 Fonsos come back from your shared list. "),
+        (
+            true,
+            1,
+            0,
+            "1 project comes back from your other computers. ",
+        ),
+        (true, 0, 1, "1 Fonso comes back from your other computers. "),
+        (true, 0, 5, "5 Fonsos come back from your other computers. "),
         (false, 0, 5, ""),
         (false, 1, 5, "1 project stays. "),
     ] {

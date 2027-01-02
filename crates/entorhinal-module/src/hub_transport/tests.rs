@@ -27,7 +27,7 @@ async fn health_summarizes_hub_seeding() {
     assert_eq!(report.detail.as_deref(), Some("hub_seeding"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("Copying shared records to a new hub.")
+        Some("Getting this computer's Fonsos and projects ready to sync.")
     );
 }
 
@@ -42,7 +42,7 @@ async fn health_summarizes_a_hub_bucket_reset() {
     assert_eq!(report.detail.as_deref(), Some("hub_bucket_reset"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
+        Some("Your main computer no longer knows where your Fonsos live. It needs a repair.")
     );
 }
 
@@ -85,7 +85,7 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
     assert_eq!(report.detail.as_deref(), Some("hub_join_pending"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("Joining another hub waits for your confirmation on this computer.")
+        Some("Syncing with another main computer waits for your confirmation on this computer.")
     );
 
     // Once confirmation starts applying the join, health switches to `hub_seeding`.
@@ -100,7 +100,7 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
     assert_eq!(applying.detail.as_deref(), Some("hub_seeding"));
     assert_eq!(
         applying.summary.as_deref(),
-        Some("Copying shared records to a new hub.")
+        Some("Getting this computer's Fonsos and projects ready to sync.")
     );
 
     handler
@@ -149,7 +149,7 @@ async fn join_request_and_health_survive_bucket_reset_during_live_hub_switch() {
     assert_eq!(mid_apply.detail.as_deref(), Some("hub_seeding"));
     assert_eq!(
         mid_apply.summary.as_deref(),
-        Some("Copying shared records to a new hub.")
+        Some("Getting this computer's Fonsos and projects ready to sync.")
     );
     handler
         .health
@@ -249,7 +249,7 @@ async fn hub_health_distinguishes_no_hub_chosen_from_unreachable() {
     assert_eq!(report.detail.as_deref(), Some("hub_not_chosen"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("No main computer is chosen for your shared list, so shared changes can't be saved.")
+        Some("No main computer is chosen, so your computers can't stay in sync.")
     );
 
     health
@@ -268,7 +268,7 @@ async fn hub_health_distinguishes_no_hub_chosen_from_unreachable() {
     assert_eq!(joining.detail.as_deref(), Some("hub_join_pending"));
     assert_eq!(
         joining.summary.as_deref(),
-        Some("Joining another hub waits for your confirmation on this computer.")
+        Some("Syncing with another main computer waits for your confirmation on this computer.")
     );
     health.hub.movement.set_join_target(None).unwrap();
 
@@ -286,7 +286,7 @@ async fn hub_health_distinguishes_no_hub_chosen_from_unreachable() {
     assert_eq!(report.detail.as_deref(), Some("hub_not_ready"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("Shared Fonso locations and role leases are waiting for the hub to catch up.")
+        Some("Catching up with your main computer.")
     );
 }
 
@@ -318,7 +318,7 @@ async fn hub_health_degrades_after_sixty_seconds_at_unready_barrier_and_clears_o
         degraded
             .summary
             .as_deref()
-            .is_some_and(|s| s.contains("waiting for the hub")),
+            .is_some_and(|s| s.contains("Catching up with your main computer")),
         "{:?}",
         degraded.summary
     );

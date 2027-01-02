@@ -196,7 +196,8 @@ impl ProjectsHandler {
         if !self.route_admissions().contains_key(&key) {
             return Err(agent_ops::OperatorConfirmError::Declined.into());
         }
-        let summary = "Start the shared list of Fonsos and projects on this computer?";
+        let summary =
+            "Start syncing this computer's Fonsos and projects with your other computers?";
         tokio::select! {
             biased;
             _ = confirmation.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
@@ -307,7 +308,7 @@ mod tests {
         ) -> Result<(), OperatorConfirmError> {
             assert_eq!(
                 summary,
-                "Start the shared list of Fonsos and projects on this computer?"
+                "Start syncing this computer's Fonsos and projects with your other computers?"
             );
             assert_eq!(route, ROUTE);
             self.0.fetch_add(1, Ordering::SeqCst);

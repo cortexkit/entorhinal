@@ -257,7 +257,7 @@ pub(super) async fn drive(
                         }
                         _ = time::sleep_until(started + START_BUDGET), if marker.is_some() && !ready.load(Ordering::Relaxed) => {
                             if !ready.load(Ordering::Relaxed) {
-                                break Err(HandlerError::new("hub_not_ready", "The fleet will finish restore when it is reachable."));
+                                break Err(HandlerError::new("hub_not_ready", "The restore will finish when this computer can reach your main computer."));
                             }
                         }
                     }
@@ -317,7 +317,7 @@ async fn take(
     if fleet.as_deref() != Some(&work.fleet) {
         return Err(HandlerError::new(
             codes::PLAN_CHANGED,
-            "This computer's fleet changed before it could take over Fonsos.",
+            "The computers that this one is in sync with changed before it could take over Fonsos.",
         ));
     }
     let check = handler

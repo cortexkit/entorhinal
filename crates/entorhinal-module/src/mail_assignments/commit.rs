@@ -192,7 +192,7 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
             format!("Change which messages from {address} Fonso {agent} can read?")
         }
         Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}?"),
-        Change::LiftLimit | Change::EndAll { .. } => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
+        Change::LiftLimit | Change::EndAll { .. } => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted on all your computers."),
     }
     };
     let room = SUMMARY_LIMIT - question("").chars().count();

@@ -1534,11 +1534,11 @@ struct MoveStatusHandler {
 
 #[test]
 fn hub_identity_log_stop_message_uses_fence_cause() {
-    let split = "This computer's shared list and the main computer's list went different ways; join again to bring them together.";
+    let split = "This computer and your main computer are out of sync. Sync this computer again to bring them together.";
     for cause in ["lists_parted", "bucket_reset", "log_gap"] {
         assert_eq!(tail_stop_message(Some(cause)), split);
     }
-    let unreadable = "This computer couldn't read or verify an entry in the shared list. A newer version may be needed.";
+    let unreadable = "This computer couldn't read or verify a change from your other computers. A newer version may be needed.";
     for cause in ["signature_invalid", "record_unreadable"] {
         assert_eq!(tail_stop_message(Some(cause)), unreadable);
     }

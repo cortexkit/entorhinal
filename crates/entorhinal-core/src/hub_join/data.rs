@@ -431,15 +431,15 @@ fn archived_refusal(
     agents.sort();
     let names: Vec<&str> = agents.iter().map(|(name, _)| name.as_str()).collect();
     let message = match names.as_slice() {
-        [name] => format!("{name} is archived on {place}. Restore {name}{one} first, then join."),
+        [name] => format!("{name} is archived on {place}. Restore {name}{one} first, then sync."),
         [a, b] => {
-            format!("{a} and {b} are archived on {place}. Restore them{many} first, then join.")
+            format!("{a} and {b} are archived on {place}. Restore them{many} first, then sync.")
         }
         [more @ .., last] => format!(
-            "{}, and {last} are archived on {place}. Restore them{many} first, then join.",
+            "{}, and {last} are archived on {place}. Restore them{many} first, then sync.",
             more.join(", ")
         ),
-        [] => format!("A Fonso is archived on {place}. Restore it{one} first, then join."),
+        [] => format!("A Fonso is archived on {place}. Restore it{one} first, then sync."),
     };
     RegistryError::Domain {
         code: code.into(),
@@ -465,16 +465,11 @@ fn join_question(agents: usize, projects: usize, staying: usize, computers: &[St
     };
     let fonsos = if agents == 1 { "Fonso" } else { "Fonsos" };
     let project_word = if projects == 1 { "project" } else { "projects" };
-    let list = if names.is_empty() {
-        "your other computers' list".into()
-    } else {
-        format!("your other computers' list, with {computers}")
-    };
     let mut question = match (agents, projects) {
-        (0, 0) => format!("Let this computer share your Fonsos and projects with {computers}?"),
-        (0, _) => format!("Add this computer's {projects} {project_word} to {list}?"),
-        (_, 0) => format!("Add this computer's {agents} {fonsos} to {list}?"),
-        _ => format!("Add this computer's {agents} {fonsos} and {projects} {project_word} to the list it will share with {computers}?"),
+        (0, 0) => format!("Sync this computer with {computers}?"),
+        (0, _) => format!("Sync this computer's {projects} {project_word} with {computers}?"),
+        (_, 0) => format!("Sync this computer's {agents} {fonsos} with {computers}?"),
+        _ => format!("Sync this computer's {agents} {fonsos} and {projects} {project_word} with {computers}?"),
     };
     match staying {
         0 => {}
@@ -487,7 +482,7 @@ fn join_question(agents: usize, projects: usize, staying: usize, computers: &[St
 #[test]
 fn prompt_text_join_apply_escapes_computer_name() {
     crate::prompt_text::fixtures::assert_prompt(
-        "Add this computer's 1 Fonso and 1 project to the list it will share with Sample Name?",
+        "Sync this computer's 1 Fonso and 1 project with Sample Name?",
         |name| join_question(1, 1, 0, &[name.into()]),
     );
 }
@@ -497,15 +492,15 @@ fn join_question_omits_empty_counts() {
     let computers = ["Studio".into(), "Workshop".into()];
     assert_eq!(
         join_question(0, 0, 0, &computers),
-        "Let this computer share your Fonsos and projects with Studio and Workshop?"
+        "Sync this computer with Studio and Workshop?"
     );
     assert_eq!(
         join_question(0, 2, 0, &computers),
-        "Add this computer's 2 projects to your other computers' list, with Studio and Workshop?"
+        "Sync this computer's 2 projects with Studio and Workshop?"
     );
     assert_eq!(
         join_question(1, 0, 2, &computers),
-        "Add this computer's 1 Fonso to your other computers' list, with Studio and Workshop? 2 Fonsos stay in the old group."
+        "Sync this computer's 1 Fonso with Studio and Workshop? 2 Fonsos stay in the old group."
     );
 }
 
@@ -589,7 +584,7 @@ impl JoinPlan {
         archived_refusal(
             "join_agent_archived_in_fleet",
             named,
-            "the computers you are joining",
+            "the computers you want to sync with",
             " on one of them",
             " on one of those computers",
         )
@@ -703,7 +698,7 @@ impl JoinPlan {
                     prompt_label(name),
                     crate::prompt_text::escape_untrusted(new),
                     if placement_changed {
-                        " in the fleet's workspace"
+                        " in the workspace it has on your other computers"
                     } else {
                         ""
                     }
@@ -837,11 +832,14 @@ impl JoinPlan {
                 let holder_name = holder.as_deref().and_then(|h| computer_name(a, h));
                 summary.push(match &holder_name {
                     Some(computer) => format!(
-                        "Leave Fonso {} in the old fleet on {}",
+                        "Fonso {} stays on {}.",
                         prompt_label(&row.name),
                         prompt_label(computer)
                     ),
-                    None => format!("Leave Fonso {} in the old fleet", prompt_label(&row.name)),
+                    None => format!(
+                        "Fonso {} stays with the computers that this one leaves.",
+                        prompt_label(&row.name)
+                    ),
                 });
                 staying.push(placement::explain(json!({"agent_id":row.agent_id,"name":row.name,"holder":holder,"holder_name":holder_name}), place_from));
                 continue;
@@ -855,7 +853,7 @@ impl JoinPlan {
                         return Err(domain(
                             "join_agent_retired_in_fleet",
                             format!(
-                                "Fonso {} ({}) is {} in the selected fleet but live on this computer",
+                                "Fonso {} ({}) is {} on the computers you want to sync with but live on this computer.",
                                 plain(&row.name),
                                 row.agent_id,
                                 theirs.status
@@ -868,7 +866,7 @@ impl JoinPlan {
                     return Err(domain(
                         "join_agent_conflict",
                         format!(
-                            "Fonso {} ({}) is a {} in the selected fleet but a {} on this computer",
+                            "Fonso {} ({}) is a {} on the computers you want to sync with but a {} on this computer.",
                             plain(&row.name),
                             row.agent_id,
                             theirs.role,
@@ -878,7 +876,7 @@ impl JoinPlan {
                 }
                 if row.status != "live" {
                     summary.push(format!(
-                        "Keep the fleet's record of Fonso {}",
+                        "Fonso {} stays as it is on your other computers.",
                         prompt_label(&theirs.name)
                     ));
                     continue;
@@ -891,7 +889,7 @@ impl JoinPlan {
             }
             if !kept.contains(&row.agent_id) {
                 summary.push(format!(
-                    "Leave {} Fonso {} in the old fleet",
+                    "The {} Fonso {} stays with the computers that this one leaves.",
                     row.status,
                     prompt_label(&row.name)
                 ));
@@ -903,7 +901,7 @@ impl JoinPlan {
                 .take_if(|s| !kept.contains(s) && !fleet_ids.contains(s.as_str()))
             {
                 summary.push(format!(
-                    "Fonso {} joins without its supervisor {}, which stays in the old fleet",
+                    "Fonso {} comes along without its supervisor {}, which stays with the computers that this one leaves.",
                     prompt_label(&row.name),
                     crate::prompt_text::escape_untrusted(&supervisor)
                 ));
@@ -953,7 +951,7 @@ impl JoinPlan {
                     return Err(domain(
                         "unresolved_workspace",
                         format!(
-                            "Fonso {} works in project {}, which has no workspace in the selected fleet; assign it one there, then review the join again",
+                            "Fonso {} works in project {}, which has no workspace on the computers you want to sync with. Put it in one there, then review this again.",
                             plain(&before),
                             row.project_id.as_deref().unwrap_or("")
                         ),
@@ -968,7 +966,7 @@ impl JoinPlan {
                             .is_some_and(|at| Some(at) != workspace.as_ref())
                     }) {
                         summary.push(format!(
-                            "Fonso {} joins without its supervisor {}, which works in another workspace",
+                            "Fonso {} comes along without its supervisor {}, which works in another workspace.",
                             prompt_label(&before),
                             crate::prompt_text::escape_untrusted(&supervisor)
                         ));
@@ -1086,7 +1084,7 @@ impl JoinPlan {
             .iter()
             .any(|t| a.rows(t) != b.rows(t));
         if profile_differs {
-            summary.push("Keep the fleet's profile".into());
+            summary.push("Your name and details come from your other computers.".into());
         }
         let (dropped_pins, dropped_packages) = losses.packages(&living_carried, &mut summary);
         let mut fleet_computers: Vec<_> = b

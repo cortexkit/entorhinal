@@ -57,7 +57,7 @@ impl ProjectsHandler {
         {
             return Err(HandlerError::new(
                 "hub_join_in_progress",
-                "Wait for the store to finish joining the hub",
+                "Wait until this computer has finished getting in sync.",
             ));
         }
         let request: Request = serde_json::from_value(params).map_err(invalid_params)?;

@@ -829,7 +829,7 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["fleet_computers"], json!(["Studio"]));
     assert_eq!(
         report["summary"][0],
-        "Add this computer's 3 Fonsos and 2 projects to the list it will share with Studio? 1 Fonso stays in the old group."
+        "Sync this computer's 3 Fonsos and 2 projects with Studio? 1 Fonso stays in the old group."
     );
     assert_eq!(
         report["staying"],
@@ -1740,7 +1740,7 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
     );
     assert_eq!(
         summary,
-        "Cancel joining the fleet with Studio? Nothing on this computer has changed yet."
+        "Don't sync with Studio after all? Nothing on this computer has changed yet."
     );
     assert!(node
         .handler
@@ -2029,14 +2029,14 @@ fn refused(outcome: HandlerOutcome) -> (String, String) {
 fn archived_here(name: &str) -> (String, String) {
     (
         "join_archived_agents_present".into(),
-        format!("{name} is archived on this computer. Restore {name} first, then join."),
+        format!("{name} is archived on this computer. Restore {name} first, then sync."),
     )
 }
 
 fn archived_there(name: &str) -> (String, String) {
     (
         "join_agent_archived_in_fleet".into(),
-        format!("{name} is archived on the computers you are joining. Restore {name} on one of them first, then join."),
+        format!("{name} is archived on the computers you want to sync with. Restore {name} on one of them first, then sync."),
     )
 }
 

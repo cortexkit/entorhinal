@@ -264,7 +264,7 @@ impl RegistryStore {
                 })?;
                 self.read_agent(|conn| {
                     if !activated(conn)? {
-                        return Err(AgentMutationError::new("registry_not_activated", "Fonso registry identity is not activated"));
+                        return Err(AgentMutationError::new("registry_not_activated", "Fonsos and Projects doesn't manage the Fonsos on this computer yet."));
                     }
                     let projects = conn.prepare("SELECT project_id FROM project_workspace WHERE workspace_id=?1")?
                         .query_map([&request.workspace_id], |r| r.get::<_, String>(0))?

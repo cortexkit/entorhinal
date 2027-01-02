@@ -95,8 +95,8 @@ impl OperatorConfirmer for Recovery {
         summary: &str,
         _: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        assert!(summary.contains("A copy of this computer's list is kept."));
-        assert!(summary.contains("Removals made here that aren't repeated: 1."));
+        assert!(summary.contains("A copy of what it has now is kept."));
+        assert!(summary.contains("Not removed again: 1."));
         self.events.lock().unwrap().push("prompt");
         let store = self.slot.lock().unwrap().as_ref().unwrap().clone();
         let incident = store.hub_reconcile_incident().unwrap().unwrap();

@@ -1,12 +1,12 @@
 # Fonsos and Projects
 
-Fonsos and Projects keeps the list of your projects, workspaces and Fonsos on
+Fonsos and Projects keeps track of your projects, workspaces and Fonsos on
 each of your computers. A Fonso is your long-lived AI partner: Fonsos and
 Projects knows which project a folder belongs to, which folders you have
-approved for Fonsos to work in, and which computer each Fonso lives on. When
-you share through your hub, it keeps that list the same on all your computers,
-and it moves a Fonso from one computer to another when you ask. It also keeps
-the packages your Fonsos install. Its module id is `entorhinal`.
+approved for Fonsos to work in, and which computer each Fonso lives on. It
+keeps your computers in sync through your main computer, and it moves a Fonso
+from one computer to another when you ask. It also keeps the packages your
+Fonsos install. Its module id is `entorhinal`.
 
 ## What it does
 
@@ -20,14 +20,14 @@ For you, it:
 - Keeps each Fonso's name, role, tag, labels and avatar.
 - Tracks which computer holds each Fonso, moves an idle Fonso to another of your
   computers, and archives and restores Fonsos.
-- Shares projects, workspaces, Fonsos and computer names between your computers
-  through your hub, signed and encrypted.
+- Keeps projects, workspaces, Fonsos and computer names in sync between your
+  computers through your main computer, signed and encrypted.
 - Gives Fonsos tools to create workspaces, projects and hires, with your
   consent.
 - Keeps the package catalog on this computer: the registries you trust, the
   verified package files, and the packages each Fonso has installed.
 - Keeps your profile (your name, how you like to be addressed, and your
-  expertise) and shares it with your other computers.
+  expertise) and keeps it in sync with your other computers.
 
 Other modules rely on it:
 
@@ -46,7 +46,7 @@ Other modules rely on it:
 - **Approvals** shows the confirmation cards for Fonso tool actions and package
   installs on your phone, and lists and revokes standing permissions.
 - **Credential Vault** signs the packages you publish and holds the keys used
-  when this computer joins another hub.
+  when this computer syncs with another main computer.
 - **Backup and Restore** carries a Fonso's data during moves and archives, and
   backs up the Fonsos and Projects database.
 - **Service Connections** reads which computer holds a role, and which git
@@ -141,14 +141,15 @@ ck agents where Ada
 ```
 
 The answer says whether the location is known and which computer holds the
-Fonso. This computer keeps Fonso locations up to date by watching your hub, so
-the answer never waits for the network.
+Fonso. This computer keeps Fonso locations in sync with your main computer all
+the time, so the answer never waits for the network.
 
 ### Move a Fonso to another computer
 
 Before you start:
 
-- Sharing is on for both computers (see [Join another hub](#join-another-hub)).
+- Both computers are in sync (see
+  [Keep your computers in sync](#keep-your-computers-in-sync)).
 - The other computer has a name. Name each computer on that computer with
   `ck projects log name "Studio"`.
 - This computer holds the Fonso (`ck agents where` names it).
@@ -196,9 +197,9 @@ ck packages registry add <url> --scope <@scope> --key-id <id> --public-key <64 h
 
 Adding, changing or removing a registry asks you to verify it's you.
 
-### Join another hub
+### Keep your computers in sync
 
-Sharing is off until you turn it on. On your first computer:
+Syncing is off until you turn it on. On your first computer:
 
 ```sh
 ck projects log enable
@@ -206,25 +207,24 @@ ck projects log status
 ```
 
 Verify it's you. A computer with no projects, workspaces or Fonsos of its own
-joins a hub that already has records, either by itself or at once when you run
-`ck projects log enable`. Then give each shared project a folder on that
-computer:
+gets in sync with your main computer by itself, or at once when you run
+`ck projects log enable`. Then give each project a folder on that computer:
 
 ```sh
 ck projects attach ~/src/my-app          # preview the matched project
 ck projects attach ~/src/my-app --yes    # attach after you verify it's you
 ```
 
-To join another hub, run `ck hub join <computer>` on the computer that gives up
-its own hub, naming a computer of the group you join (its name or fingerprint).
-When that hub already belongs to a different group of computers, Fonsos and
-Projects prepares a review first. The review shows how projects and Fonsos will
+To sync with another main computer, run `ck hub join <computer>` on the computer
+that gives up its own one, naming a computer of the group it should sync with
+(its name or fingerprint). When that main computer already belongs to a
+different group of computers, Fonsos and Projects prepares a review first. The review shows how projects and Fonsos will
 merge. Only the Fonsos this computer holds come along; every other Fonso stays
-with the old group. If this computer has archived Fonsos, or a carried Fonso is
-archived on the computers you are joining, restore them first before joining.
-Nothing changes until you approve the review at Verify it's you. Declining keeps your current records as they were. After you approve,
-and until any key changes, `ck hub join --cancel` stops the join and leaves your
-records as they were.
+with the old group. If this computer has archived Fonsos, or a Fonso that comes
+along is archived on the computers you want to sync with, restore them first.
+Nothing changes until you approve the review at Verify it's you. Declining
+leaves this computer as it was. After you approve, and until any key changes,
+`ck hub join --cancel` stops the sync and leaves this computer as it was.
 
 ## Features
 
@@ -292,8 +292,8 @@ records as they were.
 - The only network connections it makes itself are HTTPS requests to the
   package registries you added. It checks every request and redirect against
   the registry's address.
-- It talks to your hub, Credential Vault, Backup and Restore and Approvals
-  through the service.
+- It talks to your main computer, Credential Vault, Backup and Restore and
+  Approvals through the service.
 - It reads each registered folder's Git metadata to identify the checkout and
   its remotes. It runs no other programs.
 - When it binds a Git checkout, it writes one small file,
@@ -311,19 +311,19 @@ records as they were.
 - Folder paths, folder approvals, workspace folders, standing permissions, hire
   caps, package trust and move progress never leave this computer.
 
-### What's shared between your computers
+### What stays in sync between your computers
 
-When sharing is on, these are shared through your hub: projects,
+When syncing is on, these stay in sync through your main computer: projects,
 workspaces, which workspace each project is in, repository keys (a name for
 each project folder that is the same on every computer, such as `owner/repo`
 from its GitHub remote), project memory packs, Fonsos and their names,
 computer names, the packages each Fonso has installed, and your profile. Each
-record is signed and encrypted. Every computer checks a record before it uses
+change is signed and encrypted. Every computer checks a change before it uses
 it. Nothing received from another computer can approve a folder or grant a
 permission on this one.
 
 When a Fonso moves or is archived, its data travels through Backup and
-Restore, separately from the shared records.
+Restore, separately from what stays in sync.
 
 ### What asks you to verify it's you
 
@@ -334,8 +334,8 @@ time, and it gives up after about four and a half minutes. These ask first:
 - setting or approving a workspace folder;
 - every change to a Fonso from `ck agents`, including moves, cancelling a
   move and the lid-close setting;
-- turning on sharing, adopting a copied database, taking a role, and joining
-  another hub;
+- turning on syncing, adopting a copied database, taking a role, and syncing
+  with another main computer;
 - adding, changing or removing a package registry, trusting a publisher, and
   publishing a package;
 - setting or clearing a project's memory pack, and setting or clearing its
@@ -358,7 +358,7 @@ covers them.
 - The database must be on a local disk. Network shares are not supported.
 - It can't tell when the CortexKit service's machine id file was copied
   together with the database.
-- Once sharing is on, there is no way to turn it off.
+- Once syncing is on, there is no way to turn it off.
 - A retired Fonso can't be brought back.
 
 ## Settings
@@ -393,7 +393,7 @@ formatted text). `--help` explains a command without running it.
 | `remove <project-id>` | Review and confirm removing a project registration, keeping all folders and files. |
 | `add-root <project> <dir>` | Add and approve another folder after you verify it's you. |
 | `refresh-key <dir>` | Fill a folder's missing repository key, keeping its approval. |
-| `attach <path> [--project ID] [--label L] [--yes]` | Preview which shared project a folder matches; `--yes` attaches it after you verify it's you. |
+| `attach <path> [--project ID] [--label L] [--yes]` | Preview which project from your other computers a folder matches; `--yes` attaches it after you verify it's you. |
 | `remove-root <project> <dir>` | Remove one folder from a project. |
 | `move-root <dir> --to-new-project <name>` | Move a folder and its key into a new project. |
 | `rebind <dir>` | Bind a replaced checkout again (approve it afterwards). |
@@ -404,11 +404,11 @@ formatted text). `--help` explains a command without running it.
 | `unapprove <dir>` | Withdraw that approval. |
 | `trust <dir>` | Show each folder's identity and approval. |
 | `verify` | Check the database against its own history. |
-| `placement-backfill` | Share placement history once, after you verify it's you. |
+| `placement-backfill` | Tell your other computers once which workspace each project was in, after you verify it's you. |
 | `adopt-store [--same-machine]` | Use a database copied from another computer, after you verify it's you. |
-| `log status` | Show this computer's sharing state. |
-| `log name <display name>` | Set this computer's shared name. |
-| `log enable [--without-agents]` | Turn on sharing, or join the shared records on your hub. |
+| `log status` | Show whether this computer is in sync. |
+| `log name <display name>` | Set the name that your other computers show for this one. |
+| `log enable [--without-agents]` | Turn on syncing, or sync with your main computer. |
 
 ### `ck workspaces`
 
@@ -493,12 +493,12 @@ sentence names the cause:
 | Waiting for the previous run to release the Fonsos and Projects store. | Wait. The module retries by itself. |
 | The Fonsos and Projects store isn't open. | The database could not be opened. The health details name the reason. |
 | This database comes from another computer. You can read it here, but nothing can be changed yet. | See "A database copied from another computer" below. |
-| Shared Fonso and project records aren't syncing with the hub. | Check `ck projects log status` and your hub connection. Reads keep working from the last records. |
+| This computer isn't in sync with your main computer right now. | Check `ck projects log status` and the connection to your main computer. You still see everything as it was at the last sync. |
 | A Fonso move between computers hit an error. | Run `ck agents moves` to see which move and why. |
 | This computer can't reach the local message bus. | The module keeps retrying. Check the health of the local message bus. |
-| The hub's Fonso locations were reset; an operator needs to re-seed the hub. | Your hub lost its record of where Fonsos live and needs to be filled again. |
-| Joining another hub waits for your confirmation on this computer. | Confirm or cancel the join in Alfonso, or run `ck hub join` / `ck hub join --cancel`. |
-| Copying shared records to a new hub. | Wait until copying finishes. |
+| Your main computer no longer knows where your Fonsos live. It needs a repair. | Your computers can't look up or change where a Fonso lives until your main computer is repaired. |
+| Syncing with another main computer waits for your confirmation on this computer. | Confirm or cancel it in Alfonso, or run `ck hub join` / `ck hub join --cancel`. |
+| Getting this computer's Fonsos and projects ready to sync. | Wait until it finishes. |
 
 ### Common refusals
 
@@ -511,7 +511,7 @@ unknown, and 64 when the command itself was malformed.
 | `binding_unapproved` | The folder isn't approved. Run `ck projects trust <folder>`, then `ck projects approve <folder>`. |
 | `root_not_bound` | A folder can't be approved yet. If `trust` shows `replaced` or `unbound`, run `ck projects rebind <folder>`, then approve it. |
 | `store_from_another_machine` | See "A database copied from another computer" below. |
-| `shared_list_not_reached` | The copied database's shared list couldn't be reached, so nothing was changed. Connect to the same shared list or restore your backup. |
+| `shared_list_not_reached` | None of the computers that the copied database was in sync with can be reached, so nothing was changed. Connect this computer with one of them or restore your backup. |
 | `operator_presence_unavailable` | Verify it's you got no answer or couldn't be shown, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running to show it. |
 | `operator_declined` | Verify it's you was declined or timed out. Run the command again. |
 | `operator_confirmation_busy` | Verify it's you is already open for another change. Answer it, then try again. |
@@ -520,9 +520,9 @@ unknown, and 64 when the command itself was malformed.
 | `agent_busy` | The Fonso isn't idle. The details list each busy session and why. End those sessions and try the move again. |
 | `not_holder` | This computer doesn't hold the Fonso. Run `ck agents where <agent>` and start the move on the computer that holds it. |
 | `unknown_member` | No computer has that name. Name it with `ck projects log name` on that computer. |
-| `identity_log_disabled` | Sharing is off. Run `ck projects log enable`. |
-| `join_requires_empty_registry` | This computer already has its own projects, workspaces or Fonsos, so it can't join a hub that has records. |
-| `hub_not_ready` | The hub connection isn't ready yet. Wait and try again. |
+| `identity_log_disabled` | Syncing is off. Run `ck projects log enable`. |
+| `join_requires_empty_registry` | This computer already has its own projects, workspaces or Fonsos, so it can't get in sync by itself with a main computer that has some too. |
+| `hub_not_ready` | The connection to your main computer isn't ready yet. Wait and try again. |
 
 If a command reports an unknown outcome, it prints a retry command with the
 same `--request-key`. Running it is safe: a change that already happened
@@ -531,23 +531,24 @@ returns its earlier reply without asking again.
 ### A database copied from another computer
 
 If you restore the database from another computer, Fonsos and Projects still
-answers questions, but it refuses every change and pauses sharing, moves and
+answers questions, but it refuses every change and pauses syncing, moves and
 package updates. To use the database here:
 
 ```sh
 ck projects adopt-store
 ```
 
-If sharing was on, the command checks that it can reach the same shared list
-before it asks you to verify it's you, and checks again after you confirm. If
-it can't, it refuses without changing the database; connect to the same shared
-list or restore your backup before trying again.
+If syncing was on, the command checks that it can reach one of the computers
+the database was in sync with before it asks you to verify it's you, and checks
+again after you confirm. If it can't, it refuses without changing the database;
+connect this computer with one of them or restore your backup before trying
+again.
 
 After you confirm, adoption clears what belonged to the other computer: folder
 bindings and approvals, permissions, moves, sessions and package state. If
-sharing was off, your projects and folder paths stay; bind and approve the
-folders again. If sharing was on, run `ck projects log enable` to join your
-shared records again, then `ck projects attach` and approve each folder.
+syncing was off, your projects and folder paths stay; bind and approve the
+folders again. If syncing was on, run `ck projects log enable` to sync this
+computer again, then `ck projects attach` and approve each folder.
 
 If you deliberately adopted a new machine identity on the same hardware, run
 `ck projects adopt-store --same-machine` instead. It also asks you to verify

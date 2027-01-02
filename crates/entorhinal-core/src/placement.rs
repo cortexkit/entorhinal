@@ -433,7 +433,7 @@ fn backfill_summary(conn: &Connection) -> Result<String, RegistryError> {
         |r| r.get(0),
     )?;
     Ok(format!(
-        "Share this machine's project placement history through journal generation {generation}?"
+        "Tell your other computers which workspace each project was in, up to change {generation} on this computer?"
     ))
 }
 
@@ -533,7 +533,10 @@ mod tests {
             .unwrap();
         crate::read_connection::COPIED_ROWS.with(|log| log.borrow_mut().clear());
         let summary = f.store.placement_backfill_precheck().unwrap();
-        assert!(summary.contains("placement history"), "{summary}");
+        assert!(
+            summary.contains("which workspace each project was in"),
+            "{summary}"
+        );
         let tables =
             crate::read_connection::COPIED_ROWS.with(|log| std::mem::take(&mut *log.borrow_mut()));
         assert!(

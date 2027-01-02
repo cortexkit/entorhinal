@@ -2268,7 +2268,7 @@ impl ModuleHandler for ProjectsHandler {
             degraded(
                 writer_wait
                     .as_deref()
-                    .unwrap_or("Shared Fonso and project records aren't syncing with the hub."),
+                    .unwrap_or("This computer isn't in sync with your main computer right now."),
             )
         } else if self.health.move_errors.load(Ordering::Relaxed) != 0
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
@@ -2280,15 +2280,19 @@ impl ModuleHandler for ProjectsHandler {
         } else if let Some((_, summary)) = restore_hub {
             degraded(summary)
         } else if self.health.hub.movement.join_waiting_confirmation() {
-            degraded("Joining another hub waits for your confirmation on this computer.")
+            degraded(
+                "Syncing with another main computer waits for your confirmation on this computer.",
+            )
         } else if self.health.hub.movement.join_or_seeding() {
-            degraded("Copying shared records to a new hub.")
+            degraded("Getting this computer's Fonsos and projects ready to sync.")
         } else if self.health.hub.bucket_was_reset() {
-            degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
+            degraded(
+                "Your main computer no longer knows where your Fonsos live. It needs a repair.",
+            )
         } else if hub_not_chosen {
             degraded(hub_setup_health::NOT_CHOSEN_SUMMARY)
         } else if hub_barrier_degraded {
-            degraded("Shared Fonso locations and role leases are waiting for the hub to catch up.")
+            degraded("Catching up with your main computer.")
         } else if let Some(summary) = self.health.recovery.summary() {
             (HealthStatus::Degraded, Some(summary))
         } else if registry_root_unavailable {
@@ -7346,7 +7350,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(
             report.summary.as_deref(),
-            Some("Shared Fonso and project records aren't syncing with the hub.")
+            Some("This computer isn't in sync with your main computer right now.")
         );
     }
 
