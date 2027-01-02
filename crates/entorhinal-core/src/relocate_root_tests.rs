@@ -582,14 +582,17 @@ fn relocate_root_replays_all_projections_and_remove_and_adopt_clear_history() {
 }
 
 #[test]
-fn relocate_root_summary_elides_deep_paired_paths_within_limit() {
+fn relocate_root_prompt_uses_shorter_wording_to_keep_both_leaf_names() {
     let f = Fixture::new("deep-summary");
-    let from = f.dir("users/workspace/clients/north-region/orchard-primary");
-    let to = format!("{from}-relocated-2027");
+    let from = f.dir("orchard-primary");
+    let to = format!("{from}-relocated");
     register(&f, &from, true);
     fs::rename(&from, &to).unwrap();
-    let plan = plan(&f, request(&from, &to));
-    let suffix = "; on ‹Mac Studio · 1234abcd›, asked from ‹MacBook Pro›";
+    let mut plan = plan(&f, request(&from, &to));
+    // Keep the summary budget independent of the host's scratch directory.
+    plan.request.from_root = "/base/users/workspace/clients/north-region/orchard-primary".into();
+    plan.request.to_root = format!("{}-relocated-2027-ext0000", plan.request.from_root);
+    let suffix = "; on ‹fixture›, asked from ‹phone›";
     let summary = plan.summary(suffix).unwrap();
     assert!(
         summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT,
@@ -597,12 +600,12 @@ fn relocate_root_summary_elides_deep_paired_paths_within_limit() {
         summary.chars().count()
     );
     assert!(
-        summary.starts_with("Update registered folder for project \"Orchard\" from \""),
+        summary.starts_with("Update and approve \"Orchard\" from \""),
         "unexpected prefix: {summary}"
     );
     assert!(summary.contains("orchard-primary"), "{summary}");
     assert!(
-        summary.contains("orchard-primary-relocated-2027"),
+        summary.contains("orchard-primary-relocated-2027-ext0000"),
         "{summary}"
     );
     assert!(summary.ends_with(suffix), "{summary}");

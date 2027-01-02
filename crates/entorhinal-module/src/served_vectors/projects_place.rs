@@ -1839,13 +1839,13 @@ async fn capture_checked_approval_prompts(
         let Some((before, path_and_suffix)) = prompt.split_once(&home_prefix) else {
             panic!("expected a quoted path starting with {home_prefix:?}: {prompt}");
         };
-        // Use forward slashes only in the published copy of the quoted path.
-        let published_prompt = if cfg!(windows) {
-            let (path, suffix) = path_and_suffix.split_once('"').unwrap();
-            format!("{before}\"~/{}\"{suffix}", path.replace('\\', "/"))
-        } else {
-            prompt.clone()
-        };
+        // The first component under home is the scratch directory, whose
+        // shortened spelling still contains part of its unique suffix.
+        let (path, suffix) = path_and_suffix.split_once('"').unwrap();
+        let path = path.replace('\\', "/");
+        let (scratch, folder) = path.split_once('/').unwrap();
+        assert!(scratch.starts_with("entorhinal"), "{prompt}");
+        let published_prompt = format!("{before}\"~/fixture/{folder}\"{suffix}");
         let record = format!(
             "  {}",
             json!({"method":method,"params":params,"prompt":published_prompt})

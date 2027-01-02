@@ -2123,6 +2123,7 @@ impl ModuleHandler for ProjectsHandler {
                 let catalog_poll_wake = self.catalog_poll_wake.clone();
                 let catalog_sql = self.catalog_sql.clone();
                 let root_maintenance_sql = self.root_maintenance_sql.clone();
+                let draining = self.draining.subscribe();
                 let commits = self.commits.clone();
                 let catch_up_wake = self.catch_up_wake.clone();
                 let project_folders = self.project_folders.clone();
@@ -2147,7 +2148,13 @@ impl ModuleHandler for ProjectsHandler {
                         handler.start_replacement_watch();
                         handler.start_mail_sync();
                     }
-                    root_maintenance::start(&store, health.clone(), commits, root_maintenance_sql);
+                    root_maintenance::start(
+                        &store,
+                        health.clone(),
+                        commits,
+                        root_maintenance_sql,
+                        draining,
+                    );
                     project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
                     move_wake.hub_changed();
@@ -2173,6 +2180,7 @@ impl ModuleHandler for ProjectsHandler {
                     self.health.clone(),
                     self.commits.clone(),
                     self.root_maintenance_sql.clone(),
+                    self.draining.subscribe(),
                 );
             }
         }

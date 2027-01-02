@@ -221,7 +221,7 @@ impl Plan {
     pub fn summary(&self, suffix: &str) -> Result<String, RegistryError> {
         use crate::{
             agent::OPERATOR_SUMMARY_LIMIT,
-            folder_approval::prompt::{fit, Folder},
+            folder_approval::prompt::{fit, fit_without_shortening_leaf, Folder},
             prompt_text::{escape_prefix, quote_verbatim},
         };
         let from = &self.request.from_root;
@@ -232,42 +232,44 @@ impl Plan {
             Folder::new(" from ", from, ""),
             Folder::new(" to ", to, " and approve it"),
         ]];
-        if let Some(summary) = fit(
-            &format!("Update registered folder for project {quoted_name}"),
-            suffix,
-            &long_folders,
-        ) {
-            return Ok(summary);
-        }
         let short_folders = [vec![
             Folder::new(" from ", from, ""),
             Folder::new(" to ", to, ""),
         ]];
-        if let Some(summary) = fit(
-            &format!("Update and approve {quoted_name}"),
-            suffix,
-            &short_folders,
-        ) {
-            return Ok(summary);
+        let wordings = [
+            ("Update registered folder for project ", &long_folders[..]),
+            ("Update and approve ", &short_folders[..]),
+        ];
+        // Use the shorter wording before abbreviating a recognizable folder name.
+        for fit_paths in [fit_without_shortening_leaf, fit] {
+            for (prefix, folders) in wordings {
+                if let Some(summary) = fit_paths(&format!("{prefix}{quoted_name}"), suffix, folders)
+                {
+                    return Ok(summary);
+                }
+            }
         }
         // Only if the project name itself leaves no room even for elided paths,
         // shorten the name while keeping both elided paths and the paired suffix.
-        for (prefix, folders) in [
-            ("Update registered folder for project ", &long_folders[..]),
-            ("Update and approve ", &short_folders[..]),
-        ] {
-            let Some(empty_name_summary) = fit(&format!("{prefix}\"…\""), suffix, folders) else {
-                continue;
-            };
-            let spare = OPERATOR_SUMMARY_LIMIT.saturating_sub(empty_name_summary.chars().count());
-            if spare == 0 {
-                continue;
-            }
-            let shortened = escape_prefix(name, spare).replace('"', "\\\"");
-            if !shortened.is_empty() {
-                if let Some(summary) = fit(&format!("{prefix}\"{shortened}…\""), suffix, folders)
-                {
-                    return Ok(summary);
+        for fit_paths in [fit_without_shortening_leaf, fit] {
+            for (prefix, folders) in wordings {
+                let Some(empty_name_summary) =
+                    fit_paths(&format!("{prefix}\"…\""), suffix, folders)
+                else {
+                    continue;
+                };
+                let spare =
+                    OPERATOR_SUMMARY_LIMIT.saturating_sub(empty_name_summary.chars().count());
+                if spare == 0 {
+                    continue;
+                }
+                let shortened = escape_prefix(name, spare).replace('"', "\\\"");
+                if !shortened.is_empty() {
+                    if let Some(summary) =
+                        fit_paths(&format!("{prefix}\"{shortened}…\""), suffix, folders)
+                    {
+                        return Ok(summary);
+                    }
                 }
             }
         }

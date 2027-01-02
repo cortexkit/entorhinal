@@ -230,13 +230,15 @@ pub(crate) enum IdentityReason {
 pub(crate) struct IdentityFailure {
     pub(crate) reason: IdentityReason,
     pub(crate) message: String,
+    timed_out: bool,
 }
 
 impl IdentityFailure {
-    fn new(reason: IdentityReason, message: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: IdentityReason, message: impl Into<String>) -> Self {
         Self {
             reason,
             message: message.into(),
+            timed_out: false,
         }
     }
 
@@ -334,7 +336,7 @@ impl RootRead {
             match *phase {
                 RootReadPhase::Finished { at, .. } if at < deadline => return Ok(phase),
                 RootReadPhase::Finished { .. } | RootReadPhase::Abandoned => {
-                    return Err(root_read_unavailable());
+                    return Err(root_read_timed_out());
                 }
                 RootReadPhase::Running => {}
             }
@@ -346,7 +348,7 @@ impl RootRead {
                     *phase = RootReadPhase::Abandoned;
                     self.changed.notify_all();
                 }
-                return Err(root_read_unavailable());
+                return Err(root_read_timed_out());
             }
             phase = self
                 .changed
@@ -449,6 +451,13 @@ fn root_read_unavailable() -> IdentityFailure {
     )
 }
 
+fn root_read_timed_out() -> IdentityFailure {
+    IdentityFailure {
+        timed_out: true,
+        ..root_read_unavailable()
+    }
+}
+
 fn root_read_limit(_root: &str) -> Duration {
     // Test builds keep the real deadline only for a probe a test deliberately
     // stalls. An ordinary read on a loaded test runner (Windows CI spawning git)
@@ -474,7 +483,7 @@ fn run_root_read<T: Send + 'static>(
         let mut active = active_root_reads();
         let now = Instant::now();
         if deadline.is_some_and(|deadline| deadline <= now) {
-            return Err(root_read_unavailable());
+            return Err(root_read_timed_out());
         }
         if let Some(reading) = active.get(root).cloned() {
             drop(active);
@@ -1407,12 +1416,17 @@ pub struct PreparedBinding {
 
 impl PreparedBinding {
     pub(crate) fn still_present(&self) -> bool {
+        self.check_presence().unwrap_or(false)
+    }
+
+    fn check_presence(&self) -> Result<bool, IdentityFailure> {
         match (&self.folder, disk_identity(&self.root)) {
-            (None, DiskIdentity::Token(token, _)) => token == self.incarnation,
+            (_, DiskIdentity::Unverifiable(failure)) => Err(failure),
+            (None, DiskIdentity::Token(token, _)) => Ok(token == self.incarnation),
             // Before writing a prepared binding, require the same on-disk
             // identity as when it was prepared, like a workspace approval prompt.
-            (Some(expected), DiskIdentity::Folder(current)) => *expected == current,
-            _ => false,
+            (Some(expected), DiskIdentity::Folder(current)) => Ok(*expected == current),
+            _ => Ok(false),
         }
     }
 
@@ -1708,10 +1722,64 @@ pub struct BindReport {
     pub outcome: String,
 }
 
+#[derive(Default)]
+pub struct StartupBindPass {
+    pub entries: Vec<BindReport>,
+    pub retry: Option<StartupBindingRetries>,
+}
+
+/// A retry is tied to the registrations and store that were read on startup.
+/// Keeping the queue does not keep either SQLite connection open.
+pub struct StartupBindingRetries {
+    store: std::sync::Weak<crate::store_damage::Database>,
+    roots: Vec<StartupRoot>,
+}
+
+struct StartupRoot {
+    root: String,
+    project: String,
+    added: Option<i64>,
+    prepared: Option<PreparedBinding>,
+}
+
+impl StartupRoot {
+    fn is_current(&self, conn: &Connection) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_root pr WHERE canonical_root=?1
+             AND project_id=?2 AND added_at IS ?3 AND NOT EXISTS
+             (SELECT 1 FROM root_binding WHERE canonical_root=pr.canonical_root))",
+            params![self.root, self.project, self.added],
+            |row| row.get(0),
+        )
+    }
+}
+
 pub(crate) fn prepare_binding(
     root: &str,
     ids: &IdSource,
 ) -> Result<PreparedBinding, RegistryError> {
+    prepare_binding_checked(root, ids).map_err(|error| error.refusal(root))
+}
+
+enum PrepareBindingError {
+    Identity(IdentityFailure),
+    Registry(RegistryError),
+}
+
+impl PrepareBindingError {
+    fn refusal(self, root: &str) -> RegistryError {
+        match self {
+            Self::Identity(failure) => failure.refusal(root),
+            Self::Registry(error) => error,
+        }
+    }
+}
+
+fn prepare_binding_checked(
+    root: &str,
+    ids: &IdSource,
+) -> Result<PreparedBinding, PrepareBindingError> {
+    use PrepareBindingError::{Identity, Registry};
     let (disk, common) =
         read_shared_root(
             root,
@@ -1722,24 +1790,24 @@ pub(crate) fn prepare_binding(
                 Err(failure) => (DiskIdentity::Unverifiable(failure), None),
             },
         )
-        .map_err(|failure| failure.refusal(root))?;
+        .map_err(Identity)?;
     let (incarnation, folder) = match disk {
         DiskIdentity::Token(token, _) => (token, None),
         DiskIdentity::NoToken(_) => {
             let common = common.expect("the absence of a token was checked in a Git directory");
-            let token = ids.hex(32)?;
+            let token = ids.hex(32).map_err(Registry)?;
             let token = read_root(root, move |_| create_token(&common, &token))
-                .map_err(|failure| failure.refusal(root))?
-                .map_err(|reason| IdentityFailure::git(reason).refusal(root))?;
+                .map_err(Identity)?
+                .map_err(|reason| Identity(IdentityFailure::git(reason)))?;
             (token, None)
         }
-        DiskIdentity::Folder(folder) => (ids.hex(32)?, Some(folder)),
-        DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
+        DiskIdentity::Folder(folder) => (ids.hex(32).map_err(Registry)?, Some(folder)),
+        DiskIdentity::Unverifiable(failure) => return Err(Identity(failure)),
     };
     Ok(PreparedBinding {
         root: root.into(),
         incarnation,
-        epoch: ids.hex(16)?,
+        epoch: ids.hex(16).map_err(Registry)?,
         folder,
     })
 }
@@ -1865,12 +1933,9 @@ impl RegistryStore {
 
     /// Bind roots left unbound when startup published the store. A concurrent
     /// request that changed the registration or supplied a binding wins.
-    pub fn bind_startup_roots(
-        &self,
-        deadline: std::time::Instant,
-    ) -> Result<Vec<BindReport>, RegistryError> {
+    pub fn bind_startup_roots(&self, deadline: Instant) -> Result<StartupBindPass, RegistryError> {
         if self.is_foreign() {
-            return Ok(Vec::new());
+            return Ok(StartupBindPass::default());
         }
         let roots = self.read(|conn| {
             let mut statement = conn.prepare(
@@ -1880,57 +1945,114 @@ impl RegistryStore {
             )?;
             let rows = statement
                 .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<i64>>(2)?,
-                    ))
+                    Ok(StartupRoot {
+                        root: row.get(0)?,
+                        project: row.get(1)?,
+                        added: row.get(2)?,
+                        prepared: None,
+                    })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>();
             rows
         })?;
-        let mut report = Vec::new();
-        for (root, project, added) in roots {
-            if std::time::Instant::now() >= deadline {
+        self.bind_startup_pass(roots, deadline, false)
+    }
+
+    /// Retry the timed-out registrations without probing unrelated roots.
+    pub fn retry_startup_roots(
+        &self,
+        retry: StartupBindingRetries,
+        deadline: Instant,
+    ) -> Result<StartupBindPass, RegistryError> {
+        if self.is_foreign() || !retry.store.ptr_eq(&Arc::downgrade(&self.db)) {
+            return Ok(StartupBindPass::default());
+        }
+        self.bind_startup_pass(retry.roots, deadline, true)
+    }
+
+    fn bind_startup_pass(
+        &self,
+        roots: Vec<StartupRoot>,
+        deadline: Instant,
+        retrying: bool,
+    ) -> Result<StartupBindPass, RegistryError> {
+        let mut entries = Vec::new();
+        let mut pending = Vec::new();
+        let mut roots = roots.into_iter();
+        while let Some(mut root) = roots.next() {
+            if self.is_foreign() {
+                pending.clear();
                 break;
             }
-            let outcome = match self.bind_startup_root(&root, &project, added, deadline) {
+            if Instant::now() >= deadline {
+                if retrying {
+                    pending.push(root);
+                    pending.extend(roots);
+                }
+                break;
+            }
+            // A root may have been removed or bound during the backoff. Check
+            // before touching the filesystem, then again at the actual write.
+            if retrying && !self.read(|conn| root.is_current(conn))? {
+                continue;
+            }
+            let mut timed_out = false;
+            let outcome = match self.bind_startup_root(&mut root, deadline) {
                 Ok(true) => "bound".to_owned(),
                 Ok(false) => continue,
-                Err(RegistryError::Domain { code, .. }) => code,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    timed_out = matches!(&error, PrepareBindingError::Identity(failure) if failure.timed_out);
+                    match error.refusal(&root.root) {
+                        RegistryError::Domain { code, .. } => code,
+                        error => return Err(error),
+                    }
+                }
             };
-            report.push(BindReport { root, outcome });
+            entries.push(BindReport {
+                root: root.root.clone(),
+                outcome,
+            });
+            if timed_out {
+                pending.push(root);
+            }
         }
-        Ok(report)
+        Ok(StartupBindPass {
+            entries,
+            retry: (!pending.is_empty()).then(|| StartupBindingRetries {
+                store: Arc::downgrade(&self.db),
+                roots: pending,
+            }),
+        })
     }
 
     fn bind_startup_root(
         &self,
-        root: &str,
-        project: &str,
-        added: Option<i64>,
-        deadline: std::time::Instant,
-    ) -> Result<bool, RegistryError> {
-        let binding = self.prepare_hub_binding(root)?;
-        if !binding.still_present() {
-            return Err(IdentityFailure::new(
-                IdentityReason::FolderPathChanged,
-                "the project folder changed while linking it; retry",
-            )
-            .refusal(root));
+        root: &mut StartupRoot,
+        deadline: Instant,
+    ) -> Result<bool, PrepareBindingError> {
+        let binding = match root.prepared.take() {
+            Some(binding) => binding,
+            None => prepare_binding_checked(&root.root, &self.ids)?,
+        };
+        match binding.check_presence() {
+            Ok(true) => {}
+            Err(failure) if failure.timed_out => {
+                // Compare with the identity already read, so a replacement
+                // during the backoff does not become the folder we bind.
+                root.prepared = Some(binding);
+                return Err(PrepareBindingError::Identity(failure));
+            }
+            _ => {
+                return Err(PrepareBindingError::Identity(IdentityFailure::new(
+                    IdentityReason::FolderPathChanged,
+                    "the project folder changed while linking it; retry",
+                )))
+            }
         }
         let mut bound = false;
         self.with_principal("entorhinal")
             .mutation("bind_root", None, |tx| {
-                let current = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM project_root pr WHERE canonical_root=?1
-                 AND project_id=?2 AND added_at IS ?3 AND NOT EXISTS
-                 (SELECT 1 FROM root_binding WHERE canonical_root=pr.canonical_root))",
-                    params![root, project, added],
-                    |row| row.get::<_, bool>(0),
-                )?;
-                if self.is_foreign() || !current || std::time::Instant::now() >= deadline {
+                if self.is_foreign() || Instant::now() >= deadline || !root.is_current(tx)? {
                     return Ok(Action {
                         changed: false,
                         seq: None,
@@ -1941,7 +2063,7 @@ impl RegistryStore {
                 let (seq, payload) = binding
                     .write_binding(
                         tx,
-                        project,
+                        &root.project,
                         "entorhinal",
                         "entorhinal",
                         super::now_unix_millis(),
@@ -1955,7 +2077,8 @@ impl RegistryStore {
                     value: json!(null),
                     payload,
                 })
-            })?;
+            })
+            .map_err(PrepareBindingError::Registry)?;
         Ok(bound)
     }
 
@@ -5714,7 +5837,7 @@ mod root_read_limit_tests {
     }
 
     #[test]
-    fn a_timed_out_root_fails_fast_until_the_probe_finishes() {
+    fn bind_startup_retries_only_timed_out_registrations_without_approving() {
         struct Finished(mpsc::Sender<()>);
         impl Drop for Finished {
             fn drop(&mut self) {
@@ -5724,24 +5847,21 @@ mod root_read_limit_tests {
 
         let fixture = crate::mutations::tests::Fixture::new("root-stuck-bind-retry");
         let root = fixture.dir("checkout");
+        let missing = fixture.dir("missing");
+        let non_directory = fixture.dir("not-a-folder");
         fixture
             .store
             .register(crate::RegisterRequest {
                 project_id: Some("pj-stuck".into()),
                 name: "Stuck".into(),
-                roots: vec![root.clone()],
+                roots: vec![root.clone(), missing.clone(), non_directory.clone()],
                 ..Default::default()
             })
             .unwrap();
-        let maintenance = || {
-            fixture
-                .store
-                .bind_startup_roots(Instant::now() + Duration::from_secs(30))
-                .unwrap()
-                .into_iter()
-                .map(|report| (report.root, report.outcome))
-                .collect::<Vec<_>>()
-        };
+        fs::remove_dir(&missing).unwrap();
+        fs::remove_dir(&non_directory).unwrap();
+        fs::write(&non_directory, b"fixture").unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(30);
         let (entered, pending) = mpsc::channel();
         let (release, stalled) = mpsc::channel::<()>();
         let (done, finished) = mpsc::channel();
@@ -5764,17 +5884,112 @@ mod root_read_limit_tests {
             Ok(_) => panic!("a stuck root must not be read again"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
-        assert_eq!(
-            maintenance(),
-            vec![(root.clone(), "root_identity_unverifiable".to_owned())]
-        );
+        let pass = fixture.store.bind_startup_roots(deadline()).unwrap();
+        assert_eq!(pass.entries.len(), 3);
+        assert!(pass
+            .entries
+            .iter()
+            .all(|entry| entry.outcome == "root_identity_unverifiable"));
+        let pass = fixture
+            .store
+            .retry_startup_roots(pass.retry.unwrap(), deadline())
+            .unwrap();
+        assert_eq!(pass.entries.len(), 1);
+        assert_eq!(pass.entries[0].root, root);
         assert!(is_stuck(&root));
 
         release.send(()).unwrap();
         // The abandoned result is dropped after its worker clears the entry.
         finished.recv().unwrap();
         assert!(!active_root_reads().contains_key(&root));
-        assert_eq!(maintenance(), vec![(root, "bound".to_owned())]);
-        assert!(maintenance().is_empty(), "the root is already bound");
+        fs::create_dir(&missing).unwrap();
+        fs::remove_file(&non_directory).unwrap();
+        fs::create_dir(&non_directory).unwrap();
+        let pass = fixture
+            .store
+            .retry_startup_roots(pass.retry.unwrap(), deadline())
+            .unwrap();
+        assert_eq!(
+            pass.entries,
+            [BindReport {
+                root: root.clone(),
+                outcome: "bound".into()
+            }]
+        );
+        assert!(pass.retry.is_none());
+        fixture
+            .store
+            .read(|conn| {
+                assert_eq!(
+                    conn.query_row("SELECT canonical_root FROM root_binding", [], |row| row
+                        .get::<_, String>(
+                        0
+                    ))?,
+                    root
+                );
+                assert_eq!(
+                    conn.query_row("SELECT count(*) FROM root_approval", [], |row| row
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn bind_startup_retry_rejects_replaced_folders_and_closed_or_foreign_stores() {
+        let fixture = crate::mutations::tests::Fixture::new("startup-stale-retry");
+        let store = &fixture.store;
+        let root = fixture.dir("checkout");
+        let project = "pj-fixture";
+        crate::mutations::tests::register(&fixture, project, root.clone());
+        let added = store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT added_at FROM project_root WHERE canonical_root=?1",
+                    [&root],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        let queued = |store: &RegistryStore, prepared| StartupBindingRetries {
+            store: Arc::downgrade(&store.db),
+            roots: vec![StartupRoot {
+                root: root.clone(),
+                project: project.into(),
+                added,
+                prepared,
+            }],
+        };
+        let deadline = || Instant::now() + Duration::from_secs(30);
+
+        let prepared = store.prepare_hub_binding(&root).unwrap();
+        fs::rename(&root, fixture.root.join("previous-checkout")).unwrap();
+        fs::create_dir(&root).unwrap();
+        let pass = store
+            .retry_startup_roots(queued(store, Some(prepared)), deadline())
+            .unwrap();
+        assert_eq!(pass.entries[0].outcome, "root_identity_unverifiable");
+        assert!(pass.retry.is_none());
+
+        let mut stale = queued(store, None);
+        stale.roots[0].project = "pj-previous".into();
+        let pass = store.retry_startup_roots(stale, deadline()).unwrap();
+        assert!(pass.entries.is_empty() && pass.retry.is_none());
+
+        store.foreign.store(true, Ordering::Release);
+        let pass = store
+            .retry_startup_roots(queued(store, None), deadline())
+            .unwrap();
+        assert!(pass.entries.is_empty() && pass.retry.is_none());
+        store.foreign.store(false, Ordering::Release);
+
+        let retry = queued(store, None);
+        let descriptor = store.descriptor.clone();
+        drop(fixture.store);
+        let reopened = RegistryStore::open(&descriptor).unwrap();
+        let pass = reopened.retry_startup_roots(retry, deadline()).unwrap();
+        assert!(pass.entries.is_empty() && pass.retry.is_none());
     }
 }

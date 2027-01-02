@@ -237,7 +237,8 @@ Each recorder test uses a separate scratch store; `list.json` and
 `field-notes.json` come from the same test. `SHA256SUMS` lists the digests
 of the JSON files relative to this directory.
 `paired-approval-prompts.json` records `{method, params, prompt}` with the same
-request substitutions and the exact summary delivered to Desktop.
+request substitutions and the summary delivered to Desktop. The prompt replaces
+the scratch directory with `~/fixture` and uses forward slashes on every platform.
 
 From the repository root, regenerate with:
 

@@ -293,7 +293,7 @@ impl RootSnapshot {
                 .reason_code
                 .clone()
                 .zip(self.checkout.reason.clone())
-                .map(|(reason, message)| binding::IdentityFailure { reason, message })
+                .map(|(reason, message)| binding::IdentityFailure::new(reason, message))
         }
     }
 
@@ -503,6 +503,8 @@ fn folder_layouts<'a>(roots: &'a [String], parents: &'a [String]) -> Vec<Vec<pro
             });
             layouts.push(
                 root_folders(suffixes)
+                    .zip(roots)
+                    .map(|(folder, root)| folder.with_full_path(root))
                     .chain([prompt::Folder::new(" in ", parent.to_str().unwrap(), "")])
                     .chain(parents())
                     .collect(),
@@ -1501,7 +1503,7 @@ mod tests {
     #[test]
     fn folder_presence_prompt_marks_edge_spaces_before_elision() {
         let path = format!("/fixture/{}/Projects/long-name ", "d".repeat(150));
-        let shortened = r#""/fixture/…/Projects/long-name␠""#;
+        let shortened = r#""/fixture/…/Projects/long-name␠" (path a02983)"#;
         let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
         assert_eq!(
             folder_summary(&prefix, &path, ""),
@@ -1512,7 +1514,7 @@ mod tests {
     #[test]
     fn folder_presence_prompt_elides_windows_path_at_character_limit() {
         let path = format!(r"C:\Users\{}\Projects\long-name", "d".repeat(150));
-        let shortened = r#""C:\…\Projects\long-name""#;
+        let shortened = r#""C:\…\Projects\long-name" (path 90a4aa)"#;
         let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
         assert_eq!(
             folder_summary(&prefix, &path, ""),
@@ -1525,7 +1527,7 @@ mod tests {
         let common = format!("/first/{}/Projects", "d".repeat(180));
         let roots = [format!("{common}/one"), format!("{common}/two")];
         let parents = [format!("/first/{}/Containers/worker", "d".repeat(180))];
-        let suffix = format!("; Place in domain {}", "domain".repeat(12));
+        let suffix = format!("; Place in domain {}", "domain".repeat(8));
         let summary = prompt::fit(
             r#"Register project "P""#,
             &suffix,
@@ -1535,13 +1537,13 @@ mod tests {
         assert_eq!(
             summary,
             format!(
-                r#"Register project "P": "one", "two" in "/first/…/Projects" (worker container "/first/…/Containers/worker"){suffix}"#
+                r#"Register project "P": "one", "two" in "/first/dddddddddd…dddddddddd/Projects" (worker container "/first/…/worker" (path 44f8ab)){suffix}"#
             )
         );
     }
 
     #[test]
-    fn folder_presence_refuses_a_folder_name_that_does_not_fit() {
+    fn folder_presence_shortens_a_leaf_that_cannot_fit_whole() {
         let f = Fixture::new("presence-name");
         let root = f.dir(&"x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT));
         let request = FolderWrite::Register(RegisterRequest {
@@ -1550,10 +1552,13 @@ mod tests {
             roots: vec![root],
             ..Default::default()
         });
-        let Err(error) = request.precheck(&f.store, 70) else {
-            panic!("a folder name cannot be truncated to fit the prompt");
+        let FolderPrecheck::Ready(plan) = request.precheck(&f.store, 70).unwrap() else {
+            panic!("expected a prompt");
         };
-        code(error, "operator_summary_too_long");
+        assert!(plan
+            .summary()
+            .unwrap()
+            .contains("xxxxxxxxxx…xxxxxxxxxx\" (path "));
     }
 
     #[test]

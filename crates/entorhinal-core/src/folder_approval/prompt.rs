@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::quote_folder;
 use crate::{agent::OPERATOR_SUMMARY_LIMIT, RegistryStore};
@@ -7,6 +8,7 @@ use crate::{agent::OPERATOR_SUMMARY_LIMIT, RegistryStore};
 pub(crate) struct Folder<'a> {
     before: &'static str,
     path: &'a str,
+    full_path: &'a str,
     after: &'static str,
     is_path: bool,
 }
@@ -16,6 +18,7 @@ impl<'a> Folder<'a> {
         Self {
             before,
             path,
+            full_path: path,
             after,
             is_path: true,
         }
@@ -28,17 +31,35 @@ impl<'a> Folder<'a> {
         }
     }
 
-    fn quote(&self, text: &str) -> String {
-        if self.is_path {
+    pub(super) fn with_full_path(mut self, full_path: &'a str) -> Self {
+        self.full_path = full_path;
+        self
+    }
+
+    fn choice(&self, text: &str, needs_code: bool) -> Choice {
+        let quoted = if self.is_path {
             quote_folder(text)
         } else {
             crate::prompt_text::quote_verbatim(text)
+        };
+        Choice {
+            len: quoted.chars().count(),
+            quoted,
+            needs_code,
         }
     }
 }
 
 pub(crate) fn fit(prefix: &str, suffix: &str, layouts: &[Vec<Folder<'_>>]) -> Option<String> {
     fit_with_home(prefix, suffix, layouts, home_paths)
+}
+
+pub(crate) fn fit_without_shortening_leaf(
+    prefix: &str,
+    suffix: &str,
+    layouts: &[Vec<Folder<'_>>],
+) -> Option<String> {
+    fit_with_options(prefix, suffix, layouts, home_paths, false)
 }
 
 pub(super) fn home_paths() -> Vec<PathBuf> {
@@ -59,6 +80,16 @@ pub(super) fn fit_with_home(
     layouts: &[Vec<Folder<'_>>],
     lookup_home: impl FnOnce() -> Vec<PathBuf>,
 ) -> Option<String> {
+    fit_with_options(prefix, suffix, layouts, lookup_home, true)
+}
+
+fn fit_with_options(
+    prefix: &str,
+    suffix: &str,
+    layouts: &[Vec<Folder<'_>>],
+    lookup_home: impl FnOnce() -> Vec<PathBuf>,
+    allow_shortened_leaf: bool,
+) -> Option<String> {
     let len = |text: &String| text.chars().count();
     let full = layouts
         .iter()
@@ -67,7 +98,10 @@ pub(super) fn fit_with_home(
                 prefix,
                 suffix,
                 folders,
-                folders.iter().map(|f| f.quote(f.path)),
+                &folders
+                    .iter()
+                    .map(|f| f.choice(f.path, false))
+                    .collect::<Vec<_>>(),
             )
         })
         .min_by_key(len)?;
@@ -76,24 +110,34 @@ pub(super) fn fit_with_home(
     }
 
     let homes = lookup_home();
-    let shortened: Vec<_> = layouts
+    let relative_paths: Vec<_> = layouts
         .iter()
         .map(|folders| {
             folders
                 .iter()
-                .map(|f| home_relative(f.path, &homes))
+                .map(|f| {
+                    if f.is_path {
+                        home_relative(f.path, &homes)
+                    } else {
+                        f.path.into()
+                    }
+                })
                 .collect::<Vec<_>>()
         })
         .collect();
     let relative = layouts
         .iter()
-        .zip(&shortened)
+        .zip(&relative_paths)
         .map(|(folders, paths)| {
             render(
                 prefix,
                 suffix,
                 folders,
-                folders.iter().zip(paths).map(|(f, path)| f.quote(path)),
+                &folders
+                    .iter()
+                    .zip(paths)
+                    .map(|(f, path)| f.choice(path, false))
+                    .collect::<Vec<_>>(),
             )
         })
         .min_by_key(len)?;
@@ -101,23 +145,77 @@ pub(super) fn fit_with_home(
         return Some(relative);
     }
 
-    layouts
+    let compact_paths: Vec<_> = layouts
         .iter()
-        .zip(&shortened)
-        .filter_map(|(folders, paths)| elided_summary(prefix, suffix, folders, paths))
-        .min_by_key(len)
+        .zip(relative_paths)
+        .map(|(folders, paths)| {
+            folders
+                .iter()
+                .zip(paths)
+                .map(|(folder, path)| shorten_path(folder, &path, false))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    // A final component is usually the name the operator recognizes. Only
+    // shorten it if no layout fits with that name intact.
+    for (drop_middle, shorten_leaf) in [(false, false), (true, false), (true, true)] {
+        if shorten_leaf && !allow_shortened_leaf {
+            break;
+        }
+        if let Some(summary) = layouts
+            .iter()
+            .zip(&compact_paths)
+            .filter_map(|(folders, paths)| {
+                fit_choices(prefix, suffix, folders, paths, drop_middle, shorten_leaf)
+            })
+            .min_by_key(len)
+        {
+            return Some(summary);
+        }
+    }
+    None
 }
 
-fn render(
+const CODE_LEN: usize = " (path 000000)".len();
+
+struct Choice {
+    quoted: String,
+    len: usize,
+    needs_code: bool,
+}
+
+fn show_code(index: usize, folders: &[Folder<'_>], choices: &[&Choice]) -> bool {
+    let folder = &folders[index];
+    let choice = choices[index];
+    folder.is_path
+        && (choice.needs_code
+            || folders.iter().zip(choices).any(|(other, shown)| {
+                other.is_path
+                    && other.full_path != folder.full_path
+                    && shown.quoted == choice.quoted
+            }))
+}
+
+fn render(prefix: &str, suffix: &str, folders: &[Folder<'_>], choices: &[Choice]) -> String {
+    render_selected(prefix, suffix, folders, &choices.iter().collect::<Vec<_>>())
+}
+
+fn render_selected(
     prefix: &str,
     suffix: &str,
     folders: &[Folder<'_>],
-    quoted_paths: impl Iterator<Item = String>,
+    choices: &[&Choice],
 ) -> String {
     let mut text = prefix.to_owned();
-    for (folder, path) in folders.iter().zip(quoted_paths) {
+    for (index, (folder, choice)) in folders.iter().zip(choices).enumerate() {
         text.push_str(folder.before);
-        text.push_str(&path);
+        text.push_str(&choice.quoted);
+        if show_code(index, folders, choices) {
+            let digest = entorhinal_catalog::sha256_hex(folder.full_path);
+            text.push_str(" (path ");
+            text.push_str(&digest[..6]);
+            text.push(')');
+        }
         text.push_str(folder.after);
     }
     text.push_str(suffix);
@@ -137,16 +235,28 @@ fn home_relative<'a>(path: &'a str, homes: &[PathBuf]) -> Cow<'a, str> {
     path.into()
 }
 
-fn elided_summary(
+fn fit_choices(
     prefix: &str,
     suffix: &str,
     folders: &[Folder<'_>],
-    paths: &[Cow<'_, str>],
+    paths: &[String],
+    drop_middle: bool,
+    shorten_leaf: bool,
 ) -> Option<String> {
     let choices: Vec<_> = folders
         .iter()
         .zip(paths)
-        .map(|(f, path)| path_choices(f, path))
+        .map(|(folder, path)| {
+            let mut choices = Vec::new();
+            if shorten_leaf {
+                let shortened = shorten_path(folder, path, true);
+                if shortened != *path {
+                    choices.extend(path_choices(folder, &shortened, true, drop_middle));
+                }
+            }
+            choices.extend(path_choices(folder, path, false, drop_middle));
+            choices
+        })
         .collect();
     let fixed = prefix.chars().count()
         + suffix.chars().count()
@@ -154,21 +264,45 @@ fn elided_summary(
             .iter()
             .map(|f| f.before.chars().count() + f.after.chars().count())
             .sum::<usize>();
-    let minimum = fixed + choices.iter().map(|paths| paths[0].1).sum::<usize>();
-    let mut spare = OPERATOR_SUMMARY_LIMIT.checked_sub(minimum)?;
+    let fits = |selected: &[&Choice]| {
+        let paths_len = selected
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                choice.len
+                    + if show_code(index, folders, selected) {
+                        CODE_LEN
+                    } else {
+                        0
+                    }
+            })
+            .sum::<usize>();
+        fixed + paths_len <= OPERATOR_SUMMARY_LIMIT
+    };
 
-    // Reserve room for every folder name first, then restore detail in display order.
-    let paths = choices.into_iter().map(|paths| {
-        let min = paths[0].1;
-        let (quoted, len) = paths
-            .into_iter()
-            .rev()
-            .find(|(_, len)| *len <= min + spare)
-            .expect("the shortest choice fits");
-        spare -= len - min;
-        quoted
-    });
-    Some(render(prefix, suffix, folders, paths))
+    // Reserve room for every folder, then restore detail in display order.
+    // Codes use the same budget as the quoted paths they distinguish.
+    let mut selected: Vec<_> = choices
+        .iter()
+        .map(|paths| {
+            paths
+                .iter()
+                .min_by_key(|choice| choice.len + if choice.needs_code { CODE_LEN } else { 0 })
+                .expect("every folder has a display")
+        })
+        .collect();
+    if !fits(&selected) {
+        return None;
+    }
+    for (index, paths) in choices.iter().enumerate() {
+        for choice in paths.iter().rev() {
+            selected[index] = choice;
+            if fits(&selected) {
+                break;
+            }
+        }
+    }
+    Some(render_selected(prefix, suffix, folders, &selected))
 }
 
 fn windows_path(path: &str) -> bool {
@@ -177,11 +311,56 @@ fn windows_path(path: &str) -> bool {
         || matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
 }
 
-fn path_choices(folder: &Folder<'_>, path: &str) -> Vec<(String, usize)> {
-    let full = folder.quote(path);
-    let full_len = full.chars().count();
+fn shorten_path(folder: &Folder<'_>, path: &str, shorten_leaf: bool) -> String {
+    if !folder.is_path {
+        return path.to_owned();
+    }
+    let windows = windows_path(folder.full_path);
+    let is_separator = |c| c == '/' || (windows && c == '\\');
+    let end = path.trim_end_matches(is_separator).len();
+    let mut shortened = String::new();
+    let mut start = 0;
+    for (i, separator) in path.match_indices(is_separator).chain([(path.len(), "")]) {
+        let component = &path[start..i];
+        if component.chars().count() > 24 && (i < end || shorten_leaf) {
+            // Work on raw graphemes, then escape for display. This keeps both
+            // combining marks and the escapes produced by quoting intact.
+            let kept = |graphemes: &mut dyn Iterator<Item = &str>| {
+                let mut count = 0;
+                graphemes
+                    .take_while(|piece| {
+                        count += piece.chars().count();
+                        count <= 10
+                    })
+                    .map(str::len)
+                    .sum::<usize>()
+            };
+            let front = kept(&mut component.graphemes(true));
+            let back = kept(&mut component.graphemes(true).rev());
+            shortened.push_str(&component[..front]);
+            shortened.push('…');
+            shortened.push_str(&component[component.len() - back..]);
+        } else {
+            shortened.push_str(component);
+        }
+        shortened.push_str(separator);
+        start = i + separator.len();
+    }
+    shortened
+}
+
+fn path_choices(
+    folder: &Folder<'_>,
+    path: &str,
+    leaf_shortened: bool,
+    drop_middle: bool,
+) -> Vec<Choice> {
+    let full = folder.choice(path, leaf_shortened);
+    if !folder.is_path || !drop_middle {
+        return vec![full];
+    }
     let mut choices = Vec::new();
-    let windows = windows_path(folder.path);
+    let windows = windows_path(folder.full_path);
     let is_separator = |c| c == '/' || (windows && c == '\\');
     let trimmed = path.trim_end_matches(is_separator);
     let first = trimmed.trim_start_matches(is_separator);
@@ -212,15 +391,14 @@ fn path_choices(folder: &Folder<'_>, path: &str) -> Vec<(String, usize)> {
             }
             // Cut only between raw path components, then measure the escaped candidate.
             // Cutting the rendered path could split a Unicode escape.
-            let candidate = folder.quote(&format!("{head}{}…{}", &tail[..1], &tail[i..]));
-            let len = candidate.chars().count();
-            if len >= full_len || len > OPERATOR_SUMMARY_LIMIT {
+            let candidate = folder.choice(&format!("{head}{}…{}", &tail[..1], &tail[i..]), true);
+            if candidate.len + CODE_LEN > OPERATOR_SUMMARY_LIMIT {
                 break;
             }
-            choices.push((candidate, len));
+            choices.push(candidate);
         }
     }
-    choices.push((full, full_len));
+    choices.push(full);
     choices
 }
 
@@ -257,12 +435,85 @@ mod tests {
         let path = home.join("Projects").join("d".repeat(150)).join(component);
         let layouts = [vec![Folder::new("", path.to_str().unwrap(), "")]];
         let sep = std::path::MAIN_SEPARATOR;
-        let shown = format!(r#""~{sep}…{sep}repo\u{{2028}}\u{{2029}}\u{{202e}}\u{{a}}""#);
+        let code = if cfg!(windows) { "7fa395" } else { "67b2e0" };
+        let shown =
+            format!(r#""~{sep}…{sep}repo\u{{2028}}\u{{2029}}\u{{202e}}\u{{a}}" (path {code})"#);
         let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
         assert_eq!(
             fit_with_home(&prefix, "", &layouts, || vec![home]),
             Some(format!("{prefix}{shown}"))
         );
+    }
+
+    #[test]
+    fn prompt_shortens_long_components_before_dropping_any() {
+        let short = "abcdefghijklmnopqrstuvwx";
+        let path = format!("/base/{short}/12345678\ne\u{301}long-middle-o\u{301}123456789/atlas");
+        let layouts = [vec![Folder::new("", &path, "")]];
+        let shown = format!(r#""/base/{short}/12345678\u{{a}}…123456789/atlas""#);
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layouts, Vec::new),
+            Some(format!("{prefix}{shown}"))
+        );
+    }
+
+    #[test]
+    fn prompt_distinguishes_paths_with_the_same_shortened_components() {
+        let east = format!("/base/abcdefghij-east-{}0123456789/atlas", "z".repeat(40));
+        let west = format!("/base/abcdefghij-west-{}0123456789/atlas", "z".repeat(40));
+        let layout = [vec![
+            Folder::new("", &east, ""),
+            Folder::new(" to ", &west, ""),
+        ]];
+        let shown = r#""/base/abcdefghij…0123456789/atlas" (path 3970f4) to "/base/abcdefghij…0123456789/atlas" (path 2b9001)"#;
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layout, Vec::new),
+            Some(format!("{prefix}{shown}"))
+        );
+    }
+
+    #[test]
+    fn prompt_codes_two_paths_when_whole_components_are_dropped() {
+        let east =
+            "/base/team/east/department/section/group/channel/collection/workgroups/project/atlas";
+        let west =
+            "/base/team/west/department/section/group/channel/collection/workgroups/project/atlas";
+        let layout = [vec![
+            Folder::new("", east, ""),
+            Folder::new(" to ", west, ""),
+        ]];
+        let shown = r#""/base/…/atlas" (path c22ef9) to "/base/…/atlas" (path 4b2675)"#;
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layout, Vec::new),
+            Some(format!("{prefix}{shown}"))
+        );
+    }
+
+    #[test]
+    fn prompt_shortens_and_codes_the_leaf_only_as_a_last_resort() {
+        let leaf = "x".repeat(40);
+        let path = format!("/base/{}{leaf}", "team/".repeat(16));
+        let layout = [vec![Folder::new("", &path, "")]];
+        let shown = format!(r#""/base/…/{leaf}" (path 411d94)"#);
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layout, Vec::new),
+            Some(format!("{prefix}{shown}"))
+        );
+
+        let path = format!("/base/{}", "x".repeat(180));
+        let layout = [vec![Folder::new("", &path, "")]];
+        let shown = r#""/base/xxxxxxxxxx…xxxxxxxxxx" (path 7384c2)"#;
+        let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
+        assert_eq!(
+            fit_with_home(&prefix, "", &layout, Vec::new),
+            Some(format!("{prefix}{shown}"))
+        );
+        let name = [vec![Folder::name("", &path, "")]];
+        assert!(fit_with_home(&prefix, "", &name, Vec::new).is_none());
     }
 
     #[test]

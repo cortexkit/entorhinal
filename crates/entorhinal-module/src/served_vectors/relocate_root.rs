@@ -262,7 +262,7 @@ fn normalize(
 }
 
 fn normalize_prompt_paths(value: &mut String, path: &str) {
-    // Windows prompt quoting doubles backslashes inside folder paths.
+    // Older recorded prompts can have doubled Windows path separators.
     let escaped = path.replace('\\', r"\\");
     if value.contains(&escaped) {
         *value = value.replace(&escaped, "/work");
@@ -295,6 +295,15 @@ fn normalize_prompt_paths(value: &mut String, path: &str) {
         if normalized_sep.contains('…') || normalized_sep.starts_with("~/") {
             if let Some((_, tail)) = normalized_sep.rsplit_once('/') {
                 if tail.starts_with("orchard") {
+                    // This code identifies the real path under the temporary
+                    // directory, which the recording replaces with /work.
+                    if value[end + 1..].starts_with(" (path ") {
+                        let full_path = Path::new(path).join(tail);
+                        let digest = entorhinal_catalog::sha256_hex(full_path.to_str().unwrap());
+                        let code = format!(" (path {})", &digest[..6]);
+                        assert!(value[end + 1..].starts_with(&code), "{value}");
+                        value.replace_range(end + 1..end + 1 + code.len(), "");
+                    }
                     value.replace_range(start..end, &format!("/work/{tail}"));
                 }
             }
