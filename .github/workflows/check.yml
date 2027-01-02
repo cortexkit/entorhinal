@@ -1,0 +1,32 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env: {CARGO_PROFILE_TEST_OPT_LEVEL: '2', CARGO_PROFILE_TEST_DEBUG: '0', CARGO_INCREMENTAL: '0'}
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: after}
+      - uses: actions/checkout@v5
+        with: {path: before, ref: throwaway/bench-before}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h /
+          for v in before after; do
+            (cd $v && CARGO_TARGET_DIR=$PWD/../target cargo test --workspace --locked --no-run --message-format=json > ../$v.json) \
+              || { jq -r 'select(.reason=="compiler-message" and .message.level=="error")|.message.rendered' $v.json; df -h /; exit 1; }
+            cp "$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="ck-entorhinal" and .profile.test)|.executable' $v.json | tail -1)" $v.bin
+            find target -maxdepth 3 -name '*entorhinal*' -prune -exec rm -rf {} +
+          done
+          ls -l *.bin
+      - name: Measure, alternating
+        run: |
+          export ENTORHINAL_BENCH_DB=$PWD/bench/store.db; mkdir bench
+          (cd after && ENTORHINAL_BENCH_SEED=only ../after.bin registry_memory_benchmark --ignored --nocapture)
+          for v in before after before after; do
+            echo "=== $v"; (cd $v && ../$v.bin registry_memory_benchmark --ignored --nocapture)
+          done
