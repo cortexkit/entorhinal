@@ -13,6 +13,9 @@ use std::{io, path::PathBuf, sync::atomic::Ordering};
 pub(super) const BUS_UPDATE: &str = "restore_hub_bus_update";
 pub(super) const VAULT_UPDATE: &str = "restore_hub_vault_update";
 pub(super) const RENEWING: &str = "restore_hub_renewing";
+const VAULT_CAPACITY: &str = "fleet_epoch_capacity";
+const BUS_UPDATE_SUMMARY: &str = "Update CortexKit to set up sharing after this restore.";
+const VAULT_UPDATE_SUMMARY: &str = "Update Vault to set up sharing after this restore.";
 
 #[derive(Clone, Copy)]
 pub(super) enum Reason {
@@ -149,7 +152,7 @@ impl Attempt {
             ) {
                 return Err(changed());
             }
-            prepare_vault(switch, runtime, run, deadline).await?;
+            prepare_vault(switch, runtime, run, &hub, deadline).await?;
             if !matches!(
                 switch.restore_list(runtime, &hub, 0, deadline).await?,
                 List::Empty
@@ -320,6 +323,7 @@ async fn prepare_vault(
     switch: &Switch,
     runtime: &Runtime,
     run: &str,
+    hub: &HubRef,
     deadline: Instant,
 ) -> Result<(), HandlerError> {
     let vault = switch.restore_vault(deadline).await?;
@@ -328,9 +332,11 @@ async fn prepare_vault(
         let Some(current) = fleets.current.as_deref() else {
             return Ok(());
         };
-        let key = request_key("restore-vault", Reason::Restored, run, current);
-        match vault.begin(current, &key).await {
-            Err(error) if error.code == "fleet_epoch_capacity" => {
+        // An undo can make the old fleet current again, but its begin key
+        // stays used. Bind the key to the hub this restore is about to fill.
+        let key = request_key("restore-vault", Reason::Restored, run, &hub.id);
+        match begin_vault(vault.as_ref(), current, &key).await {
+            Err(error) if error.code == VAULT_CAPACITY => {
                 let Some(held) = fleets.held.as_deref() else {
                     return Err(error);
                 };
@@ -350,13 +356,29 @@ async fn prepare_vault(
                     return Err(error);
                 }
                 vault.drop_held(held).await?;
-                vault.begin(current, &key).await
+                begin_vault(vault.as_ref(), current, &key).await
             }
             result => result,
         }
     })
     .await
     .map_err(|_| vault_timeout())?
+}
+
+async fn begin_vault(
+    vault: &dyn RestoreVault,
+    current: &str,
+    key: &str,
+) -> Result<(), HandlerError> {
+    match vault.begin(current, key).await {
+        // If startup stopped while creating the first key, Vault can already
+        // have an unnamed current fleet. Snapshot publishing resumes from its
+        // saved image and recovers the first key before adding list entries.
+        Err(error) if error.code == "fleet_unnamed" && vault.fleets().await?.current.is_none() => {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn vault_timeout() -> HandlerError {
@@ -384,8 +406,8 @@ fn update(code: &str) -> HandlerError {
     HandlerError::new(
         code,
         match code {
-            BUS_UPDATE => "Update CortexKit to set up sharing after this restore.",
-            _ => "Update Vault to set up sharing after this restore.",
+            BUS_UPDATE => BUS_UPDATE_SUMMARY,
+            _ => VAULT_UPDATE_SUMMARY,
         },
     )
 }
@@ -395,6 +417,7 @@ pub(super) fn observe(health: &HealthGauges, error: Option<&HandlerError>) {
         match error.map(|e| e.code.as_str()) {
             Some(BUS_UPDATE) => 2,
             Some(VAULT_UPDATE) => 3,
+            Some(VAULT_CAPACITY) => 4,
             _ => 1,
         },
         Ordering::Relaxed,
@@ -408,14 +431,9 @@ pub(super) fn clear(health: &HealthGauges) {
 pub(super) fn health(health: &HealthGauges) -> Option<(&'static str, &'static str)> {
     match health.restore_hub_state.load(Ordering::Relaxed) {
         1 => Some(("hub_seeding", "Copying shared records to a new hub.")),
-        2 => Some((
-            BUS_UPDATE,
-            "Update CortexKit to set up sharing after this restore.",
-        )),
-        3 => Some((
-            VAULT_UPDATE,
-            "Update Vault to set up sharing after this restore.",
-        )),
+        2 => Some((BUS_UPDATE, BUS_UPDATE_SUMMARY)),
+        3 => Some((VAULT_UPDATE, VAULT_UPDATE_SUMMARY)),
+        4 => Some((VAULT_CAPACITY, "Vault is keeping keys for another shared list and has no room to save the previous list.")),
         _ => None,
     }
 }

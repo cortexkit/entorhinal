@@ -35,12 +35,11 @@ impl RenewClient for Hub {
             let entry = catalog
                 .modules
                 .iter()
-                .find(|entry| entry.module_id == module && entry.is_present());
-            if entry.is_some_and(|entry| !entry.is_running()) {
-                return Err(unavailable());
-            }
+                .find(|entry| entry.module_id == module && entry.is_present() && entry.is_running())
+                .ok_or_else(unavailable)?;
             Ok(entry
-                .and_then(|entry| entry.capabilities.as_ref())
+                .capabilities
+                .as_ref()
                 .is_some_and(|caps| caps.provides.iter().any(|cap| cap == capability)))
         })
         .await
@@ -58,7 +57,7 @@ impl RenewClient for Hub {
             let consumer = self.bus_consumer().await.map_err(|_| unavailable())?;
             let reply = consumer.call(
                 RouteTarget::ManagementSurface { module_id: "ckbus".into() },
-                BindIdentity::new(crate::MODULE_ID, "hub-leave"),
+                BindIdentity::new(crate::MODULE_ID, "restore-hub-renew"),
                 serde_json::to_vec(&json!({"method": METHOD, "params": {
                     "request_key": request_key, "expected_hub_id": expected_hub_id, "reason": reason.wire(),
                 }})).expect("serializable renew request"),

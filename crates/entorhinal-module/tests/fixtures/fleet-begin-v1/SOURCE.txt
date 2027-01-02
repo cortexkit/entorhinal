@@ -1,0 +1,1 @@
+Byte-for-byte copy of the Vault producer's fleet-begin-v1 recordings supplied with the restore integration. The producer test named in README.md generates the cases and checks SHA256SUMS. Replace these samples with a newer producer recording instead of editing cases by hand.

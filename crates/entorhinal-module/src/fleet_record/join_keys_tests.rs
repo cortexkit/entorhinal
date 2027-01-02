@@ -120,10 +120,86 @@ fn method(name: &str) -> &'static str {
         "fleet.epoch_import",
         "fleet.adopt",
         "fleet.drop",
+        "fleet.begin",
+        "fleet.list",
     ]
     .into_iter()
     .find(|method| *method == name)
     .unwrap()
+}
+
+#[tokio::test]
+async fn restore_vault_replays_begin_and_undo_producer_recordings() {
+    use crate::{fleet_record::vault::SubcEpochVault, hub_restore::RestoreVault};
+
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/fleet-begin-v1/cases.json"
+    ))
+    .unwrap();
+    assert_eq!(vectors["version"], "fleet-begin-v1");
+    let mut seen = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        if case["caller"] != "reserved:entorhinal" {
+            continue;
+        }
+        seen += 1;
+        let name = case["name"].as_str().unwrap();
+        let method = method(case["method"].as_str().unwrap());
+        let params = &case["params"];
+        let script = Script::new(vec![(method, reply(&case["response"]))]);
+        let vault = SubcEpochVault::with_call(script.clone());
+        let result = match method {
+            "fleet.begin" => {
+                vault
+                    .begin(
+                        params["expected_fleet"].as_str().unwrap(),
+                        params["request_key"].as_str().unwrap(),
+                    )
+                    .await
+            }
+            "fleet.list" => vault.fleets().await.map(|scope| {
+                let expected = match name {
+                    "list_after_begin" => (None, Some(A)),
+                    "list_after_naming" => (Some(B), Some(A)),
+                    "list_after_undo" => (Some(A), None),
+                    _ => panic!("unnamed scope sample {name}"),
+                };
+                assert_eq!(
+                    (scope.current.as_deref(), scope.held.as_deref()),
+                    expected,
+                    "{name}"
+                );
+            }),
+            "fleet.adopt" => vault.adopt(params["fleet"].as_str().unwrap()).await,
+            "fleet.drop" => vault.drop_held(params["fleet"].as_str().unwrap()).await,
+            "fleet.name_current" => {
+                vault
+                    .join_keys()
+                    .name_current(params["fleet"].as_str().unwrap())
+                    .await
+            }
+            _ => panic!("unexpected method {method}"),
+        };
+        match name {
+            "begin_while_unnamed" => assert_eq!(result.unwrap_err().code, "fleet_unnamed"),
+            "begin_with_another_fleet" => {
+                assert_eq!(result.unwrap_err().code, "fleet_name_conflict")
+            }
+            "begin_while_pending" => assert_eq!(result.unwrap_err().code, "epoch_key_unavailable"),
+            "begin_while_a_fleet_is_held" => {
+                assert_eq!(result.unwrap_err().code, "fleet_epoch_capacity")
+            }
+            _ => assert!(result.is_ok(), "{name}: {result:?}"),
+        }
+        let sent = script.sent();
+        assert_eq!(sent.len(), 1, "{name}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent[0].1).unwrap(),
+            json!({"method":method,"params":params}),
+            "{name}"
+        );
+    }
+    assert_eq!(seen, 17);
 }
 
 #[tokio::test]

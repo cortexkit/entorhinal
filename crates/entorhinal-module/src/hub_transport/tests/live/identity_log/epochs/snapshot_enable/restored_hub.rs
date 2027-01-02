@@ -99,10 +99,42 @@ impl RestoreVault for ScopedVault {
         if scope.begins.iter().any(|seen| seen == key) {
             return Ok(());
         }
-        assert_eq!(scope.name.as_deref(), Some(expected));
-        assert!(scope.held.is_none());
         let mut keys = self.keys.state.lock().unwrap();
-        assert!(keys.pending.is_none());
+        match scope.name.as_deref() {
+            None if keys.held.is_empty() && keys.pending.is_none() => return Ok(()),
+            None if scope
+                .held
+                .as_ref()
+                .is_some_and(|(name, _)| name == expected) =>
+            {
+                return Ok(())
+            }
+            None => {
+                return Err(HandlerError::new(
+                    "fleet_unnamed",
+                    "Fixture current keys have no fleet name.",
+                ))
+            }
+            Some(name) if name != expected => {
+                return Err(HandlerError::new(
+                    "fleet_name_conflict",
+                    "Fixture current fleet does not match the request.",
+                ))
+            }
+            Some(_) => (),
+        }
+        if keys.pending.is_some() {
+            return Err(HandlerError::new(
+                "epoch_key_unavailable",
+                "Fixture epoch mint is pending.",
+            ));
+        }
+        if scope.held.is_some() {
+            return Err(HandlerError::new(
+                "fleet_epoch_capacity",
+                "Fixture already holds another fleet.",
+            ));
+        }
         scope.begins.push(key.into());
         scope.name = None;
         scope.held = Some((expected.into(), std::mem::take(&mut *keys)));
@@ -329,6 +361,22 @@ impl Machine {
         .await;
     }
 
+    async fn start_original_list(&self) {
+        let switch = self.handler.hub_switch.as_ref().unwrap();
+        {
+            let _writer = self.handler.writer.lock().await;
+            switch
+                .prepare_enable(&self.probe.runtime, deadline())
+                .await
+                .unwrap();
+            Box::pin(switch.finish(&self.probe.runtime, deadline()))
+                .await
+                .unwrap();
+        }
+        self.handler.start_catch_up();
+        self.held_here().await;
+    }
+
     async fn finish_probe(&self) {
         within(self.probe.probed.notified()).await;
         // The worker has the writer when it reads the head. Wait for its
@@ -358,11 +406,16 @@ async fn rig() -> Option<IdentityRig> {
     Some(rig)
 }
 
-fn restored(store: RegistryStore) -> RegistryStore {
+fn populated(store: RegistryStore) -> RegistryStore {
     add_agents(&store, 4);
     store
         .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
         .unwrap();
+    store
+}
+
+fn restored(store: RegistryStore) -> RegistryStore {
+    let store = populated(store);
     store
         .apply_replacement_restore("fixture-lost", RUN, false, 700)
         .unwrap();
@@ -384,6 +437,8 @@ async fn identity_log_restored_empty_hub_starts_without_renewal() {
         false,
     );
     machine.handler.start_catch_up();
+    machine.finish_probe().await;
+    assert_eq!(restored.identity_log_status().unwrap().state, "enabled");
     machine.held_here().await;
     assert!(bus.requests.lock().unwrap().is_empty());
     assert_eq!(bus.calls.load(Ordering::Relaxed), 0);
@@ -398,11 +453,11 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
     let bus = Arc::new(Bus::default());
     let vault = vault(&rig, A);
     let leaves = vec![rig.a.leaf.clone()];
-    let old = restored(store(&rig._processes, "restore-previous"));
+    let old = populated(store(&rig._processes, "restore-previous"));
     let former = Machine::new(&rig, old.clone(), leaves, bus.clone(), &vault, false);
-    former.handler.start_catch_up();
-    former.held_here().await;
+    former.start_original_list().await;
     let prior = rig.a.leaf.log_entry(1, deadline()).await.unwrap().unwrap();
+    let old_epoch = rig.kv.get("epoch").await.unwrap().unwrap();
     let former_fleet = crate::hub_identity_log::fleet_id(&prior).unwrap();
     vault.scope.lock().unwrap().name = Some(former_fleet.clone());
     former.stop().await;
@@ -472,12 +527,25 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
             .epoch(),
         Some(1)
     );
+    let new_epoch = next.kv.get("epoch").await.unwrap().unwrap();
+    let mint_id = |wire: &[u8]| {
+        UnverifiedRecord::parse("epoch", wire)
+            .unwrap()
+            .unsealed()
+            .unwrap()["mint_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(mint_id(&old_epoch), mint_id(&new_epoch));
     {
         let mut scope = vault.scope.lock().unwrap();
         let (held, old_keys) = scope.held.as_ref().unwrap();
         assert_eq!(held, &former_fleet);
         assert_eq!(old_keys.commits, [1]);
-        assert_eq!(scope.begins.len(), 1);
+        let input = format!("restored\n{RUN}\n{}", hub(1).id);
+        let digest = format!("{:x}", sha2::Sha256::digest(input));
+        assert_eq!(scope.begins, [format!("restore-vault:{}", &digest[..32])]);
         scope.name = crate::hub_identity_log::fleet_id(&installed);
     }
     assert_eq!(vault.keys.state.lock().unwrap().commits, [1]);
@@ -532,7 +600,7 @@ async fn identity_log_restore_never_replaces_someone_elses_list() {
     let Some(rig) = rig().await else { return };
     let bus = Arc::new(Bus::default());
     let owner = vault(&rig, A);
-    let source = restored(store(&rig._processes, "restore-other-source"));
+    let source = populated(store(&rig._processes, "restore-other-source"));
     let first = Machine::new(
         &rig,
         source,
@@ -541,8 +609,7 @@ async fn identity_log_restore_never_replaces_someone_elses_list() {
         &owner,
         false,
     );
-    first.handler.start_catch_up();
-    first.held_here().await;
+    first.start_original_list().await;
     first.stop().await;
     let head = rig.a.leaf.log_head(deadline()).await.unwrap();
     let other = vault(&rig, B);
@@ -606,7 +673,7 @@ async fn identity_log_restore_undo_without_a_new_list_does_not_renew() {
     let Some(rig) = rig().await else { return };
     let bus = Arc::new(Bus::default());
     let vault = vault(&rig, A);
-    let old = restored(store(&rig._processes, "undo-previous"));
+    let old = populated(store(&rig._processes, "undo-previous"));
     let leaves = vec![rig.a.leaf.clone()];
     let initial = Machine::new(
         &rig,
@@ -616,8 +683,7 @@ async fn identity_log_restore_undo_without_a_new_list_does_not_renew() {
         &vault,
         false,
     );
-    initial.handler.start_catch_up();
-    initial.held_here().await;
+    initial.start_original_list().await;
     let prior = rig.a.leaf.log_entry(1, deadline()).await.unwrap().unwrap();
     vault.scope.lock().unwrap().name = crate::hub_identity_log::fleet_id(&prior);
     initial.stop().await;
