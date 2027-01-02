@@ -10,7 +10,7 @@ mod acceptance;
 pub(crate) mod record;
 #[path = "sharing_baselines/reply_exceptions.rs"]
 mod reply_exceptions;
-pub(crate) use reply_exceptions::add_held_elsewhere;
+pub(crate) use reply_exceptions::{add_held_elsewhere, name_former_holder};
 
 pub(crate) const NOW: i64 = 700;
 pub(crate) const BOX_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -600,10 +600,22 @@ async fn leave_unsettled(node: &Node) -> u64 {
     expected + 1
 }
 
-#[tokio::test]
-async fn hub_join_live_report_digest_decline_and_resume() {
-    // The scenario's future is too large for a test thread's stack in debug builds.
-    Box::pin(live_report_digest_decline_and_resume()).await;
+#[test]
+fn hub_join_live_report_digest_decline_and_resume() {
+    // The whole scenario is one future. Without optimization, polling it takes
+    // more than the 2 MiB stack of a test thread, which a release build doesn't.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(live_report_digest_decline_and_resume());
+        })
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 async fn live_report_digest_decline_and_resume() {

@@ -392,6 +392,7 @@ async fn fixture() {
         let path = baseline::artifacts().join(format!("switch-observer.{name}.jsonl"));
         let mut expected = fs::read_to_string(&path).unwrap();
         baseline::add_held_elsewhere(&path, &mut expected, (name != "member").then_some(HUB_ROLE));
+        baseline::name_former_holder(&path, &mut expected);
         assert_eq!(expected, bytes, "{}", path.display());
     }
     stop(&b).await;

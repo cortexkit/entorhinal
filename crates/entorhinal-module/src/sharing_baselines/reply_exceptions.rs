@@ -49,6 +49,29 @@ pub(crate) fn add_held_elsewhere(path: &Path, expected: &mut String, peer_role: 
     }
 }
 
+/// A holder that isn't a member of the group now has its name in these two
+/// reads, as it always had in `role.read`.
+pub(crate) fn name_former_holder(path: &Path, expected: &mut String) {
+    for method in ["agent.where_many", "agent.session_residence"] {
+        let former = json!(format!("engram:{CACHED_HOLDER}"));
+        let result = expected
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["method"] == method && row.to_string().contains("engram:"))
+            .unwrap()["reply"]["result"]
+            .clone();
+        let old = if method == "agent.where_many" {
+            result["agents"][0].clone()
+        } else {
+            result
+        };
+        assert_eq!(old["holder"], former);
+        let mut new = old.clone();
+        new["holder_name"] = json!("Previous member");
+        replace(path, method, expected, old, new);
+    }
+}
+
 pub(super) fn apply(path: &Path, name: &str, disabled: bool, expected: &mut String) {
     // Match the exact recorded cache values that the migration removes.
     // Untouched agents, requests, and envelope bytes still compare to the recording.
