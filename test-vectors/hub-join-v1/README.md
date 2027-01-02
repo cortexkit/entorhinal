@@ -13,6 +13,9 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
   The historical `join-report.json` also shows report refusals, including the
   count of unsettled writes in `pending_writes`.
 - `join-report-empty.json` shows `done` without review for an empty registry.
+- `join-report-inferred-places.json` shows a carried and a staying Fonso whose
+  places come from their verified makers, and `join_residence_unknown` with
+  the names and IDs of the Fonsos whose places can't be established.
 - `join-report-package-losses.json` shows a computer with no Fonsos or
   projects that still needs a review. Its installed Assistant package isn't
   installed in the other group, and no Fonso uses it. The review gives the

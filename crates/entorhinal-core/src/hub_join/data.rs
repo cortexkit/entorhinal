@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod losses;
+mod placement;
 
 pub(crate) const LOCAL_ROOTS: &str = "hub.join_roots";
 
@@ -40,6 +41,7 @@ pub struct JoinImage {
     agents: Vec<AgentChangeEntry>,
     roots: Roots,
     residence: BTreeMap<String, CachedResidence>,
+    place_evidence: BTreeMap<String, placement::Evidence>,
     living_members: BTreeSet<String>,
     install: InstallSelection,
     folder: PathBuf,
@@ -86,8 +88,10 @@ impl RegistryStore {
             let agents = crate::remote_apply::stored_agent_entries(conn)?;
             let mut roots = BTreeMap::new();
             let mut residence = BTreeMap::new();
+            let mut place_evidence = BTreeMap::new();
             if with_roots {
                 residence = read_residence(conn)?;
+                place_evidence = placement::capture(conn, &agents, &residence)?;
                 for table in ROOT_TABLES {
                     roots.insert((*table).into(), read_roots(conn, table)?);
                 }
@@ -97,6 +101,7 @@ impl RegistryStore {
                 agents,
                 roots,
                 residence,
+                place_evidence,
                 living_members: crate::hub_store::active_hub_members(conn)?,
                 install: crate::catalog_install_target::read(conn)?,
                 folder: self.store_folder().to_owned(),
@@ -771,22 +776,23 @@ impl JoinPlan {
             .collect();
         let residence_age = residence_age(&own.residence);
         let mut places = BTreeMap::new();
+        let mut place_from = BTreeMap::new();
         let mut unknown = Vec::new();
         for entry in own.agents.iter().filter(|entry| entry.row.status == "live") {
-            let place = residence(&own.residence, &entry.agent_id, own_box);
+            let mut place = residence(&own.residence, &entry.agent_id, own_box);
             if matches!(place, Residence::Unknown) {
-                unknown.push(plain(&entry.row.name));
+                if let Some(evidence) = own.place_evidence.get(&entry.agent_id) {
+                    let (concluded, source) = evidence.place(own_box);
+                    place = concluded;
+                    place_from.insert(entry.agent_id.clone(), source);
+                } else {
+                    unknown.push((&entry.row.name, &entry.agent_id));
+                }
             }
             places.insert(entry.agent_id.clone(), place);
         }
         if !unknown.is_empty() {
-            return Err(domain(
-                "join_residence_unknown",
-                format!(
-                    "this computer has no verified record of where these Fonsos run: {}; reconnect to the previous hub until they are known, then review the join again",
-                    unknown.join(", ")
-                ),
-            ));
+            return Err(placement::refusal(unknown));
         }
         let fleet_ids: BTreeSet<&str> = fleet.agents.iter().map(|e| e.agent_id.as_str()).collect();
         // Retired and merged agents have no residence and travel as history,
@@ -826,6 +832,7 @@ impl JoinPlan {
         let mut living_carried = BTreeMap::new();
         for mut entry in own.agents {
             let row = &mut entry.row;
+            let place_from = place_from.get(&row.agent_id).copied();
             if let Some(Residence::Away(holder)) = places.get(&row.agent_id) {
                 let holder_name = holder.as_deref().and_then(|h| computer_name(a, h));
                 summary.push(match &holder_name {
@@ -836,7 +843,7 @@ impl JoinPlan {
                     ),
                     None => format!("Leave Fonso {} in the old fleet", prompt_label(&row.name)),
                 });
-                staying.push(json!({"agent_id":row.agent_id,"name":row.name,"holder":holder,"holder_name":holder_name}));
+                staying.push(placement::explain(json!({"agent_id":row.agent_id,"name":row.name,"holder":holder,"holder_name":holder_name}), place_from));
                 continue;
             }
             if let Some(theirs) = fleet.agents.iter().find(|a| a.agent_id == row.agent_id) {
@@ -877,7 +884,7 @@ impl JoinPlan {
                     continue;
                 }
                 summary.push(format!("Return Fonso {}", prompt_label(&theirs.name)));
-                agents.push(json!({"agent_id":row.agent_id,"name":theirs.name,"workspace_id":theirs.workspace_id,"returning":true}));
+                agents.push(placement::explain(json!({"agent_id":row.agent_id,"name":theirs.name,"workspace_id":theirs.workspace_id,"returning":true}), place_from));
                 claims.push(row.agent_id.clone());
                 living_carried.insert(row.agent_id.clone(), theirs.name.clone());
                 continue;
@@ -1017,7 +1024,7 @@ impl JoinPlan {
                     prompt_label(&before)
                 ));
             }
-            agents.push(item);
+            agents.push(placement::explain(item, place_from));
             if row.status == "live" {
                 living_carried.insert(row.agent_id.clone(), row.name.clone());
             }

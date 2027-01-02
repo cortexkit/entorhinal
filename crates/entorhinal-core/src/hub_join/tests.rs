@@ -5,6 +5,7 @@ use crate::{
 use serde_json::json;
 
 mod package_losses;
+mod placement;
 
 #[test]
 fn project_id_namespace_hub_join_refuses_new_project_rows_and_aliases() {
@@ -427,8 +428,10 @@ fn hub_join_carries_agents_held_here_and_refuses_archived_or_unknown_residence()
     };
     let refused = build();
     assert!(
-        matches!(&refused, Err(RegistryError::Domain { code, message, .. })
-            if code == "join_residence_unknown" && message.contains("Sparrow")),
+        matches!(&refused, Err(RegistryError::Domain { code, message, detail: Some(detail) })
+            if code == "join_residence_unknown"
+                && message == "Nobody can say any more where \"Sparrow\" runs: this computer's former main computer can't be reached."
+                && detail["fonsos"] == json!([{"agent_id":"agent_0000000000000002","name":"Sparrow"}])),
         "{:?}",
         refused.err()
     );
