@@ -29,7 +29,7 @@
       {
         "effect": "grant",
         "id": "approve_always_workspace",
-        "label": "Always allow for this workspace"
+        "label": "Always allow new projects in this workspace"
       },
       {
         "effect": "decline",
@@ -37,7 +37,7 @@
         "label": "Don't allow"
       }
     ],
-    "prompt": "Example Fonso wants to add the project \"Example project\". Fonsos may then use the project's folder on this computer.",
+    "prompt": "Example Fonso wants to add the project \"Example project\". All Fonsos on this computer may then use the project's folder.",
     "requester_ref": "ent1:c51024dea5ad5f45be8b0ebed37c2c3c5affb9874484af2c42de13ac23dbd060",
     "scope": {
       "action": "projects_register",

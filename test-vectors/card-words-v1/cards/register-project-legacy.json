@@ -29,7 +29,7 @@
       {
         "effect": "grant",
         "id": "approve_always_workspace",
-        "label": "Always allow for this workspace"
+        "label": "Always allow new projects in this workspace"
       },
       {
         "effect": "decline",

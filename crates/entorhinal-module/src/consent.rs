@@ -161,7 +161,7 @@ pub(super) fn render_filing(
     let mut option_words = json!({"approve_once":{"label":approve.words}});
     if context.policy == CardPolicy::Standard && row.identity.tool == "projects_register" {
         let always = CardText::literal(
-            "Always allow for this workspace",
+            "Always allow new projects in this workspace",
             "always_approve_for_workspace",
         );
         options.push(
@@ -196,7 +196,7 @@ pub(super) fn render_filing(
     }
     if row.identity.tool == "projects_register" && context.approves_folder {
         let folder = CardText::literal(
-            "Fonsos may then use the project's folder on this computer.",
+            "All Fonsos on this computer may then use the project's folder.",
             "approve_project_folder_here",
         );
         prompt = CardText::join("sentences", " ", vec![prompt, folder]);

@@ -1,7 +1,7 @@
-always_approve_for_workspace = Always allow for this workspace
+always_approve_for_workspace = Always allow new projects in this workspace
 approve_once = Allow once
 approve_outside_publishers_here = If you allow it, this computer also trusts the outside publishers named here, for this installation only.
-approve_project_folder_here = Fonsos may then use the project's folder on this computer.
+approve_project_folder_here = All Fonsos on this computer may then use the project's folder.
 catalog_kind = { $kind ->
     [ability] Abilities
     [flow] Automations

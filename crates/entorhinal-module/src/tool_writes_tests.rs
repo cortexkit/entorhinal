@@ -1709,7 +1709,7 @@ async fn folder_presence_tool_register_approves_fresh_cards_but_not_standing_gra
         assert!(card.params["prompt"]
             .as_str()
             .unwrap()
-            .ends_with(" Fonsos may then use the project's folder on this computer."));
+            .ends_with(" All Fonsos on this computer may then use the project's folder."));
     }
     assert!(store.verify().unwrap().ok);
 }
