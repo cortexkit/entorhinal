@@ -93,6 +93,7 @@ impl Fixture {
             .collect();
         let mut handler = ProjectsHandler::with_runtime("tool-incarnation".into(), unix_millis);
         handler.consent_connector = Arc::new(RejectConsent);
+        handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumers(&store);
         *handler.store.lock().unwrap() = Some(store);
         Self {
             root,

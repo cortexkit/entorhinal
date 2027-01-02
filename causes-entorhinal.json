@@ -26,7 +26,13 @@
       "code": "connect_first",
       "group": "other",
       "about": "Connect this computer with one of the computers that shared with the lost computer, then start the restore again.",
-      "values": [{"name": "computer", "type": "name", "optional": true}]
+      "values": [
+        {
+          "name": "computer",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "other_group",
@@ -43,8 +49,14 @@
       "group": "settings",
       "about": "Choose a folder on this computer for each of these projects.",
       "values": [
-        {"name": "projects", "type": "names"},
-        {"name": "count", "type": "count"}
+        {
+          "name": "projects",
+          "type": "names"
+        },
+        {
+          "name": "count",
+          "type": "count"
+        }
       ]
     },
     {
@@ -52,8 +64,14 @@
       "group": "settings",
       "about": "A required part is not available on the destination computer.",
       "values": [
-        {"name": "part", "type": "name"},
-        {"name": "computer", "type": "name"}
+        {
+          "name": "part",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
       ]
     },
     {
@@ -61,9 +79,19 @@
       "group": "settings",
       "about": "The project cannot move because this Fonso name is already taken in the destination workspace. If present, project is the project of the Fonso who holds that name.",
       "values": [
-        {"name": "name", "type": "name"},
-        {"name": "workspace", "type": "name"},
-        {"name": "project", "type": "name", "optional": true}
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "workspace",
+          "type": "name"
+        },
+        {
+          "name": "project",
+          "type": "name",
+          "optional": true
+        }
       ]
     },
     {
@@ -71,25 +99,69 @@
       "group": "settings",
       "about": "The project cannot move because this Fonso would report to a supervisor outside the destination workspace. If present, workspace is the supervisor's workspace, not the destination.",
       "values": [
-        {"name": "fonso", "type": "name"},
-        {"name": "supervisor", "type": "name"},
-        {"name": "workspace", "type": "name", "optional": true}
+        {
+          "name": "fonso",
+          "type": "name"
+        },
+        {
+          "name": "supervisor",
+          "type": "name"
+        },
+        {
+          "name": "workspace",
+          "type": "name",
+          "optional": true
+        }
       ]
     },
     {
       "code": "more_reports_across_workspaces",
       "group": "settings",
       "about": "This many additional Fonsos would report to a supervisor outside the destination workspace, beyond the two already listed.",
-      "values": [{"name": "count", "type": "count"}]
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
     },
     {
       "code": "recovery_open",
       "group": "wait",
       "about": "Wait for the other computers to bring their shared permissions together before choosing a new main computer.",
-      "values": [{"name": "computers", "type": "name"}]
+      "values": [
+        {
+          "name": "computers",
+          "type": "name"
+        }
+      ]
     }
   ],
   "phrases": [
+    {
+      "code": "always_approve_for_workspace",
+      "as": "button",
+      "about": "Allows this Fonso to register projects in the same workspace later without asking again.",
+      "values": []
+    },
+    {
+      "code": "approve_once",
+      "as": "button",
+      "about": "Approves only the request shown on this card.",
+      "values": []
+    },
+    {
+      "code": "approve_outside_publishers_here",
+      "as": "sentence",
+      "about": "Asks to trust the listed outside publishers for the current package install on this computer.",
+      "values": []
+    },
+    {
+      "code": "approve_project_folder_here",
+      "as": "sentence",
+      "about": "Registering the project also lets Fonsos use its folder on this computer.",
+      "values": []
+    },
     {
       "code": "ask_create_project",
       "as": "sentence",
@@ -269,10 +341,211 @@
       "as": "sentence",
       "about": "Asked on a paired phone before a project is moved into an existing workspace.",
       "values": [
-        {"name": "name", "type": "name"},
-        {"name": "workspace", "type": "name"},
-        {"name": "computer", "type": "name"}
+        {
+          "name": "name",
+          "type": "name"
+        },
+        {
+          "name": "workspace",
+          "type": "name"
+        },
+        {
+          "name": "computer",
+          "type": "name"
+        }
       ]
+    },
+    {
+      "code": "catalog_kind",
+      "as": "label",
+      "about": "A kind of package listed next to the name of the program that will use it.",
+      "values": [
+        {
+          "name": "kind",
+          "type": "choice",
+          "options": [
+            "ability",
+            "flow",
+            "memory_profile",
+            "persona",
+            "plugin",
+            "role",
+            "skill"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "catalog_module_kind",
+      "as": "label",
+      "about": "The kind of package and the name of the program that will use it.",
+      "values": [
+        {
+          "name": "kind",
+          "type": "choice",
+          "options": [
+            "ability",
+            "flow",
+            "memory_profile",
+            "persona",
+            "plugin",
+            "role",
+            "skill"
+          ]
+        },
+        {
+          "name": "name",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "create_workspace_prompt",
+      "as": "sentence",
+      "about": "A Fonso asks to create the named workspace.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "create_workspace_title",
+      "as": "title",
+      "about": "Shows the Fonso and workspace in a request to create a workspace.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "deny",
+      "as": "button",
+      "about": "Declines the request on this card.",
+      "values": []
+    },
+    {
+      "code": "github_skill_commit",
+      "as": "value",
+      "about": "Shows the short Git commit identifying the skill version being installed.",
+      "values": [
+        {
+          "name": "commit",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "github_skill_hash",
+      "as": "value",
+      "about": "Shows the SHA-256 digest identifying the exact skill contents being installed.",
+      "values": [
+        {
+          "name": "hash",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "github_skill_label",
+      "as": "label",
+      "about": "Labels the source and version information for a skill installed from GitHub.",
+      "values": []
+    },
+    {
+      "code": "github_skill_not_checked",
+      "as": "sentence",
+      "about": "Warns that CortexKit neither checks nor revokes a skill installed from GitHub.",
+      "values": []
+    },
+    {
+      "code": "install_has_unapproved_publisher",
+      "as": "sentence",
+      "about": "This package install includes an outside publisher that does not already have approval.",
+      "values": []
+    },
+    {
+      "code": "install_packages_prompt",
+      "as": "sentence",
+      "about": "A Fonso asks to install the named catalog package and its dependencies; the target includes the exact version.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "install_packages_title",
+      "as": "title",
+      "about": "Shows the Fonso and the requested package with its exact version on an install card.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "memory_domain",
+      "as": "label",
+      "about": "Labels the memory domain the registered project will use.",
+      "values": []
+    },
+    {
+      "code": "register_project_prompt",
+      "as": "sentence",
+      "about": "A Fonso asks to register the named project.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "register_project_title",
+      "as": "title",
+      "about": "Shows the Fonso and project in a project registration request.",
+      "values": [
+        {
+          "name": "caller",
+          "type": "name"
+        },
+        {
+          "name": "target",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "trust_publisher_for_install",
+      "as": "button",
+      "about": "Trusts the outside publisher only for the install on this card.",
+      "values": []
     }
   ]
 }

@@ -246,6 +246,8 @@ fn phone_questions_match_the_list_and_their_published_file() {
         .unwrap()
         .iter()
         .map(|phrase| phrase["code"].as_str().unwrap().to_owned())
+        // The other phrases belong to the approval cards.
+        .filter(|code| code.starts_with("ask_"))
         .collect();
     assert_eq!(codes, listed);
     crate::served_vectors::published_file("phone-questions-v1", "questions.json", records);

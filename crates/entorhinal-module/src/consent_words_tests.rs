@@ -419,6 +419,16 @@ fn consent_card_words_english_matches_the_fluent_phrases() {
         .collect();
     assert_eq!(phrases.len(), named.len());
     assert_eq!(named, seen);
+
+    let published: Value =
+        serde_json::from_str(include_str!("../../../causes-entorhinal.json")).unwrap();
+    let of_cards: Vec<_> = published["phrases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|phrase| !phrase["code"].as_str().unwrap().starts_with("ask_"))
+        .collect();
+    assert_eq!(of_cards, phrases.iter().collect::<Vec<_>>());
 }
 
 #[test]
