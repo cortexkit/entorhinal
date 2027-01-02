@@ -156,6 +156,12 @@ pub(crate) fn check(
     if let Some(bytes) = members.get("mcp.json") {
         server::check(bytes)?;
     }
+    bundled_skills(members)
+}
+
+pub(crate) fn bundled_skills(
+    members: &BTreeMap<String, &[u8]>,
+) -> Result<Vec<BundledSkill>, Refusal> {
     let mut bundled_skills = Vec::new();
     // Archive members are keyed by full path, not by the skill folder name.
     for (path, bytes) in members {

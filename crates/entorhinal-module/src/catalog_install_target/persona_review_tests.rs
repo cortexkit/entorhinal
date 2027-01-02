@@ -566,6 +566,35 @@ async fn catalog_install_target_persona_rehashes_held_blobs() {
 }
 
 #[tokio::test]
+async fn catalog_install_target_persona_fetches_a_missing_cached_manifest() {
+    let (f, registry, personas) = persona_fixture().await;
+    serve_persona(&registry, CHILD, "A child persona", None, &[], &[]);
+    require_persona_review(&personas);
+    let mut approve = request(CHILD, "missing-manifest");
+    let review = result(f.op(Principal::Direct, SET, approve.clone()).await);
+    assert_eq!(review["state"], "review");
+
+    let listing = "/v1/packages/cortexkit/persona-child";
+    let manifest = "/v1/packages/cortexkit/persona-child/1.0.0/ck.json";
+    let digest = entorhinal_catalog::sha256_hex(&registry.replies.lock().unwrap()[manifest].body);
+    let root = entorhinal_core::catalog_blob::blob_root(f.store().store_folder());
+    std::fs::remove_file(root.join(&digest)).unwrap();
+    registry.calls.lock().unwrap().clear();
+
+    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    let installed = result(f.op(Principal::Direct, SET, approve).await);
+    assert_eq!(installed["noop"], false);
+    let calls = registry.calls.lock().unwrap();
+    let fetched = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.starts_with("/v1/packages/") || path.starts_with("/v1/archives/"))
+        .collect::<Vec<_>>();
+    assert_eq!(fetched, [listing, manifest]);
+    assert!(root.join(digest).is_file());
+}
+
+#[tokio::test]
 async fn catalog_install_persona_review_vectors() {
     let (mut f, registry) = recorded_fixture().await;
     f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));

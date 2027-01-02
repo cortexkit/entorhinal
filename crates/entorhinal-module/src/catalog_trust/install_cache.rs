@@ -6,20 +6,54 @@ use tokio::time::Instant;
 pub(crate) type InstallRecords = Arc<Mutex<VerifiedRecords>>;
 
 struct SignedPackage {
-    package: record::VerifiedPackage,
+    canonical_record: Box<[u8]>,
     signature: String,
+    manifest_sha256: String,
+    archive_sha256: String,
+}
+
+impl SignedPackage {
+    fn canonical(&self) -> &str {
+        std::str::from_utf8(&self.canonical_record).expect("canonical record came from a String")
+    }
+
+    fn record(&self) -> Result<record::Record, Refusal> {
+        serde_json::from_slice(&self.canonical_record)
+            .map_err(|_| Refusal::field(RefusalCode::RecordInvalid, "json"))
+    }
+
+    fn package(
+        &self,
+        record: record::Record,
+        manifest_bytes: &[u8],
+        archive_bytes: &[u8],
+    ) -> Result<record::VerifiedPackage, Refusal> {
+        // Only fully verified packages enter the cache. Reading both blobs by
+        // their checked digests gives us those same bytes, so cross-file and
+        // per-file checks still hold. Decode the values needed by the caller.
+        let manifest = record::parse_manifest(manifest_bytes)?;
+        let bundled_skills = record::extract_verified_bundled_skills(&manifest, archive_bytes)?;
+        Ok(record::VerifiedPackage {
+            record,
+            manifest,
+            canonical_record: self.canonical().to_owned(),
+            bundled_skills,
+        })
+    }
 }
 
 struct Entry {
     registry: String,
     incarnation: String,
     scope: String,
+    name: String,
+    version: String,
     record_digest: String,
     signed: Arc<SignedPackage>,
 }
 
-// Keep at most 256 records, each with a manifest limited by the transport and
-// a canonical record no larger than 64 KiB. No archive bytes or status are cached.
+// Keep at most 256 proofs of verification, with canonical records no larger
+// than 64 KiB. Manifest and archive bytes stay in the blob store.
 #[derive(Default)]
 pub(crate) struct VerifiedRecords(VecDeque<Entry>);
 
@@ -28,8 +62,8 @@ impl Entry {
         self.registry == trust.registry.url
             && self.incarnation == trust.registry.incarnation
             && self.scope == trust.scope
-            && self.signed.package.record.name == name
-            && self.signed.package.record.version == version
+            && self.name == name
+            && self.version == version
     }
 }
 
@@ -155,10 +189,14 @@ impl CatalogTrust {
             registry: self.registry.url.clone(),
             incarnation: self.registry.incarnation.clone(),
             scope: self.scope.clone(),
+            name: package.record.name.clone(),
+            version: package.record.version.clone(),
             record_digest: entorhinal_catalog::sha256_hex(&package.canonical_record),
             signed: Arc::new(SignedPackage {
-                package: package.clone(),
+                canonical_record: package.canonical_record.as_bytes().into(),
                 signature: signature.into(),
+                manifest_sha256: package.record.manifest_sha256.clone(),
+                archive_sha256: package.record.archive_sha256.clone(),
             }),
         });
     }
@@ -182,17 +220,34 @@ impl CatalogTrust {
             .map(|entry| entry.signed.clone())
     }
 
-    pub(super) fn cached_matching_record(
+    pub(super) async fn cached_matching_record(
         &self,
         name: &str,
         version: &str,
         text: &str,
         signature: &str,
-    ) -> Option<record::VerifiedPackage> {
-        self.install.as_ref()?;
-        let digest = entorhinal_catalog::sha256_hex(text);
-        let signed = self.cached_package(name, version, Some(&digest))?;
-        (signed.signature == signature).then(|| signed.package.clone())
+        record: &record::Record,
+    ) -> Result<(Option<record::VerifiedPackage>, HeldBlobs), NetworkError> {
+        // A missing blob is a cache miss, not a refusal. Return any held bytes
+        // to the caller so falling back only fetches the missing ones.
+        let held = self
+            .held_blobs(&record.manifest_sha256, &record.archive_sha256)
+            .await?;
+        let cached = match (&held.manifest, &held.archive) {
+            (Some(manifest), Some(archive)) if self.install.is_some() => {
+                let digest = entorhinal_catalog::sha256_hex(text);
+                self.cached_package(name, version, Some(&digest))
+                    .filter(|signed| {
+                        signed.signature == signature
+                            && signed.manifest_sha256 == record.manifest_sha256
+                            && signed.archive_sha256 == record.archive_sha256
+                    })
+                    .map(|signed| signed.package(signed.record()?, manifest, archive))
+                    .transpose()?
+            }
+            _ => None,
+        };
+        Ok((cached, held))
     }
 
     /// Verify a version from its cached signed record and held blobs, without
@@ -207,14 +262,14 @@ impl CatalogTrust {
         let Some(signed) = self.cached_package(name, version, None) else {
             return Ok(None);
         };
-        let record = &signed.package.record;
-        let Some(held) = self.cached_status(record, root).await? else {
+        let record = signed.record()?;
+        let Some(held) = self.cached_status(&record, root).await? else {
             return Ok(None);
         };
         check_blocked(held.record())?;
         let keys = self.verification_keys(root).await?;
         record::verify_record_trust(
-            &signed.package.canonical_record,
+            signed.canonical(),
             &signed.signature,
             &record::Trust {
                 keys: &keys,
@@ -222,17 +277,18 @@ impl CatalogTrust {
             },
         )?;
 
-        let held_blobs = self.held_blobs(record).await?;
-        if held_blobs.manifest.is_none() || held_blobs.archive.is_none() {
+        let held_blobs = self
+            .held_blobs(&signed.manifest_sha256, &signed.archive_sha256)
+            .await?;
+        let (Some(manifest), Some(archive)) = (held_blobs.manifest, held_blobs.archive) else {
             return Ok(None);
-        }
-        drop(held_blobs);
-        // The archive structure and file digests were checked when this record
-        // entered the cache. Both blobs have just been hashed again by digest.
+        };
+        let package = signed.package(record, &manifest, &archive)?;
+        drop((manifest, archive));
         // Check that neither the status nor the selected registry changed
         // while the blobs were read.
         if self
-            .cached_status(record, root)
+            .cached_status(&package.record, root)
             .await?
             .as_ref()
             .map(status::HeldStatus::canonical)
@@ -240,7 +296,7 @@ impl CatalogTrust {
         {
             return Ok(None);
         }
-        Ok(Some(signed.package.clone()))
+        Ok(Some(package))
     }
 
     /// The newest authenticated status known for this record. A review keeps

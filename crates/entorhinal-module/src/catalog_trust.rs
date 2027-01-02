@@ -889,15 +889,11 @@ impl CatalogTrust {
                 error.into()
             }
         })?;
-        let held = if update_only || self.install.is_some() {
-            self.held_blobs(&served).await?
+        let (cached, held) = if update_only || self.install.is_some() {
+            self.cached_matching_record(name, version, &record_text, signature, &served)
+                .await?
         } else {
-            HeldBlobs::default()
-        };
-        let cached = if held.manifest.is_some() && held.archive.is_some() {
-            self.cached_matching_record(name, version, &record_text, signature)
-        } else {
-            None
+            (None, HeldBlobs::default())
         };
         let manifest = match held.manifest {
             Some(bytes) => bytes,
@@ -957,10 +953,10 @@ impl CatalogTrust {
         Ok(verified)
     }
 
-    async fn held_blobs(&self, record: &record::Record) -> Result<HeldBlobs, CatalogError> {
+    async fn held_blobs(&self, manifest: &str, archive: &str) -> Result<HeldBlobs, CatalogError> {
         let folder = self.store()?.store_folder().to_path_buf();
-        let manifest = record.manifest_sha256.clone();
-        let archive = record.archive_sha256.clone();
+        let manifest = manifest.to_owned();
+        let archive = archive.to_owned();
         sql(&self.sql, move || {
             let blobs = BlobStore::new(&folder)?;
             let read = |digest: &str| match blobs.read_verified(digest) {

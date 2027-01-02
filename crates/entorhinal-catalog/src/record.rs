@@ -242,19 +242,7 @@ pub fn verify_record(
     if len != archive_bytes.len() as u64 {
         return Err(mismatch("archive_bytes"));
     }
-    let members = archive::read(archive_bytes).map_err(|e| {
-        if let Some(rule) = e.rule {
-            Refusal::field(
-                e.code,
-                serde_json::to_value(rule)
-                    .ok()
-                    .and_then(|v| v.as_str().map(String::from))
-                    .unwrap_or_default(),
-            )
-        } else {
-            Refusal::new(e.code)
-        }
-    })?;
+    let members = archive::read(archive_bytes).map_err(archive_refusal)?;
     if members.get("ck.json").copied() != Some(manifest_bytes) {
         return Err(mismatch("ck.json"));
     }
@@ -369,6 +357,33 @@ fn invalid_manifest_number(value: &Value, field: &mut String) -> bool {
 /// Authentication of the exact bytes remains the caller's responsibility.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?, false)
+}
+
+fn archive_refusal(error: archive::ArchiveError) -> Refusal {
+    if let Some(rule) = error.rule {
+        Refusal::field(
+            error.code,
+            serde_json::to_value(rule)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+        )
+    } else {
+        Refusal::new(error.code)
+    }
+}
+
+/// Extract the same skill list as full verification from an already verified
+/// package. The caller must authenticate the exact manifest and archive bytes.
+pub fn extract_verified_bundled_skills(
+    manifest: &Manifest,
+    archive_bytes: &[u8],
+) -> Result<Vec<BundledSkill>, Refusal> {
+    if manifest.kind != Kind::Plugin || !is_agent_plugin(manifest) {
+        return Ok(Vec::new());
+    }
+    let members = archive::read(archive_bytes).map_err(archive_refusal)?;
+    crate::plugin::bundled_skills(&members)
 }
 
 /// Reads optional publisher notes only from members already verified against the
