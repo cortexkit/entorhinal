@@ -13,7 +13,7 @@ use crate::{
     shared_entry::{ProjectEntry, TableChanges},
     store_restore::{
         check_offline_restore_lease, inspect_offline_store_here, inspect_store_inventory,
-        inspect_store_path_readonly, stage_and_adopt_backup_store,
+        inspect_store_path_readonly, read_restore_undone, stage_and_adopt_backup_store,
         stage_and_adopt_backup_store_guarded, undo_restore_swap, LiveFonso, LocalOriginCheck,
         OfflineHereInspection, OfflineInspectError, OfflineRestoreError, RestoreAdoption,
         RestoreInventory, UndoOutcome, PLAN_FACTS_FOLDER,
@@ -1741,6 +1741,11 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
                 br#"{"v":1}"#,
             )
             .unwrap();
+            fs::write(
+                data.join("restore-undone.json"),
+                br#"{"v":1,"restore_run":"earlier-restore"}"#,
+            )
+            .unwrap();
             Some(fs::read(data.join("store.db")).unwrap())
         } else {
             None
@@ -1766,6 +1771,7 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
         assert!(fs::read_dir(data.join("catalog")).unwrap().next().is_none());
         assert!(!data.join("store.db.restore-staging").exists());
         assert!(!data.join(PLAN_FACTS_FOLDER).exists());
+        assert_eq!(read_restore_undone(&data).unwrap(), None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1776,6 +1782,10 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
             assert_eq!(mode & 0o777, 0o600);
         }
         let store = RegistryStore::open(&descriptor).unwrap();
+        assert_eq!(
+            store.pending_restore_hub_start().unwrap().as_deref(),
+            Some(adoption(this_computer).restore_run)
+        );
         assert!(store.verify().unwrap().ok);
         assert_eq!(
             count(&store, "project_root"),
@@ -1796,6 +1806,10 @@ fn store_restore_stages_both_adoption_modes_and_undoes_the_swap() {
             UndoOutcome::Undone
         );
         if let Some(old) = old {
+            assert_eq!(
+                read_restore_undone(&data).unwrap().as_deref(),
+                Some(adoption(this_computer).restore_run)
+            );
             assert_eq!(fs::read(data.join("store.db")).unwrap(), old);
             assert_eq!(fs::read(data.join(&facts_path)).unwrap(), br#"{"v":1}"#);
             for entry in ["catalog", "session-moves"] {

@@ -18,7 +18,7 @@ use cortexkit_lease::{FileLeaseStore, LeaseKey, LeaseStore};
 use cortexkit_store::{
     acquire_store_lease, StorageBackend, StorageDescriptor, StoreError, StoreLease,
 };
-use rusqlite::{params, Connection, OpenFlags, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -397,6 +397,8 @@ pub fn inspect_store_path_readonly(
 }
 
 pub const PLAN_FACTS_FOLDER: &str = "plan-facts";
+const RESTORE_UNDONE: &str = "restore-undone.json";
+const RESTORE_UNDONE_TEMP: &str = "restore-undone.json.tmp";
 
 const LIVE_ENTRIES: &[&str] = &[
     "store.db",
@@ -407,6 +409,7 @@ const LIVE_ENTRIES: &[&str] = &[
     "engram-catalog.json",
     PLAN_FACTS_FOLDER,
     restored_joins::FILE,
+    RESTORE_UNDONE,
     "session-moves",
 ];
 const STAGING: &str = "store.db.restore-staging";
@@ -487,6 +490,33 @@ struct UndoMarker {
     had_live_files: bool,
     moved: Vec<String>,
     undone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore_run: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreUndone {
+    v: u8,
+    restore_run: String,
+}
+
+pub fn read_restore_undone(data_dir: &Path) -> io::Result<Option<String>> {
+    let file = match File::open(data_dir.join(RESTORE_UNDONE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let marker: RestoreUndone = serde_json::from_reader(file)?;
+    if marker.v != 1 || marker.restore_run.is_empty() {
+        return Err(io::Error::other("invalid restore undo marker"));
+    }
+    Ok(Some(marker.restore_run))
+}
+
+pub fn clear_restore_undone(data_dir: &Path) -> io::Result<()> {
+    remove_entry(&data_dir.join(RESTORE_UNDONE))?;
+    sync_dir(data_dir)
 }
 
 fn entry_exists(path: &Path) -> io::Result<bool> {
@@ -533,13 +563,17 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
 }
 
 fn write_undo_marker(dir: &Path, marker: &UndoMarker) -> io::Result<()> {
-    let temporary = dir.join(UNDO_MARKER_TEMP);
+    write_marker(dir, UNDO_MARKER_TEMP, UNDO_MARKER, marker)
+}
+
+fn write_marker(dir: &Path, temp: &str, name: &str, marker: &impl Serialize) -> io::Result<()> {
+    let temporary = dir.join(temp);
     remove_entry(&temporary)?;
     let mut file = create_private_file(&temporary)?;
     serde_json::to_writer(&mut file, marker)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(temporary, dir.join(UNDO_MARKER))?;
+    fs::rename(temporary, dir.join(name))?;
     sync_dir(dir)
 }
 
@@ -755,6 +789,7 @@ fn stage_and_adopt_backup_store_inner(
         let store = RegistryStore::open_restore_staging(descriptor, &staging, &lease)?;
         let staged_fleet = store.restore_fleet()?;
         let mut backup_joins = None;
+        let mut restore_run = None;
         let inventory = if staged_fleet.id.is_some()
             && adoption.preserve_fleet_for.is_some()
             && adoption.preserve_fleet_for == staged_fleet.origin.as_deref()
@@ -762,6 +797,7 @@ fn stage_and_adopt_backup_store_inner(
             floors::preserve(&store, &data_dir.join("store.db"), &staged_fleet)?;
             store.restore_inventory()?
         } else {
+            restore_run = Some(adoption.restore_run.to_owned());
             if restored_joins::is_machine_id(adoption.source_machine_id) {
                 backup_joins = Some(store.hub_join_history()?);
             }
@@ -812,6 +848,7 @@ fn stage_and_adopt_backup_store_inner(
                 had_live_files: !moved.is_empty(),
                 moved: moved.clone(),
                 undone: false,
+                restore_run,
             },
         )?;
         for entry in moved {
@@ -832,7 +869,7 @@ fn stage_and_adopt_backup_store_inner(
         // Ordinary I/O errors can interrupt a rename as well as a crash can.
         // Restore the old layout now while the writer lease is still held.
         if let Some((marker, recorded)) = read_undo(&undo_dir)? {
-            undo_held(data_dir, &undo_dir, marker, recorded)?;
+            undo_held(data_dir, &undo_dir, marker, recorded, false)?;
         } else {
             remove_entry(&undo_dir.join(UNDO_MARKER_TEMP))?;
         }
@@ -888,7 +925,7 @@ pub fn undo_restore_swap(
         return Ok(UndoOutcome::Nothing);
     };
     remove_staging(data_dir, true)?;
-    undo_held(data_dir, &undo_dir, marker, recorded)?;
+    undo_held(data_dir, &undo_dir, marker, recorded, true)?;
     Ok(UndoOutcome::Undone)
 }
 
@@ -897,6 +934,7 @@ fn undo_held(
     undo_dir: &Path,
     mut marker: UndoMarker,
     recorded: bool,
+    explicit: bool,
 ) -> io::Result<()> {
     preserve_taken_back(data_dir, undo_dir, &marker, recorded)?;
     for &entry in LIVE_ENTRIES {
@@ -907,6 +945,21 @@ fn undo_held(
             fs::rename(saved, live)?;
         } else if newly_placed_entry(entry, &marker, recorded) {
             remove_entry(&live)?;
+        }
+    }
+    if explicit && marker.moved.iter().any(|entry| entry == "store.db") {
+        if let Some(run) = &marker.restore_run {
+            // The old store cannot resume sharing without knowing that it may
+            // find the hub that the restored store started in its place.
+            write_marker(
+                data_dir,
+                RESTORE_UNDONE_TEMP,
+                RESTORE_UNDONE,
+                &RestoreUndone {
+                    v: 1,
+                    restore_run: run.clone(),
+                },
+            )?;
         }
     }
     // Make the restored names durable before declaring undo complete.
@@ -1003,6 +1056,7 @@ fn read_undo(undo_dir: &Path) -> Result<Option<(UndoMarker, bool)>, OfflineResto
             had_live_files: true,
             moved,
             undone: false,
+            restore_run: None,
         },
         false,
     )))
@@ -1081,6 +1135,26 @@ impl RegistryStore {
 
     pub fn restore_inventory(&self) -> Result<RestoreInventory, RegistryError> {
         self.read(inspect_inventory)
+    }
+
+    /// A whole-store restore authorizes starting a new shared list once. A
+    /// later adoption supersedes that consent, and enabling consumes it.
+    pub fn pending_restore_hub_start(&self) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT CASE WHEN json_extract(payload_json, '$.restoreMode') IN ('last_computer', 'same_computer')
+                               AND json_type(payload_json, '$.restoreRun') = 'text'
+                              THEN NULLIF(json_extract(payload_json, '$.restoreRun'), '') END
+                 FROM registry_journal
+                 WHERE op = 'store.adopt'
+                   AND seq > COALESCE((SELECT MAX(seq) FROM registry_journal WHERE op = 'identity_log.enable'), 0)
+                 ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
     }
 
     /// Adopt a restored backup store for a replacement restore.

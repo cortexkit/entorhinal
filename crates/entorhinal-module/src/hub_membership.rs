@@ -887,6 +887,59 @@ impl<T: Transport> Membership<T> {
         self.scan_with(head, Some(current), deadline).await
     }
 
+    /// The caller is deciding whether it may replace this list. Don't trust
+    /// membership checkpoints from the installed list or save any from this one.
+    pub(super) async fn owns_hub_log(
+        &self,
+        session: &crate::hub_transport::Session,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        let current = [timeout_at(deadline, self.source.own_anchor())
+            .await
+            .map_err(|_| invalid("local anchor read timed out"))??];
+        let mut candidates = BTreeMap::new();
+        let mut fleet = None;
+        for sequence in 1..=head {
+            let Some(bytes) = session.log_entry(sequence, deadline).await? else {
+                return Ok(false);
+            };
+            let record = UnverifiedRecord::parse(crate::fleet_record::LOG_KEY, &bytes)?;
+            if record.header().writer != self.own_box() {
+                return Ok(false);
+            }
+            if sequence == 1 {
+                fleet = crate::hub_identity_log::fleet_id(&bytes);
+            }
+            if let Some(candidate) = Candidate::parse(&bytes) {
+                candidates.insert(sequence, candidate);
+            }
+        }
+        let (proof, _) = resolve(
+            &candidates,
+            &[],
+            &current,
+            head,
+            &Direct {
+                own_box: self.own_box(),
+                fleet_id: fleet.as_deref(),
+                roster: &current,
+            },
+        )?;
+        for sequence in 1..=head {
+            let Some(bytes) = session.log_entry(sequence, deadline).await? else {
+                return Ok(false);
+            };
+            let record = UnverifiedRecord::parse(crate::fleet_record::LOG_KEY, &bytes)?;
+            if record.header().writer != self.own_box()
+                || !record.signed_by(&proof.log_key(&record, sequence)?)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }

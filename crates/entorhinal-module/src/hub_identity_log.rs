@@ -395,9 +395,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         self
     }
 
-    fn start_tail(&self, applied: i64, sequence: u64) -> tokio::task::JoinHandle<()> {
-        let feed = self.link.transport.tail(sequence).with_durable_cursor();
-        let tail = Tail {
+    fn tail(&self, applied: i64) -> Tail<T, U> {
+        Tail {
             permission_recovery: self.permission_recovery.clone(),
             link: self.link.clone(),
             sql: self.sql.clone(),
@@ -413,7 +412,29 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             epoch: self.epoch.clone(),
             highest_epoch: None,
             linked: self.linked.clone(),
-        };
+        }
+    }
+
+    pub(super) async fn seed_after_restore_undo(
+        &self,
+        old: &str,
+        hub: &crate::hub_move::HubRef,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let applied = self
+            .sql
+            .run(deadline, "restore_undo_applied", |store| {
+                Ok(store.identity_log_status()?.last_applied_position)
+            })
+            .await?;
+        self.tail(applied)
+            .install_new_hub(old.into(), hub.clone(), false)
+            .await
+    }
+
+    fn start_tail(&self, applied: i64, sequence: u64) -> tokio::task::JoinHandle<()> {
+        let feed = self.link.transport.tail(sequence).with_durable_cursor();
+        let tail = self.tail(applied);
         self.linked.store(false, Ordering::Release);
         self.health.hub_membership.store(1, Ordering::Release);
         self.health.hub.movement.clear_fence_cause();
@@ -462,6 +483,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.membership.discover(head, deadline).await
+    }
+
+    pub(super) async fn owns_hub_log(
+        &self,
+        session: &Session,
+        head: u64,
+        deadline: Instant,
+    ) -> bool {
+        self.membership
+            .owns_hub_log(session, head, deadline)
+            .await
+            .unwrap_or(false)
     }
 
     pub(super) async fn ensure_bootstrap_key(
@@ -2456,7 +2489,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     if self.sequence() > 0 {
                         self.name_current_fleet(deadline).await?;
                     }
-                    self.install_new_hub(old, hub).await?;
+                    self.install_new_hub(old, hub, true).await?;
                     return Ok(());
                 }
                 Some(_) => {}

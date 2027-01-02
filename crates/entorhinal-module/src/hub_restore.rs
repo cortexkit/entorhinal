@@ -1,0 +1,421 @@
+//! Resume sharing after a whole-store restore, without joining a different fleet.
+
+use async_trait::async_trait;
+use tokio::time::{timeout_at, Instant};
+
+use crate::{
+    hub_move::HubRef,
+    hub_switch::{Runtime, Switch},
+    HandlerError, HealthGauges,
+};
+use std::{io, path::PathBuf, sync::atomic::Ordering};
+
+pub(super) const BUS_UPDATE: &str = "restore_hub_bus_update";
+pub(super) const VAULT_UPDATE: &str = "restore_hub_vault_update";
+pub(super) const RENEWING: &str = "restore_hub_renewing";
+
+#[derive(Clone, Copy)]
+pub(super) enum Reason {
+    Restored,
+    RestoreUndone,
+}
+
+impl Reason {
+    pub(super) fn wire(self) -> &'static str {
+        match self {
+            Self::Restored => "restored",
+            Self::RestoreUndone => "restore_undone",
+        }
+    }
+}
+
+fn request_key(prefix: &str, reason: Reason, run: &str, expected: &str) -> String {
+    let digest = entorhinal_catalog::sha256_hex(format!("{}\n{run}\n{expected}", reason.wire()));
+    format!("{prefix}:{}", &digest[..32])
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Renewed {
+    Renewing,
+    Renewed { hub_id: String },
+}
+
+pub(super) enum List {
+    Empty,
+    Own,
+    Other,
+}
+
+#[async_trait]
+pub(super) trait RenewClient: Send + Sync {
+    async fn configured(&self, deadline: Instant) -> Result<HubRef, HandlerError>;
+    async fn require_capability(
+        &self,
+        module: &str,
+        capability: &str,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError>;
+    async fn renew(
+        &self,
+        request_key: &str,
+        expected_hub_id: &str,
+        reason: Reason,
+        deadline: Instant,
+    ) -> Result<Renewed, HandlerError>;
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Fleets {
+    pub current: Option<String>,
+    pub held: Option<String>,
+}
+
+#[async_trait]
+pub(super) trait RestoreVault: Send + Sync {
+    async fn fleets(&self) -> Result<Fleets, HandlerError>;
+    async fn begin(&self, expected: &str, key: &str) -> Result<(), HandlerError>;
+    async fn drop_held(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError>;
+}
+
+pub(super) struct Undo {
+    pub run: String,
+    pub folder: PathBuf,
+    pub installed: Option<String>,
+    pub fleet: Option<String>,
+}
+
+pub(super) fn undo_checkpoint(
+    store: &entorhinal_core::RegistryStore,
+) -> Result<Option<Undo>, HandlerError> {
+    let folder = store.store_folder();
+    let Some(run) =
+        entorhinal_core::store_restore::read_restore_undone(folder).map_err(marker_error)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Undo {
+        run,
+        folder: folder.to_path_buf(),
+        installed: store.installed_hub_id()?,
+        fleet: store.restore_fleet()?.id,
+    }))
+}
+
+fn marker_error(error: io::Error) -> HandlerError {
+    HandlerError::new(
+        "storage_error",
+        format!("Could not update the restore undo marker: {error}"),
+    )
+}
+
+#[derive(Default)]
+pub(super) struct Attempt {
+    // The bus finishes an accepted request even if this process goes away.
+    // In this process don't consult the old list again while it is renewing.
+    renewing: Option<HubRef>,
+    last_refusal: Option<HubRef>,
+}
+
+impl Attempt {
+    /// `false` leaves the existing enable/join path to handle the hub.
+    pub(super) async fn start(
+        &mut self,
+        switch: &Switch,
+        runtime: &Runtime,
+        run: &str,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        let client = switch.renew_client()?;
+        let hub = client.configured(deadline).await?;
+        self.wait_for(&hub)?;
+        if self.refused(&hub) {
+            return Ok(false);
+        }
+        // Check before doing anything irreversible to the hub or the vault.
+        runtime
+            .sql
+            .run(deadline, "check_restore_enable_preconditions", |store| {
+                store.check_enable_preconditions(0)?;
+                Ok(())
+            })
+            .await?;
+        if head == 0 {
+            require_vault(client, deadline).await?;
+            if !matches!(
+                switch.restore_list(runtime, &hub, 0, deadline).await?,
+                List::Empty
+            ) {
+                return Err(changed());
+            }
+            prepare_vault(switch, runtime, run, deadline).await?;
+            if !matches!(
+                switch.restore_list(runtime, &hub, 0, deadline).await?,
+                List::Empty
+            ) {
+                return Err(changed());
+            }
+            switch.prepare_enable(runtime, deadline).await?;
+            switch.finish(runtime, deadline).await?;
+            return Ok(true);
+        }
+        // Both readers and the renew call run under the worker's writer lock.
+        // Finish the preflight before checking authors so nothing here can
+        // append between the ownership check and the renew request.
+        let capabilities = async {
+            require_vault(client, deadline).await?;
+            require(client, "ckbus", "bus-hub-renew/v1", BUS_UPDATE, deadline).await
+        }
+        .await;
+        if !matches!(
+            switch.restore_list(runtime, &hub, head, deadline).await?,
+            List::Own
+        ) {
+            return Ok(false);
+        }
+        capabilities?;
+        self.renew(client, hub, Reason::Restored, run, deadline)
+            .await
+    }
+
+    pub(super) async fn undo(
+        &mut self,
+        switch: &Switch,
+        runtime: &Runtime,
+        base: i64,
+        undo: &Undo,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let client = switch.renew_client()?;
+        let hub = client.configured(deadline).await?;
+        self.wait_for(&hub)?;
+        let old = match undo.installed.as_deref() {
+            Some(old) if old != hub.id && !self.refused(&hub) => old,
+            _ => return finish_undo(runtime, undo, deadline).await,
+        };
+        let head = switch.head(deadline).await?;
+        // A previous process may have begun restoring this very list but not
+        // yet committed the new hub id. Resume the seed instead of losing it.
+        if switch
+            .restore_seed_landed(runtime, base, &hub, head, deadline)
+            .await?
+        {
+            let fleet = undo.fleet.as_deref().ok_or_else(|| {
+                HandlerError::new(
+                    "hub_not_ready",
+                    "Fonsos and Projects cannot identify the shared list to restore.",
+                )
+            })?;
+            let vault = switch.restore_vault(deadline).await?;
+            timeout_at(deadline, async {
+                if vault.fleets().await?.current.as_deref() != Some(fleet) {
+                    vault.adopt(fleet).await?;
+                }
+                Ok::<_, HandlerError>(())
+            })
+            .await
+            .map_err(|_| vault_timeout())??;
+            switch
+                .restore_undo_seed(runtime, base, old, &hub, deadline)
+                .await?;
+        } else {
+            let capability =
+                require(client, "ckbus", "bus-hub-renew/v1", BUS_UPDATE, deadline).await;
+            if matches!(
+                switch.restore_list(runtime, &hub, head, deadline).await?,
+                List::Own
+            ) {
+                capability?;
+                // A refusal leaves the other list intact and hands control to
+                // the ordinary join path. An accepted renewal retries later.
+                self.renew(client, hub, Reason::RestoreUndone, &undo.run, deadline)
+                    .await?;
+            }
+        }
+        finish_undo(runtime, undo, deadline).await
+    }
+
+    fn wait_for(&mut self, hub: &HubRef) -> Result<(), HandlerError> {
+        if self.renewing.as_ref().is_some_and(|old| old.id == hub.id) {
+            return Err(renewing());
+        }
+        self.renewing = None;
+        Ok(())
+    }
+
+    fn refused(&self, hub: &HubRef) -> bool {
+        self.last_refusal.as_ref() == Some(hub)
+    }
+
+    async fn renew(
+        &mut self,
+        client: &dyn RenewClient,
+        hub: HubRef,
+        reason: Reason,
+        run: &str,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        let key = request_key("restore-hub", reason, run, &hub.id);
+        match client.renew(&key, &hub.id, reason, deadline).await {
+            Ok(Renewed::Renewed { hub_id }) if hub_id == hub.id => Err(changed()),
+            Ok(_) => {
+                self.renewing = Some(hub);
+                Err(renewing())
+            }
+            Err(error) if matches!(error.code.as_str(), "hub_elsewhere" | "hub_in_use") => {
+                tracing::warn!(
+                    code = error.code,
+                    "The message bus kept the current shared list."
+                );
+                self.last_refusal = Some(hub);
+                Ok(false)
+            }
+            Err(error) if error.code == "vault_too_old" => Err(update(VAULT_UPDATE)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+async fn finish_undo(
+    runtime: &Runtime,
+    undo: &Undo,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    let folder = undo.folder.clone();
+    runtime
+        .sql
+        .run(deadline, "clear_restore_undone", move |_| {
+            entorhinal_core::store_restore::clear_restore_undone(&folder).map_err(marker_error)
+        })
+        .await
+}
+
+async fn require_vault(client: &dyn RenewClient, deadline: Instant) -> Result<(), HandlerError> {
+    require(
+        client,
+        "claustrum",
+        "vault-fleet-begin/v1",
+        VAULT_UPDATE,
+        deadline,
+    )
+    .await
+}
+
+async fn require(
+    client: &dyn RenewClient,
+    module: &str,
+    cap: &str,
+    code: &str,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    if client.require_capability(module, cap, deadline).await? {
+        Ok(())
+    } else {
+        Err(update(code))
+    }
+}
+
+async fn prepare_vault(
+    switch: &Switch,
+    runtime: &Runtime,
+    run: &str,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    let vault = switch.restore_vault(deadline).await?;
+    timeout_at(deadline, async {
+        let fleets = vault.fleets().await?;
+        let Some(current) = fleets.current.as_deref() else {
+            return Ok(());
+        };
+        let key = request_key("restore-vault", Reason::Restored, run, current);
+        match vault.begin(current, &key).await {
+            Err(error) if error.code == "fleet_epoch_capacity" => {
+                let Some(held) = fleets.held.as_deref() else {
+                    return Err(error);
+                };
+                if runtime
+                    .sql
+                    .run(deadline, "restore_held_fleet_needed", |store| {
+                        Ok(
+                            store.pending_hub_join()?.is_some()
+                                || undo_checkpoint(store)?.is_some(),
+                        )
+                    })
+                    .await?
+                {
+                    return Err(error);
+                }
+                if vault.fleets().await? != fleets {
+                    return Err(error);
+                }
+                vault.drop_held(held).await?;
+                vault.begin(current, &key).await
+            }
+            result => result,
+        }
+    })
+    .await
+    .map_err(|_| vault_timeout())?
+}
+
+fn vault_timeout() -> HandlerError {
+    HandlerError::new(
+        "vault_unavailable",
+        "Vault did not answer before the deadline.",
+    )
+}
+
+pub(super) fn changed() -> HandlerError {
+    HandlerError::new(
+        "hub_changed",
+        "The shared list changed during restore setup.",
+    )
+}
+
+fn renewing() -> HandlerError {
+    HandlerError::new(
+        RENEWING,
+        "Waiting for the new shared list to become available.",
+    )
+}
+
+fn update(code: &str) -> HandlerError {
+    HandlerError::new(
+        code,
+        match code {
+            BUS_UPDATE => "Update CortexKit to set up sharing after this restore.",
+            _ => "Update Vault to set up sharing after this restore.",
+        },
+    )
+}
+
+pub(super) fn observe(health: &HealthGauges, error: Option<&HandlerError>) {
+    health.restore_hub_state.store(
+        match error.map(|e| e.code.as_str()) {
+            Some(BUS_UPDATE) => 2,
+            Some(VAULT_UPDATE) => 3,
+            _ => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub(super) fn clear(health: &HealthGauges) {
+    health.restore_hub_state.store(0, Ordering::Relaxed);
+}
+
+pub(super) fn health(health: &HealthGauges) -> Option<(&'static str, &'static str)> {
+    match health.restore_hub_state.load(Ordering::Relaxed) {
+        1 => Some(("hub_seeding", "Copying shared records to a new hub.")),
+        2 => Some((
+            BUS_UPDATE,
+            "Update CortexKit to set up sharing after this restore.",
+        )),
+        3 => Some((
+            VAULT_UPDATE,
+            "Update Vault to set up sharing after this restore.",
+        )),
+        _ => None,
+    }
+}

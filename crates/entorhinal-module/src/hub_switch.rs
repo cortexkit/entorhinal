@@ -18,7 +18,8 @@ use crate::{
         peers::{Callosum, LocalIdentity},
         PeerAnchor, PeerKeysRead,
     },
-    hub_transport::Hub,
+    hub_restore::{self, List, RenewClient, RestoreVault},
+    hub_transport::{Hub, Session},
     hub_write::Trust,
     log_client::SubcConnector,
     HandlerError, HealthGauges, ProjectsHandler,
@@ -59,6 +60,39 @@ pub(super) trait Probe: Send + Sync {
     async fn head(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn local_box(&self, deadline: Instant) -> Result<String, HandlerError>;
     fn transport(&self) -> Option<(&Arc<Hub>, &Arc<Callosum>)> {
+        None
+    }
+    fn renew_client(&self) -> Option<&dyn RenewClient> {
+        self.transport()
+            .map(|(hub, _)| hub.as_ref() as &dyn RenewClient)
+    }
+    async fn restore_vault(
+        &self,
+        deadline: Instant,
+    ) -> Result<Box<dyn RestoreVault>, HandlerError> {
+        let (hub, _) = self.transport().ok_or_else(crate::hub_leave::not_ready)?;
+        Ok(Box::new(hub.fleet_vault(deadline).await?))
+    }
+    async fn restore_session(&self, deadline: Instant) -> Result<Session, HandlerError> {
+        let (hub, _) = self.transport().ok_or_else(crate::hub_leave::not_ready)?;
+        hub.session(deadline).await
+    }
+    #[cfg(test)]
+    async fn restore_owns_log(
+        &self,
+        _session: &Session,
+        _head: u64,
+        _deadline: Instant,
+    ) -> Option<bool> {
+        None
+    }
+    #[cfg(test)]
+    async fn restore_undo_seed(
+        &self,
+        _old: &str,
+        _hub: &crate::hub_move::HubRef,
+        _deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
         None
     }
     fn peer_key_updates(&self) -> BoxStream<'static, Result<Vec<PeerAnchor>, HandlerError>> {
@@ -196,6 +230,114 @@ impl Runtime {
 }
 
 impl Switch {
+    pub(super) fn renew_client(&self) -> Result<&dyn RenewClient, HandlerError> {
+        self.probe
+            .renew_client()
+            .ok_or_else(crate::hub_leave::not_ready)
+    }
+
+    pub(super) async fn restore_vault(
+        &self,
+        deadline: Instant,
+    ) -> Result<Box<dyn RestoreVault>, HandlerError> {
+        self.probe.restore_vault(deadline).await
+    }
+
+    pub(super) async fn restore_list(
+        &self,
+        runtime: &Runtime,
+        expected: &crate::hub_move::HubRef,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<List, HandlerError> {
+        let session = self.probe.restore_session(deadline).await?;
+        if session.hub.as_ref() != Some(expected) || session.log_head(deadline).await? != head {
+            return Err(hub_restore::changed());
+        }
+        if head == 0 {
+            return Ok(List::Empty);
+        }
+        if !self
+            .restore_owns_log(runtime, &session, head, deadline)
+            .await?
+        {
+            return Ok(List::Other);
+        }
+        // A successful scan covers the whole list only if no append landed
+        // while it was being read. The caller still holds the shared writer.
+        if session.log_head(deadline).await? != head {
+            return Err(hub_restore::changed());
+        }
+        Ok(List::Own)
+    }
+
+    async fn restore_owns_log(
+        &self,
+        runtime: &Runtime,
+        session: &Session,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        #[cfg(test)]
+        if let Some(owns) = self.probe.restore_owns_log(session, head, deadline).await {
+            return Ok(owns);
+        }
+        let log = self.identity_log(runtime, 0, deadline).await?;
+        Ok(log.owns_hub_log(session, head, deadline).await)
+    }
+
+    pub(super) async fn restore_seed_landed(
+        &self,
+        runtime: &Runtime,
+        base: i64,
+        hub: &crate::hub_move::HubRef,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<bool, HandlerError> {
+        let session = self.probe.restore_session(deadline).await?;
+        if session.hub.as_ref() != Some(hub) || session.log_head(deadline).await? != head {
+            return Err(hub_restore::changed());
+        }
+        let applied = runtime
+            .sql
+            .run(deadline, "restore_undo_applied", |store| {
+                Ok(store.identity_log_status()?.last_applied_position)
+            })
+            .await?;
+        let through = head.min(crate::hub_identity_log::hub_sequence(base, applied)?);
+        for sequence in 1..=through {
+            let position = base + sequence as i64;
+            let local = runtime
+                .sql
+                .run(deadline, "restore_undo_retained_wire", move |store| {
+                    Ok(store.hub_log_wire(position)?)
+                })
+                .await?;
+            if local.is_none() || session.log_entry(sequence, deadline).await? != local {
+                return Ok(false);
+            }
+        }
+        Ok(head == 0 || through > 0)
+    }
+
+    pub(super) async fn restore_undo_seed(
+        &self,
+        runtime: &Runtime,
+        base: i64,
+        old: &str,
+        hub: &crate::hub_move::HubRef,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        #[cfg(test)]
+        if let Some(result) = self.probe.restore_undo_seed(old, hub, deadline).await {
+            return result;
+        }
+        self.identity_log(runtime, base, deadline)
+            .await?
+            .seed_after_restore_undo(old, hub, deadline)
+            .await
+    }
+
     pub(super) async fn configured_hub(&self) -> Result<crate::hub_move::HubRef, HandlerError> {
         let (hub, _) = self
             .probe

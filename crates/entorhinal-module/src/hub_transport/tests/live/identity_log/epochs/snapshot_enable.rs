@@ -5,6 +5,7 @@ use crate::{
 };
 use entorhinal_core::enable_state::HubSnapshot;
 
+mod restored_hub;
 mod served_enable;
 mod source_capabilities;
 mod switch_baseline;

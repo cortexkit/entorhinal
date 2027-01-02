@@ -146,6 +146,7 @@ mod hub_moves;
 mod hub_reconcile;
 mod hub_recovery;
 mod hub_residence;
+mod hub_restore;
 mod hub_setup_health;
 mod hub_switch;
 // The hub backend starts this transport only when the store selects it.
@@ -811,6 +812,7 @@ struct HealthGauges {
     last_operation_ms: AtomicI64,
     log_state: AtomicU64,
     hub_switch_state: AtomicU64,
+    restore_hub_state: AtomicU8,
     /// What hub discovery observed in this process run (`HUB_SETUP_*` constants).
     /// Stays `HUB_SETUP_INACTIVE` when `catch_up` never started, such as in
     /// standalone unit tests without a hub runtime.
@@ -2240,6 +2242,7 @@ impl ModuleHandler for ProjectsHandler {
         let health_default_install_failures =
             catalog_poll::health_default_install_failures(&default_install_failures);
         let writer_wait = self.health.hub.writer_wait_summary();
+        let restore_hub = hub_restore::health(&self.health);
         let degraded = |summary: &str| (HealthStatus::Degraded, Some(summary.to_owned()));
         let (status, summary) = if damaged {
             (HealthStatus::Failing, Some(store_damage::SUMMARY.into()))
@@ -2267,6 +2270,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded("A Fonso move between computers hit an error.")
         } else if bus_unreachable {
             degraded("This computer can't reach the local message bus.")
+        } else if let Some((_, summary)) = restore_hub {
+            degraded(summary)
         } else if self.health.hub.movement.join_waiting_confirmation() {
             degraded("Joining another hub waits for your confirmation on this computer.")
         } else if self.health.hub.movement.join_or_seeding() {
@@ -2303,6 +2308,8 @@ impl ModuleHandler for ProjectsHandler {
             Some("hub_invariant_breach".to_string())
         } else if writer_wait.is_some() {
             Some("writer_unknown".into())
+        } else if let Some((code, _)) = restore_hub {
+            Some(code.into())
         } else if self.health.hub.movement.join_waiting_confirmation()
             && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
         {

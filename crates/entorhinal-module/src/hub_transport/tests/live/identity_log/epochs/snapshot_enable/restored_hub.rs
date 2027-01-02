@@ -1,0 +1,659 @@
+use super::*;
+use crate::{
+    hub_move::{ConnectionState, HubRef},
+    hub_restore::{Fleets, Reason, RenewClient, Renewed, RestoreVault},
+    hub_switch::{Probe, Runtime, Switch},
+};
+use std::sync::atomic::AtomicUsize;
+use tokio::sync::Notify;
+
+const RUN: &str = "fixture-restore-run";
+
+fn hub(index: usize) -> HubRef {
+    HubRef {
+        id: format!("{:02x}", index + 10).repeat(32),
+        generation: index as u64 + 1,
+    }
+}
+
+#[derive(Default)]
+struct Bus {
+    slot: AtomicUsize,
+    requests: StdMutex<Vec<(String, String, &'static str)>>,
+    requested: Notify,
+    capability_checks: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl RenewClient for Bus {
+    async fn configured(&self, _: Instant) -> Result<HubRef, HandlerError> {
+        Ok(hub(self.slot.load(Ordering::Acquire)))
+    }
+
+    async fn require_capability(
+        &self,
+        module: &str,
+        cap: &str,
+        _: Instant,
+    ) -> Result<bool, HandlerError> {
+        assert!(matches!(
+            (module, cap),
+            ("ckbus", "bus-hub-renew/v1") | ("claustrum", "vault-fleet-begin/v1")
+        ));
+        self.capability_checks.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    async fn renew(
+        &self,
+        key: &str,
+        expected: &str,
+        reason: Reason,
+        _: Instant,
+    ) -> Result<Renewed, HandlerError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let current = self.configured(deadline()).await?;
+        let mut requests = self.requests.lock().unwrap();
+        if let Some((_, previous, _)) = requests.iter().find(|(seen, _, _)| seen == key) {
+            assert_eq!(previous, expected);
+            return Ok(if current.id == expected {
+                Renewed::Renewing
+            } else {
+                Renewed::Renewed { hub_id: current.id }
+            });
+        }
+        assert_eq!(current.id, expected);
+        requests.push((key.into(), expected.into(), reason.wire()));
+        self.requested.notify_one();
+        Ok(Renewed::Renewing)
+    }
+}
+
+#[derive(Default)]
+struct Scope {
+    name: Option<String>,
+    held: Option<(String, KeyState)>,
+    begins: Vec<String>,
+    adopts: Vec<String>,
+}
+
+#[derive(Clone)]
+struct ScopedVault {
+    keys: Arc<Vault>,
+    scope: Arc<StdMutex<Scope>>,
+}
+
+#[async_trait::async_trait]
+impl RestoreVault for ScopedVault {
+    async fn fleets(&self) -> Result<Fleets, HandlerError> {
+        let scope = self.scope.lock().unwrap();
+        Ok(Fleets {
+            current: scope.name.clone(),
+            held: scope.held.as_ref().map(|(id, _)| id.clone()),
+        })
+    }
+
+    async fn begin(&self, expected: &str, key: &str) -> Result<(), HandlerError> {
+        let mut scope = self.scope.lock().unwrap();
+        if scope.begins.iter().any(|seen| seen == key) {
+            return Ok(());
+        }
+        assert_eq!(scope.name.as_deref(), Some(expected));
+        assert!(scope.held.is_none());
+        let mut keys = self.keys.state.lock().unwrap();
+        assert!(keys.pending.is_none());
+        scope.begins.push(key.into());
+        scope.name = None;
+        scope.held = Some((expected.into(), std::mem::take(&mut *keys)));
+        Ok(())
+    }
+
+    async fn drop_held(&self, fleet: &str) -> Result<(), HandlerError> {
+        assert_eq!(self.scope.lock().unwrap().held.take().unwrap().0, fleet);
+        Ok(())
+    }
+
+    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
+        let mut scope = self.scope.lock().unwrap();
+        let (id, keys) = scope.held.take().unwrap();
+        assert_eq!(id, fleet);
+        let previous = std::mem::replace(&mut *self.keys.state.lock().unwrap(), keys);
+        let new_name = scope.name.replace(id);
+        scope.held = new_name.map(|name| (name, previous));
+        scope.adopts.push(fleet.into());
+        Ok(())
+    }
+}
+
+struct RestoreProbe {
+    runtime: Runtime,
+    bus: Arc<Bus>,
+    leaves: Vec<Arc<Leaf>>,
+    signer: Arc<TestKeys>,
+    vault: ScopedVault,
+    postpone_transfer: bool,
+    transferring: Notify,
+    probed: Notify,
+}
+
+impl RestoreProbe {
+    fn leaf(&self) -> Arc<Leaf> {
+        let index = self.bus.slot.load(Ordering::Acquire);
+        let leaf = self.leaves[index].clone();
+        for health in [&leaf.health, &self.runtime.health] {
+            health.hub.movement.observe(ConnectionState {
+                hub: Some(hub(index)),
+                moving: false,
+            });
+        }
+        leaf
+    }
+
+    fn log(&self, leaf: Arc<Leaf>, base: i64) -> Arc<IdentityLog<Leaf, TestKeys>> {
+        Arc::new(IdentityLog::new(
+            self.runtime.sql.clone(),
+            self.runtime.health.clone(),
+            self.runtime.writer.clone(),
+            self.runtime.commits.clone(),
+            leaf.box_id.clone(),
+            base,
+            Link {
+                peers: Arc::new(Peers {
+                    own: leaf.box_id.to_string(),
+                    current: self.vault.keys.fleet.current.clone(),
+                }),
+                transport: leaf,
+                trust: self.signer.clone(),
+                signer: Arc::new(ClaustrumCredentialResolver::with_target(
+                    self.signer.clone(),
+                    0,
+                )),
+                vault: self.vault.keys.clone(),
+            },
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl Probe for RestoreProbe {
+    fn activate(&self) {}
+
+    async fn head(&self, deadline: Instant) -> Result<u64, HandlerError> {
+        let result = self.leaf().log_head(deadline).await;
+        self.probed.notify_one();
+        result
+    }
+
+    async fn local_box(&self, _: Instant) -> Result<String, HandlerError> {
+        Ok(self.leaf().box_id.to_string())
+    }
+
+    fn renew_client(&self) -> Option<&dyn RenewClient> {
+        Some(self.bus.as_ref())
+    }
+
+    async fn restore_vault(&self, _: Instant) -> Result<Box<dyn RestoreVault>, HandlerError> {
+        Ok(Box::new(self.vault.clone()))
+    }
+
+    async fn restore_session(&self, _: Instant) -> Result<Session, HandlerError> {
+        Ok(self.leaf().session())
+    }
+
+    async fn restore_owns_log(
+        &self,
+        session: &Session,
+        head: u64,
+        deadline: Instant,
+    ) -> Option<bool> {
+        Some(
+            self.log(self.leaf(), 0)
+                .owns_hub_log(session, head, deadline)
+                .await,
+        )
+    }
+
+    async fn restore_undo_seed(
+        &self,
+        old: &str,
+        hub: &HubRef,
+        deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
+        Some(
+            self.log(self.leaf(), 0)
+                .seed_after_restore_undo(old, hub, deadline)
+                .await,
+        )
+    }
+
+    async fn transfer_snapshot(
+        &self,
+        image: Option<&HubSnapshot>,
+        deadline: Instant,
+    ) -> Option<Result<bool, HandlerError>> {
+        self.transferring.notify_one();
+        if self.postpone_transfer && image.is_some() {
+            return Some(Err(HandlerError::new(
+                "hub_unavailable",
+                "Fixture stops before publishing the list.",
+            )));
+        }
+        Some(transfer(&self.log(self.leaf(), 0), image, deadline).await)
+    }
+
+    async fn start_installed(
+        &self,
+        runtime: &Runtime,
+        deadline: Instant,
+    ) -> Option<Result<(), HandlerError>> {
+        let leaf = self.leaf();
+        let log = self.log(leaf.clone(), 0);
+        let image = log.sql.test_store().installed_hub_snapshot().unwrap().image;
+        let feed = Feed::kv(runtime.health.clone(), move |_| {
+            Binding {
+                session: leaf.session(),
+                changes: None,
+            }
+            .residence_watch()
+        })
+        .with_durable_cursor();
+        Some(
+            runtime
+                .install_consumers(log, feed, Arc::new(Seeds::new(image)), deadline)
+                .await,
+        )
+    }
+}
+
+struct Machine {
+    handler: ProjectsHandler,
+    probe: Arc<RestoreProbe>,
+}
+
+impl Machine {
+    fn new(
+        rig: &IdentityRig,
+        store: RegistryStore,
+        leaves: Vec<Arc<Leaf>>,
+        bus: Arc<Bus>,
+        vault: &ScopedVault,
+        postpone_transfer: bool,
+    ) -> Self {
+        let (mut handler, _, _) = bootstrap(
+            rig,
+            store,
+            leaves[0].clone(),
+            vault.keys.fleet.clone(),
+            Some(vault.keys.clone()),
+            0,
+        );
+        let probe = Arc::new(RestoreProbe {
+            runtime: Runtime::new(&handler),
+            bus,
+            leaves,
+            signer: rig.keys.clone(),
+            vault: vault.clone(),
+            postpone_transfer,
+            transferring: Notify::new(),
+            probed: Notify::new(),
+        });
+        handler.hub_switch = Some(Switch::with_probe(probe.clone()));
+        Self { handler, probe }
+    }
+
+    async fn stop(self) {
+        let task = self.handler.catch_up_task.lock().unwrap().take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.handler.stop_hub_tail().await;
+        self.handler.hub_sql.wait().await;
+    }
+
+    async fn held_here(&self) {
+        within(async {
+            loop {
+                let reply = self
+                    .handler
+                    .handle_request(&body("agent.where", json!({"agent_id":agent(1)})), ROUTE);
+                if matches!(reply, HandlerOutcome::Response(_))
+                    && result(reply)["status"] == "held_here"
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
+    async fn finish_probe(&self) {
+        within(self.probe.probed.notified()).await;
+        // The worker has the writer when it reads the head. Wait for its
+        // decision, not a time interval in which the test hopes it ran.
+        drop(self.handler.writer.lock().await);
+    }
+}
+
+fn vault(rig: &IdentityRig, own: &str) -> ScopedVault {
+    let fleet = Arc::new(Fleet::default());
+    roster(&fleet, rig, &[own]);
+    ScopedVault {
+        keys: Arc::new(Vault {
+            own: own.into(),
+            fleet,
+            state: StdMutex::default(),
+        }),
+        scope: Arc::default(),
+    }
+}
+
+async fn rig() -> Option<IdentityRig> {
+    let rig = IdentityRig::new().await?;
+    for node in [&rig.a, &rig.b] {
+        node.handler.stop_hub_tail().await;
+    }
+    Some(rig)
+}
+
+fn restored(store: RegistryStore) -> RegistryStore {
+    add_agents(&store, 4);
+    store
+        .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
+        .unwrap();
+    store
+        .apply_replacement_restore("fixture-lost", RUN, false, 700)
+        .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn identity_log_restored_empty_hub_starts_without_renewal() {
+    let Some(rig) = rig().await else { return };
+    let restored = restored(store(&rig._processes, "restored-empty"));
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    let machine = Machine::new(
+        &rig,
+        restored.clone(),
+        vec![rig.a.leaf.clone()],
+        bus.clone(),
+        &vault,
+        false,
+    );
+    machine.handler.start_catch_up();
+    machine.held_here().await;
+    assert!(bus.requests.lock().unwrap().is_empty());
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 0);
+    assert!(restored.pending_restore_hub_start().unwrap().is_none());
+    assert_eq!(vault.keys.state.lock().unwrap().commits, [1]);
+    machine.stop().await;
+}
+
+#[tokio::test]
+async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
+    let Some(rig) = rig().await else { return };
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    let leaves = vec![rig.a.leaf.clone()];
+    let old = restored(store(&rig._processes, "restore-previous"));
+    let former = Machine::new(&rig, old.clone(), leaves, bus.clone(), &vault, false);
+    former.handler.start_catch_up();
+    former.held_here().await;
+    let prior = rig.a.leaf.log_entry(1, deadline()).await.unwrap().unwrap();
+    let former_fleet = crate::hub_identity_log::fleet_id(&prior).unwrap();
+    vault.scope.lock().unwrap().name = Some(former_fleet.clone());
+    former.stop().await;
+
+    let mut next = super::super::super::hub_move::Replacement::new().await;
+    let leaf = next.leaf(&rig.a, "renewed-restore", A).await;
+    let leaves = vec![rig.a.leaf.clone(), leaf.clone()];
+    let backup = restored(store(&rig._processes, "restored-owned"));
+    let first = Machine::new(
+        &rig,
+        backup.clone(),
+        leaves.clone(),
+        bus.clone(),
+        &vault,
+        false,
+    );
+    first.handler.start_catch_up();
+    within(bus.requested.notified()).await;
+    assert_eq!(backup.identity_log_status().unwrap().state, "disabled");
+    assert!(backup.hub_enable_plan().unwrap().is_none());
+    first.stop().await;
+
+    bus.slot.store(1, Ordering::Release);
+    let second = Machine::new(
+        &rig,
+        backup.clone(),
+        leaves.clone(),
+        bus.clone(),
+        &vault,
+        true,
+    );
+    second.handler.start_catch_up();
+    within(second.probe.transferring.notified()).await;
+    assert!(backup.hub_enable_plan().unwrap().is_some());
+    assert_eq!(leaf.log_head(deadline()).await.unwrap(), 0);
+    second.stop().await;
+
+    let third = Machine::new(
+        &rig,
+        backup.clone(),
+        leaves.clone(),
+        bus.clone(),
+        &vault,
+        false,
+    );
+    third.handler.start_catch_up();
+    third.held_here().await;
+    let input = format!("restored\n{RUN}\n{}", hub(0).id);
+    let digest = format!("{:x}", sha2::Sha256::digest(input));
+    assert_eq!(
+        *bus.requests.lock().unwrap(),
+        [(
+            format!("restore-hub:{}", &digest[..32]),
+            hub(0).id,
+            "restored"
+        )]
+    );
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 1);
+    let installed = leaf.log_entry(1, deadline()).await.unwrap().unwrap();
+    assert_ne!(
+        crate::hub_identity_log::fleet_id(&installed),
+        Some(former_fleet.clone())
+    );
+    assert_eq!(
+        UnverifiedRecord::parse(LOG_SUBJECT, &installed)
+            .unwrap()
+            .epoch(),
+        Some(1)
+    );
+    {
+        let mut scope = vault.scope.lock().unwrap();
+        let (held, old_keys) = scope.held.as_ref().unwrap();
+        assert_eq!(held, &former_fleet);
+        assert_eq!(old_keys.commits, [1]);
+        assert_eq!(scope.begins.len(), 1);
+        scope.name = crate::hub_identity_log::fleet_id(&installed);
+    }
+    assert_eq!(vault.keys.state.lock().unwrap().commits, [1]);
+    assert_eq!(
+        leaf.log_head(deadline()).await.unwrap(),
+        backup.identity_log_status().unwrap().last_applied_position as u64
+    );
+    third.stop().await;
+
+    let mut undo_hub = super::super::super::hub_move::Replacement::new().await;
+    let final_leaf = undo_hub.leaf(&rig.a, "undo-restore", A).await;
+    let mut leaves = leaves;
+    leaves.push(final_leaf.clone());
+    mark_undo(&old);
+    let undone = Machine::new(&rig, old.clone(), leaves, bus.clone(), &vault, false);
+    undone.handler.start_catch_up();
+    within(bus.requested.notified()).await;
+    assert!(
+        entorhinal_core::store_restore::read_restore_undone(old.store_folder())
+            .unwrap()
+            .is_some()
+    );
+    assert!(undone.handler.health.hub.movement.join_target().is_none());
+    assert_eq!(bus.requests.lock().unwrap()[1].2, "restore_undone");
+    bus.slot.store(2, Ordering::Release);
+    undone.handler.catch_up_wake.notify_one();
+    undone.held_here().await;
+    assert_eq!(old.installed_hub_id().unwrap(), Some(hub(2).id));
+    assert_eq!(
+        entorhinal_core::store_restore::read_restore_undone(old.store_folder()).unwrap(),
+        None
+    );
+    assert_eq!(
+        final_leaf.log_entry(1, deadline()).await.unwrap(),
+        Some(prior)
+    );
+    assert_eq!(vault.scope.lock().unwrap().adopts, [former_fleet]);
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 2);
+    undone.stop().await;
+}
+
+fn mark_undo(store: &RegistryStore) {
+    std::fs::write(
+        store.store_folder().join("restore-undone.json"),
+        json!({"v":1,"restore_run":RUN}).to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn identity_log_restore_never_replaces_someone_elses_list() {
+    let Some(rig) = rig().await else { return };
+    let bus = Arc::new(Bus::default());
+    let owner = vault(&rig, A);
+    let source = restored(store(&rig._processes, "restore-other-source"));
+    let first = Machine::new(
+        &rig,
+        source,
+        vec![rig.a.leaf.clone()],
+        bus.clone(),
+        &owner,
+        false,
+    );
+    first.handler.start_catch_up();
+    first.held_here().await;
+    first.stop().await;
+    let head = rig.a.leaf.log_head(deadline()).await.unwrap();
+    let other = vault(&rig, B);
+    let backup = restored(store(&rig._processes, "restore-other-target"));
+    let second = Machine::new(
+        &rig,
+        backup.clone(),
+        vec![rig.b.leaf.clone()],
+        bus.clone(),
+        &other,
+        false,
+    );
+    second.handler.start_catch_up();
+    second.finish_probe().await;
+    assert_eq!(backup.identity_log_status().unwrap().state, "disabled");
+    assert!(backup.hub_enable_plan().unwrap().is_none());
+    assert_eq!(rig.b.leaf.log_head(deadline()).await.unwrap(), head);
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 0);
+    second.stop().await;
+}
+
+#[tokio::test]
+async fn identity_log_restore_leaves_ordinary_and_kept_starts_alone() {
+    let Some(rig) = rig().await else { return };
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    for (name, kept) in [("not-restored", false), ("kept-not-restored", true)] {
+        let store = store(&rig._processes, name);
+        if kept {
+            store
+                .apply_entry(
+                    "store.adopt",
+                    r#"{"restoreMode":"same_computer"}"#,
+                    "replacement",
+                    None,
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        let machine = Machine::new(
+            &rig,
+            store.clone(),
+            vec![rig.a.leaf.clone()],
+            bus.clone(),
+            &vault,
+            false,
+        );
+        machine.handler.start_catch_up();
+        machine.finish_probe().await;
+        assert_eq!(store.identity_log_status().unwrap().state, "disabled");
+        assert!(store.hub_enable_plan().unwrap().is_none());
+        assert_eq!(bus.capability_checks.load(Ordering::Relaxed), 0);
+        assert_eq!(bus.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(rig.a.leaf.log_head(deadline()).await.unwrap(), 0);
+        machine.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn identity_log_restore_undo_without_a_new_list_does_not_renew() {
+    let Some(rig) = rig().await else { return };
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    let old = restored(store(&rig._processes, "undo-previous"));
+    let leaves = vec![rig.a.leaf.clone()];
+    let initial = Machine::new(
+        &rig,
+        old.clone(),
+        leaves.clone(),
+        bus.clone(),
+        &vault,
+        false,
+    );
+    initial.handler.start_catch_up();
+    initial.held_here().await;
+    let prior = rig.a.leaf.log_entry(1, deadline()).await.unwrap().unwrap();
+    vault.scope.lock().unwrap().name = crate::hub_identity_log::fleet_id(&prior);
+    initial.stop().await;
+
+    mark_undo(&old);
+    let unchanged = Machine::new(&rig, old.clone(), leaves, bus.clone(), &vault, false);
+    unchanged.handler.start_catch_up();
+    unchanged.held_here().await;
+    assert_eq!(
+        entorhinal_core::store_restore::read_restore_undone(old.store_folder()).unwrap(),
+        None
+    );
+    assert_eq!(old.installed_hub_id().unwrap(), Some(hub(0).id));
+    unchanged.stop().await;
+
+    let mut next = super::super::super::hub_move::Replacement::new().await;
+    let leaf = next.leaf(&rig.a, "undo-before-new-list", A).await;
+    bus.slot.store(1, Ordering::Release);
+    mark_undo(&old);
+    let empty = Machine::new(
+        &rig,
+        old.clone(),
+        vec![rig.a.leaf.clone(), leaf.clone()],
+        bus.clone(),
+        &vault,
+        false,
+    );
+    empty.handler.start_catch_up();
+    empty.held_here().await;
+    assert_eq!(old.installed_hub_id().unwrap(), Some(hub(1).id));
+    assert_eq!(leaf.log_entry(1, deadline()).await.unwrap(), Some(prior));
+    assert_eq!(
+        entorhinal_core::store_restore::read_restore_undone(old.store_folder()).unwrap(),
+        None
+    );
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 0);
+    assert!(vault.scope.lock().unwrap().adopts.is_empty());
+    empty.stop().await;
+}

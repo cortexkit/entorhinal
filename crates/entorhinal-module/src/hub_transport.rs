@@ -5,6 +5,7 @@ pub(super) mod configured;
 mod feed;
 mod log_hold;
 mod recovery;
+mod renew;
 
 use std::{
     error::Error as _,

@@ -570,6 +570,11 @@ folder was left without replacing anything.
 
 New restores use the stopped `ck-entorhinal restore` command; these two legacy operations check the verified backup's fleet before taking over anything. They return `connect_first` with the backup's remaining fleet computers, `other_group` when placement would displace this computer's fleet, and `in_use` when the backup needs whole-store placement with the module stopped.
 
+After whole-store adoption, the next startup can resume sharing on this
+computer's own hub. `ck restore --undo` marks the swap under the same store
+lease so startup can resume the earlier list without offering to join the
+list that the restored store started. See [sharing after a restore](sharing.md#after-restoring-a-computer-that-was-alone).
+
 Before confirmation, `restore.here` can take `{"facts": {...}}` from the
 backup's `entorhinal/plan-facts` entry; the offline equivalent is
 `ck-entorhinal restore --here --facts '<JSON object>' --json`. A group that
@@ -1786,6 +1791,12 @@ When starting a new shared list requires Verify it's you, `identity_log.enable`
 asks “Start the shared list of Fonsos and projects on this computer?” Both no hub
 chosen and a chosen hub the computer cannot reach refuse `hub_unavailable`.
 See the [served identity-log enable replies](../test-vectors/identity-log-enable-v1/).
+
+A confirmed whole-store restore can start the list through the same saved
+enable plan without sending `identity_log.enable` or asking for confirmation
+again. It starts on an empty hub and only asks CortexKit to renew a non-empty
+hub after verifying every entry was written by this computer. An unreadable
+entry or one from another computer leaves the ordinary join rules in effect.
 
 ### Automatic computer names
 

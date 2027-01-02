@@ -167,6 +167,66 @@ impl SubcEpochVault {
 }
 
 #[async_trait]
+impl crate::hub_restore::RestoreVault for SubcEpochVault {
+    async fn fleets(&self) -> Result<crate::hub_restore::Fleets, HandlerError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            current: Option<String>,
+            fleets: Vec<Named>,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            fleet: Option<String>,
+        }
+
+        let listed: Listed = self.request("fleet.list", json!({})).await?;
+        let [current, rest @ ..] = listed.fleets.as_slice() else {
+            return Err(invalid_reply("missing current fleet"));
+        };
+        if current.fleet != listed.current || rest.len() > 1 {
+            return Err(invalid_reply("invalid fleet list"));
+        }
+        let held = rest.first().and_then(|entry| entry.fleet.clone());
+        if listed
+            .current
+            .iter()
+            .chain(held.iter())
+            .any(|id| !entorhinal_catalog::is_hex(id, 64))
+        {
+            return Err(invalid_reply("invalid fleet name"));
+        }
+        Ok(crate::hub_restore::Fleets {
+            current: listed.current,
+            held,
+        })
+    }
+
+    async fn begin(&self, expected: &str, key: &str) -> Result<(), HandlerError> {
+        #[derive(Deserialize)]
+        struct Begun {
+            #[serde(rename = "begun")]
+            _begun: bool,
+        }
+
+        let result: Result<Begun, _> = self
+            .request(
+                "fleet.begin",
+                json!({"expected_fleet": expected, "request_key": key}),
+            )
+            .await;
+        result.map(|_| ())
+    }
+
+    async fn drop_held(&self, fleet: &str) -> Result<(), HandlerError> {
+        crate::hub_join::JoinKeys::drop(&self.join_keys(), fleet).await
+    }
+
+    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
+        crate::hub_join::JoinKeys::adopt(&self.join_keys(), fleet).await
+    }
+}
+
+#[async_trait]
 impl EpochControl for SubcEpochVault {
     async fn status(&self) -> Result<EpochStatus, HandlerError> {
         self.request("fleet.epoch_status", json!({})).await

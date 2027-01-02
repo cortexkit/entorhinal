@@ -8,6 +8,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         &mut self,
         old: String,
         hub: HubRef,
+        allow_join: bool,
     ) -> Result<(), HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
         let session = self
@@ -21,7 +22,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             if let Some(landed) = session.seed_log_entry(1, deadline).await? {
                 let local = self.seed_bytes(1, deadline).await?;
                 if landed != local {
-                    return Err(self.landed_difference(1, &local, &landed, &hub).await?);
+                    return Err(self
+                        .landed_difference(1, &local, &landed, &hub, allow_join)
+                        .await?);
                 }
             }
         }
@@ -53,7 +56,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 if let Some(landed) = session.seed_log_entry(sequence, deadline).await? {
                     if landed != bytes {
                         return Err(self
-                            .landed_difference(sequence, &bytes, &landed, &hub)
+                            .landed_difference(sequence, &bytes, &landed, &hub, allow_join)
                             .await?);
                     }
                     continue;
@@ -77,7 +80,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         Some(landed) if landed == bytes => (),
                         Some(landed) => {
                             return Err(self
-                                .landed_difference(sequence, &bytes, &landed, &hub)
+                                .landed_difference(sequence, &bytes, &landed, &hub, allow_join)
                                 .await?);
                         }
                         None if error.code == "hub_write_unsettled" => return Err(error),
@@ -149,8 +152,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         local: &[u8],
         landed: &[u8],
         hub: &HubRef,
+        allow_join: bool,
     ) -> Result<HandlerError, HandlerError> {
         self.require_install_target(hub)?;
+        if !allow_join {
+            // Undo checks the hub again if it finds an unexpected entry.
+            // Do not ask the operator to join another fleet before that check.
+            return Ok(crate::hub_restore::changed());
+        }
         if sequence == 1 {
             let old_fleet = fleet_id(local).ok_or_else(position_conflict)?;
             if let Some(fleet) = fleet_id(landed).filter(|fleet| *fleet != old_fleet) {

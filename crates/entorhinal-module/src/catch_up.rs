@@ -1,7 +1,7 @@
 //! Starts the reader that applies new hub log entries to an installed store,
 //! or finishes enabling or joining the hub before that reader can start.
 
-use super::{hub_membership::PeerAnchor, HandlerError, HealthGauges, ProjectsHandler};
+use super::{hub_membership::PeerAnchor, hub_restore, HandlerError, HealthGauges, ProjectsHandler};
 use entorhinal_core::hub_join::HubStartup;
 use futures_util::StreamExt;
 use std::collections::BTreeSet;
@@ -177,6 +177,7 @@ impl Worker {
         let mut probes = ProbeSchedule::new();
         let mut peer_updates = None;
         let mut known_peers = BTreeSet::new();
+        let mut restore = hub_restore::Attempt::default();
         loop {
             let installed = self.health.hub_membership.load(Ordering::Acquire) != 0;
             if installed {
@@ -391,15 +392,21 @@ impl Worker {
                 .run(deadline, "hub_startup_state", move |store| {
                     let foreign = store.is_foreign();
                     let restored = !foreign && store.complete_kept_hub_rejoin(now)?;
-                    Ok((foreign, store.hub_log_base()?, restored))
+                    let base = store.hub_log_base()?;
+                    let undo = if !foreign && base.is_some() {
+                        hub_restore::undo_checkpoint(store)?
+                    } else {
+                        None
+                    };
+                    Ok((foreign, base, restored, undo))
                 })
                 .await;
-            let base = match backend {
-                Ok((false, base, restored)) => {
+            let (base, undo) = match backend {
+                Ok((false, base, restored, undo)) => {
                     if restored {
                         self.hub_runtime.commits.notify_waiters();
                     }
-                    base
+                    (base, undo)
                 }
                 other => {
                     if other.is_err() {
@@ -411,6 +418,21 @@ impl Worker {
             };
             let switch = &self.hub_switch;
             if let Some(base) = base {
+                if let Some(undo) = &undo {
+                    hub_restore::observe(&self.health, None);
+                    let result =
+                        Box::pin(restore.undo(switch, &self.hub_runtime, base, undo, deadline))
+                            .await;
+                    if let Err(error) = result {
+                        hub_restore::observe(&self.health, Some(&error));
+                        if error.code != hub_restore::RENEWING {
+                            log_switch_result(&mut gate_error, &Err::<(), _>(error));
+                        }
+                        back_off(&mut hub_retry, &mut backoff);
+                        continue;
+                    }
+                    hub_restore::clear(&self.health);
+                }
                 let result = switch
                     .start_installed(&self.hub_runtime, base, deadline)
                     .await;
@@ -423,12 +445,15 @@ impl Worker {
                 back_off(&mut hub_retry, &mut backoff);
                 continue;
             }
-            let (planned, state) = match sql
+            let (planned, state, restore_run) = match sql
                 .run(deadline, "hub_catch_up_state", |store| {
-                    Ok((
-                        store.hub_enable_plan()?.is_some(),
-                        store.identity_log_status()?.state,
-                    ))
+                    let state = store.identity_log_status()?.state;
+                    let restore = if matches!(state.as_str(), "disabled" | "enabling") {
+                        store.pending_restore_hub_start()?
+                    } else {
+                        None
+                    };
+                    Ok((store.hub_enable_plan()?.is_some(), state, restore))
                 })
                 .await
             {
@@ -440,10 +465,14 @@ impl Worker {
                 }
             };
             if planned {
+                if restore_run.is_some() {
+                    hub_restore::observe(&self.health, None);
+                }
                 let result = self.finish_hub_switch(deadline).await;
                 probes.contacted();
                 self.observe_switch(&result);
                 if result.is_ok() {
+                    hub_restore::clear(&self.health);
                     self.wake.notify_one();
                 }
                 log_switch_result(&mut switch_error, &result);
@@ -471,6 +500,30 @@ impl Worker {
                 }
             };
             if state == "disabled" {
+                if let Some(run) = &restore_run {
+                    hub_restore::observe(&self.health, None);
+                    let result =
+                        Box::pin(restore.start(switch, &self.hub_runtime, run, head, deadline))
+                            .await;
+                    probes.contacted();
+                    match result {
+                        Ok(started) => {
+                            hub_restore::clear(&self.health);
+                            if started {
+                                self.observe_switch(&Ok::<(), HandlerError>(()));
+                                self.wake.notify_one();
+                                continue;
+                            }
+                        }
+                        Err(error) => {
+                            hub_restore::observe(&self.health, Some(&error));
+                            if error.code != hub_restore::RENEWING {
+                                log_switch_result(&mut gate_error, &Err::<(), _>(error));
+                            }
+                            continue;
+                        }
+                    }
+                }
                 let result = if head > 0 {
                     let result = self.finish_nonempty_hub(deadline).await;
                     probes.contacted();

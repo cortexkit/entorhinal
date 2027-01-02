@@ -64,6 +64,21 @@ Verify: `ck projects log status` shows `enabled`, with
 `lastAppliedPosition` equal to `lastSeenHead` and `pendingWriteCount` 0.
 `pendingWriteCount` counts retained pending rows, not hub write attempts.
 
+### After restoring a computer that was alone
+
+If you restored the whole store, Fonsos and Projects starts sharing again when
+it can reach the hub. Your restore confirmation covers starting the list, so
+there is no second prompt. If the hub still has a list written entirely by this
+computer, CortexKit sets it aside and starts a new list with the restored data.
+It never replaces a list with entries from another computer; the ordinary join
+rules still apply. If health asks you to update CortexKit or Vault, update the
+named part so the list can finish setting up.
+
+If you take back the restore with `ck restore --undo`, Fonsos and Projects goes
+back to the earlier list. If the restore already made a new list on this
+computer's hub, taking it back may set that list aside and fill an empty hub
+from the earlier store before sharing resumes.
+
 ## Join from another machine
 
 A machine can join without a review only with an **empty** registry: no
