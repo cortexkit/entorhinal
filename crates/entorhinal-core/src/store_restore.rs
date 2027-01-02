@@ -1233,8 +1233,7 @@ impl RegistryStore {
     ) -> Result<RestoreInventory, RegistryError> {
         let mut replacement = self.replacement.write().expect("replacement lock");
         let inventory = self
-            .db
-            .with_conn_fenced(|tx| {
+            .with_reconcile_changes(|tx| {
                 for table in crate::store_origin::LOCAL_TABLES {
                     if this_computer
                         && matches!(

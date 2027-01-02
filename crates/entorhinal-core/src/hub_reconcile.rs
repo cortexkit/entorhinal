@@ -313,28 +313,26 @@ impl RegistryStore {
         now: i64,
         hub_head: Option<u64>,
     ) -> Result<Option<Incident>, RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                if installed_log(tx)?.as_ref() != Some(expected) || crate::hub_leave::reserved(tx)?
-                {
-                    return Ok(None);
-                }
-                if let Some(open) = incident(tx)? {
-                    // A restart or another failed probe must not replace the identity
-                    // that Connected Devices uses to deduplicate recovery requests.
-                    return Ok(Some(open));
-                }
-                insert_incident(
-                    tx,
-                    identity,
-                    cause,
-                    now,
-                    expected.applied - expected.base,
-                    hub_head,
-                )?;
-                incident(tx)
-            })
-            .map_err(RegistryError::Store)
+        self.with_reconcile_changes(|tx| {
+            if installed_log(tx)?.as_ref() != Some(expected) || crate::hub_leave::reserved(tx)? {
+                return Ok(None);
+            }
+            if let Some(open) = incident(tx)? {
+                // A restart or another failed probe must not replace the identity
+                // that Connected Devices uses to deduplicate recovery requests.
+                return Ok(Some(open));
+            }
+            insert_incident(
+                tx,
+                identity,
+                cause,
+                now,
+                expected.applied - expected.base,
+                hub_head,
+            )?;
+            incident(tx)
+        })
+        .map_err(RegistryError::Store)
     }
 
     pub fn record_hold_acknowledged(&self, incident_id: &str) -> Result<(), RegistryError> {
@@ -423,24 +421,23 @@ impl RegistryStore {
     }
 
     pub fn clear_incident_if_started(&self, incident_id: &str) -> Result<(), RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                if tx.execute(
-                    "DELETE FROM hub_reconcile_incident
+        self.with_reconcile_changes(|tx| {
+            if tx.execute(
+                "DELETE FROM hub_reconcile_incident
                 WHERE incident_id=?1 AND hold_acknowledged=1 AND start_acknowledged=1",
-                    [incident_id],
-                )? != 1
-                {
-                    return Err(permission_unavailable());
-                }
-                status::complete(tx, incident_id)?;
-                tx.execute(
-                    "DELETE FROM pending_reconcile WHERE incident_id=?1",
-                    [incident_id],
-                )?;
-                Ok(())
-            })
-            .map_err(RegistryError::Store)
+                [incident_id],
+            )? != 1
+            {
+                return Err(permission_unavailable());
+            }
+            status::complete(tx, incident_id)?;
+            tx.execute(
+                "DELETE FROM pending_reconcile WHERE incident_id=?1",
+                [incident_id],
+            )?;
+            Ok(())
+        })
+        .map_err(RegistryError::Store)
     }
 
     pub fn preserve_pre_reconcile_backup(
@@ -506,20 +503,19 @@ impl RegistryStore {
         from: i64,
         to: i64,
     ) -> Result<(), RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                if to <= from
-                    || tx.execute(
-                        "UPDATE pending_reconcile SET step=?3 WHERE incident_id=?1 AND step=?2",
-                        params![incident_id, from, to],
-                    )? != 1
-                {
-                    return Err(stale());
-                }
-                status::progress(tx, incident_id, "replay_local", 1)?;
-                Ok(())
-            })
-            .map_err(RegistryError::Store)
+        self.with_reconcile_changes(|tx| {
+            if to <= from
+                || tx.execute(
+                    "UPDATE pending_reconcile SET step=?3 WHERE incident_id=?1 AND step=?2",
+                    params![incident_id, from, to],
+                )? != 1
+            {
+                return Err(stale());
+            }
+            status::progress(tx, incident_id, "replay_local", 1)?;
+            Ok(())
+        })
+        .map_err(RegistryError::Store)
     }
 
     pub fn update_reconcile_plan(
@@ -527,24 +523,23 @@ impl RegistryStore {
         incident_id: &str,
         plan: &Value,
     ) -> Result<(), RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                if tx.execute(
-                    "UPDATE pending_reconcile SET plan=?2 WHERE incident_id=?1 AND step=1",
-                    params![incident_id, plan.to_string()],
-                )? != 1
-                {
-                    return Err(stale());
-                }
-                status::progress(
-                    tx,
-                    incident_id,
-                    "replay_local",
-                    1 + status::applied_count(plan),
-                )?;
-                Ok(())
-            })
-            .map_err(RegistryError::Store)
+        self.with_reconcile_changes(|tx| {
+            if tx.execute(
+                "UPDATE pending_reconcile SET plan=?2 WHERE incident_id=?1 AND step=1",
+                params![incident_id, plan.to_string()],
+            )? != 1
+            {
+                return Err(stale());
+            }
+            status::progress(
+                tx,
+                incident_id,
+                "replay_local",
+                1 + status::applied_count(plan),
+            )?;
+            Ok(())
+        })
+        .map_err(RegistryError::Store)
     }
 
     pub fn verify_reconcile_backup(
@@ -580,7 +575,7 @@ impl RegistryStore {
         {
             return Err(stale_report());
         }
-        self.with_where_changes(|tx| {
+        self.with_reconcile_and_where_changes(|tx| {
             let Some(open) = incident(tx)? else { return Err(stale()); };
             if open.identity.incident_id != checkpoint.incident_id
                 || open.identity.fleet_id != checkpoint.fleet_id

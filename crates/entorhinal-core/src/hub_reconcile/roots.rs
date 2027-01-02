@@ -44,7 +44,7 @@ impl RegistryStore {
         plan: &Value,
         now: i64,
     ) -> Result<(), RegistryError> {
-        self.with_where_changes(|tx| {
+        self.with_reconcile_and_where_changes(|tx| {
             let mut plan = plan.clone();
             let mut rows: Roots =
                 serde_json::from_value(plan["roots"].clone()).map_err(decode_error)?;

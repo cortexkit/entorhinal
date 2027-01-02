@@ -111,29 +111,27 @@ impl RegistryStore {
         phase: &str,
         now: i64,
     ) -> Result<bool, RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                Ok(tx.execute(
-                    "UPDATE hub_recovery_incident SET finished_phase=?2,finished_at=?3
+        self.with_reconcile_changes(|tx| {
+            Ok(tx.execute(
+                "UPDATE hub_recovery_incident SET finished_phase=?2,finished_at=?3
              WHERE incident_id=?1 AND finished_at IS NULL",
-                    params![id, phase, now],
-                )? != 0)
-            })
-            .map_err(RegistryError::Store)
+                params![id, phase, now],
+            )? != 0)
+        })
+        .map_err(RegistryError::Store)
     }
 
     /// End an abandoned recovery that Connected Devices has never heard of.
     /// It can't report an end for it, and nothing is paused there.
     pub fn finish_unknown_hub_recovery(&self, id: &str, now: i64) -> Result<bool, RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                Ok(tx.execute(
-                    "UPDATE hub_recovery_incident SET finished_phase='overridden',finished_at=?2
+        self.with_reconcile_changes(|tx| {
+            Ok(tx.execute(
+                "UPDATE hub_recovery_incident SET finished_phase='overridden',finished_at=?2
              WHERE incident_id=?1 AND abandoned=1 AND finished_at IS NULL",
-                    params![id, now],
-                )? != 0)
-            })
-            .map_err(RegistryError::Store)
+                params![id, now],
+            )? != 0)
+        })
+        .map_err(RegistryError::Store)
     }
 
     pub fn hub_recovery_starts_to_clean(

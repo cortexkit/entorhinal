@@ -392,7 +392,7 @@ impl RegistryStore {
     }
 
     pub fn hub_leave_finalize(&self, key: &str, id: &str) -> Result<bool, RegistryError> {
-        self.db.with_conn_fenced(|tx| {
+        self.with_reconcile_changes(|tx| {
             let active = match finalizing(tx, key, id)? {
                 Ok(Some(active)) => active,
                 Ok(None) => return Ok(Ok(false)),

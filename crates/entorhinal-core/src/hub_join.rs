@@ -237,7 +237,7 @@ impl RegistryStore {
     }
 
     pub fn reset_for_hub_join(&self, from: i64, to: i64) -> Result<(), RegistryError> {
-        self.with_where_changes(|tx| {
+        self.with_reconcile_and_where_changes(|tx| {
             let count = pending_writes(tx)?;
             if count != 0 {
                 return Ok(Err(unsettled(count)));

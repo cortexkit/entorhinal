@@ -109,7 +109,7 @@ impl RegistryStore {
     /// a backup. Preserves `role_gen_high_water` across the reset and records
     /// `target_position` so local roots wait until the tail replays past it.
     pub fn prepare_kept_hub_rejoin(&self, target_position: i64) -> Result<bool, RegistryError> {
-        self.with_where_changes(|tx| {
+        self.with_reconcile_and_where_changes(|tx| {
             let eligible = tx.query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM computer_replacement

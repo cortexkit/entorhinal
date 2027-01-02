@@ -8,6 +8,7 @@ use crate::{
         callosum::{HoldOutcome, PermissionRecoveryClient, PermissionRecoveryStatus},
         APPLY, REPORT, STATUS,
     },
+    served_vectors::bus_changes_tests::{reconcile_token, Published, KEYS},
     RouteAdmission, RouteKey,
 };
 
@@ -565,9 +566,46 @@ async fn hub_reconcile_split_detection_durably_acknowledges_only_a_held_reply() 
         hub_id: "ab".repeat(32),
         installed: store.reconcile_installed_log().unwrap().unwrap(),
     });
+    let mut handler = ProjectsHandler::with_runtime("reconcile-marker".into(), || 123_456);
+    handler.store = scratch.1.clone();
+    handler.health = tail.health.clone();
+    handler.commits = tail.commits.clone();
+    let mut published = Published::start(&handler, Arc::default());
+    let startup = published.take(KEYS).await;
+    let empty = reconcile_token(&startup["hub.reconcile"]);
+    published.idle().await;
+
     tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
     let waiting = store.hub_reconcile_incident().unwrap().unwrap();
     assert!(!waiting.hold_acknowledged);
+    assert_eq!(
+        handler.health.hub.movement.fence_cause(),
+        Some("hub_log_gap")
+    );
+    assert_ne!(published.next_reconcile_token().await, empty);
+
+    // Keep the hub behind and refuse the next hold too. The fenced tail
+    // must not wake itself into checking again before the retry timer.
+    tail.link.transport.entries.lock().unwrap().clear();
+    *recovery.hold.lock().unwrap() = Some(Ok(HoldOutcome::GroupNotReady));
+    {
+        let checked = wait_until(|| recovery.events.lock().unwrap().len() >= 4);
+        let mut fenced = std::pin::pin!(tail.wait_for_fence_resolution());
+        tokio::select! {
+            _ = checked => (),
+            _ = &mut fenced => panic!("the tail left its fence"),
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut fenced)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            recovery.events.lock().unwrap().len(),
+            4,
+            "fence rechecked without a wakeup"
+        );
+    }
     tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
     let held = store.hub_reconcile_incident().unwrap().unwrap();
     assert_eq!(held.identity, waiting.identity);
@@ -575,8 +613,16 @@ async fn hub_reconcile_split_detection_durably_acknowledges_only_a_held_reply() 
     assert!(!held.start_acknowledged);
     assert_eq!(
         *recovery.events.lock().unwrap(),
-        ["capability", "hold", "capability", "hold"]
+        [
+            "capability",
+            "hold",
+            "capability",
+            "hold",
+            "capability",
+            "hold"
+        ]
     );
+    handler.stop_bus_changes().await;
 }
 
 #[tokio::test]
@@ -720,6 +766,67 @@ async fn hub_reconcile_applies_confirmed_changes_and_preserves_backup_floors_and
         .await
         .unwrap();
     handler.stop_hub_tail().await;
+}
+
+#[tokio::test]
+async fn bus_changes_reconcile_tracks_apply_and_permissions_but_not_progress() {
+    let (_scratch, log, mut handler, _recovery) = fixture().await;
+    // Drive replay explicitly so the publisher sees each committed boundary.
+    handler.hub_switch = None;
+    let store = handler.hub_sql().test_store();
+    let mut published = Published::start(&handler, Arc::default());
+    let initial = published.take(KEYS).await;
+    let open = reconcile_token(&initial["hub.reconcile"]);
+    published.idle().await;
+
+    let params = review(&handler).await;
+    let running = result(request(&handler, APPLY, params).await);
+    let applying = published.next_reconcile_token().await;
+    assert_ne!(open, applying);
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["done"], 0);
+    published.idle().await;
+
+    let fault_store = store.clone();
+    *log.link.transport.reconcile_fault.lock().unwrap() = Some(Arc::new(move || {
+        fault_store.pending_hub_reconcile().unwrap().unwrap().step == 1
+    }));
+    let pending = store.pending_hub_reconcile().unwrap().unwrap();
+    let retry = log
+        .continue_reconcile(pending, Instant::now() + READ_BUDGET)
+        .await
+        .unwrap_err();
+    assert_eq!(retry.code, "hub_unavailable");
+    let status_after_progress = store.hub_reconcile_status().unwrap().unwrap();
+    assert_eq!(status_after_progress.done, 1);
+    assert_eq!(status_after_progress.phase.as_deref(), Some("replay_local"));
+    // Journal commits can wake the publisher even if the reconcile facts did
+    // not change. Make it read the new progress before checking for puts.
+    handler.commits.notify_waiters();
+    published.idle().await;
+    published.assert_no_reconcile_put();
+
+    *log.link.transport.reconcile_fault.lock().unwrap() = None;
+    let pending = store.pending_hub_reconcile().unwrap().unwrap();
+    log.continue_reconcile(pending, Instant::now() + READ_BUDGET)
+        .await
+        .unwrap();
+    let applied = published.next_reconcile_token().await;
+    assert_ne!(applying, applied);
+    assert_eq!(status(&handler).await["state"], "waiting_permissions");
+
+    let id = running["incident_id"].as_str().unwrap();
+    assert!(crate::hub_recovery::finish(
+        &handler.served_hub_sql(),
+        id,
+        crate::hub_reconcile::callosum::TerminalPhase::Complete,
+        Instant::now() + READ_BUDGET,
+    )
+    .await
+    .unwrap());
+    assert_ne!(applied, published.next_reconcile_token().await);
+    assert_eq!(status(&handler).await["state"], "done");
+    handler.stop_bus_changes().await;
 }
 
 #[tokio::test]

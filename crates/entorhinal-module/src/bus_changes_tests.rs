@@ -109,6 +109,28 @@ impl Published {
         (key, serde_json::from_slice(&bytes).unwrap())
     }
 
+    pub(crate) async fn next_reconcile_token(&mut self) -> String {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (key, value) = self.next_put().await;
+                if key == "hub.reconcile" {
+                    return reconcile_token(&value).to_owned();
+                }
+            }
+        })
+        .await
+        .expect("publisher did not put hub.reconcile")
+    }
+
+    pub(crate) fn assert_no_reconcile_put(&mut self) {
+        while let Ok((key, _)) = self.puts.try_recv() {
+            assert_ne!(
+                key, "hub.reconcile",
+                "progress rewrote the reconcile marker"
+            );
+        }
+    }
+
     pub(crate) async fn take(&mut self, expected: &[&str]) -> BTreeMap<String, Value> {
         let mut values = BTreeMap::new();
         for _ in expected {
@@ -134,6 +156,13 @@ impl Published {
             Err(mpsc::error::TryRecvError::Empty)
         ));
     }
+}
+
+pub(crate) fn reconcile_token(value: &Value) -> &str {
+    let token = value["token"].as_str().expect("missing reconcile token");
+    assert!(entorhinal_catalog::is_hex(token, 32), "{value}");
+    assert_eq!(*value, json!({"token":token}));
+    token
 }
 
 #[tokio::test]
@@ -445,6 +474,7 @@ pub(crate) const KEYS: &[&str] = &[
     "catalog.install",
     "catalog.status",
     "fleet_epoch",
+    "hub.reconcile",
     "mail",
     "profile",
     "project.removal",

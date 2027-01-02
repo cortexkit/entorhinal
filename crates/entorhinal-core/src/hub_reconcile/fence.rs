@@ -73,31 +73,30 @@ impl RegistryStore {
         replacement: Option<(&str, u64)>,
         now: i64,
     ) -> Result<FenceResolution, RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                if history(tx)?.as_ref() != Some(compared)
-                    || (same_hub && incident(tx)?.is_some_and(|open| open.hold_acknowledged))
-                {
-                    return Ok(FenceResolution::Unchanged);
-                }
-                end(tx, &compared.incident)?;
-                let Some((hub, head)) = replacement else {
-                    return Ok(FenceResolution::Ended);
-                };
-                let mut identity = compared.incident.clone();
-                identity.incident_id = crate::hub_leave::new_id()
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-                identity.hub_id = hub.to_owned();
-                insert_incident(
-                    tx,
-                    &identity,
-                    Cause::ListsParted,
-                    now,
-                    compared.installed.applied - compared.installed.base,
-                    Some(head),
-                )?;
-                Ok(FenceResolution::Replaced(incident(tx)?.ok_or_else(stale)?))
-            })
-            .map_err(RegistryError::Store)
+        self.with_reconcile_changes(|tx| {
+            if history(tx)?.as_ref() != Some(compared)
+                || (same_hub && incident(tx)?.is_some_and(|open| open.hold_acknowledged))
+            {
+                return Ok(FenceResolution::Unchanged);
+            }
+            end(tx, &compared.incident)?;
+            let Some((hub, head)) = replacement else {
+                return Ok(FenceResolution::Ended);
+            };
+            let mut identity = compared.incident.clone();
+            identity.incident_id = crate::hub_leave::new_id()
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            identity.hub_id = hub.to_owned();
+            insert_incident(
+                tx,
+                &identity,
+                Cause::ListsParted,
+                now,
+                compared.installed.applied - compared.installed.base,
+                Some(head),
+            )?;
+            Ok(FenceResolution::Replaced(incident(tx)?.ok_or_else(stale)?))
+        })
+        .map_err(RegistryError::Store)
     }
 }

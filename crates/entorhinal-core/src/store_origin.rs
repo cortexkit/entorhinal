@@ -279,7 +279,7 @@ impl RegistryStore {
             IdentityRefresh::default()
         };
         let mut replacement = self.replacement.write().expect("replacement lock");
-        let adopted = self.db.with_conn_fenced(|tx| {
+        let adopted = self.with_reconcile_changes(|tx| {
             let origin = recorded_origin(tx)?;
             let Some(origin) = origin.filter(|id| id != daemon) else { return Ok(false); };
             if !same_machine {

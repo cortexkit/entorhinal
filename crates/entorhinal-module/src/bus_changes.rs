@@ -58,7 +58,7 @@ struct Generation<'a> {
 }
 
 #[derive(Serialize)]
-struct Profile<'a> {
+struct Token<'a> {
     token: &'a str,
 }
 
@@ -394,7 +394,9 @@ impl Worker {
             }
             // The store may have opened or been replaced after the worker started.
             // Attach the wakeup before reading the committed marker.
-            store.set_waiting_change_listener(Arc::new(move || commits.notify_waiters()));
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || commits.notify_waiters());
+            store.set_waiting_change_listener(wake.clone());
+            store.set_reconcile_change_listener(wake);
             let profile = store
                 .user_get(UserGetRequest::default())
                 .map_err(|e| e.to_string())?;
@@ -447,7 +449,9 @@ impl Worker {
                     incarnation: &incarnation,
                 })?,
             );
-            values.insert("profile", encode(&Profile { token })?);
+            values.insert("profile", encode(&Token { token })?);
+            let token = store.hub_reconcile_token().map_err(|e| e.to_string())?;
+            values.insert("hub.reconcile", encode(&Token { token: &token })?);
             values.insert(
                 "catalog.install",
                 encode(&Generation {
@@ -1036,7 +1040,7 @@ pub(super) mod tests {
             br#"{"generation":9,"incarnation":"abc"}"#
         );
         assert_eq!(
-            encode(&Profile { token: "u1:abc" }).unwrap(),
+            encode(&Token { token: "u1:abc" }).unwrap(),
             br#"{"token":"u1:abc"}"#
         );
         assert_eq!(
@@ -1049,7 +1053,7 @@ pub(super) mod tests {
                 incarnation: &"f".repeat(32),
             })
             .unwrap(),
-            encode(&Profile {
+            encode(&Token {
                 token: &format!("u1:{}", "f".repeat(64)),
             })
             .unwrap(),
@@ -1060,7 +1064,7 @@ pub(super) mod tests {
         ] {
             assert!(value.len() < 512);
         }
-        assert!(encode(&Profile {
+        assert!(encode(&Token {
             token: &"x".repeat(512)
         })
         .is_err());

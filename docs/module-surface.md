@@ -185,17 +185,19 @@ owning operation for data.
 | `agents` | `{"generation":N,"incarnation":"…"}` | `agent.changes`: newest identity-change journal sequence, excluding project-only writes. |
 | `agent.waiting` | `{"generation":N,"incarnation":"…"}` | `agent.waiting_for` and `agent.where_many`: the machine-local waiting revision, advanced when a waiting row is added, removed or changes reason or refusal detail. |
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
+| `hub.reconcile` | `{"token":"…"}` (32 lower-case hex digits) | `hub.reconcile_status`: re-read when the incident, apply state, error code or permission recovery completion changes. Replay progress alone does not change the token. |
 | `catalog.status` | `{"generation":N}` | `catalog.status_watch`: the process-local pinned-version status generation. |
 | `catalog.install` | `{"generation":N,"incarnation":"…"}` | `catalog.install_generation`: the machine-local install generation revision. Re-read after the marker changes. |
 | `fleet_epoch` | `{"generation":N,"incarnation":"…"}` | `fleet.epoch_current`: advances when the verified committed hub epoch or highest committed epoch held here changes. |
 
 One background task publishes all keys on startup.
-It wakes on journal commits, waiting row changes, catalog status and install-generation
+It wakes on journal commits, reconciliation state changes, waiting row changes, catalog status and install-generation
 changes, and fleet epoch cache changes, and publishes only values that differ from its last
 successful puts. When the bus connection changes, it republishes every key.
 Role updates do not wake it. It uses a separate SubcConsumer client connection
-and BusClient credentials, not the module's
-registered connection. A missing bucket or unavailable bus is retryable with
+and BusClient credentials, not the module's registered connection. This local
+account connection keeps publishing even when shared hub writes are fenced.
+A missing bucket or unavailable bus is retryable with
 1-second exponential backoff capped at 60 seconds: one warning starts the
 outage and one recovery message reports the failed-attempt count. Nothing is
 published without an open store. Stores from another machine do not publish.

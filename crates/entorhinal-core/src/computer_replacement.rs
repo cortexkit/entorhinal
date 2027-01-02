@@ -384,8 +384,7 @@ impl RegistryStore {
     ) -> Result<KeptReleaseReport, RegistryError> {
         let mut cached = self.replacement.write().expect("replacement lock");
         let row = self
-            .db
-            .with_conn_fenced(|tx| {
+            .with_reconcile_changes(|tx| {
                 let Some(mut row) = pending_kept(tx, replacement_id, at_ms, false)? else {
                     return Ok(None);
                 };

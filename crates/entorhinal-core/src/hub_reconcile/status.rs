@@ -1,4 +1,5 @@
 use super::*;
+use crate::{where_notify::Listener, StoreError};
 
 pub(crate) const V82_HUB_RECONCILE_STATUS: &str = r#"
 CREATE TABLE hub_reconcile_status (
@@ -64,27 +65,117 @@ impl RegistryStore {
         })
     }
 
+    /// An opaque revision for the durable state an app should re-read, not for
+    /// every replay checkpoint. Read all inputs in one statement so a commit
+    /// cannot mix facts from either side of a transition.
+    pub fn hub_reconcile_token(&self) -> Result<String, RegistryError> {
+        self.read(|conn| {
+            let facts = marker_facts(conn)?;
+            let hash = entorhinal_catalog::sha256_hex(crate::shared_entry::canonical_bytes(&facts));
+            Ok(hash[..32].to_owned())
+        })
+    }
+
+    /// Install a nonblocking signal shared by store clones. It must not retain
+    /// the store; the publisher reads the committed marker on its own task.
+    pub fn set_reconcile_change_listener(&self, listener: Listener) {
+        *self.reconcile_change_listener.lock().unwrap() = Some(listener);
+    }
+
+    pub(crate) fn with_reconcile_changes<T>(
+        &self,
+        action: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        self.reconcile_write(action, false)
+    }
+
+    pub(crate) fn with_reconcile_and_where_changes<T>(
+        &self,
+        action: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        self.reconcile_write(action, true)
+    }
+
+    fn reconcile_write<T>(
+        &self,
+        action: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+        where_changes: bool,
+    ) -> Result<T, StoreError> {
+        let mut changed = false;
+        let work = |tx: &Transaction<'_>| {
+            // Compare inside the write transaction so a concurrent commit can't
+            // invent a change. A fenced tail also listens for commits: waking
+            // it after a no-op recheck would cause it to recheck again at once.
+            let before = marker_facts(tx)?;
+            let writes = tx.total_changes();
+            let result = action(tx)?;
+            changed = tx.total_changes() != writes && marker_facts(tx)? != before;
+            Ok(result)
+        };
+        let result = if where_changes {
+            self.with_where_changes(work)
+        } else {
+            self.db.with_conn_fenced(work)
+        };
+        if result.is_ok() && changed {
+            // The publisher may have subscribed during the transaction, before
+            // its startup read could see this commit.
+            let listener = self.reconcile_change_listener.lock().unwrap().clone();
+            if let Some(listener) = listener {
+                listener();
+            }
+        }
+        result
+    }
+
     pub fn record_hub_reconcile_error(
         &self,
         incident_id: &str,
         terminal: bool,
         error: &Value,
     ) -> Result<bool, RegistryError> {
-        self.db
-            .with_conn_fenced(|tx| {
-                Ok(tx.execute(
-                    "UPDATE hub_reconcile_status SET state=?2,error_json=?3,
+        self.with_reconcile_changes(|tx| {
+            Ok(tx.execute(
+                "UPDATE hub_reconcile_status SET state=?2,error_json=?3,
                      updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER)
                      WHERE incident_id=?1 AND state='running'",
-                    params![
-                        incident_id,
-                        if terminal { "failed" } else { "running" },
-                        error.to_string()
-                    ],
-                )? == 1)
-            })
-            .map_err(RegistryError::Store)
+                params![
+                    incident_id,
+                    if terminal { "failed" } else { "running" },
+                    error.to_string()
+                ],
+            )? == 1)
+        })
+        .map_err(RegistryError::Store)
     }
+}
+
+fn marker_facts(conn: &Connection) -> rusqlite::Result<Value> {
+    conn.query_row(
+        "SELECT i.incident_id,i.cause,p.incident_id,s.incident_id,s.state,
+                CASE WHEN json_type(s.error_json,'$.code')='text'
+                     THEN json_extract(s.error_json,'$.code') END,
+                EXISTS(SELECT 1 FROM hub_recovery_incident r
+                       WHERE r.incident_id=coalesce(p.incident_id,i.incident_id,s.incident_id)
+                         AND r.finished_at IS NOT NULL)
+         FROM (SELECT 1 AS id) base
+         LEFT JOIN hub_reconcile_incident i USING(id)
+         LEFT JOIN pending_reconcile p USING(id)
+         LEFT JOIN hub_reconcile_status s USING(id)",
+        [],
+        |r| {
+            let text = |index| r.get::<_, Option<String>>(index);
+            Ok(json!({
+                "open_incident_id": text(0)?,
+                "open_cause": text(1)?,
+                "pending_incident_id": text(2)?,
+                "saved_incident_id": text(3)?,
+                "state": text(4)?,
+                "error_code": text(5)?,
+                "permission_recovery_finished": r.get::<_, bool>(6)?,
+            }))
+        },
+    )
 }
 
 pub(super) fn read(conn: &Connection) -> rusqlite::Result<Option<ReconcileStatus>> {
