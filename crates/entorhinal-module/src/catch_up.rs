@@ -669,12 +669,17 @@ fn log_switch_result<T>(last: &mut Option<String>, result: &Result<T, HandlerErr
 }
 
 /// The switch gate's warning for `error`, with its underlying cause when it
-/// carries one (such as the vault client's reason a key read failed).
+/// carries one (such as the vault client's reason a key read failed), and the
+/// computers it waits for, so the log says which one to look at.
 fn switch_gate_line(error: &HandlerError) -> String {
-    match error.cause() {
-        Some(cause) => format!("switch gate: {}: {}: {cause}", error.code, error.message),
-        None => format!("switch gate: {}: {}", error.code, error.message),
+    let mut line = format!("switch gate: {}: {}", error.code, error.message);
+    if let Some(cause) = error.cause() {
+        line.push_str(&format!(": {cause}"));
     }
+    if let Some(computers) = error.detail.as_ref().and_then(|d| d.get("computers")) {
+        line.push_str(&format!(": {computers}"));
+    }
+    line
 }
 
 #[cfg(test)]

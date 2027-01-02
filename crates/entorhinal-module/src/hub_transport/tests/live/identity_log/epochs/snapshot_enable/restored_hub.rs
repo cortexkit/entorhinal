@@ -398,7 +398,10 @@ impl Machine {
 
 fn vault(rig: &IdentityRig, own: &str) -> ScopedVault {
     let fleet = Arc::new(Fleet::default());
-    roster(&fleet, rig, &[own]);
+    // Another computer of the account is paired, but follows its own list. It
+    // never says here what it can read, so it must not hold up this one.
+    let other = if own == A { B } else { A };
+    roster(&fleet, rig, &[own, other]);
     ScopedVault {
         keys: Arc::new(Vault {
             own: own.into(),

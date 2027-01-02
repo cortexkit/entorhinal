@@ -1330,7 +1330,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .movement
             .join_applying
             .load(Ordering::Acquire);
-        self.require_members_shared_op(op, applied, false, skip_self, deadline)
+        self.require_members_shared_op(op, applied, skip_self, deadline)
             .await
     }
 
@@ -1350,7 +1350,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         head: u64,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        self.require_members_shared_op(op, head, true, true, deadline)
+        self.require_members_shared_op(op, head, true, deadline)
             .await
     }
 
@@ -1358,14 +1358,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         &self,
         op: &str,
         applied: u64,
-        bootstrap: bool,
         skip_self: bool,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.require_members_shared_op_with(
             op,
             applied,
-            bootstrap,
             skip_self,
             |key| async move { self.kv_fence_entry(&key, deadline).await },
             deadline,
@@ -1377,7 +1375,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         &self,
         op: &str,
         applied: u64,
-        bootstrap: bool,
         skip_self: bool,
         fetch_kv: F,
         deadline: Instant,
@@ -1412,13 +1409,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 let Some(bytes) = fetch_kv(key.clone()).await?.and_then(|entry| entry.value) else {
                     // A paired computer publishes both a key entry in the log
                     // and its `node.<id>` advertisement only after joining this
-                    // hub. During live writes (not initial empty-hub bootstrap)
-                    // a peer with neither is not following this hub's log yet,
-                    // so it must not block fleet writes or joins.
-                    return Ok(!bootstrap
-                        && !self
-                            .membership
-                            .published_in_open_episode(&box_id, episode, applied));
+                    // hub. A peer with neither is not following this hub's log
+                    // yet, so it must not block fleet writes or joins. In an
+                    // empty hub that is every peer: nobody can have advertised
+                    // there, so waiting for them would never end.
+                    return Ok(!self
+                        .membership
+                        .published_in_open_episode(&box_id, episode, applied));
                 };
                 let record = self
                     .verify_kv(&key, &bytes, Sight::SharedOpSupport, deadline)
