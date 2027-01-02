@@ -119,8 +119,6 @@ pub(super) fn render_filing(
     context: &CardContext,
 ) -> Result<crate::consent_words::Filing, AgentMutationError> {
     use crate::consent_words::{CardText, Filing};
-    let removing =
-        row.identity.tool == "catalog_install" && context.target_scope["operation"] == "remove";
     let (action, title_code, prompt_code) = match row.identity.tool.as_str() {
         "projects_create_workspace" => (
             "create workspace",
@@ -132,7 +130,7 @@ pub(super) fn render_filing(
             "register_project_title",
             "register_project_prompt",
         ),
-        "catalog_install" => (
+        "catalog_install" if context.target_scope["operation"] == "install" => (
             "install catalog packages",
             "install_packages_title",
             "install_packages_prompt",
@@ -170,7 +168,7 @@ pub(super) fn render_filing(
     let key = external_key(&row.identity);
     let (caller, target) = (&context.caller_label, &context.target_label);
     let values = json!({"caller":caller,"target":target});
-    let mut title = CardText::phrase(
+    let title = CardText::phrase(
         format!("{caller}: {action} {target}"),
         title_code,
         values.clone(),
@@ -180,16 +178,6 @@ pub(super) fn render_filing(
         prompt_code,
         values,
     );
-    if removing {
-        use entorhinal_core::catalog_agent::{removal_summary, RemovedPackage};
-        let invalid = || domain_error("invalid_request", "missing package drops in removal target");
-        let drops: Vec<RemovedPackage> =
-            serde_json::from_value(context.target_scope["target"]["drops"].clone())
-                .map_err(|_| invalid())?;
-        let subject = drops.first().ok_or_else(invalid)?;
-        title.english = format!("Remove {} from {}", subject.label(), context.caller_label);
-        prompt.english = removal_summary(&context.caller_label, &drops);
-    }
     if context.policy == CardPolicy::PublisherCheck {
         let check = if context.target_scope["fleet"] == true {
             CardText::literal(
@@ -208,7 +196,7 @@ pub(super) fn render_filing(
         );
         prompt = CardText::join("sentences", " ", vec![prompt, folder]);
     }
-    let mut complete = context.words && !removing && title.valid() && prompt.valid();
+    let mut complete = context.words && title.valid() && prompt.valid();
     let mut words = json!({"title":title.words,"prompt":prompt.words,"target":{"label":"as_written"},"options":option_words});
     let mut fact_words = Vec::new();
     let mut fact_labels = Vec::new();
@@ -242,7 +230,7 @@ pub(super) fn render_filing(
             }
         }
     }
-    if row.identity.tool == "catalog_install" && !removing {
+    if row.identity.tool == "catalog_install" {
         let checks: Vec<entorhinal_core::catalog_agent::ConsumerCheck> =
             serde_json::from_value(context.target_scope["target"]["prepared"]["checks"].clone())
                 .map_err(|_| {

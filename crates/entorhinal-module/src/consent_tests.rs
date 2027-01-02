@@ -490,6 +490,27 @@ fn decoder_port_validates_optional_applies_to_tokens() {
 }
 
 #[test]
+fn render_card_refuses_catalog_operations_other_than_install() {
+    let f = Fixture::new();
+    let row = f.row("catalog_install", "example-key");
+    let mut context = context();
+    context.target_scope = json!({"target": {
+        "prepared": {"checks": [], "packages": []},
+        "drops": [{"name":"@example/plant-list", "version":"1.0.0"}]
+    }});
+    let unknown = render_card(&f.row("example_tool", "example-key"), &context).unwrap_err();
+    assert_eq!(unknown.code, "invalid_request");
+    assert_eq!(render_card(&row, &context).unwrap_err(), unknown);
+    for operation in [json!("remove"), json!("review"), json!(true)] {
+        context.target_scope["operation"] = operation;
+        assert_eq!(render_card(&row, &context).unwrap_err(), unknown);
+    }
+
+    context.target_scope["operation"] = json!("install");
+    assert!(render_card(&row, &context).is_ok());
+}
+
+#[test]
 fn render_card_everyday_and_omits_removed_publisher_always_option() {
     let f = Fixture::new();
     let row = f.row("projects_register", "everyday-key");
