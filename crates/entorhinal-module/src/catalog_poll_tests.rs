@@ -107,6 +107,7 @@ impl Fixture {
             feed_deltas: Mutex::default(),
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
+            commits: Arc::default(),
             sources: Arc::new(move |store, scope| {
                 CatalogTrust::with_client(
                     store,

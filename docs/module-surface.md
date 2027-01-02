@@ -84,7 +84,7 @@ database unchanged.
 ## Capabilities
 
 entorhinal provides `project-identity/v1`, `agent-identity/v1`, `agent-current-sessions/v1`,
-`permissions/v1`, `grant-revoke/v1` and `tool-provider/v1` (with the call-modes capability of the
+`permissions/v1`, `grant-revoke/v1`, `themes/v1` and `tool-provider/v1` (with the call-modes capability of the
 tool-provider role). It requires none. Shared registry state lives on the hub;
 reads use the local store and watches. Fonso moves use engram's session door
 to carry data, not to coordinate the move.
@@ -272,6 +272,34 @@ the scope, package count, full release digest and any asking-device label. It
 shortens the package list to fit and refuses with `operator_summary_too_long`
 only if the heading, digest and label alone exceed the operator summary limit.
 Single-package `catalog.publish` remains Direct only.
+
+## Themes
+
+All `theme.*` operations require an unscoped Direct route on this computer.
+Alfonso checks the live manifest for `themes/v1` before sending any of them.
+They are not available to flows or paired apps. Installing and removing only
+change local looks and neither executes theme code nor grants access, so neither
+asks for Verify it's you. Publishing still uses the Catalog release operations.
+
+| Operation | Mode | Result |
+|---|---|---|
+| `theme.available {query?, cursor?, limit?}` | Query | One page, `{themes, cursor?, skipped?}`. Each valid row has `{name, version, title, summary, publisher: {scope, first_party}, forked_from?, pattern?, modes, previews, installed?}`. Previews are keyed by mode with `{sha256, bytes}`; `installed` is `{version}` for a locally usable theme. `skipped` counts unreadable rows in this page. |
+| `theme.preview {sha256}` | Query | `{sha256, bytes, data}` for a preview still served by the registry. Accepts any 64-hex digest, verifies it and the preview's PNG header, and returns at most 614,400 bytes as standard base64 in `data`. |
+| `theme.install {name, version?}` | Mutation | An installed row, described below. Defaults to the highest listed version. With an exact version, `listed` is `null` if the look could not be checked. The same locally installed exact version is returned without a network request. |
+| `theme.read {name, path, offset?, sha256?}` | Query | `{sha256, offset, bytes, total, data}`. `offset` defaults to 0; `bytes` counts the returned raw bytes, at most 1,048,576, and `data` carries those bytes as standard base64. Pass the first response's hash to subsequent calls so a replacement returns `theme_changed` instead of mixing file versions. |
+| `theme.installed {}` | Query | `{themes}` from this computer's store; does not contact the registry. |
+| `theme.remove {name}` | Mutation | `{removed}` is true if the local row was removed, false if it was absent. |
+| `theme.published {}` | Query | `{themes: [{name, versions: [{version, look, reason}]}]}`. The look is `waiting`, `listed` or `refused`; `reason` is a service code or `null`. Only currently publishable scopes and names known to this computer's signed publish cache are queried. Themes published on another computer appear on that computer, not here. |
+
+An installed row has `{name, version, archive_sha256, title, summary, publisher,
+forked_from?, pattern?, modes, listed, files: [{path, bytes, sha256}], state, update?}`.
+`forked_from`, if valid, names the original package as `{name, version}`.
+`pattern` is `wasm` or `js`. An installed row derives it from the verified
+files. If `pattern` is absent from an available row, the service didn't say.
+`state` is `ok`, `withdrawn`, or `removed`; a removed row is kept until
+`theme.remove` but cannot be read. `update: {version}` is present when the last
+successful hourly check found a higher listed version. Watch the `themes` key
+in `entorhinal.changes` to know when to read the inventory again.
 
 ## Withdrawing a published version
 

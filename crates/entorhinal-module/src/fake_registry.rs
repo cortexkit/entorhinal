@@ -142,6 +142,12 @@ impl FakeRegistry {
                     }
                     if reply.chunked {
                         header.push_str("Transfer-Encoding: chunked\r\n\r\n");
+                    } else if reply
+                        .headers
+                        .iter()
+                        .any(|(key, _)| key.eq_ignore_ascii_case("Content-Length"))
+                    {
+                        header.push_str("\r\n");
                     } else {
                         header.push_str(&format!("Content-Length: {}\r\n\r\n", reply.body.len()));
                     }

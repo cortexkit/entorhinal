@@ -1,0 +1,4 @@
+[
+{"case":"local published theme looks","op":"theme.published","principal":{"kind":"direct"},"reply":{"result":{"themes":[{"name":"@example/theme-lantern","versions":[{"look":"waiting","reason":null,"version":"1.2.0"},{"look":"refused","reason":"broken","version":"1.1.0"},{"look":"listed","reason":null,"version":"1.0.0"}]}]}},"request":{}},
+{"case":"paired desktop is not admitted","op":"theme.published","principal":{"kind":"reserved","moduleId":"callosum"},"reply":{"code":"caller_forbidden","detail":null,"message":"Only a direct call on this computer can use themes."},"request":{}}
+]

@@ -64,6 +64,8 @@ pub(crate) use catalog_default_installs::{
 #[path = "served_vectors/catalog_installed.rs"]
 mod catalog_installed;
 mod catalog_retired;
+#[path = "themes/tests.rs"]
+mod themes;
 
 fn journal_legacy_pins(
     store: &RegistryStore,

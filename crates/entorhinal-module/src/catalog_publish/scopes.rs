@@ -28,9 +28,9 @@ enum Unavailable {
 }
 
 #[derive(Serialize)]
-struct Scope {
-    scope: String,
-    registry: String,
+pub(crate) struct Scope {
+    pub scope: String,
+    pub registry: String,
 }
 
 #[derive(Serialize)]
@@ -87,6 +87,24 @@ async fn vault_publishers(
 }
 
 impl ProjectsHandler {
+    pub(crate) async fn theme_publishable_scopes(
+        &self,
+        received: Instant,
+    ) -> Result<Vec<Scope>, HandlerError> {
+        match self.publishable_scopes(received).await {
+            Ok(Reply::Ok { scopes, .. }) => Ok(scopes),
+            Err(Unavailable::VaultUnavailable) => Err(error(
+                "theme_service_unreachable",
+                "The computer could not check its publishing keys.",
+            )),
+            Err(Unavailable::RegistryUnreachable) => Err(error(
+                "theme_service_unreachable",
+                "The theme catalog could not be reached.",
+            )),
+            Ok(Reply::Unavailable { .. }) => unreachable!("unavailability returns an error"),
+        }
+    }
+
     pub(crate) async fn catalog_publishable_scopes(
         &self,
         params: Value,

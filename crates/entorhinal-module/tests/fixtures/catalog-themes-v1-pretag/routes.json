@@ -1,0 +1,1418 @@
+{
+  "cases": [
+    {
+      "name": "receipt-manifest",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "manifest invalid",
+            "detail": {
+              "field": "requires"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-body",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: a theme cannot have body.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_body",
+                  "limit": 0
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-requires",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: a theme cannot have requires.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_requires",
+                  "limit": 0
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-prefix",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/not-theme/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: the package name must start with theme-.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_name_prefix",
+                  "limit": "theme-"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-title",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: a display title is required and may take at most 64 bytes.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_title",
+                  "limit": 64
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-title-address",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: the title cannot contain an address or @.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_title_address",
+                  "limit": "no @, :// or www."
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-summary-address",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: the summary cannot contain an address or @.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_summary_address",
+                  "limit": "no @, :// or www."
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-license",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check ck.json: the license must be CC-BY-4.0.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "ck.json",
+                  "rule": "theme_license",
+                  "limit": "CC-BY-4.0"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-required-json",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: the theme document is missing.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_json_required",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-required-preview",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check preview-light.png: the package needs at least one preview.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "preview-light.png",
+                  "rule": "theme_preview_required",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-unexpected",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check extra.txt: this file is not allowed in a theme.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "extra.txt",
+                  "rule": "theme_unexpected_file",
+                  "limit": 0
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-schema",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: a JSON object with schema alfonso.theme/v1 is required.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_json_schema",
+                  "limit": "alfonso.theme/v1"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-duplicate-json",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: a JSON member name is repeated.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_json_duplicate_key",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-ground-file",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: ground.file does not name a background in the package.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_ground_file",
+                  "limit": "preview-light.png"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-ground-program",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: ground.program does not name a pattern in the package.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_ground_program",
+                  "limit": "pattern.js"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-preview-size",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check preview-light.png: the preview must measure 1280 by 800 pixels.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "preview-light.png",
+                  "rule": "theme_preview_dimensions",
+                  "limit": {
+                    "height": 800,
+                    "width": 1280
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-png-header",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check preview-light.png: a PNG header with nonzero dimensions is required.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "preview-light.png",
+                  "rule": "theme_png_header",
+                  "limit": "PNG IHDR"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-jpeg-header",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.jpg: a JPEG frame header with nonzero dimensions is required.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.jpg",
+                  "rule": "theme_jpeg_header",
+                  "limit": "JPEG SOF"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-background-side",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.png: the background exceeds 8192 pixels on a side.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.png",
+                  "rule": "theme_background_side",
+                  "limit": 8192
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-background-pixels",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.png: the background exceeds 50 million pixels.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.png",
+                  "rule": "theme_background_pixels",
+                  "limit": 50000000
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-background-count",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.png: this mode has more than one background.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.png",
+                  "rule": "theme_background_count",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-pattern-count",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: the package has more than one pattern.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_pattern_count",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-wasm-header",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: a Wasm version 1 header is required.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_wasm_header",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-wasm-section",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: a Wasm section header is invalid.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_wasm_section",
+                  "limit": "bounded v1 section"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-wasm-import",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: a pattern cannot have Wasm imports.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_wasm_imports",
+                  "limit": 0
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-wasm-duplicate",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: a non-custom Wasm section is repeated.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_wasm_duplicate_section",
+                  "limit": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-xml",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: the SVG is not well-formed UTF-8 XML.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_xml",
+                  "limit": "well-formed UTF-8 SVG"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-element",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: the SVG contains an element that is not allowed.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_element",
+                  "limit": "SVG element allowlist"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-attribute",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: the SVG contains an attribute that is not allowed.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_attribute",
+                  "limit": "no base, srcset, ping, action, formaction, poster or data"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-handler",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: the SVG cannot contain an event handler.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_event_handler",
+                  "limit": "no event handlers"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-doctype",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: the SVG cannot have a document type.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_doctype",
+                  "limit": "no document type"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-instruction",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: only an initial XML declaration is allowed.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_processing_instruction",
+                  "limit": "XML declaration only"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-address",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: an SVG address must be a fragment or an allowed raster data picture.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_address",
+                  "limit": "fragment or raster data picture"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-at-rule",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: styles cannot contain CSS at-rules.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_css_at_rule",
+                  "limit": "no CSS at-rules"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-css-function",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: styles cannot use image-set(), image() or src().",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_css_function",
+                  "limit": "no image-set(), image() or src()"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-css-escape",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: styles cannot contain a backslash.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_css_escape",
+                  "limit": "no backslash"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-svg-style-url",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.svg: a style URL must be a fragment or a raster data picture.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.svg",
+                  "rule": "theme_svg_style_url",
+                  "limit": "fragment or raster data picture"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-bytes-theme.json",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check theme.json: the file exceeds its byte limit.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "theme.json",
+                  "rule": "theme_bytes",
+                  "limit": 65536
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-bytes-preview-light.png",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check preview-light.png: the file exceeds its byte limit.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "preview-light.png",
+                  "rule": "theme_bytes",
+                  "limit": 614400
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-bytes-background-light.jpg",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check background-light.jpg: the file exceeds its byte limit.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "background-light.jpg",
+                  "rule": "theme_bytes",
+                  "limit": 4194304
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-bytes-pattern.wasm",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.wasm: the file exceeds its byte limit.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.wasm",
+                  "rule": "theme_bytes",
+                  "limit": 1048576
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "receipt-bytes-pattern.js",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/packages/themes-recorded/theme-grid/1.0.0"
+      },
+      "reply": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "manifest_invalid",
+            "message": "Check pattern.js: the file exceeds its byte limit.",
+            "detail": {
+              "problems": [
+                {
+                  "file": "pattern.js",
+                  "rule": "theme_bytes",
+                  "limit": 262144
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "empty",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes?q=unmatched-theme"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "schema": "ck-catalog-themes/v1",
+          "themes": []
+        },
+        "etag": "\"f65b9bcacce96b9ca60928726a2b35cf9d234ff339289ded05ea1d14baa9d436\""
+      }
+    },
+    {
+      "name": "list",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes?q=recorded"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "schema": "ck-catalog-themes/v1",
+          "themes": [
+            {
+              "name": "@themes-recorded/theme-twilight",
+              "version": "1.0.0",
+              "title": "Grid",
+              "summary": "Synthetic theme fixture",
+              "publisher": {
+                "scope": "themes-recorded",
+                "first_party": false
+              },
+              "modes": [
+                "light",
+                "dark"
+              ],
+              "previews": {
+                "light": {
+                  "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22",
+                  "bytes": 2087
+                },
+                "dark": {
+                  "sha256": "96c47a869f3ca34d07a05d2b16061687eca0c1245fad26c110ea1a048589df38",
+                  "bytes": 2087
+                }
+              },
+              "listed_at": "2030-10-08T09:00:00Z",
+              "pattern": "wasm"
+            },
+            {
+              "name": "@themes-recorded/theme-lantern",
+              "version": "1.0.0",
+              "title": "Grid",
+              "summary": "Synthetic theme fixture",
+              "publisher": {
+                "scope": "themes-recorded",
+                "first_party": false
+              },
+              "modes": [
+                "light"
+              ],
+              "previews": {
+                "light": {
+                  "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22",
+                  "bytes": 2087
+                }
+              },
+              "listed_at": "2030-10-08T09:00:00Z",
+              "forked_from": {
+                "name": "@imaginary-press/theme-lantern",
+                "version": "2.1.0"
+              }
+            }
+          ]
+        },
+        "etag": "\"0cb4fce8f9abd41a132dd89f435e9954e18e5e07b0e4547e01ef9d8b27185428\""
+      }
+    },
+    {
+      "name": "first-page",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes?q=recorded&limit=1"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "schema": "ck-catalog-themes/v1",
+          "themes": [
+            {
+              "name": "@themes-recorded/theme-twilight",
+              "version": "1.0.0",
+              "title": "Grid",
+              "summary": "Synthetic theme fixture",
+              "publisher": {
+                "scope": "themes-recorded",
+                "first_party": false
+              },
+              "modes": [
+                "light",
+                "dark"
+              ],
+              "previews": {
+                "light": {
+                  "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22",
+                  "bytes": 2087
+                },
+                "dark": {
+                  "sha256": "96c47a869f3ca34d07a05d2b16061687eca0c1245fad26c110ea1a048589df38",
+                  "bytes": 2087
+                }
+              },
+              "listed_at": "2030-10-08T09:00:00Z",
+              "pattern": "wasm"
+            }
+          ],
+          "cursor": "WzEsInJlY29yZGVkIiwiMjAzMC0xMC0wOFQwOTowMDowMFoiLCJAdGhlbWVzLXJlY29yZGVkL3RoZW1lLXR3aWxpZ2h0Il0"
+        },
+        "etag": "\"800151d7d2254236ae3adc5d696c56241b55d0ef77cf7c44103ddc18a0c268b7\""
+      }
+    },
+    {
+      "name": "next-page",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes?q=recorded&limit=1&cursor=WzEsInJlY29yZGVkIiwiMjAzMC0xMC0wOFQwOTowMDowMFoiLCJAdGhlbWVzLXJlY29yZGVkL3RoZW1lLXR3aWxpZ2h0Il0"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "schema": "ck-catalog-themes/v1",
+          "themes": [
+            {
+              "name": "@themes-recorded/theme-lantern",
+              "version": "1.0.0",
+              "title": "Grid",
+              "summary": "Synthetic theme fixture",
+              "publisher": {
+                "scope": "themes-recorded",
+                "first_party": false
+              },
+              "modes": [
+                "light"
+              ],
+              "previews": {
+                "light": {
+                  "sha256": "b1cfa05ed3f1965e6a1e4bcffacbb4b904bd019c86745d3db4285365d9144c22",
+                  "bytes": 2087
+                }
+              },
+              "listed_at": "2030-10-08T09:00:00Z",
+              "forked_from": {
+                "name": "@imaginary-press/theme-lantern",
+                "version": "2.1.0"
+              }
+            }
+          ]
+        },
+        "etag": "\"0797aeb5a61dfa21417f662643b7c5d8768f479cfa5ca854fc3f8bc865338031\""
+      }
+    },
+    {
+      "name": "looks",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes/themes-recorded/theme-lantern"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": "1.2.0",
+              "look": "waiting",
+              "reason": null
+            },
+            {
+              "version": "1.1.0",
+              "look": "refused",
+              "reason": "broken"
+            },
+            {
+              "version": "1.0.0",
+              "look": "listed",
+              "reason": null
+            }
+          ]
+        },
+        "etag": "\"79de8037bcf75105a10fb438e116dd825be0bf37d3505237ed39e4b286785fc3\""
+      }
+    },
+    {
+      "name": "looks-pattern",
+      "request": {
+        "method": "GET",
+        "path": "/v1/themes/themes-recorded/theme-twilight"
+      },
+      "reply": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": "1.0.0",
+              "look": "listed",
+              "reason": null,
+              "pattern": "wasm"
+            }
+          ]
+        },
+        "etag": "\"5f4d5244afc46ef5a381f31db8293b3af374f8ca10d413c48819110a12499792\""
+      }
+    },
+    {
+      "name": "report-json",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{"
+      },
+      "reply": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid request",
+            "detail": {
+              "field": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "report-extra",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"reason\":\"other\",\"text\":\"no\"}"
+      },
+      "reply": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid request",
+            "detail": {
+              "field": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "report-id",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{\"id\":\"f\",\"reason\":\"other\"}"
+      },
+      "reply": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid request",
+            "detail": {
+              "field": "id"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "report-reason",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000002\",\"reason\":\"unlisted\"}"
+      },
+      "reply": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid request",
+            "detail": {
+              "field": "reason"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "report-missing",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.2.0/report",
+        "body": "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000003\",\"reason\":\"other\"}"
+      },
+      "reply": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": "not_found",
+            "message": "not found",
+            "detail": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "report-accepted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000004\",\"reason\":\"other\"}"
+      },
+      "reply": {
+        "status": 202,
+        "body": {
+          "reported": true
+        }
+      }
+    },
+    {
+      "name": "report-reused-id",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-lantern/1.0.0/report",
+        "body": "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000004\",\"reason\":\"hate\"}"
+      },
+      "reply": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid request",
+            "detail": {
+              "field": "id"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "report-rate-limited",
+      "request": {
+        "method": "POST",
+        "path": "/v1/themes/themes-recorded/theme-twilight/1.0.0/report",
+        "body": "{\"id\":\"000000000000000000000000000000000000000000000000000000000000000e\",\"reason\":\"other\"}"
+      },
+      "reply": {
+        "status": 429,
+        "body": {
+          "error": {
+            "code": "rate_limited",
+            "message": "rate limited",
+            "detail": {
+              "retry_after": 54000
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -450,6 +450,8 @@ impl Worker {
                 })?,
             );
             values.insert("profile", encode(&Token { token })?);
+            let token = crate::themes::marker(&store).map_err(|error| error.message)?;
+            values.insert("themes", encode(&Token { token: &token })?);
             let token = store.hub_reconcile_token().map_err(|e| e.to_string())?;
             values.insert("hub.reconcile", encode(&Token { token: &token })?);
             values.insert(

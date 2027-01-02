@@ -1,0 +1,3 @@
+[
+{"case":"simulated full disk while saving the inventory","op":"theme.install","principal":{"kind":"direct"},"reply":{"code":"theme_disk_full","detail":{"causes":[{"code":"theme_disk_full","group":"other","module":"entorhinal"}]},"message":"There is not enough space to save this theme."},"request":{"name":"@example/theme-lantern"}}
+]

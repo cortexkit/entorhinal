@@ -1,0 +1,5 @@
+[
+  {"case":"remove a theme and free its files","op":"theme.remove","request":{"name":"@example/theme-lantern"},"principal":{"kind":"direct"},"reply":{"result":{"removed":true}}},
+  {"case":"removing an absent theme is harmless","op":"theme.remove","request":{"name":"@example/theme-lantern"},"principal":{"kind":"direct"},"reply":{"result":{"removed":false}}},
+  {"case":"read after removal","op":"theme.read","request":{"name":"@example/theme-lantern","path":"theme.json"},"principal":{"kind":"direct"},"reply":{"code":"not_found","detail":null,"message":"This theme is not installed on this computer."}}
+]

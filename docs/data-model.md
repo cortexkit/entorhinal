@@ -169,6 +169,7 @@ journal instead.
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
 | `catalog_review_v2`, `catalog_review_v2_attempt` | Install reviews from `catalog.review_prepare` (and v2 hire and agent-tool reviews), with the archive member behind each `source_ref`, and each `catalog.review_apply` request key's outcome. Reviews are dropped 30 days after they expire; attempts 30 days after their last change. Never journaled or exported. |
+| `theme_install`, `theme_status` | One installed theme per name, with its local file inventory, registry identity and last observed listing. A separate signed status hold per name and version survives removing or replacing the installation. Both tables are cleared on restore onto another computer. |
 
 Session upkeep keeps head chat bindings (the default when no role is sent)
 indefinitely. It prunes delegated bindings more than 365 days after they end,
@@ -226,6 +227,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 73 | Adds the machine-local `agent_data_ref` table, empty. No journal row is written. |
 | 91 | Adds machine-local `first_list_place`, empty. A restore saves known Fonso locations here before clearing the old cache. |
 | 92 | Adds machine-local `hub_own_start`, empty. It tracks setup from the move receipt through the first shared snapshot. |
+| 93 | Adds the machine-local `theme_install` and `theme_status` tables, empty. No journal row is written. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

@@ -111,6 +111,7 @@ mod restore_cli;
 mod restore_ops;
 #[cfg(test)]
 mod test_logs;
+mod themes;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -994,6 +995,7 @@ struct ProjectsHandler {
     #[cfg(test)]
     install_review_commit_probe: Option<Arc<catalog_install_target::ReviewCommitProbe>>,
     catalog_publish: catalog_publish::Publisher,
+    theme_installs: themes::Installs,
     catalog_seeder: catalog_seed::Seeder,
     /// Serializes this machine's state-changing session-bindings requests, so a
     /// request left running by a cancelled caller cannot interleave with its
@@ -1215,6 +1217,8 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_hire::METHOD,
     catalog_publish::PUBLISH,
     catalog_publish::PUBLISH_RELEASE,
+    themes::INSTALL,
+    themes::REMOVE,
     catalog_publish::WITHDRAW,
     catalog_publish::UNWITHDRAW,
     catalog_seed::SEED,
@@ -1628,6 +1632,7 @@ impl ProjectsHandler {
             #[cfg(test)]
             install_review_commit_probe: None,
             catalog_publish: catalog_publish::Publisher::default(),
+            theme_installs: themes::Installs::default(),
             catalog_seeder: catalog_seed::Seeder::default(),
             session_move_lock: Arc::new(tokio::sync::Mutex::new(())),
             catalog_poll_task: Mutex::new(None),
@@ -1752,6 +1757,9 @@ impl ProjectsHandler {
         }
         if method == catalog_browse::AVAILABLE {
             catalog_browse::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
+        }
+        if themes::METHODS.contains(&method) {
+            themes::admit(&admission)?;
         }
         if method == catalog_card_status::METHOD {
             catalog_card_status::admit(admission.principal.as_ref())?;
@@ -2812,6 +2820,22 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if let Some(method) = themes::METHODS
+            .iter()
+            .copied()
+            .find(|method| *method == request.method)
+        {
+            return match self
+                .serve_theme(method, request.params, key, received)
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(mut error) => {
+                    themes::attach_cause(&mut error);
+                    error.into_outcome()
+                }
+            };
+        }
         if request.method == catalog_publish::PREVIEW_RELEASE {
             return match self
                 .catalog_preview_release(request.params, key, received)
@@ -3065,6 +3089,9 @@ impl ProjectsHandler {
             }
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
             catalog_browse::AVAILABLE => self.catalog_available(request.params),
+            method if themes::METHODS.contains(&method) => Err(HandlerError::new(
+                "served_path_required", "Theme requests need the asynchronous served path."
+            )),
             catalog_installed::METHOD => Err(HandlerError::new(
                 "served_path_required", "catalog inventory requires the asynchronous served path",
             )),
@@ -3957,6 +3984,13 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
                 management_operation(catalog_browse::AVAILABLE, ManagementOperationKind::Query, "Read cached first-party @cortexkit packages from the public catalog with live installed flags, without contacting the registry inline (Direct or reserved:prefrontal only)."),
+                management_operation(themes::AVAILABLE, ManagementOperationKind::Query, "List one page of themes from the public Catalog (unscoped Direct only)."),
+                management_operation(themes::PREVIEW, ManagementOperationKind::Query, "Fetch and verify a Catalog theme preview by hash (unscoped Direct only)."),
+                management_operation(themes::INSTALL, ManagementOperationKind::Mutate, "Verify and install a theme on this computer (unscoped Direct only)."),
+                management_operation(themes::READ, ManagementOperationKind::Query, "Read verified bytes from a locally installed theme (unscoped Direct only)."),
+                management_operation(themes::INSTALLED, ManagementOperationKind::Query, "List installed themes and their last known states (unscoped Direct only)."),
+                management_operation(themes::REMOVE, ManagementOperationKind::Mutate, "Remove a theme from this computer (unscoped Direct only)."),
+                management_operation(themes::PUBLISHED, ManagementOperationKind::Query, "Read Catalog looks for themes published from this computer (unscoped Direct only)."),
                  management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List the computer install lock and each package's fleet users without contacting the registry."),
                  management_operation(catalog_poll::CHECK_UPDATES, ManagementOperationKind::Query, "Start or join a check for installable catalog updates on this computer without waiting for the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
@@ -4367,6 +4401,7 @@ fn manifest() -> ModuleManifest {
             // These flow template features extend `flow.growth_text` in catalog reviews.
             "catalog-review-flow-template-text/v1".to_owned(),
             "catalog-review-flow-template-words/v1".to_owned(),
+            themes::CAPABILITY.to_owned(),
             // `agent.set_github_identity` accepts `replace_app_id` and `expected_app_id`.
             "agent-github-identity-cas/v1".to_owned(),
             // `approve_workspace_root_confirmed` accepts `expected_root`.
@@ -7979,6 +8014,7 @@ mod tests {
                 "catalog-review-picks-grant/v1",
                 "catalog-review-flow-template-text/v1",
                 "catalog-review-flow-template-words/v1",
+                "themes/v1",
                 "agent-github-identity-cas/v1",
                 "workspace-expected-root/v1",
                 "agent-data-refs/v1",
