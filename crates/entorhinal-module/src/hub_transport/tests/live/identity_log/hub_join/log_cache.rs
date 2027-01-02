@@ -224,6 +224,47 @@ async fn hub_join_report_drops_a_rewound_or_replaced_prefix() {
 }
 
 #[tokio::test]
+async fn hub_join_report_retries_when_another_reader_rewinds_its_prefix() {
+    let Some(preview) = Preview::new("concurrent-rewind").await else {
+        return;
+    };
+    preview.rename("First branch").await;
+    preview.rename("Rewound branch").await;
+    let original = preview.warm().await;
+    assert_eq!(original["fleet_computers"], json!(["Rewound branch"]));
+    let mut history = preview.history().await;
+    *preview.selected.join.history.lock().unwrap() = Some(history.clone());
+
+    let (opened, ready) = oneshot::channel();
+    let (release, proceed) = oneshot::channel();
+    *preview.selected.join.opened.lock().unwrap() = Some((opened, proceed));
+    let report = served(preview.handler(), hub_join::REPORT, json!({}));
+    tokio::pin!(report);
+    tokio::select! {
+        ready = ready => ready.unwrap(),
+        reply = &mut report => panic!("report did not reach its opened reader: {reply:?}"),
+    }
+
+    history.pop().unwrap();
+    let short_head = history.len() as u64;
+    *preview.selected.join.history.lock().unwrap() = Some(history);
+    let movement = &preview.handler().health.hub.movement;
+    let target = movement.join_target().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let second = preview
+        .selected
+        .for_join(&target, &movement.join_log(&target), deadline)
+        .await
+        .unwrap();
+    assert_eq!(second.log_head(deadline).await.unwrap(), short_head);
+    release.send(()).unwrap();
+
+    let rewound = result(report.await);
+    assert_eq!(rewound["fleet_computers"], json!(["First branch"]));
+    assert_ne!(rewound["report_digest"], original["report_digest"]);
+}
+
+#[tokio::test]
 async fn hub_join_report_does_not_check_the_old_tip_when_the_target_changes() {
     let Some(preview) = Preview::new("old-target").await else {
         return;

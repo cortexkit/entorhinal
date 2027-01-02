@@ -388,7 +388,7 @@ impl ProjectsHandler {
             return crate::encode_result(done.report);
         }
         let review_started = Instant::now();
-        let (target, mut plan) = self.build_join_report(deadline, attempt).await?;
+        let (target, mut plan) = self.build_join_report(deadline, attempt, true).await?;
         let reviews = review_started.elapsed();
         attempt.step = "report";
         // Auto-complete without a review only for a genuinely empty Direct
@@ -424,10 +424,15 @@ impl ProjectsHandler {
         &self,
         deadline: Instant,
         attempt: &mut wait::Attempt<'_>,
+        retry_invalidated_reader: bool,
     ) -> Result<(Target, JoinPlan), HandlerError> {
         attempt.step = "selected_hub";
         let movement = &self.health.hub.movement;
         let target = movement.join_target().ok_or_else(no_join)?;
+        let same_target = || {
+            movement.join_target().as_ref() == Some(&target)
+                && movement.connection().hub.as_ref() == Some(&target.hub)
+        };
         let report = async {
             if movement.connection().hub.as_ref() != Some(&target.hub) {
                 return Err(unavailable());
@@ -446,11 +451,21 @@ impl ProjectsHandler {
                 .clone()
                 .ok_or_else(unavailable)?;
             attempt.step = "replay_review";
-            let plan = log.join_plan(&target, (self.clock)(), deadline).await?;
-            attempt.step = "recheck_target";
-            if movement.join_target().as_ref() != Some(&target)
-                || movement.connection().hub.as_ref() != Some(&target.hub)
+            let mut plan = log.join_plan(&target, (self.clock)(), deadline).await;
+            if retry_invalidated_reader
+                && plan.as_ref().is_err_and(log_cache::generation_changed)
+                && Instant::now() < deadline
             {
+                if !same_target() {
+                    return Err(changed());
+                }
+                // Nothing has been shown to the operator yet. Reopen the same
+                // list rather than asking them to review a report they never saw.
+                plan = log.join_plan(&target, (self.clock)(), deadline).await;
+            }
+            let plan = plan.map_err(log_cache::report_error)?;
+            attempt.step = "recheck_target";
+            if !same_target() {
                 return Err(changed());
             }
             Ok(plan)
@@ -501,7 +516,7 @@ impl ProjectsHandler {
         }
         let (target, plan) = timing::Steps::measure(
             &mut timings.reviews,
-            self.build_join_report(received + crate::catch_up::READ_DEADLINE, attempt),
+            self.build_join_report(received + crate::catch_up::READ_DEADLINE, attempt, false),
         )
         .await?;
         attempt.step = "verify_report";
@@ -527,7 +542,7 @@ impl ProjectsHandler {
         let recheck = Instant::now() + crate::catch_up::READ_DEADLINE;
         let (same_target, plan) = timing::Steps::measure(
             &mut timings.reviews,
-            self.build_join_report(recheck, attempt),
+            self.build_join_report(recheck, attempt, false),
         )
         .await?;
         attempt.step = "verify_report";

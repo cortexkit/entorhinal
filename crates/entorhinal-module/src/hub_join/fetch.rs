@@ -273,11 +273,10 @@ impl<T: LogTransport> Transport for Connection<T> {
         self.check()?;
         let reader = self.log.lock().await.clone();
         match reader {
-            Some(reader) => {
-                reader
-                    .entry(sequence, deadline, |p, d| self.remote_entry(p, d))
-                    .await
-            }
+            Some(reader) => reader
+                .entry(sequence, deadline, |p, d| self.remote_entry(p, d))
+                .await
+                .map_err(log_cache::report_error),
             None => self.remote_entry(sequence, deadline).await,
         }
     }

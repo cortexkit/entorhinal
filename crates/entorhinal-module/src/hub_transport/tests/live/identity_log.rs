@@ -86,6 +86,7 @@ struct JoinProbe {
     reads: StdMutex<Vec<u64>>,
     barrier: StdMutex<Option<Arc<Barrier>>>,
     stall: StdMutex<Option<(u64, Arc<tokio::sync::Notify>)>>,
+    opened: StdMutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     history: StdMutex<Option<Vec<Vec<u8>>>>,
     round_trips: StdMutex<Option<Arc<super::super::super::RoundTrips>>>,
 }
@@ -246,6 +247,11 @@ impl Transport for Leaf {
 
     async fn log_head(&self, deadline: Instant) -> Result<u64, HandlerError> {
         if let Some(log) = &self.join_log {
+            let gate = self.join.opened.lock().unwrap().take();
+            if let Some((opened, release)) = gate {
+                opened.send(()).unwrap();
+                let _ = release.await;
+            }
             return Ok(log.head());
         }
         if self.join_bound {
