@@ -4,6 +4,10 @@ use entorhinal_core::{agent::OPERATOR_SUMMARY_LIMIT, prompt_text::quote_untruste
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
 
+/// For questions that grow in another language: French needs up to 20 letters
+/// more than English, and the phone shows no more than the service allows.
+pub(super) const TRANSLATED_LIMIT: usize = OPERATOR_SUMMARY_LIMIT - 20;
+
 /// One question of `causes-entorhinal.json`. The sentence and the phrase are made
 /// from the same names, cut alike, so that a translation shows the same letters as
 /// the English text beside it.
@@ -22,6 +26,15 @@ impl PhoneQuestion {
         sentence: &'static str,
         names: &[(&'static str, &str)],
     ) -> Self {
+        Self::within(OPERATOR_SUMMARY_LIMIT, code, sentence, names)
+    }
+
+    pub(super) fn within(
+        limit: usize,
+        code: &'static str,
+        sentence: &'static str,
+        names: &[(&'static str, &str)],
+    ) -> Self {
         let mut question = Self {
             code,
             sentence: sentence.to_owned(),
@@ -31,7 +44,7 @@ impl PhoneQuestion {
                 .collect(),
             more: None,
         };
-        question.fit();
+        question.fit(limit);
         question
     }
 
@@ -55,7 +68,7 @@ impl PhoneQuestion {
             use std::fmt::Write;
             write!(
                 sentence,
-                " {{{fonso}}} then no longer reports to {{{supervisor}}}"
+                " {{{fonso}}} then reports to you, not to {{{supervisor}}}"
             )
             .unwrap();
             names.push((fonso, link.fonso.clone()));
@@ -73,9 +86,9 @@ impl PhoneQuestion {
         let more = (links.len() > 2).then(|| links.len() - 2);
         if let Some(more) = more {
             sentence.push_str(if more == 1 {
-                " One more link ends."
+                " So does one more Fonso."
             } else {
-                " {more} more links end."
+                " So do {more} more Fonsos."
             });
         }
         let mut question = Self {
@@ -84,18 +97,19 @@ impl PhoneQuestion {
             names,
             more,
         };
-        question.fit();
+        // With several links the names need all the room there is.
+        question.fit(if links.len() == 1 {
+            TRANSLATED_LIMIT
+        } else {
+            OPERATOR_SUMMARY_LIMIT
+        });
         question
     }
 
     /// Cut the longest name first, each in its middle, and never the sentence. The
     /// service refuses a longer question without showing it.
-    fn fit(&mut self) {
-        let mut excess = self
-            .summary()
-            .chars()
-            .count()
-            .saturating_sub(OPERATOR_SUMMARY_LIMIT);
+    fn fit(&mut self, limit: usize) {
+        let mut excess = self.summary().chars().count().saturating_sub(limit);
         let mut fields: Vec<_> = self.names.iter_mut().map(|(_, value)| value).collect();
         // Count the escaped names as shown, not the lengths in the store.
         fields.sort_by_cached_key(|field| Reverse(quoted_len(field)));
