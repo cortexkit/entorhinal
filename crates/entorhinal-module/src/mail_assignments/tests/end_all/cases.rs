@@ -15,7 +15,14 @@ fn mail_end_all_question_keeps_whole_addresses_and_counts_only_when_cut() {
 
     let long = format!("first{}@{}.last.example", "a".repeat(59), "b".repeat(176));
     let alone = question("Mira", &[&long]);
-    assert_eq!(alone.words()["values"]["addresses"], "… (1)");
+    let words = alone.words();
+    let shown = words["values"]["addresses"].as_str().unwrap();
+    assert!(shown.starts_with("first") && shown.ends_with(".last.example"));
+    assert!(shown.contains('…') && alone.summary().chars().count() <= 180);
+    let name = "A very long name that somebody gave to this on a quiet afternoon in the garden";
+    let named = question(name, &["office@example.org"]);
+    assert_eq!(named.words()["values"]["addresses"], "office@example.org");
+    assert!(named.summary().chars().count() <= 180);
     let mut addresses = vec!["next@example.org"; 32];
     addresses[0] = &long;
     let cut = question("Mira", &addresses);

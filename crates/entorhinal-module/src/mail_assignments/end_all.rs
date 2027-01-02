@@ -4,7 +4,10 @@ use entorhinal_core::{
 };
 use serde_json::{json, Value};
 
-use crate::{phone_question::PhoneQuestion, HandlerError};
+use crate::{
+    phone_question::{PhoneQuestion, TRANSLATED_LIMIT},
+    HandlerError,
+};
 
 use super::{
     commit::SUMMARY_LIMIT,
@@ -141,14 +144,23 @@ fn address_list(addresses: &[&str], room: usize) -> String {
 
 pub(super) fn question(fonso: &str, addresses: &[&str]) -> PhoneQuestion {
     let make = |list: &str| {
-        PhoneQuestion::new(
-        "ask_mail_end_all_and_lift",
+        PhoneQuestion::within(
+            TRANSLATED_LIMIT,
+            "ask_mail_end_all_and_lift",
             "Let {fonso} read all the mail it's allowed to again? It then stops looking after {addresses}.",
         &[("fonso", fonso), ("addresses", list)],
     )
     };
-    let room = SUMMARY_LIMIT - make("").summary().chars().count();
-    let list = address_list(addresses, room);
+    let room = TRANSLATED_LIMIT - make("").summary().chars().count();
+    let mut list = address_list(addresses, room);
+    if let Some(first) = addresses.first().filter(|_| list.starts_with('…')) {
+        // A bare count doesn't say what ends. Name the first one, and let the
+        // question shorten whichever name is the longest.
+        list = match addresses.len() {
+            1 => (*first).to_owned(),
+            count => format!("{first}, … ({count})"),
+        };
+    }
     make(&list)
 }
 

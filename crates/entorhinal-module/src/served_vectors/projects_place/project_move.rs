@@ -406,9 +406,9 @@ async fn project_move_ends_all_three_heads_links_on_a_local_desktop() {
         ])
     );
     let summary = f.prompt.summary.lock().unwrap().clone();
-    assert!(summary.contains("\"Juniper\" then no longer reports to \"Cedar\" (\"Home\")."));
-    assert!(summary.contains("\"Larch\" then no longer reports to \"Cedar\" (\"Home\")."));
-    assert!(summary.contains("One more link ends."));
+    assert!(summary.contains("\"Juniper\" then reports to you, not to \"Cedar\" (\"Home\")."));
+    assert!(summary.contains("\"Larch\" then reports to you, not to \"Cedar\" (\"Home\")."));
+    assert!(summary.contains("So does one more Fonso."));
     assert!(!summary.contains("Willow"));
     let snapshot = f.store().agent_snapshot().unwrap();
     let cleared = snapshot

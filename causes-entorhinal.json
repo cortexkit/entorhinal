@@ -385,7 +385,7 @@
     {
       "code": "ask_move_project_and_end_links",
       "as": "sentence",
-      "about": "Asked before moving a project into a workspace and ending one or more reporting links. Name the first Fonso and who they no longer report to, then the second if present. Include each person's workspace and the count of any further links when present.",
+      "about": "Asked before moving a project into a workspace and ending one or more reporting links. Say that the first Fonso then reports to the person who is asked, and no longer to the supervisor, then the same for the second if present. Include each person's workspace and the count of any further links when present.",
       "values": [
         { "name": "name", "type": "name" },
         { "name": "workspace", "type": "name" },
