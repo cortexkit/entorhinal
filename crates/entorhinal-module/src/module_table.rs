@@ -115,7 +115,15 @@ struct CacheState {
     epoch: u64,
     generation: Option<u64>,
     kept: Option<Arc<ModuleTable>>,
-    flight: Option<(u64, WeakShared<Fetch>)>,
+    /// How many fetches have started, which also numbers them.
+    started: u64,
+    flight: Option<Flight>,
+}
+
+struct Flight {
+    number: u64,
+    epoch: u64,
+    fetch: WeakShared<Fetch>,
 }
 
 impl ModuleTableCache {
@@ -132,6 +140,10 @@ impl ModuleTableCache {
         state.kept = None;
     }
 
+    pub(crate) fn fetches(&self) -> u64 {
+        self.state.lock().unwrap().started
+    }
+
     pub(crate) async fn read(
         self: &Arc<Self>,
         fresh: bool,
@@ -140,17 +152,20 @@ impl ModuleTableCache {
         loop {
             let (flight, current) = {
                 let mut state = self.state.lock().unwrap();
-                if !fresh {
-                    if let Some(table) = &state.kept {
-                        return Ok(table.clone());
-                    }
+                if let Some(table) = state.kept.as_ref().filter(|_| !fresh) {
+                    return Ok(table.clone());
                 }
                 let epoch = state.epoch;
-                match state.flight.as_ref().and_then(|(started, flight)| {
-                    flight.upgrade().map(|flight| (flight, *started == epoch))
-                }) {
+                // The daemon may have answered a fetch that's already on its way
+                // before the change a fresh read has to see, so it never joins one.
+                let joined = state
+                    .flight
+                    .as_ref()
+                    .filter(|_| !fresh)
+                    .and_then(|flight| Some((flight.fetch.upgrade()?, flight.epoch == epoch)));
+                match joined {
                     Some(flight) => flight,
-                    _ => (self.start(&mut state, fetch()), true),
+                    None => (self.start(&mut state, fetch()), true),
                 }
             };
             let result = flight.await;
@@ -165,6 +180,8 @@ impl ModuleTableCache {
     fn start(self: &Arc<Self>, state: &mut CacheState, fetch: Fetch) -> Shared<Fetch> {
         let cache = self.clone();
         let epoch = state.epoch;
+        state.started += 1;
+        let number = state.started;
         let flight = async move {
             let result = fetch.await;
             let mut state = cache.state.lock().unwrap();
@@ -175,14 +192,20 @@ impl ModuleTableCache {
                     .filter(|table| state.generation == Some(table.generation))
                     .cloned();
             }
-            state.flight = None;
+            if state.flight.as_ref().is_some_and(|f| f.number == number) {
+                state.flight = None;
+            }
             result
         }
         .boxed()
         .shared();
         // The last caller timing out should cancel the fetch rather than leave
         // a future (and possibly its wire reply) idle in the cache.
-        state.flight = flight.downgrade().map(|weak| (epoch, weak));
+        state.flight = flight.downgrade().map(|fetch| Flight {
+            number,
+            epoch,
+            fetch,
+        });
         flight
     }
 }

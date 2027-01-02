@@ -161,6 +161,7 @@ pub(super) struct ProviderCacheHealth {
     pub(super) hits: u64,
     pub(super) misses: u64,
     pub(super) watch_live: bool,
+    pub(super) module_list_fetches: u64,
 }
 
 #[derive(Default)]
@@ -264,6 +265,7 @@ impl ProviderResolver for CachedProviderResolver {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
             watch_live: self.watch_live.load(Ordering::Relaxed),
+            module_list_fetches: self.module_tables.fetches(),
         }
     }
 }

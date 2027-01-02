@@ -106,44 +106,46 @@ async fn a_notice_during_fetch_leaves_the_result_uncached() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn concurrent_fresh_reads_share_only_the_in_flight_fetch() {
+async fn a_fresh_read_never_joins_a_fetch_that_began_before_it() {
     let cache = Arc::new(ModuleTableCache::default());
     cache.watch_generation(Some(7));
-    let reply = Arc::new(Notify::new());
-    let calls = Cell::new(0);
+    let replies = Arc::new(tokio::sync::Semaphore::new(0));
     let fetch = || {
-        calls.set(calls.get() + 1);
-        let reply = reply.clone();
+        let replies = replies.clone();
         async move {
-            reply.notified().await;
+            replies.acquire().await.unwrap().forget();
             Ok(table(7))
         }
         .boxed()
     };
-    let first = cache.read(true, fetch);
-    let concurrent = cache.read(true, fetch);
     let ordinary = cache.read(false, fetch);
-    pin_mut!(first, concurrent, ordinary);
-    assert!(matches!(futures_util::poll!(&mut first), Poll::Pending));
-    assert!(matches!(
-        futures_util::poll!(&mut concurrent),
-        Poll::Pending
-    ));
-    assert!(matches!(futures_util::poll!(&mut ordinary), Poll::Pending));
-    assert_eq!(calls.get(), 1);
-    reply.notify_one();
-    let first = first.await.unwrap();
-    assert!(Arc::ptr_eq(&first, &concurrent.await.unwrap()));
-    assert!(Arc::ptr_eq(&first, &ordinary.await.unwrap()));
+    let fresh = cache.read(true, fetch);
+    let joining = cache.read(false, fetch);
+    let sharing = cache.read(false, fetch);
+    pin_mut!(ordinary, fresh, joining, sharing);
+    assert!(futures_util::poll!(&mut ordinary).is_pending());
+    assert!(futures_util::poll!(&mut fresh).is_pending());
+    assert!(futures_util::poll!(&mut joining).is_pending());
+    assert!(futures_util::poll!(&mut sharing).is_pending());
+    assert_eq!(cache.fetches(), 2);
+
+    replies.add_permits(1);
+    let old = ordinary.await.unwrap();
+    // The end of the older fetch must not make readers start a third one.
+    let late = cache.read(false, fetch).await.unwrap();
+    assert!(Arc::ptr_eq(&old, &late));
+    assert_eq!(cache.fetches(), 2);
+
+    replies.add_permits(1);
+    let fresh = fresh.await.unwrap();
+    assert!(!Arc::ptr_eq(&old, &fresh));
+    assert!(Arc::ptr_eq(&fresh, &joining.await.unwrap()));
+    assert!(Arc::ptr_eq(&fresh, &sharing.await.unwrap()));
     assert!(Arc::ptr_eq(
-        &first,
+        &fresh,
         &cache.read(false, fetch).await.unwrap()
     ));
-
-    reply.notify_one();
-    let next = cache.read(true, fetch).await.unwrap();
-    assert!(!Arc::ptr_eq(&first, &next));
-    assert_eq!(calls.get(), 2);
+    assert_eq!(cache.fetches(), 2);
 }
 
 #[test]
