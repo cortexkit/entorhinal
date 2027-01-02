@@ -84,6 +84,22 @@ impl PendingError {
 }
 
 impl CatalogInstalled {
+    /// Compare inventory across watch wakes without retaining the last reply.
+    /// Include non-wire fields that still participate in snapshot equality.
+    pub fn watch_digest(&self, revision: i64) -> Result<[u8; 16], serde_json::Error> {
+        let hidden = self
+            .packages
+            .iter()
+            .map(|p| p.manifest_sha256.as_deref())
+            .collect::<Vec<_>>();
+        let from_build = self.pending_error.as_ref().map(|error| error.from_build);
+        let mut digest = blake3::Hasher::new();
+        serde_json::to_writer(&mut digest, &(revision, self, hidden, from_build))?;
+        Ok(digest.finalize().as_bytes()[..16]
+            .try_into()
+            .expect("digest prefix"))
+    }
+
     pub fn mark_uses_behind(&mut self) {
         self.uses_behind = Some(true);
     }

@@ -161,7 +161,13 @@ pub(super) struct Gauges {
     /// (waiting for the hub membership barrier to catch up). Cleared when ready.
     barrier_waiting_since: std::sync::Mutex<Option<(Instant, i64)>>,
     /// Active retryable error from the hub identity-log tail, cleared on recovery.
-    tail_retry_error: std::sync::RwLock<Option<Value>>,
+    tail_retry_error: std::sync::RwLock<Option<TailRetryError>>,
+}
+
+struct TailRetryError {
+    phase: String,
+    code: String,
+    cause: String,
 }
 
 impl Gauges {
@@ -207,7 +213,8 @@ impl Gauges {
         }
         if let Ok(retry) = self.tail_retry_error.try_read() {
             if let Some(retry) = retry.as_ref() {
-                metrics["hubTailRetryError"] = retry.clone();
+                metrics["hubTailRetryError"] =
+                    json!({"phase": retry.phase, "code": retry.code, "cause": retry.cause});
             }
         }
     }
@@ -230,12 +237,10 @@ impl Gauges {
     }
 
     pub(super) fn set_tail_retry_error(&self, error: Option<(&str, &HandlerError)>) {
-        let value = error.map(|(phase, error)| {
-            json!({
-                "phase": phase,
-                "code": error.code,
-                "cause": error.message,
-            })
+        let value = error.map(|(phase, error)| TailRetryError {
+            phase: phase.to_owned(),
+            code: error.code.clone(),
+            cause: error.message.clone(),
         });
         *self.tail_retry_error.write().unwrap() = value;
     }

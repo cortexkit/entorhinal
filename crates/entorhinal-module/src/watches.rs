@@ -14,11 +14,15 @@ use async_trait::async_trait;
 use entorhinal_core::{move_store::MoveKind, SessionChanges};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use subc_client_rs::{HandlerOutcome, RequestCtx};
 use tokio::sync::{broadcast, Notify, Semaphore};
 use tokio::time::Instant;
 
 use crate::{archive_ops, HandlerError, ProjectsHandler, RouteKey, WireRequest};
+
+mod identity_history;
+use identity_history::{FleetSlot, FleetVersion, FleetWatch, SharedFleet};
 
 pub(crate) const IDENTITY: &str = "agent.fleet_identity_watch";
 pub(crate) const WHERE: &str = "agent.where_watch";
@@ -44,8 +48,22 @@ const CEILING: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct CatalogHistory {
     generation: u64,
-    statuses: BTreeMap<(String, String), Value>,
-    batches: VecDeque<(u64, BTreeSet<(String, String)>)>,
+    statuses: BTreeMap<Arc<CatalogKey>, JsonDigest>,
+    batches: VecDeque<(u64, BTreeSet<Arc<CatalogKey>>)>,
+    batch_refs: BTreeMap<Arc<CatalogKey>, usize>,
+}
+
+type CatalogKey = (String, String);
+type JsonDigest = [u8; 16];
+
+fn digest_bytes(bytes: &[u8]) -> JsonDigest {
+    Sha256::digest(bytes)[..16]
+        .try_into()
+        .expect("digest prefix")
+}
+
+fn json_digest(value: &Value) -> JsonDigest {
+    digest_bytes(&serde_json::to_vec(value).expect("JSON Value serializes"))
 }
 
 pub(crate) struct Watches {
@@ -59,33 +77,14 @@ pub(crate) struct Watches {
     pub(crate) installed_changed: Notify,
     sessions_changed: broadcast::Sender<Arc<SessionChanges>>,
     pub(crate) current_sessions: crate::current_sessions::State,
-    /// The fleet at the newest journal generation any identity watch asked
-    /// for, shared by every identity watch. The lock is held across a build,
-    /// so watches woken by one commit wait for a single build.
-    fleet: tokio::sync::Mutex<Option<Arc<SharedFleet>>>,
+    fleet: Mutex<FleetSlot>,
+    /// Serializes fleet builds without holding the slot lock across SQL.
+    fleet_build: tokio::sync::Mutex<()>,
     #[cfg(test)]
     pub(crate) fleet_builds: std::sync::atomic::AtomicUsize,
     /// Inventory snapshots built by `catalog.installed` watches.
     #[cfg(test)]
     pub(crate) installed_builds: std::sync::atomic::AtomicUsize,
-}
-
-/// One fleet reply and its rows by agent id, built once for a journal
-/// generation of this process's incarnation and never changed after.
-pub(crate) struct SharedFleet {
-    generation: i64,
-    fleet: Value,
-    rows: BTreeMap<String, Value>,
-}
-
-impl SharedFleet {
-    fn new(fleet: Value) -> Self {
-        Self {
-            generation: fleet["generation"].as_i64().expect("fleet generation"),
-            rows: fleet_rows(&fleet),
-            fleet,
-        }
-    }
 }
 
 impl Default for Watches {
@@ -101,7 +100,8 @@ impl Default for Watches {
             catalog_install_revision: Default::default(),
             sessions_changed: broadcast::channel(HISTORY_LIMIT).0,
             current_sessions: Default::default(),
-            fleet: tokio::sync::Mutex::new(None),
+            fleet: Mutex::default(),
+            fleet_build: tokio::sync::Mutex::default(),
             #[cfg(test)]
             fleet_builds: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -133,7 +133,22 @@ impl Watches {
     /// Called with committed snapshots, after the blocking SQL job has released
     /// every store handle. Transport emission happens only in the watch task.
     pub(crate) fn observe_catalog(&self, statuses: BTreeMap<(String, String), Value>) {
+        let statuses = statuses
+            .into_iter()
+            .map(|(key, value)| (key, json_digest(&value)))
+            .collect::<Vec<_>>();
         let mut history = self.catalog.lock().unwrap();
+        let statuses = statuses
+            .into_iter()
+            .map(|(key, digest)| {
+                let shared = history
+                    .statuses
+                    .get_key_value(&key)
+                    .map(|(key, _)| key)
+                    .or_else(|| history.batch_refs.get_key_value(&key).map(|(key, _)| key));
+                (shared.cloned().unwrap_or_else(|| Arc::new(key)), digest)
+            })
+            .collect::<BTreeMap<_, _>>();
         let changes = statuses
             .keys()
             .chain(history.statuses.keys())
@@ -146,9 +161,22 @@ impl Watches {
         }
         history.generation += 1;
         let generation = history.generation;
+        for key in &changes {
+            *history.batch_refs.entry(key.clone()).or_default() += 1;
+        }
         history.batches.push_back((generation, changes));
         if history.batches.len() > HISTORY_LIMIT {
-            history.batches.pop_front();
+            let (_, expired) = history.batches.pop_front().expect("oldest catalog batch");
+            for key in expired {
+                let count = history
+                    .batch_refs
+                    .get_mut(&key)
+                    .expect("retained catalog key");
+                *count -= 1;
+                if *count == 0 {
+                    history.batch_refs.remove(&key);
+                }
+            }
         }
         drop(history);
         self.catalog_changed.notify_waiters();
@@ -164,6 +192,11 @@ impl Watches {
 
     pub(crate) fn where_changed(&self) -> &Notify {
         &self.changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_fleet_reply(&self) -> bool {
+        self.fleet.lock().unwrap().has_reply()
     }
 
     #[cfg(test)]
@@ -522,14 +555,17 @@ impl ProjectsHandler {
                     archive_ops::read_status(store, kind, &cut)
                 })
                 .await?;
-            if previous.as_ref() != Some(&status) {
-                let body = serde_json::to_vec(&status).map_err(crate::invalid_params)?;
+            let body = serde_json::to_vec(&status).map_err(crate::invalid_params)?;
+            let digest = digest_bytes(&body);
+            if previous != Some(digest) {
+                let terminal = matches!(status["state"]["kind"].as_str(), Some("done" | "failed"));
+                drop(status);
                 transport.emit(body).await?;
                 self.health.watch_notices.fetch_add(1, Ordering::Relaxed);
-                if matches!(status["state"]["kind"].as_str(), Some("done" | "failed")) {
+                if terminal {
                     return Ok(());
                 }
-                previous = Some(status);
+                previous = Some(digest);
             }
             changed.await;
         }
@@ -600,7 +636,7 @@ impl ProjectsHandler {
                 Some(changes) if !changes.is_empty() => {
                     let changes = changes
                         .into_iter()
-                        .map(|(name, version)| json!({"name":name,"version":version}))
+                        .map(|key| json!({"name":key.0,"version":key.1}))
                         .collect::<Vec<_>>();
                     self.notice(transport,json!({"kind":"changes","token":token,"generation":generation,"changes":changes}),resync).await?;
                 }
@@ -623,6 +659,7 @@ impl ProjectsHandler {
         let notified = self.commits.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        let watch = FleetWatch::new(&self.watches.fleet);
         let mut rest_revision = self.health.fence.rest_revision();
         let since = request
             .token
@@ -634,8 +671,8 @@ impl ProjectsHandler {
                 (incarnation == self.incarnation && token == format!("{incarnation}:{generation}"))
                     .then_some(generation)
             });
-        let (mut previous, resume) = match since {
-            None => (self.shared_fleet().await?, None),
+        let (initial, resume) = match since {
+            None => (self.shared_fleet(None).await?.expect("initial fleet"), None),
             // Resuming needs the journal range read in the same snapshot as
             // the fleet, so this one is built for this watch alone.
             Some(since) => {
@@ -647,17 +684,21 @@ impl ProjectsHandler {
                             .map_err(HandlerError::from)
                     })
                     .await?;
-                (Arc::new(SharedFleet::new(snapshot.fleet)), snapshot.resume)
+                (
+                    Arc::new(SharedFleet::new(snapshot.fleet, rest_revision)),
+                    snapshot.resume,
+                )
             }
         };
-        let resync = identity_resync(&previous.fleet);
-        match resume {
-            None => self.notice(transport, resync.clone(), resync).await?,
+        let resync = identity_resync(&initial.fleet);
+        let notice = match resume {
+            None => Some(resync.clone()),
             Some(changed) if !changed.is_empty() => {
-                let agents = changed
-                    .iter()
-                    .filter_map(|(id, version)| {
-                        previous.rows.get(id).cloned().map(|mut row| {
+                let agents = initial
+                    .rows()
+                    .filter_map(|(id, _, row)| {
+                        changed.get(id).map(|version| {
+                            let mut row = row.clone();
                             row["version"] = json!(version);
                             row
                         })
@@ -665,17 +706,19 @@ impl ProjectsHandler {
                     .collect::<Vec<_>>();
                 let removed = changed
                     .iter()
-                    .filter(|(id, _)| !previous.rows.contains_key(*id))
+                    .filter(|(id, _)| !initial.index.rows.contains_key(*id))
                     .map(|(id, version)| json!({"agentId":id,"version":version}))
                     .collect::<Vec<_>>();
-                self.notice(
-                    transport,
-                    identity_changes(&previous.fleet, agents, removed),
-                    resync,
-                )
-                .await?;
+                Some(identity_changes(&initial.fleet, agents, removed))
             }
-            Some(_) => {}
+            Some(_) => None,
+        };
+        let mut previous = Arc::clone(&initial.index);
+        let mut compared = initial.version;
+        watch.compared(compared);
+        drop(initial);
+        if let Some(notice) = notice {
+            self.notice(transport, notice, resync).await?;
         }
         loop {
             #[cfg(test)]
@@ -684,21 +727,33 @@ impl ProjectsHandler {
             notified.set(self.commits.notified());
             notified.as_mut().enable();
             debounce(&self.commits).await;
-            let current = self.shared_fleet().await?;
-            let rest_now = self.health.fence.rest_revision();
+            let Some(current) = self.shared_fleet(Some(compared)).await? else {
+                // A fence transition during the initial read still needs a
+                // resync even if that read saw the new fleet already.
+                if rest_revision != compared.rest_revision {
+                    rest_revision = compared.rest_revision;
+                    let token = format!("{}:{}", self.incarnation, compared.generation);
+                    let resync = json!({"kind":"resync","token":token});
+                    self.notice(transport, resync.clone(), resync).await?;
+                }
+                continue;
+            };
+            compared = current.version;
+            let rest_now = compared.rest_revision;
             if rest_revision != rest_now {
                 rest_revision = rest_now;
                 let resync = identity_resync(&current.fleet);
+                previous = Arc::clone(&current.index);
+                watch.compared(compared);
+                drop(current);
                 self.notice(transport, resync.clone(), resync).await?;
-                previous = current;
                 continue;
             }
             let generation = &current.fleet["generation"];
             let agents = current
-                .rows
-                .iter()
-                .filter(|(id, row)| previous.rows.get(*id) != Some(*row))
-                .map(|(_, row)| {
+                .rows()
+                .filter(|(id, digest, _)| previous.rows.get(*id) != Some(*digest))
+                .map(|(_, _, row)| {
                     let mut row = row.clone();
                     row["version"] = generation.clone();
                     row
@@ -707,33 +762,51 @@ impl ProjectsHandler {
             let removed = previous
                 .rows
                 .keys()
-                .filter(|id| !current.rows.contains_key(*id))
+                .filter(|id| !current.index.rows.contains_key(*id))
                 .map(|id| json!({"agentId":id,"version":generation}))
                 .collect::<Vec<_>>();
-            if !agents.is_empty() || !removed.is_empty() {
-                self.notice(
-                    transport,
+            let notice = if agents.is_empty() && removed.is_empty() {
+                None
+            } else {
+                previous = Arc::clone(&current.index);
+                Some((
                     identity_changes(&current.fleet, agents, removed),
                     identity_resync(&current.fleet),
-                )
-                .await?;
-                previous = current;
+                ))
+            };
+            watch.compared(compared);
+            drop(current);
+            if let Some((changes, resync)) = notice {
+                self.notice(transport, changes, resync).await?;
             }
         }
     }
 
-    /// The fleet at the current journal generation, built at most once per
-    /// generation and shared by every identity watch. Each watch still keeps
-    /// its own previous fleet, diff and notices.
-    async fn shared_fleet(&self) -> Result<Arc<SharedFleet>, HandlerError> {
-        let mut cached = self.watches.fleet.lock().await;
+    /// Share a fleet build among overlapping openings, or pin it for the
+    /// watches woken by a commit until they have each made their comparison.
+    async fn shared_fleet(
+        &self,
+        compared: Option<FleetVersion>,
+    ) -> Result<Option<Arc<SharedFleet>>, HandlerError> {
+        let _build = self.watches.fleet_build.lock().await;
         let generation = self
             .read_blocking(IDENTITY, |store| {
                 store.generation().map_err(HandlerError::from)
             })
             .await?;
-        if let Some(fleet) = cached.as_ref().filter(|f| f.generation == generation) {
-            return Ok(fleet.clone());
+        let version = FleetVersion {
+            generation,
+            rest_revision: self.health.fence.rest_revision(),
+        };
+        if compared == Some(version) {
+            return Ok(None);
+        }
+        {
+            let mut slot = self.watches.fleet.lock().unwrap();
+            if let Some(fleet) = slot.cached(version) {
+                slot.pin(&fleet, compared.is_some());
+                return Ok(Some(fleet));
+            }
         }
         let incarnation = self.incarnation.clone();
         let snapshot = self
@@ -747,9 +820,11 @@ impl ProjectsHandler {
         self.watches
             .fleet_builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let fleet = Arc::new(SharedFleet::new(snapshot.fleet));
-        *cached = Some(fleet.clone());
-        Ok(fleet)
+        let fleet = SharedFleet::new(snapshot.fleet, self.health.fence.rest_revision());
+        let mut slot = self.watches.fleet.lock().unwrap();
+        let fleet = slot.publish(fleet);
+        slot.pin(&fleet, compared.is_some());
+        Ok(Some(fleet))
     }
 
     async fn where_watch(
@@ -804,15 +879,19 @@ impl ProjectsHandler {
             self.watches
                 .installed_builds
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let current = self
+            let (revision, current) = self
                 .catalog_installed_snapshot(tokio::time::Instant::now())
                 .await?;
-            if previous.as_ref() != Some(&current) {
+            let digest = current
+                .watch_digest(revision)
+                .map_err(crate::invalid_params)?;
+            drop(current);
+            if previous != Some(digest) {
                 let resync =
                     json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
                 self.notice(transport, resync.clone(), resync).await?;
                 seq += 1;
-                previous = Some(current);
+                previous = Some(digest);
             }
             #[cfg(test)]
             self.health.watch_waiting.notify_waiters();
@@ -1081,20 +1160,6 @@ fn session_keys(
             "session change source closed",
         )),
     }
-}
-
-fn fleet_rows(fleet: &Value) -> BTreeMap<String, Value> {
-    fleet["agents"]
-        .as_array()
-        .expect("fleet rows")
-        .iter()
-        .map(|row| {
-            (
-                row["agentId"].as_str().expect("agent id").to_owned(),
-                row.clone(),
-            )
-        })
-        .collect()
 }
 
 fn identity_resync(fleet: &Value) -> Value {
