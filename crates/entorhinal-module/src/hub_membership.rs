@@ -414,6 +414,17 @@ pub(super) trait PeerKeysRead: Send + Sync {
             .map(|peer| (peer.box_id, peer.fingerprint))
             .collect())
     }
+
+    /// The paired computers that the vault can wrap a fleet key for, each with its
+    /// machine id if Callosum knows it. A mint has to account for exactly these.
+    async fn wrap_peers(&self) -> Result<Vec<(Option<String>, String)>, HandlerError> {
+        Ok(self
+            .fleet_peers()
+            .await?
+            .into_iter()
+            .map(|(id, fingerprint)| (Some(id), fingerprint))
+            .collect())
+    }
 }
 
 const PEER_POLL_PERIOD: Duration = Duration::from_secs(5);
