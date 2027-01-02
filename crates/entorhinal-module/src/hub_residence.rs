@@ -37,6 +37,7 @@ const CREATE: &str = "agent.create";
 const CREATE_KV: &str = "residence.create";
 const RECLAIM: &str = "residence.reclaim";
 const BUDGET: Duration = Duration::from_secs(5);
+mod first_place;
 mod moves;
 mod role_control;
 mod targets;
@@ -119,6 +120,12 @@ impl Record {
             seeded: None,
             cut_id: None,
         }
+    }
+
+    fn forced_first(box_id: &str, episode: u64) -> (u64, Self) {
+        // Older computers require generation > 1 for a forced claim, even
+        // when there was no previous residence.
+        (0, Self::new(box_id, episode, 2, true))
     }
 
     fn step(self, name: &str, key: String, expected: u64) -> Step {
@@ -2505,6 +2512,14 @@ impl Residence {
                     true
                 }
             };
+            unfinished |= match self.recover_first_places().await {
+                Ok(unfinished) => unfinished,
+                Err(error) if error.code == "store_unavailable" => return,
+                Err(error) => {
+                    tracing::debug!(target: "hub_residence", code = error.code, "could not recover missing first residence claims");
+                    true
+                }
+            };
             if !unfinished {
                 retry_delay = initial_delay;
             }
@@ -2768,10 +2783,7 @@ impl Residence {
                 if self.backend.current_member(&creator_box, applied) == Some(creator_ep) {
                     return Err(holder_is_member());
                 }
-                // Use gen 2 on forced takeover of an unclaimed Fonso so older
-                // computers in the fleet (which require gen > 1 on forced takes)
-                // accept the claim without rejecting it as integrity_failed.
-                return Ok((0, Record::new(&self.box_id, episode, 2, true)));
+                return Ok(Record::forced_first(&self.box_id, episode));
             }
             if creator.is_some() {
                 return Err(HandlerError::new(
