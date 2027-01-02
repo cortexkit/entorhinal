@@ -453,8 +453,7 @@ fn memory_file_ref(value: &Value) -> bool {
 }
 
 /// The flag on a refusal says whether the manifest is a plugin or a skill.
-pub(crate) fn parse_manifest_for_publish(bytes: &[u8]) -> Result<Manifest, (Refusal, bool)> {
-    let value = manifest_value(bytes).map_err(|error| (error, false))?;
+pub(crate) fn parse_manifest_for_publish(value: Value) -> Result<Manifest, (Refusal, bool)> {
     let agent_format = value["kind"] == "plugin" || value["kind"] == "skill";
     validate_manifest(value, true).map_err(|error| (error, agent_format))
 }
@@ -642,6 +641,8 @@ fn validate_manifest(v: Value, publishing: bool) -> Result<Manifest, Refusal> {
         }
     }
     if m.kind == Kind::Theme {
+        let name = names::map_name(&m.name).map_err(|_| err("name"))?;
+        names::check_publish_kind_prefix(&name, m.kind, true)?;
         if m.license != crate::theme::LICENSE {
             return Err(err("license"));
         }

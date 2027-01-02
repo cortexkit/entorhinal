@@ -426,6 +426,60 @@ fn catalog_release_summary_lists_first_packages_of_large_release() {
     );
 }
 
+#[test]
+fn theme_release_scan_accepts_good_folders_and_limits_structured_problems() {
+    let (staging, _) = crate::tests::scratch_descriptor("catalog-theme-release");
+    let dir = staging.join("grid");
+    std::fs::create_dir(&dir).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/catalog-theme-v1/good/full");
+    for file in std::fs::read_dir(fixture).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+    }
+    let release = staging.canonicalize().unwrap();
+    let release = release.to_str().unwrap();
+    let (preview, packages) = scan_release(release, "@fixture", None, |package| package).unwrap();
+    assert_eq!(preview.packages.len(), 1);
+    assert_eq!(preview.packages[0].kind, catalog::Kind::Theme);
+    assert!(preview.packages[0].ability.is_none());
+    assert_eq!(packages[0].checked.manifest.title.as_deref(), Some("Grid"));
+
+    let ck = dir.join("ck.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&ck).unwrap()).unwrap();
+    manifest["body"] = json!({});
+    manifest["requires"] = json!({});
+    std::fs::write(ck, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    for n in 0..55 {
+        std::fs::write(dir.join(format!("extra-{n:02}")), []).unwrap();
+    }
+    let Err(error) = scan_release(release, "@fixture", None, |_| ()) else {
+        panic!("a theme with unexpected files must not be staged for signing");
+    };
+    assert_eq!(error.code, "manifest_invalid");
+    assert_eq!(
+        error.message,
+        "\"grid\": In \"ck.json\", the manifest has a body member."
+    );
+    let detail = error.detail.unwrap();
+    assert_eq!(detail["package"], "@fixture/theme-grid");
+    let problems = detail["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 50);
+    assert_eq!(
+        problems[0],
+        json!({"file": "ck.json", "rule": "theme_body", "limit": 0})
+    );
+    assert_eq!(
+        problems[1],
+        json!({"file": "ck.json", "rule": "theme_requires", "limit": 0})
+    );
+    assert_eq!(
+        problems[49],
+        json!({"file": "extra-47", "rule": "theme_unexpected_file", "limit": 0})
+    );
+    std::fs::remove_dir_all(staging).unwrap();
+}
+
 impl ReleaseRequest {
     fn identity(&self) -> String {
         let bytes = serde_json::to_vec(&(

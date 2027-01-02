@@ -488,12 +488,17 @@ fn invalid(message: &str) -> rusqlite::Error {
 }
 
 pub fn is_root_kind(kind: Kind, role: Option<MemoryRole>) -> bool {
-    kind != Kind::MemoryProfile || role == Some(MemoryRole::Project)
+    match kind {
+        Kind::Theme => false,
+        Kind::MemoryProfile => role == Some(MemoryRole::Project),
+        _ => true,
+    }
 }
 
 pub fn requires_cutover(pin: &InstallPin) -> bool {
-    !matches!(pin.kind, Kind::Role | Kind::Plugin | Kind::Ability)
-        || pin.installed_by == InstalledBy::Default
+    pin.kind != Kind::Theme
+        && (!matches!(pin.kind, Kind::Role | Kind::Plugin | Kind::Ability)
+            || pin.installed_by == InstalledBy::Default)
 }
 
 pub(crate) fn root_kind_name(kind: Kind) -> &'static str {
@@ -505,6 +510,7 @@ pub(crate) fn root_kind_name(kind: Kind) -> &'static str {
         Kind::Skill => "skill",
         Kind::Flow => "flow",
         Kind::MemoryProfile => "memory-profile",
+        Kind::Theme => "theme",
     }
 }
 
