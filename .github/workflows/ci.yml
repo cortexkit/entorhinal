@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    # A tag names a commit that a branch has already tested: a release, or a
+    # set of samples for other modules.
+    branches: ['**']
   pull_request:
   workflow_call:
   workflow_dispatch:
