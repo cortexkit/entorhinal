@@ -745,13 +745,14 @@ fn record_with_progress(op: &str, request: Value, mut reply: Value, root: &Path)
             .strip_prefix(root)
             .unwrap()
             .to_string_lossy();
-        reply["result"]["path"] = json!(format!("<workspace folder>/{name}"));
+        let (path, recorded) = (path.to_owned(), format!("<workspace folder>/{name}"));
+        reply["result"]["path"] = json!(recorded);
         if reply["result"].get("project_id").is_some() {
             reply["result"]["project_id"] = json!("<registered project id>");
         }
         if let Some(message) = reply["result"]["message"].as_str() {
-            reply["result"]["message"] =
-                json!(message.replace(&*root.to_string_lossy(), "<workspace folder>"));
+            // Replace the whole path, so that no Windows separator stays behind.
+            reply["result"]["message"] = json!(message.replace(&path, &recorded));
         }
     }
     format!(
