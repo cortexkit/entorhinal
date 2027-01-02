@@ -1431,6 +1431,27 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             Value::Null,
         ],
     ]);
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("first_list_place"),
+            json!("first_list_place"),
+            json!(concat!(
+                "CREATE TABLE first_list_place (\n",
+                "    agent_id TEXT PRIMARY KEY NOT NULL,\n",
+                "    holder TEXT,\n",
+                "    gen INTEGER NOT NULL,\n",
+                "    archive_body TEXT\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_first_list_place_1"),
+            json!("first_list_place"),
+            Value::Null,
+        ],
+    ]);
     expected_schema.push(vec![
         json!("table"),
         json!("computer_removal"),

@@ -1823,8 +1823,13 @@ impl Residence {
             if let Some((prior, holder)) =
                 consecutive.and_then(|prior| prior.holder.computer().map(|holder| (prior, holder)))
             {
-                self.backend
-                    .require_known_member(holder, prior.holder_ep, accepted.applied)?;
+                // A first snapshot can remember a Fonso on a computer that
+                // has never belonged to this group. That signed place is
+                // enough evidence to take it if the old holder isn't current.
+                if prior.seeded != Some(true) || seed != Some((Some(holder.into()), prior.gen)) {
+                    self.backend
+                        .require_known_member(holder, prior.holder_ep, accepted.applied)?;
+                }
             }
         }
         if (!writer_current && !historical)

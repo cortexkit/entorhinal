@@ -457,10 +457,6 @@ impl Seeds {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         for key in &self.keys {
-            let existing = log.kv_fence_entry(key, deadline).await?;
-            if existing.is_some_and(|entry| entry.value.is_some()) {
-                continue;
-            }
             let (kind, name) = key.split_once('.').expect("seed key has a kind");
             let (holder, generation) = if kind == "residence" {
                 &self.claims[name]
@@ -474,37 +470,95 @@ impl Seeds {
             } else {
                 body["lease_ms"] = crate::role_leases::LEASE_MS.into();
             }
-            let digest = crate::hub_write::params_digest(key, &body)?;
-            match log
-                .write_epoch_step(
-                    &format!("hub.seed:{key}"),
-                    &digest,
-                    &Step {
-                        name: "seed".into(),
-                        key: key.clone(),
-                        expected: 0,
-                        payload: Payload::Record {
-                            kind: kind.into(),
-                            body,
-                            snapshot_id: None,
-                        },
-                    },
-                    deadline,
-                )
-                .await
-            {
-                Ok(_) => (),
-                Err(error)
-                    if error.code == "hub_write_superseded"
-                        && log
-                            .kv_fence_entry(key, deadline)
-                            .await?
-                            .is_some_and(|entry| entry.value.is_some()) => {}
-                Err(error) => return Err(error),
-            }
+            write_seed(log, key, kind, body, false, deadline).await?;
         }
         Ok(())
     }
+}
+
+async fn write_seed<T: LogTransport, U: Trust + Send + Sync + 'static>(
+    log: &IdentityLog<T, U>,
+    key: &str,
+    kind: &str,
+    body: Value,
+    first_archive: bool,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    if log
+        .kv_fence_entry(key, deadline)
+        .await?
+        .is_some_and(|entry| entry.value.is_some())
+    {
+        return Ok(());
+    }
+    let digest = crate::hub_write::params_digest(key, &body)?;
+    let request_key = format!("hub.seed:{key}");
+    let step = Step {
+        name: "seed".into(),
+        key: key.into(),
+        expected: 0,
+        payload: Payload::Record {
+            kind: kind.into(),
+            body,
+            snapshot_id: None,
+        },
+    };
+    let result = if first_archive {
+        log.write_first_archive(&request_key, &digest, &step, deadline)
+            .await
+    } else {
+        log.write_epoch_step(&request_key, &digest, &step, deadline)
+            .await
+    };
+    match result {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.code == "hub_write_superseded"
+                && log
+                    .kv_fence_entry(key, deadline)
+                    .await?
+                    .is_some_and(|entry| entry.value.is_some()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) async fn write_first_archives<T: LogTransport, U: Trust + Send + Sync + 'static>(
+    log: &IdentityLog<T, U>,
+    deadline: Instant,
+) -> Result<(), HandlerError> {
+    let archives = log
+        .sql
+        .run(deadline, "first_list_archives", |store| {
+            Ok(store.first_list_archives()?)
+        })
+        .await?;
+    if archives.is_empty() {
+        return Ok(());
+    }
+    let head = log.log_head(deadline).await?;
+    log.discover_bootstrap_membership(head, deadline).await?;
+    for (agent, mut body) in archives {
+        // Keep the archive and its generation. Only a member of the new
+        // group can sign a record there, so identify this computer as writer.
+        body["writer"] = log.box_id.to_string().into();
+        write_seed(
+            log,
+            &format!("residence.{agent}"),
+            "residence",
+            body,
+            true,
+            deadline,
+        )
+        .await?;
+    }
+    log.sql
+        .run(deadline, "finish_first_list_places", |store| {
+            Ok(store.finish_first_list_places()?)
+        })
+        .await
 }
 
 impl SnapshotClaims for Seeds {

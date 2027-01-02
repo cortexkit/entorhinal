@@ -477,6 +477,193 @@ async fn identity_log_restored_empty_hub_starts_without_renewal() {
 }
 
 #[tokio::test]
+async fn identity_log_restored_places_survive_a_stop_before_archive_seeding() {
+    let Some(rig) = rig().await else { return };
+    let name = "restore-places";
+    let copy = populated(store(&rig._processes, name));
+    let far = "ff".repeat(16);
+    let here_archive = "12".repeat(16);
+    let far_archive = "34".repeat(16);
+    copy.apply_entry("fixture.name", "{}", "test", None, |tx| {
+        tx.execute(
+            "INSERT INTO member_name(author,display_name) VALUES(?1,'Far')",
+            [&far],
+        )?;
+        for n in 3..=4 {
+            tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms)
+               VALUES(?1,?1,'tag','assistant',0,0)", [agent(n)])?;
+            tx.execute("INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms)
+               VALUES(?1,'assistant','global',?1,?1,0)", [agent(n)])?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    for (n, holder, generation, writer, cut) in [
+        (1, json!(B), 4, B, None),
+        (2, json!(far), 7, B, None),
+        (
+            3,
+            json!({"kind":"archive","archive_id":here_archive}),
+            8,
+            B,
+            Some(&here_archive),
+        ),
+        (
+            4,
+            json!({"kind":"archive","archive_id":far_archive}),
+            9,
+            far.as_str(),
+            Some(&far_archive),
+        ),
+    ] {
+        let mut record = json!({"v":1,"holder":holder,"holder_ep":0,"gen":generation,
+            "forced":false,"writer":writer});
+        if let Some(cut) = cut {
+            record["cut_id"] = json!(cut);
+        }
+        copy.record_hub_kv(
+            &format!("residence.{}", agent(n)),
+            1,
+            Some((&[1], Some(&record))),
+            10,
+        )
+        .unwrap();
+    }
+    copy.apply_replacement_restore(B, RUN, false, 700).unwrap();
+
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    let leaves = vec![rig.a.leaf.clone()];
+    let first = Machine::new(
+        &rig,
+        copy.clone(),
+        leaves.clone(),
+        bus.clone(),
+        &vault,
+        false,
+    );
+    let switch = first.handler.hub_switch.as_ref().unwrap();
+    let read = |handler: &ProjectsHandler, n| {
+        result(handler.handle_request(&body("agent.where", json!({"agent_id":agent(n)})), ROUTE))
+    };
+    for n in 2..=4 {
+        assert_ne!(read(&first.handler, n)["status"], "held_here");
+    }
+    {
+        let _writer = first.handler.writer.lock().await;
+        crate::hub_restore::Attempt::default()
+            .start(switch, &first.probe.runtime, RUN, 0, deadline())
+            .await
+            .unwrap();
+    }
+    let ready = |store: &RegistryStore| {
+        rusqlite::Connection::open(store.store_folder().join("store.db"))
+            .unwrap()
+            .query_row("SELECT hub_ready FROM identity_log_state", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert!(!ready(&copy));
+    for n in 2..=4 {
+        assert_ne!(read(&first.handler, n)["status"], "held_here");
+    }
+    assert!(rig
+        .kv
+        .get(format!("residence.{}", agent(3)))
+        .await
+        .unwrap()
+        .is_none());
+    first.stop().await;
+    drop(copy);
+
+    let copy = store(&rig._processes, name);
+    let resumed = Machine::new(&rig, copy.clone(), leaves, bus, &vault, false);
+    {
+        let _writer = resumed.handler.writer.lock().await;
+        Box::pin(
+            resumed
+                .handler
+                .hub_switch
+                .as_ref()
+                .unwrap()
+                .start_installed(&resumed.probe.runtime, 0, deadline()),
+        )
+        .await
+        .unwrap();
+    }
+    within(async {
+        loop {
+            if (1..=4).all(|n| read(&resumed.handler, n)["stale"] == false) && ready(&copy) {
+                break;
+            }
+            for n in 2..=4 {
+                assert_ne!(read(&resumed.handler, n)["status"], "held_here");
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let here = read(&resumed.handler, 1);
+    assert_eq!(here["holder"], A);
+    assert_eq!(here["epoch"], 4);
+    let away = read(&resumed.handler, 2);
+    assert_eq!(away["status"], "held_elsewhere");
+    assert_eq!(away["holder"], far);
+    assert_eq!(away["holder_name"], "Far");
+    assert_eq!(away["holder_box"], Value::Null);
+    assert_eq!(away["epoch"], 7);
+    for (n, archive, epoch) in [(3, here_archive.as_str(), 8), (4, far_archive.as_str(), 9)] {
+        let archived = read(&resumed.handler, n);
+        assert_eq!(archived["status"], "archived");
+        assert_eq!(archived["archive_id"], archive);
+        assert_eq!(archived["cut_id"], archive);
+        assert_eq!(archived["epoch"], epoch);
+        assert_eq!(archived["archived_on"], A);
+    }
+    assert!(copy.first_list_archives().unwrap().is_empty());
+    assert!(ready(&copy));
+    let residence = resumed.handler.residence().unwrap();
+    let cut = "56".repeat(16);
+    let (version, claim) = residence
+        .plan_restore(&agent(3), 8, &cut, &here_archive)
+        .await
+        .unwrap();
+    assert!(matches!(
+        residence
+            .transfer_restore(&agent(3), &cut, version, &claim, &here_archive)
+            .await
+            .unwrap(),
+        crate::hub_residence::RestoreTransfer::Landed(_)
+    ));
+    let take = resumed
+        .handler
+        .handle_active_request(
+            &body(
+                "agent.take",
+                json!({"agent_id":agent(2),"request_key":"restore-take"}),
+            ),
+            ROUTE,
+        )
+        .await;
+    assert_eq!(result(take)["agent_id"], agent(2));
+    within(async {
+        loop {
+            let taken = read(&resumed.handler, 2);
+            let restored = read(&resumed.handler, 3);
+            if taken["status"] == "held_here" && restored["status"] == "held_here" {
+                assert_eq!(taken["epoch"], 8);
+                assert_eq!(restored["epoch"], 9);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    resumed.stop().await;
+}
+
+#[tokio::test]
 async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
     let Some(rig) = rig().await else { return };
     let bus = Arc::new(Bus::default());

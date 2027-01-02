@@ -98,16 +98,18 @@ impl RegistryStore {
             let own: Option<String> = tx.query_row("SELECT self_author FROM self_identity WHERE id=1", [], |r| r.get(0)).optional()?.flatten();
             let name = names.iter().find(|row| row["author"] == box_id)
                 .or_else(|| names.iter().find(|row| row["author"].as_str() == own.as_deref())).cloned();
-            *names = name.into_iter().map(|mut row| {
+            let other_computers = crate::first_list_place::other_computers(tx)?;
+            names.retain(|row| row["author"].as_str().is_some_and(|author| {
+                author != box_id && other_computers.binary_search_by(|id| id.as_str().cmp(author)).is_ok()
+            }));
+            names.extend(name.map(|mut row| {
                 row.insert("author".into(), box_id.into());
                 row
-            }).collect();
+            }));
+            names.sort_by(|first, second| first["author"].as_str().cmp(&second["author"].as_str()));
             let claims = tables["agent"].iter().map(|row| {
-                Ok(HubClaim {
-                    agent_id: row["agent_id"].as_str().ok_or_else(invalid_hub_snapshot)?.into(),
-                    holder: Some(box_id.into()),
-                    generation: 1,
-                })
+                let agent_id = row["agent_id"].as_str().ok_or_else(invalid_hub_snapshot)?;
+                crate::first_list_place::claim(tx, agent_id.into(), box_id)
             }).collect::<rusqlite::Result<_>>()?;
             let snapshot = HubSnapshot {
                 engram_through: 0,
@@ -200,6 +202,13 @@ impl RegistryStore {
                 "UPDATE identity_log_state SET state='enabled',hub_log_base=?1,last_applied_position=?2,last_seen_head=?2,
                     hub_ready=0,enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL WHERE id=1",
                 params![base, final_position],
+            )?;
+            // Archived residences have to land separately. Only the computer
+            // publishing this image has saved archive bodies to resume.
+            tx.execute(
+                "DELETE FROM first_list_place WHERE ?1<>'enabling' OR archive_body IS NULL
+                    OR NOT EXISTS(SELECT 1 FROM agent WHERE agent.agent_id=first_list_place.agent_id AND terminal_reason IS NULL)",
+                [state],
             )?;
             Ok(())
         }).map_err(RegistryError::Store)

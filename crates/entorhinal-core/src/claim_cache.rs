@@ -371,7 +371,7 @@ impl ClaimView {
     }
 
     pub fn holder_name(&self, conn: &Connection) -> rusqlite::Result<Option<String>> {
-        if self.own.is_some() {
+        if self.own.is_some() || self.hub {
             holder_name(conn, self.claim.holder.as_deref())
         } else {
             Ok(None)

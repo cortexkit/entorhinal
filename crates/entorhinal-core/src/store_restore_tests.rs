@@ -30,6 +30,100 @@ const DOCS_ROOT: &str = "/Users/old-alice/Documents/docs";
 const GONE_ROOT: &str = "/Users/old-alice/Work/gone";
 const WORK_PARENT: &str = "/Users/old-alice/Work";
 
+#[test]
+fn last_computer_restore_keeps_places_in_the_first_snapshot() {
+    use crate::enable_state::HubSnapshot;
+
+    let fixture = Fixture::new("last-computer-first-places");
+    let store = &fixture.store;
+    let source = "01".repeat(16);
+    let far = "02".repeat(16);
+    let replacement = "03".repeat(16);
+    let ids = (1..=6)
+        .map(|n| format!("agent_{n:016x}"))
+        .collect::<Vec<_>>();
+    store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute("INSERT INTO member_name(author,display_name) VALUES(?1,'Far')", [&far])?;
+            for id in &ids {
+                tx.execute(
+                    "INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms)
+                       VALUES(?1,?1,'helper','assistant',1,1)",
+                    [id],
+                )?;
+            }
+            for (id, (holder, generation)) in ids.iter().zip([
+                (json!(source), 4),
+                (json!(far), 7),
+                (json!({"kind":"archive", "archive_id":"ab".repeat(16)}), 8),
+                (json!({"kind":"archive", "archive_id":"bc".repeat(16)}), 9),
+            ]) {
+                let mut record = json!({
+                    "holder":holder, "gen":generation,
+                    "writer":if generation == 9 { &far } else { &source },
+                    "v":1, "holder_ep":0, "forced":false,
+                });
+                if holder["kind"] == "archive" {
+                    record["cut_id"] = holder["archive_id"].clone();
+                }
+                tx.execute(
+                    "INSERT INTO hub_kv_cache VALUES(?1,1,1,X'01',?2,10,0)",
+                    params![format!("residence.{id}"), record.to_string()],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO agent_move(cut_id,agent_id,side,step,peer,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms)
+                   VALUES('completed',?1,'source','released',?2,'{}',0,0,0,1,1)",
+                params![ids[4], far],
+            )?;
+            tx.execute("INSERT INTO hub_log_writer VALUES(1,'placed-by-create',?1,0)", [&far])?;
+            tx.execute(
+                "INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin,log_position,entry_id)
+                    VALUES('agent.create',?1,'fixture',1,'direct','shared','log',1,'placed-by-create')",
+                [json!({"entry":{"agent_id":ids[5]}}).to_string()],
+            )?;
+            tx.execute("UPDATE identity_log_state SET last_applied_position=1 WHERE id=1", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+    store
+        .apply_replacement_restore(&source, "restored", false, 20)
+        .unwrap();
+    store
+        .begin_hub_enable(&"ab".repeat(16), &replacement)
+        .unwrap();
+    let plan = store.hub_enable_plan().unwrap().unwrap();
+    let snapshot: HubSnapshot = serde_json::from_str(&plan.preimage).unwrap();
+    let claims = snapshot
+        .image
+        .claims
+        .iter()
+        .map(|claim| {
+            (
+                claim.agent_id.as_str(),
+                claim.holder.as_deref(),
+                claim.generation,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        claims,
+        vec![
+            (ids[0].as_str(), Some(replacement.as_str()), 4),
+            (ids[1].as_str(), Some(far.as_str()), 7),
+            (ids[2].as_str(), None, 0),
+            (ids[3].as_str(), None, 0),
+            (ids[4].as_str(), Some(far.as_str()), 1),
+            (ids[5].as_str(), Some(far.as_str()), 1),
+        ]
+    );
+    assert!(snapshot.tables["member_name"]
+        .iter()
+        .any(|row| { row["author"] == far && row["display_name"] == "Far" }));
+}
+
 fn count(store: &RegistryStore, table: &str) -> i64 {
     store
         .read(|c| c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))

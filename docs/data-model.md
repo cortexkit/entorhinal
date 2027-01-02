@@ -155,6 +155,7 @@ journal instead.
 | `pending_entry` | Retained historical pending rows, counted by `identity_log.status`. The hub writer does not use this table. |
 | `hub_attempt`, `hub_attempt_send`, `hub_local_reply` | Hub write attempts, durable send bodies and stored local replies. |
 | `hub_held_epoch`, `role_gen_high_water` | Held fleet epochs and the role-generation floor used by the lease service. |
+| `first_list_place` | Last known places and archive records saved until the restored computer publishes its first shared snapshot and residence records. |
 | `session_binding` | Session reference to host session bindings. |
 | `agent_data_ref` | References to a Fonso's data that no session runs, one row per `(agent_id, ref_kind, ref)`. Set by the orchestrator, carried by moves and archives, and cleared when the Fonso leaves or a store from another machine is adopted. |
 | `user_request` | Original user.set bodies and replies, including no-ops; request-key reuse is checked locally and receipts survive rebuild. |
