@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
+    hub_residence::attach_observed_claims,
     rest_ops::{END, STATUS},
     watches::{WatchTransport, WHERE},
     HandlerError,
@@ -16,6 +17,12 @@ use tokio::{
 };
 
 const AGENT: &str = "agent_0000000000000261";
+const LOCAL_AGENT: &str = "agent_0000000000000262";
+const REMOTE_AGENT: &str = "agent_0000000000000263";
+const RECORDED_AGENTS: [&str; 3] = [AGENT, LOCAL_AGENT, REMOTE_AGENT];
+const LOCAL_BOX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const REMOTE_BOX: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const LOCAL_CUT: &str = "cccccccccccccccccccccccccccccccc";
 const OTHER: RouteKey = (340, 1);
 const HERE: RouteKey = (341, 1);
 
@@ -374,34 +381,103 @@ async fn record(
     (format!("  {row}"), reply)
 }
 
+fn seed_recorded_claims(f: &RestFixture) {
+    let store = f.store();
+    store
+        .apply_entry("fixture.rest-claims", "{}", "fixture", None, |tx| {
+            seed_agent(tx, LOCAL_AGENT, "Moss", None, false, false);
+            seed_agent(tx, REMOTE_AGENT, "Elm", None, false, false);
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled', hub_log_base=0, hub_ready=1,
+            installed_hub_id=?1, last_applied_position=1, last_seen_head=1 WHERE id=1",
+                ["dd".repeat(32)],
+            )?;
+            tx.execute(
+                "INSERT INTO hub_membership(position,kind,body) VALUES(1,'member.key',?1)",
+                [json!({"box_id":REMOTE_BOX}).to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO member_name(author, display_name) VALUES(?1,'Studio')",
+                [REMOTE_BOX],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    for (id, body) in [
+        (
+            LOCAL_AGENT,
+            json!({"v":1,"holder":LOCAL_BOX,"holder_ep":0,"gen":3,"cut_id":LOCAL_CUT,"writer":LOCAL_BOX,"forced":false}),
+        ),
+        (
+            REMOTE_AGENT,
+            json!({"v":1,"holder":REMOTE_BOX,"holder_ep":0,"gen":2,"writer":REMOTE_BOX,"forced":false}),
+        ),
+    ] {
+        store
+            .record_hub_kv(
+                &format!("residence.{id}"),
+                1,
+                Some((b"accepted fixture claim", Some(&body))),
+                42,
+            )
+            .unwrap();
+    }
+    attach_observed_claims(&f.handler, &[LOCAL_AGENT, REMOTE_AGENT]);
+}
+
 async fn read_phase(f: &RestFixture, phase: &str, resting: bool, rows: &mut Vec<String>) -> Value {
-    let (row, single) = record(f, phase, OTHER, "agent.where", json!({"agent_id":AGENT})).await;
-    rows.push(row);
-    assert_eq!(single["result"]["epoch"], 0);
-    if resting {
-        assert_eq!(single["result"]["status"], "held_elsewhere");
-        assert_eq!(single["result"]["rests"], REST_REASON);
-        assert_eq!(single["result"]["known"], true);
-        assert_eq!(single["result"]["stale"], false);
-        for field in ["holder", "holder_box", "holder_name"] {
-            assert_eq!(single["result"].get(field), Some(&Value::Null), "{field}");
+    let mut entries = Vec::new();
+    for (id, epoch, working_status) in [
+        (AGENT, 0, "unclaimed"),
+        (LOCAL_AGENT, 3, "held_here"),
+        (REMOTE_AGENT, 2, "held_elsewhere"),
+    ] {
+        let (row, single) = record(f, phase, OTHER, "agent.where", json!({"agent_id":id})).await;
+        rows.push(row);
+        let mut entry = single["result"].clone();
+        let rests_here = resting && id != REMOTE_AGENT;
+        assert_eq!(entry["epoch"], epoch);
+        assert_eq!(entry["known"], true);
+        assert_eq!(
+            entry["status"],
+            if rests_here {
+                "held_elsewhere"
+            } else {
+                working_status
+            }
+        );
+        assert_eq!(entry["stale"], resting && id == REMOTE_AGENT);
+        if rests_here {
+            assert_eq!(entry["rests"], REST_REASON);
+            for field in ["holder", "holder_box", "holder_name"] {
+                assert_eq!(entry.get(field), Some(&Value::Null), "{field}");
+            }
+        } else {
+            assert!(entry.get("rests").is_none());
         }
-    } else {
-        assert_eq!(single["result"]["status"], "unclaimed");
-        assert!(single["result"].get("rests").is_none());
+        if id == LOCAL_AGENT {
+            assert_eq!(entry["cut_id"], LOCAL_CUT);
+            if !resting {
+                assert_eq!(entry["holder"], LOCAL_BOX);
+            }
+        } else if id == REMOTE_AGENT {
+            assert_eq!(entry["holder"], REMOTE_BOX);
+            assert_eq!(entry["holder_box"], REMOTE_BOX);
+            assert_eq!(entry["holder_name"], "Studio");
+        }
+        entry["agent_id"] = json!(id);
+        entries.push(entry);
     }
     let (row, many) = record(
         f,
         phase,
         OTHER,
         "agent.where_many",
-        json!({"agentIds":[AGENT]}),
+        json!({"agentIds":RECORDED_AGENTS}),
     )
     .await;
     rows.push(row);
-    let mut entry = single["result"].clone();
-    entry["agent_id"] = json!(AGENT);
-    assert_eq!(many["result"]["agents"], json!([entry]));
+    assert_eq!(many["result"]["agents"], json!(entries));
     let (row, session) = record(
         f,
         phase,
@@ -420,7 +496,7 @@ async fn read_phase(f: &RestFixture, phase: &str, resting: bool, rows: &mut Vec<
     assert_eq!(
         status["result"]["rest"],
         if resting {
-            json!({"reason":REST_REASON,"at_ms":40,"fonsos":1})
+            json!({"reason":REST_REASON,"at_ms":40,"fonsos":2})
         } else {
             Value::Null
         }
@@ -431,10 +507,11 @@ async fn read_phase(f: &RestFixture, phase: &str, resting: bool, rows: &mut Vec<
 #[tokio::test]
 async fn agent_rest_recordings_match_served_replies() {
     let f = RestFixture::new("agent-rest-recordings", 1).await;
+    seed_recorded_claims(&f);
     let mut reads = Vec::new();
     let mut notices = Vec::new();
     let mut ends = Vec::new();
-    let params = json!({"agentIds":[AGENT]});
+    let params = json!({"agentIds":RECORDED_AGENTS});
     let watch_request = json!({"method":WHERE,"params":params});
     let (tx, mut rx) = mpsc::unbounded_channel();
     let handler = f.handler.clone();
@@ -463,7 +540,13 @@ async fn agent_rest_recordings_match_served_replies() {
     assert_eq!(absent["code"], "not_resting");
     ends.push(row);
 
-    f.observation(remote(40)).await;
+    f.observation(RemovalObservation::Removed {
+        at_ms: 40,
+        by: RemovedBy::OtherDevice,
+        box_id: Some(LOCAL_BOX.into()),
+    })
+    .await;
+    assert!(f.handler.residence().is_none());
     let started = timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
@@ -505,6 +588,8 @@ async fn agent_rest_recordings_match_served_replies() {
     let (row, reply) = record(&f, "confirmed", HERE, END, end.clone()).await;
     assert_eq!(reply["result"], json!({"rest":null}));
     ends.push(row);
+    // Let the read side catch up without replacing either accepted claim.
+    attach_observed_claims(&f.handler, &[LOCAL_AGENT, REMOTE_AGENT]);
     let ended = timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
