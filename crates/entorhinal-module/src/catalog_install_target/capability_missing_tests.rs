@@ -21,7 +21,7 @@ const CRON: &str = "cap/basal.cron@1";
 struct RunningCapabilities;
 
 impl LocalCapabilities for RunningCapabilities {
-    fn tokens(&self, catalog: &CatalogList) -> Vec<String> {
+    fn tokens(&self, catalog: &crate::module_table::ModuleTable) -> Vec<String> {
         let mut tokens = TestCapabilities.tokens(catalog);
         tokens.extend(DaemonCapabilities::default().tokens(catalog));
         tokens

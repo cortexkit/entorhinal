@@ -333,21 +333,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .link
             .transport
             .for_reconcile(&id.hub_id, health.clone());
-        let isolated = Arc::new(IdentityLog::new(
-            sql.clone(),
-            health,
-            Arc::default(),
-            Arc::default(),
-            self.box_id.clone(),
-            0,
-            Link {
-                transport: transport.clone(),
-                trust: self.link.trust.clone(),
-                signer: self.link.signer.clone(),
-                peers: self.link.peers.clone(),
-                vault: vault.clone(),
-            },
-        ));
+        let isolated = Arc::new(
+            IdentityLog::new(
+                sql.clone(),
+                health,
+                Arc::default(),
+                Arc::default(),
+                self.box_id.clone(),
+                0,
+                Link {
+                    transport: transport.clone(),
+                    trust: self.link.trust.clone(),
+                    signer: self.link.signer.clone(),
+                    peers: self.link.peers.clone(),
+                    vault: vault.clone(),
+                },
+            )
+            .with_permission_recovery(self.permission_recovery.clone()),
+        );
         isolated.membership.discover(head, deadline).await?;
         let mut tail = isolated
             .prepare_preview_tail(&id.hub_id, head, &first, deadline)

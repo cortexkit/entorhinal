@@ -518,9 +518,7 @@ async fn served_role_lease_declarations_v1_records_match_published_files() {
     let acme = bind(&mut module, 1833, reserved("acme-sync"), None).await;
     let principal = |module: &str| json!({"kind":"reserved","moduleId":module});
 
-    let catalog = crate::participant_discovery::ParticipantDiscovery::catalog_list(&daemon)
-        .await
-        .unwrap();
+    let catalog = daemon.raw_catalog();
     published_file(
         "role-lease-declarations-v1",
         "catalog.json",

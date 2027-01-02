@@ -1,5 +1,6 @@
 //! Receive hub-published moves, import their data, then make them live.
 
+use crate::module_table::ModuleTable;
 use crate::{
     door_client::CutRequest as DoorCut,
     hub_moves::{Decision, SeenMove, State as HubState},
@@ -36,7 +37,7 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 
 mod hub;
 mod restore;
@@ -422,11 +423,11 @@ fn ignore_package_closure(plan: &mut MoveRecord, progress: &mut Progress) {
 fn absent_participants<'a>(
     plan: &'a MoveRecord,
     supervisor: &SupervisorListResponse,
-    catalog: &CatalogList,
+    catalog: &ModuleTable,
 ) -> Vec<&'a wire::MoveParticipant> {
     let absent = |module: &str| {
         !supervisor.modules.iter().any(|m| m.module_id == module)
-            && !catalog.modules.iter().any(|m| m.module_id == module)
+            && !catalog.running().any(|m| m.module_id.as_ref() == module)
     };
     plan.participants
         .iter()
@@ -726,14 +727,14 @@ impl Receiver {
         self.clients.insert(module.into(), client.clone());
         Ok(client)
     }
-    async fn discovery_lists(&self) -> Result<(SupervisorListResponse, CatalogList), Failure> {
+    async fn discovery_lists(&self) -> Result<(SupervisorListResponse, Arc<ModuleTable>), Failure> {
         let supervisor = self.worker.discovery.supervisor_list().await.map_err(|e| {
             Failure::hold(
                 "unavailable",
                 json!({"op":"supervisor.list","error":format!("{e:?}")}),
             )
         })?;
-        let catalog = self.worker.discovery.catalog_list().await.map_err(|e| {
+        let catalog = self.worker.discovery.table().await.map_err(|e| {
             Failure::hold(
                 "unavailable",
                 json!({"op":"catalog.list","error":format!("{e:?}")}),
@@ -747,7 +748,7 @@ impl Receiver {
         plan: &MoveRecord,
         progress: &mut Progress,
         supervisor: &SupervisorListResponse,
-        catalog: &CatalogList,
+        catalog: &ModuleTable,
     ) -> Result<(), Failure> {
         if progress.skipped_absent.is_some() {
             return Ok(());
@@ -821,7 +822,7 @@ impl Receiver {
         plan: &MoveRecord,
         progress: &mut Progress,
         supervisor: &SupervisorListResponse,
-        catalog: &CatalogList,
+        catalog: &ModuleTable,
     ) -> Result<(), Failure> {
         if progress.waiting_here.is_some() {
             return Ok(());
@@ -837,9 +838,8 @@ impl Receiver {
                 .iter()
                 .any(|m| m.module_id == p.module_id && m.enabled)
                 && catalog
-                    .modules
-                    .iter()
-                    .any(|m| m.module_id == p.module_id && m.ready);
+                    .running()
+                    .any(|m| m.module_id.as_ref() == p.module_id && m.ready);
             let importable = running && {
                 let description = self
                     .client(&p.module_id)
@@ -1273,7 +1273,9 @@ impl Receiver {
                     .modules
                     .iter()
                     .find(|m| m.module_id == p.module_id);
-                let registered = catalog.modules.iter().find(|m| m.module_id == p.module_id);
+                let registered = catalog
+                    .running()
+                    .find(|m| m.module_id.as_ref() == p.module_id);
                 if configured.is_none() && registered.is_none() {
                     return Err(Failure::abort(
                         MoveReason::ReceiverPrecondition,
@@ -2172,8 +2174,8 @@ mod tests {
         async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
             self.daemon.supervisor_list().await
         }
-        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-            self.daemon.catalog_list().await
+        async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+            self.daemon.table().await
         }
         async fn open_participant(
             &self,
@@ -2434,7 +2436,7 @@ mod tests {
             participant.script(&sample.op, Effect::Reply(sample.reply["result"].clone()));
         }
         let supervisor = fixture.worker.discovery.supervisor_list().await.unwrap();
-        let catalog = fixture.worker.discovery.catalog_list().await.unwrap();
+        let catalog = fixture.worker.discovery.table().await.unwrap();
         let mut receiver = fixture.receiver();
         let mut row = fixture.row.clone();
         receiver
@@ -2612,7 +2614,7 @@ mod tests {
         let _wire = WireDaemon::start(daemon, &connection_file).await;
         let discovery = SubcParticipantDiscovery::new(connector);
         let supervisor = discovery.supervisor_list().await.unwrap();
-        let catalog = discovery.catalog_list().await.unwrap();
+        let catalog = discovery.table().await.unwrap();
         let plan = plan(json!([
             {"module_id":"legacy","optional":true,"refs":[],"external":[]},
             {"module_id":"stopped","optional":true,"refs":[],"external":[]}
@@ -2636,7 +2638,7 @@ mod tests {
         ]));
         let f = Fixture::new(&plan);
         let supervisor = f.worker.discovery.supervisor_list().await.unwrap();
-        let catalog = f.worker.discovery.catalog_list().await.unwrap();
+        let catalog = f.worker.discovery.table().await.unwrap();
         let mut row = f.row.clone();
         let mut progress = Progress {
             hub_items: Some(Vec::new()),
@@ -2666,7 +2668,7 @@ mod tests {
             vec![],
         ));
         let supervisor = f.worker.discovery.supervisor_list().await.unwrap();
-        let catalog = f.worker.discovery.catalog_list().await.unwrap();
+        let catalog = f.worker.discovery.table().await.unwrap();
         restored
             .decide_skipped_absent(
                 &mut restored_row,
@@ -2697,7 +2699,7 @@ mod tests {
                 "capabilities":{"provides":["agent-data/v1"],"requires":[]}})],
         ));
         let supervisor = f.worker.discovery.supervisor_list().await.unwrap();
-        let catalog = f.worker.discovery.catalog_list().await.unwrap();
+        let catalog = f.worker.discovery.table().await.unwrap();
         let mut row = f.row.clone();
         let mut progress = Progress {
             hub_items: Some(vec![crate::door_client::CutItem {

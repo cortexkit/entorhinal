@@ -20,7 +20,7 @@ use cortexkit_role_agent_data::ops::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 
 use super::*;
 use crate::fake_daemon::{DaemonSnapshot, FakeDaemon};
@@ -562,8 +562,8 @@ impl ParticipantDiscovery for MovesOffDaemon {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
         self.0.supervisor_list().await
     }
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.0.catalog_list().await
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.0.table().await
     }
     async fn open_participant(
         &self,

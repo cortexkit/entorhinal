@@ -30,17 +30,12 @@ impl RenewClient for Hub {
         deadline: Instant,
     ) -> Result<bool, HandlerError> {
         timeout_at(deadline, async {
-            let consumer = self.bus_consumer().await.map_err(|_| unavailable())?;
-            let catalog = consumer.catalog_list().await.map_err(|_| unavailable())?;
+            let catalog = self.connector.table().await.map_err(|_| unavailable())?;
             let entry = catalog
-                .modules
-                .iter()
-                .find(|entry| entry.module_id == module && entry.is_present() && entry.is_running())
+                .running()
+                .find(|entry| entry.module_id.as_ref() == module && entry.is_present())
                 .ok_or_else(unavailable)?;
-            Ok(entry
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.provides.iter().any(|cap| cap == capability)))
+            Ok(entry.provides(capability))
         })
         .await
         .map_err(|_| unavailable())?

@@ -492,30 +492,28 @@ impl ProjectsHandler {
             let mut words = false;
             if row.elicitation_id.is_none() {
                 let needs_picks = detail.picks().is_some();
-                let capabilities =
-                    match timeout_at(deadline, self.catalog_agent.consumers.catalog_list()).await {
-                        Ok(Ok(catalog)) => catalog
-                            .modules
-                            .into_iter()
-                            .find(|entry| entry.module_id == "cingulate")
-                            .and_then(|entry| entry.capabilities),
-                        Err(_) if needs_picks => {
-                            return Err(crate::catalog_sql::expired("Cingulate capability check"));
-                        }
-                        Ok(Err(_)) if needs_picks => {
-                            return Err(HandlerError::new(
-                                "consent_unavailable",
-                                "cannot check Cingulate capabilities",
-                            ));
-                        }
-                        // The fleet label is optional; a missing advertisement is not a refusal.
-                        _ => None,
-                    };
-                let provides = |capability| {
-                    capabilities
-                        .as_ref()
-                        .is_some_and(|caps| caps.provides.iter().any(|name| name == capability))
+                let catalog = match timeout_at(deadline, self.catalog_agent.consumers.table()).await
+                {
+                    Ok(Ok(catalog)) => Some(catalog),
+                    Err(_) if needs_picks => {
+                        return Err(crate::catalog_sql::expired("Cingulate capability check"));
+                    }
+                    Ok(Err(_)) if needs_picks => {
+                        return Err(HandlerError::new(
+                            "consent_unavailable",
+                            "cannot check Cingulate capabilities",
+                        ));
+                    }
+                    // The fleet label is optional; a missing advertisement is not a refusal.
+                    _ => None,
                 };
+                let approvals = catalog.as_ref().and_then(|catalog| {
+                    catalog
+                        .running()
+                        .find(|entry| entry.module_id.as_ref() == "cingulate")
+                });
+                let provides =
+                    |capability| approvals.is_some_and(|entry| entry.provides(capability));
                 if needs_picks && !provides(crate::consent::CARD_PICKS_CAPABILITY) {
                     return Err(HandlerError::new(
                         "consent_picks_unsupported",

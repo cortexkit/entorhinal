@@ -101,6 +101,11 @@ impl FakeDaemon {
         self.calls.lock().unwrap().clone()
     }
 
+    pub(crate) fn raw_catalog(&self) -> CatalogList {
+        self.calls.lock().unwrap().push(DaemonCall::CatalogList);
+        self.snapshot.lock().unwrap().catalog.clone()
+    }
+
     /// `None` ends open catalog subscriptions; a generation sends a notice.
     pub(crate) fn catalog_notice(&self, generation: Option<u64>) {
         let delivered = self.catalog_notices.send(generation).is_ok();
@@ -211,9 +216,10 @@ impl ParticipantDiscovery for FakeDaemon {
         Ok(self.snapshot.lock().unwrap().supervisor.clone())
     }
 
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.calls.lock().unwrap().push(DaemonCall::CatalogList);
-        Ok(self.snapshot.lock().unwrap().catalog.clone())
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            self.raw_catalog(),
+        ))
     }
 
     async fn open_participant(
@@ -362,7 +368,7 @@ async fn serve_wire(
                     )
                 }
                 "catalog.list" => {
-                    let list = daemon.catalog_list().await.unwrap();
+                    let list = daemon.raw_catalog();
                     Ok(
                         json!({"op": "catalog.list", "generation": list.generation, "modules": list.modules, "subc_ops": []}),
                     )

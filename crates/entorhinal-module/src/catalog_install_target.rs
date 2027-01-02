@@ -1896,7 +1896,7 @@ impl Work {
 
     async fn caps(&self) -> Result<Vec<String>, HandlerError> {
         let catalog =
-            self.daemon.catalog_list().await.map_err(|_| {
+            self.daemon.table().await.map_err(|_| {
                 HandlerError::new("consumer_unavailable", "daemon catalog unavailable")
             })?;
         Ok(self.capabilities.tokens(&catalog))
@@ -3695,20 +3695,18 @@ impl ProjectsHandler {
             ));
         };
         let deadline = received + Duration::from_secs(25);
-        let catalog = timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
+        let catalog = timeout_at(deadline, self.catalog_agent.consumers.table())
             .await
             .map_err(|_| catalog_sql::expired(method))?
             .map_err(|_| {
                 HandlerError::new("catalog_consumer_required", "daemon catalog unavailable")
             })?;
         let kinds: Vec<_> = catalog
-            .modules
-            .iter()
-            .find(|entry| entry.module_id == module_id)
-            .and_then(|entry| entry.capabilities.as_ref())
+            .running()
+            .find(|entry| entry.module_id.as_ref() == module_id)
             .into_iter()
-            .flat_map(|caps| caps.provides.iter())
-            .filter_map(|name| catalog_consumer::parse_kind(name))
+            .flat_map(crate::module_table::ModuleFacts::provided)
+            .filter_map(catalog_consumer::parse_kind)
             .collect();
         if kinds.is_empty() {
             return Err(HandlerError::new(

@@ -3,6 +3,7 @@ use crate::catalog_blob::CatalogError;
 use crate::catalog_consumer::{self, ConsumerDiscovery};
 use crate::catalog_trust::{CatalogTrust, InstallRecords};
 use crate::HandlerError;
+use crate::{log_client::SubcConnector, module_table::ModuleTable};
 use entorhinal_core::RegistryStore;
 use serde_json::{json, Value};
 use std::{
@@ -18,7 +19,7 @@ pub const REMOVE_PREVIEW: &str = "catalog.agent_remove_preview";
 pub const REMOVE: &str = "catalog.agent_remove";
 
 pub trait LocalCapabilities: Send + Sync {
-    fn tokens(&self, catalog: &subc_client_rs::CatalogList) -> Vec<String>;
+    fn tokens(&self, catalog: &ModuleTable) -> Vec<String>;
 }
 /// Convert only ready modules' declared cap-* capabilities through the shared
 /// catalog adapter. Malformed declarations confer nothing and warn once per name.
@@ -27,21 +28,16 @@ pub struct DaemonCapabilities {
     bad_names: Mutex<BTreeSet<String>>,
 }
 impl LocalCapabilities for DaemonCapabilities {
-    fn tokens(&self, catalog: &subc_client_rs::CatalogList) -> Vec<String> {
+    fn tokens(&self, catalog: &ModuleTable) -> Vec<String> {
         let mut tokens = BTreeSet::new();
-        for module in catalog.modules.iter().filter(|module| module.ready) {
-            for name in module
-                .capabilities
-                .iter()
-                .flat_map(|caps| &caps.provides)
-                .filter(|name| name.starts_with("cap-"))
-            {
+        for module in catalog.running().filter(|module| module.ready) {
+            for name in module.provided().filter(|name| name.starts_with("cap-")) {
                 match entorhinal_catalog::resolver::manifest_to_capability(name) {
                     Ok(token) => {
                         tokens.insert(token);
                     }
                     Err(_) => {
-                        if self.bad_names.lock().unwrap().insert(name.clone()) {
+                        if self.bad_names.lock().unwrap().insert(name.to_owned()) {
                             tracing::warn!(capability = %name, "ignoring malformed catalog capability declaration");
                         }
                     }
@@ -66,12 +62,10 @@ pub struct CatalogAgent {
 pub(super) struct CatalogTasks {
     pub install: Option<tokio::task::JoinHandle<()>>,
 }
-impl Default for CatalogAgent {
-    fn default() -> Self {
+impl CatalogAgent {
+    pub(super) fn new(connector: Arc<SubcConnector>) -> Self {
         Self {
-            consumers: Arc::new(catalog_consumer::SubcConsumers(Arc::new(
-                crate::log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
-            ))),
+            consumers: Arc::new(catalog_consumer::SubcConsumers(connector)),
             sources: Arc::new(CatalogTrust::for_scope),
             capabilities: Arc::new(DaemonCapabilities::default()),
             install_records: Arc::default(),

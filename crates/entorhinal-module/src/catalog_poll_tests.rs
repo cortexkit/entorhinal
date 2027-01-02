@@ -1129,9 +1129,9 @@ struct OfflineUpdateDaemon(AtomicU64);
 
 #[async_trait::async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for OfflineUpdateDaemon {
-    async fn catalog_list(
+    async fn table(
         &self,
-    ) -> Result<subc_client_rs::CatalogList, crate::log_client::TransportError> {
+    ) -> Result<Arc<crate::module_table::ModuleTable>, crate::log_client::TransportError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Err(crate::log_client::TransportError::Unavailable)
     }

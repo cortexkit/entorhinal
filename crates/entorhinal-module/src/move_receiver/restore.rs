@@ -479,7 +479,7 @@ impl Receiver {
         plan: &MoveRecord,
         progress: &mut ReceiverProgress,
         supervisor: &SupervisorListResponse,
-        catalog: &CatalogList,
+        catalog: &ModuleTable,
     ) -> Result<(), Failure> {
         if plan.participants.iter().any(|p| p.carried) {
             self.decide_waiting(row, plan, progress, supervisor, catalog)
@@ -497,7 +497,7 @@ impl Receiver {
                     Some(MissingReason::Absent)
                 } else {
                     let configured = supervisor.modules.iter().find(|m| &m.module_id == module);
-                    let registered = catalog.modules.iter().find(|m| &m.module_id == module);
+                    let registered = catalog.running().find(|m| m.module_id.as_ref() == module);
                     if !configured.is_some_and(|m| m.enabled)
                         || !registered.is_some_and(|m| m.ready)
                     {

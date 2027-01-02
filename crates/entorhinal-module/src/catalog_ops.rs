@@ -367,19 +367,17 @@ impl ProjectsHandler {
                 "blob reads require a catalog consumer module",
             ));
         };
-        let catalog = timeout_at(deadline, self.participant_discovery.catalog_list())
+        let catalog = timeout_at(deadline, self.participant_discovery.table())
             .await
             .map_err(|_| crate::catalog_sql::expired(&format!("{method} discovery")))?
             .map_err(|_| {
                 HandlerError::new("catalog_consumer_required", "daemon catalog unavailable")
             })?;
-        let admitted = catalog.modules.iter().any(|entry| {
-            entry.module_id == module_id
-                && entry.capabilities.as_ref().is_some_and(|c| {
-                    c.provides
-                        .iter()
-                        .any(|name| crate::catalog_consumer::parse_kind(name).is_some())
-                })
+        let admitted = catalog.running().any(|entry| {
+            entry.module_id.as_ref() == module_id
+                && entry
+                    .provided()
+                    .any(|name| crate::catalog_consumer::parse_kind(name).is_some())
         });
         if !admitted {
             return Err(HandlerError::new(

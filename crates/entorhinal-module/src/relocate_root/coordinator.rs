@@ -191,25 +191,21 @@ impl ProjectsHandler {
         let (supervisor, catalog) = timeout(COORDINATOR_DISCOVERY_BOUND, async {
             tokio::try_join!(
                 self.participant_discovery.supervisor_list(),
-                self.participant_discovery.catalog_list(),
+                self.participant_discovery.table(),
             )
         })
         .await
         .map_err(|_| coordinator_unavailable())?
         .map_err(|_| coordinator_unavailable())?;
         let configured = supervisor.modules.iter().any(|m| m.module_id == MODULE);
-        let running = catalog.modules.iter().find(|m| m.module_id == MODULE);
+        let running = catalog.running().find(|m| m.module_id.as_ref() == MODULE);
         if !configured && running.is_none() {
             return Ok(CoordinatorState::Absent);
         }
         let Some(entry) = running.filter(|entry| entry.ready) else {
             return Err(coordinator_unavailable());
         };
-        if !entry.capabilities.as_ref().is_some_and(|caps| {
-            caps.provides
-                .iter()
-                .any(|cap| cap == PROJECT_FOLDER_FOLLOW_CAPABILITY)
-        }) {
+        if !entry.provides(PROJECT_FOLDER_FOLLOW_CAPABILITY) {
             return Err(chats_cannot_follow(
                 "Update Agent Coordination before relocating this folder.",
                 Cause::new("agent_coordination_too_old", Group::UPDATE),

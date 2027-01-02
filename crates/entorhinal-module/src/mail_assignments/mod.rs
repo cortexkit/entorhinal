@@ -112,6 +112,7 @@ struct FreshFlight {
 
 pub(super) struct Mail {
     client: Arc<dyn MailSourceClient>,
+    history_client: Arc<crate::log_client::SubcConnector>,
     wake: Arc<Notify>,
     /// Wakes the page's watches after a read of the page was refused.
     pub(super) reread: Arc<Notify>,
@@ -127,10 +128,11 @@ pub(super) struct Mail {
     fresh_joined: std::sync::atomic::AtomicUsize,
 }
 
-impl Default for Mail {
-    fn default() -> Self {
+impl Mail {
+    pub(super) fn new(client: Arc<crate::log_client::SubcConnector>) -> Self {
         Self {
-            client: provider_client::client(),
+            history_client: client.clone(),
+            client,
             wake: Arc::default(),
             reread: Arc::default(),
             task: Mutex::default(),
@@ -265,22 +267,27 @@ impl ProjectsHandler {
         admission: &RouteAdmission,
         deadline: Instant,
     ) -> Result<String, HandlerError> {
-        if !admission.is_unscoped_local() {
-            return Err(forbidden());
-        }
-        let Some(Principal::Reserved { module_id }) = admission.principal.as_ref() else {
-            return Err(forbidden());
-        };
+        let module_id = Self::mail_provider_module(admission)?;
         if self
             .mail_providers(deadline)
             .await?
             .get(module_id)
             .is_some_and(|state| state.ready())
         {
-            Ok(module_id.clone())
+            Ok(module_id.to_owned())
         } else {
             Err(forbidden())
         }
+    }
+
+    fn mail_provider_module(admission: &RouteAdmission) -> Result<&str, HandlerError> {
+        if !admission.is_unscoped_local() {
+            return Err(forbidden());
+        }
+        let Some(Principal::Reserved { module_id }) = admission.principal.as_ref() else {
+            return Err(forbidden());
+        };
+        Ok(module_id)
     }
 
     /// An app reads the page again only when its watch tells it to. Nothing else

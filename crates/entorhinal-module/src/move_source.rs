@@ -2407,7 +2407,7 @@ mod tests {
     };
     use entorhinal_core::{move_store::MoveSide, RegistryStore};
     use std::sync::{Arc, Mutex};
-    use subc_client_rs::{CatalogList, SupervisorListResponse};
+    use subc_client_rs::SupervisorListResponse;
 
     #[test]
     fn hub_seal_treats_hub_unavailable_as_retryable() {
@@ -2562,8 +2562,8 @@ mod tests {
             .supervisor)
         }
 
-        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-            Ok(DaemonSnapshot::new(
+        async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+            Ok(crate::module_table::ModuleTable::from_catalog(DaemonSnapshot::new(
                 1,
                 vec![],
                 self.peers
@@ -2572,7 +2572,7 @@ mod tests {
                         "capabilities":{"provides":["agent-data/v1"],"requires":[]}}))
                     .collect(),
             )
-            .catalog)
+            .catalog))
         }
 
         async fn open_participant(

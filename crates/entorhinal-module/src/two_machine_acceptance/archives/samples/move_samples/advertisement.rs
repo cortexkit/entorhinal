@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use cortexkit_test_support::ScratchDir;
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 
 // Read the catalog through the production connector, but call participants in
 // process so the fixture doesn't need a real module launch identity.
@@ -25,12 +25,12 @@ impl ParticipantDiscovery for Discovery {
         self.wire.supervisor_list().await
     }
 
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.wire.catalog_list().await
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.wire.table().await
     }
 
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.wire.installed_catalog().await
+    async fn fresh_table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.wire.fresh_table().await
     }
 
     async fn open_participant(

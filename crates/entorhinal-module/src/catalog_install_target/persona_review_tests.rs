@@ -20,11 +20,11 @@ struct Consumers {
 
 #[async_trait]
 impl ConsumerDiscovery for Consumers {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        Ok(DaemonSnapshot::new(1, vec![], vec![
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(DaemonSnapshot::new(1, vec![], vec![
             json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}),
             json!({"module_id":"zeta","display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PERSONA],"requires":[]}}),
-        ]).catalog)
+        ]).catalog))
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

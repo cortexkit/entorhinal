@@ -4,7 +4,7 @@ use super::*;
 
 /// A `catalog.list` reply with one entry per `(module, first_party, state, roles)`.
 /// `roles` is the `role-lease/v1` object, or `None` for no declaration.
-fn catalog(entries: &[(&str, Option<bool>, &str, Option<Value>)]) -> CatalogList {
+fn catalog(entries: &[(&str, Option<bool>, &str, Option<Value>)]) -> std::sync::Arc<ModuleTable> {
     let modules: Vec<Value> = entries
         .iter()
         .map(|(module, first_party, state, roles)| {
@@ -20,7 +20,9 @@ fn catalog(entries: &[(&str, Option<bool>, &str, Option<Value>)]) -> CatalogList
             entry
         })
         .collect();
-    serde_json::from_value(json!({"generation": 1, "modules": modules})).unwrap()
+    ModuleTable::from_catalog(
+        serde_json::from_value(json!({"generation": 1, "modules": modules})).unwrap(),
+    )
 }
 
 fn roles(patterns: &[&str]) -> Option<Value> {

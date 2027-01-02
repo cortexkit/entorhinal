@@ -8,7 +8,7 @@ use entorhinal_core::{
     RegistryStore,
 };
 use serde_json::json;
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 
 use super::{
     changed, hub_not_ready,
@@ -21,7 +21,39 @@ use crate::{
     HandlerError, ProjectsHandler,
 };
 
-const POLL: Duration = Duration::from_secs(5);
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+
+async fn watch_changed<T>(watch: &mut Option<watch::Receiver<T>>) -> bool {
+    let Some(receiver) = watch else {
+        return pending().await;
+    };
+    if receiver.changed().await.is_ok() {
+        true
+    } else {
+        *watch = None;
+        false
+    }
+}
+
+fn retry_after(needs_retry: bool, catalog_live: bool, retry: Duration) -> Option<Duration> {
+    if needs_retry {
+        Some(retry)
+    } else {
+        (!catalog_live).then_some(MAX_RETRY)
+    }
+}
+
+fn next_retry(retry: Duration) -> Duration {
+    (retry * 2).min(MAX_RETRY)
+}
+
+async fn retry_timer(delay: Option<Duration>) {
+    match delay {
+        Some(delay) => tokio::time::sleep(delay).await,
+        None => pending().await,
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Confirmation {
@@ -159,12 +191,15 @@ impl ProjectsHandler {
         }
         let commits = self.commits.clone();
         let wake = self.mail.wake.clone();
+        let mut catalog = self.provider_resolver.catalog_changes();
+        let mut catalog_liveness = self.provider_resolver.catalog_watch_liveness();
         *task = Some(tokio::spawn(async move {
+            let mut retry = FIRST_RETRY;
             loop {
                 let changed = commits.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                let mut membership = {
+                let (mut membership, needs_retry) = {
                     let Some(handler) = handler.upgrade() else {
                         return;
                     };
@@ -174,21 +209,34 @@ impl ProjectsHandler {
                         .unwrap()
                         .as_ref()
                         .and_then(|log| log.mail_membership_changes());
-                    if let Err(error) = handler.mail_sync_pass().await {
-                        tracing::debug!(code = %error.code, "mail restriction reconciliation deferred");
-                    }
-                    membership
-                };
-                tokio::select! {
-                    _ = wake.notified() => {},
-                    _ = changed => {},
-                    _ = tokio::time::sleep(POLL) => {},
-                    member_changed = async {
-                        match &mut membership {
-                            Some(membership) => membership.changed().await.is_ok(),
-                            None => pending().await,
+                    let needs_retry = match handler.mail_sync_pass().await {
+                        Ok(pending) => pending,
+                        Err(error) => {
+                            tracing::debug!(code = %error.code, "mail restriction reconciliation deferred");
+                            true
                         }
-                    } => if member_changed { commits.notify_waiters(); },
+                    };
+                    (membership, needs_retry)
+                };
+                if !needs_retry {
+                    retry = FIRST_RETRY;
+                }
+                let catalog_live = catalog_liveness.as_ref().is_some_and(|live| *live.borrow());
+                let delay = retry_after(needs_retry, catalog_live, retry);
+                tokio::select! {
+                    _ = wake.notified() => { retry = FIRST_RETRY; },
+                    _ = changed => {},
+                    _ = watch_changed(&mut catalog) => { retry = FIRST_RETRY; },
+                    _ = watch_changed(&mut catalog_liveness) => { retry = FIRST_RETRY; },
+                    _ = async {
+                        if !watch_changed(&mut membership).await {
+                            pending::<()>().await;
+                        }
+                    } => {
+                        retry = FIRST_RETRY;
+                        commits.notify_waiters();
+                    },
+                    _ = retry_timer(delay) => if needs_retry { retry = next_retry(retry); },
                 }
             }
         }));
@@ -203,12 +251,13 @@ impl ProjectsHandler {
         }
     }
 
-    pub(super) async fn mail_sync_pass(&self) -> Result<(), HandlerError> {
+    pub(super) async fn mail_sync_pass(&self) -> Result<bool, HandlerError> {
         self.admit_store_write()?;
         let local = self.mail_box()?;
         let sql = self.mail_sql();
         let mut cursor = None;
         let mut providers = None;
+        let mut needs_retry = false;
         loop {
             let after = cursor.clone();
             let page = sql
@@ -226,19 +275,20 @@ impl ProjectsHandler {
             }
             // Providers confirm restored access at the lifted revision too.
             for restriction in page.restrictions {
-                self.sync_mail_agent(
-                    &local,
-                    restriction.agent_id,
-                    providers.as_ref().unwrap().clone(),
-                )
-                .await?;
+                needs_retry |= self
+                    .sync_mail_agent(
+                        &local,
+                        restriction.agent_id,
+                        providers.as_ref().unwrap().clone(),
+                    )
+                    .await?;
             }
             cursor = page.next;
             if cursor.is_none() {
                 break;
             }
         }
-        Ok(())
+        Ok(needs_retry)
     }
 
     async fn sync_mail_agent(
@@ -246,7 +296,7 @@ impl ProjectsHandler {
         local: &str,
         agent: String,
         providers: Arc<Option<Providers>>,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<bool, HandlerError> {
         let now = (self.clock)();
         let computer = local.to_owned();
         let agent_id = agent.clone();
@@ -296,7 +346,7 @@ impl ProjectsHandler {
         });
         self.sync_mail_write(confirm).await?;
         let Some(providers) = providers.as_ref() else {
-            return Ok(());
+            return Ok(true);
         };
         let deadline = Instant::now() + BOUND;
         let id = agent.clone();
@@ -306,6 +356,15 @@ impl ProjectsHandler {
                 Ok(store.mail_assignments_for_agent(&id)?)
             })
             .await?;
+        // The confirmation above records the local provider acknowledgements.
+        // Remote confirmations arrive as journal commits, which wake this worker.
+        let needs_retry = rows.restriction.as_ref().is_some_and(|restriction| {
+            !rows.computer_acks.iter().any(|ack| {
+                ack.computer_id == local
+                    && ack.restriction_revision == restriction.restriction_revision
+                    && ack.status == MailAckStatus::Confirmed
+            })
+        });
         for assignment in rows.assignments.into_iter().filter(|row| {
             row.computer_id == local
                 && row.state == AssignmentState::Pending
@@ -346,7 +405,7 @@ impl ProjectsHandler {
             });
             self.sync_mail_write(activate).await?;
         }
-        Ok(())
+        Ok(needs_retry)
     }
 
     async fn sync_mail_write(&self, plan: MailPlan) -> Result<(), HandlerError> {
@@ -380,4 +439,37 @@ fn unchanged() -> HandlerError {
         "mail_unchanged",
         "No mail confirmation or activation is ready to change",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn settled_mail_only_sets_a_fallback_timer_when_the_catalog_watch_is_down() {
+        let settled = retry_timer(retry_after(false, true, FIRST_RETRY));
+        tokio::pin!(settled);
+        assert!(futures_util::poll!(&mut settled).is_pending());
+        tokio::time::advance(MAX_RETRY * 2).await;
+        assert!(futures_util::poll!(&mut settled).is_pending());
+
+        let fallback = retry_timer(retry_after(false, false, FIRST_RETRY));
+        tokio::pin!(fallback);
+        assert!(futures_util::poll!(&mut fallback).is_pending());
+        tokio::time::advance(MAX_RETRY - Duration::from_secs(1)).await;
+        assert!(futures_util::poll!(&mut fallback).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        fallback.await;
+    }
+
+    #[test]
+    fn incomplete_mail_retries_at_five_seconds_and_backs_off_to_one_minute() {
+        let mut retry = FIRST_RETRY;
+        for seconds in [5, 10, 20, 40, 60, 60] {
+            let expected = Some(Duration::from_secs(seconds));
+            assert_eq!(retry_after(true, true, retry), expected);
+            assert_eq!(retry_after(true, false, retry), expected);
+            retry = next_retry(retry);
+        }
+    }
 }

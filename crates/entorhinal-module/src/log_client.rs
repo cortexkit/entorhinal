@@ -7,11 +7,12 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use serde_json::{json, Value};
-use subc_client_rs::{
-    CallError, CallOptions, CatalogList, ConsumerError, ConsumerOptions, SubcConsumer,
-};
+use subc_client_rs::{CallError, CallOptions, ConsumerError, ConsumerOptions, SubcConsumer};
 use subc_protocol::{BindIdentity, RouteTarget};
+
+use crate::module_table::{ModuleTable, ModuleTableCache};
 
 #[derive(Clone, Debug)]
 pub(crate) enum TransportError {
@@ -67,11 +68,13 @@ pub(crate) fn decode_hex(text: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 /// SUBC caches the consumer connection and routes, but opens neither at startup.
+#[derive(Clone)]
 pub(crate) struct SubcConnector {
     connection_file: Option<PathBuf>,
     #[cfg(test)]
     test_name: String,
-    consumer: tokio::sync::Mutex<Option<Arc<SubcConsumer>>>,
+    consumer: Arc<tokio::sync::Mutex<Option<Arc<SubcConsumer>>>>,
+    pub(crate) module_tables: Arc<ModuleTableCache>,
     read_cwd: super::current_directory::CwdReader,
 }
 
@@ -81,7 +84,8 @@ impl Default for SubcConnector {
             connection_file: None,
             #[cfg(test)]
             test_name: current_test_name(),
-            consumer: tokio::sync::Mutex::new(None),
+            consumer: Arc::default(),
+            module_tables: Arc::default(),
             read_cwd: std::env::current_dir,
         }
     }
@@ -149,6 +153,11 @@ pub(crate) async fn connect_consumer(
 
 impl SubcConnector {
     pub(crate) async fn consumer(&self) -> Result<Arc<SubcConsumer>, TransportError> {
+        self.check_cwd()?;
+        self.connected_consumer().await
+    }
+
+    fn check_cwd(&self) -> Result<(), TransportError> {
         super::current_directory::read_current_directory(self.read_cwd).map_err(|error| {
             TransportError::Refusal {
                 code: error.code.into(),
@@ -156,6 +165,10 @@ impl SubcConnector {
                 message: None,
             }
         })?;
+        Ok(())
+    }
+
+    async fn connected_consumer(&self) -> Result<Arc<SubcConsumer>, TransportError> {
         let mut slot = self.consumer.lock().await;
         if let Some(consumer) = slot.as_ref() {
             return Ok(consumer.clone());
@@ -172,22 +185,38 @@ impl SubcConnector {
         Ok(consumer)
     }
 
-    /// Keep discovery based on running registrations, even when the daemon includes stopped modules.
-    pub(crate) async fn running_catalog(&self) -> Result<CatalogList, TransportError> {
-        let mut catalog = self.installed_catalog().await?;
-        catalog.modules.retain(|entry| entry.is_running());
-        Ok(catalog)
+    pub(crate) async fn table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.read_table(false).await
     }
 
-    pub(crate) async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.consumer()
+    pub(crate) async fn fresh_table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.read_table(true).await
+    }
+
+    async fn read_table(&self, fresh: bool) -> Result<Arc<ModuleTable>, TransportError> {
+        self.check_cwd()?;
+        self.module_tables
+            .read(fresh, || {
+                let connector = self.clone();
+                async move { connector.fetch_table().await }.boxed()
+            })
+            .await
+    }
+
+    async fn fetch_table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        let snapshot = self
+            .connected_consumer()
             .await?
-            .catalog_list()
+            .catalog_snapshot(None)
             .await
             .map_err(|error| {
                 warn_call_error("subc", "control", "catalog.list", &error);
                 service_call_error(error)
-            })
+            })?;
+        Ok(Arc::new(ModuleTable::new(
+            snapshot.generation,
+            snapshot.modules,
+        )))
     }
 
     pub(crate) async fn open_internal_service(

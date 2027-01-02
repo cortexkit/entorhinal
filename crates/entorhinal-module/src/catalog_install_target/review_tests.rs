@@ -31,7 +31,7 @@ struct Consumers {
 
 #[async_trait]
 impl ConsumerDiscovery for Consumers {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
         let state = *self.plugin_state.lock().unwrap();
         self.catalog_read.notify_one();
         let mut modules = Vec::new();
@@ -48,7 +48,9 @@ impl ConsumerDiscovery for Consumers {
             }
         }
         modules.push(json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":self.other_kinds,"requires":[]}}));
-        Ok(DaemonSnapshot::new(1, vec![], modules).catalog)
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            DaemonSnapshot::new(1, vec![], modules).catalog,
+        ))
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
@@ -423,7 +425,7 @@ async fn catalog_install_target_local_skips_activate_flow_without_ability_consum
 fn configure_runtime_capability(f: &mut Fixture) {
     struct AbilityCapabilities;
     impl LocalCapabilities for AbilityCapabilities {
-        fn tokens(&self, catalog: &CatalogList) -> Vec<String> {
+        fn tokens(&self, catalog: &crate::module_table::ModuleTable) -> Vec<String> {
             let mut tokens = TestCapabilities.tokens(catalog);
             tokens.extend(DaemonCapabilities::default().tokens(catalog));
             tokens
