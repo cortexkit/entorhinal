@@ -121,7 +121,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> Result<i64, HandlerError> {
         let (scratch, copy) = self
             .sql
-            .run(deadline, "kept_rejoin_preview_open", Scratch::open)
+            .copy(deadline, "kept_rejoin_preview_open", Scratch::open)
             .await?;
         let scratch_slot = Arc::new(Mutex::new(Some(copy.clone())));
         let sql = self.sql.for_scratch(&scratch_slot);
@@ -684,7 +684,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
         let (scratch, store, own, name) = self
             .sql
-            .run(deadline, "hub_join_preview", |store| {
+            .copy(deadline, "hub_join_preview", |store| {
                 store.require_hub_join_settled()?;
                 let own = store.capture_hub_join(true)?;
                 let name = store.node_self()?.display_name;

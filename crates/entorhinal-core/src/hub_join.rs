@@ -291,14 +291,19 @@ impl RegistryStore {
         self.db
             .with_conn(|conn| conn.execute("VACUUM INTO ?1", [path]))
             .map_err(RegistryError::Store)?;
-        // Join previews and key-fetch copies are discarded. Keep plain fsync
-        // without the extra drive-cache flush on commits and checkpoints.
+        // Join previews and key-fetch copies are discarded, also after a
+        // crash, so nothing written to them has to reach the disk. Every flush
+        // would make the person wait, and a slow disk takes long for each.
         let preview = RegistryStore::open_with_marked_migrations_and_flush(
             &descriptor,
             &crate::MIGRATIONS,
             crate::HARMLESS_MIGRATIONS,
             Some(DriveCacheFlush::Off),
         )?;
+        preview
+            .db
+            .with_conn(|conn| conn.pragma_update(None, "synchronous", "OFF"))
+            .map_err(RegistryError::Store)?;
         preview
             .db
             .with_conn_fenced(reset)

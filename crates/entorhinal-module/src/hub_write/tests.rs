@@ -995,3 +995,32 @@ async fn hub_write_delete_settles_conditionally_without_deleting_newer_values() 
         assert_eq!(f.hub.lock().unwrap().sends[0].0.expected, 1);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn hub_sql_copies_and_scratch_jobs_get_the_callers_whole_time() {
+    let fixture = Fixture::new("hub-sql-copy");
+    let slot = Arc::new(Mutex::new(Some(fixture.store())));
+    let live = HubSql::new(&slot, Arc::default()).with_test_job_cap(Duration::from_secs(2));
+    let scratch = live.for_scratch(&slot);
+    for copy in [true, false] {
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, parked) = tokio::sync::oneshot::channel();
+        let caller = Instant::now() + Duration::from_secs(25);
+        let work = move |_: &RegistryStore| {
+            started.send(()).unwrap();
+            parked.blocking_recv().unwrap();
+            Ok(())
+        };
+        let mut job: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = if copy {
+            Box::pin(live.copy(caller, "hub_join_preview", work))
+        } else {
+            Box::pin(scratch.run(caller, "reconcile_preview_verify", work))
+        };
+        assert!(futures_util::poll!(job.as_mut()).is_pending());
+        running.await.unwrap();
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert!(futures_util::poll!(job.as_mut()).is_pending());
+        release.send(()).unwrap();
+        job.await.unwrap();
+    }
+}

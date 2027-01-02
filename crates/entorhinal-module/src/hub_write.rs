@@ -30,6 +30,8 @@ use crate::{
 };
 
 const MAX_LOG_REBASES: usize = 5;
+/// How long one job may keep the live store from everybody else. A disposable
+/// copy has no other reader, so its jobs get the caller's whole time.
 const SQL_JOB_CAP: Duration = Duration::from_secs(2);
 pub(super) const PROJECTION_SNAPSHOT_KIND: &str = "shared.snapshot";
 
@@ -40,6 +42,7 @@ pub(super) struct HubSql {
     operations: Arc<SqlOperations>,
     refusal: Option<Arc<crate::store_open::Refusal>>,
     clock: fn() -> i64,
+    scratch: bool,
     #[cfg(test)]
     test_job_cap: Duration,
 }
@@ -78,6 +81,7 @@ impl HubSql {
             operations,
             refusal: None,
             clock: crate::unix_millis,
+            scratch: false,
             // A busy CI runner can delay blocking jobs. The caller deadline still applies.
             #[cfg(test)]
             test_job_cap: Duration::from_secs(15),
@@ -85,7 +89,8 @@ impl HubSql {
     }
 
     pub(super) fn for_scratch(&self, slot: &Arc<Mutex<Option<RegistryStore>>>) -> Self {
-        let sql = Self::new(slot, Arc::default());
+        let mut sql = Self::new(slot, Arc::default());
+        sql.scratch = true;
         #[cfg(test)]
         let sql = sql.with_test_job_cap(self.test_job_cap);
         sql
@@ -167,7 +172,19 @@ impl HubSql {
         operation: &'static str,
         work: impl FnOnce(&RegistryStore) -> Result<R, HandlerError> + Send + 'static,
     ) -> Result<R, HandlerError> {
-        self.run_job(caller, operation, work, false).await
+        self.run_job(caller, operation, work, false, self.scratch)
+            .await
+    }
+
+    /// Copy the live store. On a slow disk that takes longer than an ordinary
+    /// job may, and refusing it would refuse every later attempt as well.
+    pub(super) async fn copy<R: Send + 'static>(
+        &self,
+        caller: Instant,
+        operation: &'static str,
+        work: impl FnOnce(&RegistryStore) -> Result<R, HandlerError> + Send + 'static,
+    ) -> Result<R, HandlerError> {
+        self.run_job(caller, operation, work, false, true).await
     }
 
     /// An ordered log apply must know whether an already-started job committed
@@ -178,7 +195,8 @@ impl HubSql {
         operation: &'static str,
         work: impl FnOnce(&RegistryStore) -> Result<R, HandlerError> + Send + 'static,
     ) -> Result<R, HandlerError> {
-        self.run_job(caller, operation, work, true).await
+        self.run_job(caller, operation, work, true, self.scratch)
+            .await
     }
 
     async fn run_job<R: Send + 'static>(
@@ -187,11 +205,15 @@ impl HubSql {
         operation: &'static str,
         work: impl FnOnce(&RegistryStore) -> Result<R, HandlerError> + Send + 'static,
         finish_apply: bool,
+        whole_time: bool,
     ) -> Result<R, HandlerError> {
         let now = Instant::now();
         let remaining = caller.saturating_duration_since(now);
-        let deadline =
-            now + (remaining - remaining.min(Duration::from_millis(25)) / 2).min(self.job_cap());
+        let mut budget = remaining - remaining.min(Duration::from_millis(25)) / 2;
+        if !whole_time {
+            budget = budget.min(self.job_cap());
+        }
+        let deadline = now + budget;
         let slot = self.slot.clone();
         let refusal = self.refusal.clone();
         let mut job = tokio::task::spawn_blocking(self.operations.tracked(move || {

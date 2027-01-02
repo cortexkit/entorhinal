@@ -89,7 +89,7 @@ impl Slot {
                 let deadline = Instant::now() + FETCH_BUDGET;
                 // Keep the scanner's checkpoints and register cache out of
                 // the installed fleet's database.
-                let (_scratch, store) = sql.run(deadline, "hub_join_keys", Scratch::open).await?;
+                let (_scratch, store) = sql.copy(deadline, "hub_join_keys", Scratch::open).await?;
                 let slot = Arc::new(Mutex::new(Some(store)));
                 let isolated = sql.for_scratch(&slot);
                 let membership = Arc::new(Membership::new(

@@ -205,7 +205,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     async fn review_reconcile_inner(&self, deadline: Instant) -> Result<Review, HandlerError> {
         let (scratch, copy, local) = self
             .sql
-            .run(deadline, "reconcile_preview_open", |store| {
+            .copy(deadline, "reconcile_preview_open", |store| {
                 let local = store
                     .reconcile_local_history()?
                     .ok_or_else(crate::hub_reconcile::not_needed)?;
