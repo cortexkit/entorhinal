@@ -830,10 +830,8 @@ impl RegistryStore {
         let outcome = self.with_where_move_changes(|tx| {
             let check = || -> Result<AgentMove, AgentMutationError> {
                 if row.kind != Some(MoveKind::Restore) {
-                    if let Some(replacement) = crate::computer_replacement::read_replacement(tx)?
-                        .filter(|row| row.is_fence_active())
-                    {
-                        return Err(replacement.refusal().into());
+                    if let Some(fence) = crate::computer_replacement::read_fence(tx)? {
+                        return Err(fence.refusal().into());
                     }
                 }
                 if row.side != MoveSide::Source

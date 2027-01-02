@@ -321,6 +321,7 @@ pub(super) const AGENTS: &[Verb] = &[
     verb("move-abort", "<cut_id>", "        ", "request cleanup before the irreversible boundary"),
     verb("archives", "", "                  ", "open archives and restores and the last 32 finished cuts"),
     verb("archive-cancel", "<cut_id>", "    ", "cancel an archive before its residence swap starts"),
+    verb("end-rest", "", "                 ", "let the Fonsos on this computer work again after Verify it's you"),
     verb("restore-cancel", "<cut_id>", "    ", "cancel a restore before its residence swap starts"),
     verb("lid-close-moves", "on|off", "     ", "allow or deny engram's lid-close moves"),
 ];

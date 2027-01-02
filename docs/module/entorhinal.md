@@ -58,6 +58,18 @@ Every command talks to the module through the CortexKit service. Folders can
 be relative paths. Many changes ask you to verify it's you first; see
 [Security](#security).
 
+### Let Fonsos work on a computer that was removed
+
+This computer's Fonsos rest when it learns that someone removed it from your
+account. You can still read their chats. Until the computer hears about the
+removal, the Fonsos keep working. If you choose Leave on this computer, they
+keep working here as usual.
+
+Add the computer to your account again to let the Fonsos go on automatically,
+or choose **Let them work here** on that computer and verify it's you. From
+its terminal, you can also run `ck agents end-rest`. If the Fonsos already
+work on another computer, they could work in both places.
+
 ### Register a project folder and approve it
 
 ```sh

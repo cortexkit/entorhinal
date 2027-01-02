@@ -104,7 +104,9 @@ mod paired_app;
 mod phone_operations;
 mod phone_question;
 mod project_folder;
+mod removal_watch;
 mod replacement_watch;
+mod rest_ops;
 mod restore_cli;
 mod restore_ops;
 #[cfg(test)]
@@ -771,7 +773,7 @@ impl RequestLatency {
 #[derive(Default)]
 struct HealthGauges {
     recovery: hub_recovery::Health,
-    replacement: replacement_watch::Gauge,
+    fence: replacement_watch::Gauge,
     hub: hub_transport::Gauges,
     local_bus: Arc<bus_health::Tracker>,
     // 0: legacy backend, 1: waiting for the hub membership barrier, 2: ready.
@@ -1176,6 +1178,7 @@ const MUTATING_METHODS: &[&str] = &[
     project_folder::CANCEL,
     "placement.backfill",
     user_profile::SET,
+    rest_ops::END,
     store_origin::ADOPT,
     "project.set_domain",
     project_kind::SEED,
@@ -1716,6 +1719,10 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
         admission.admit_peer_hub_move(Some(method))?;
+        if method == rest_ops::END {
+            rest_ops::admit_end(&admission)?;
+            return Ok((admission, None));
+        }
         if method == mail_assignments::WATCH {
             self.admit_store_write()?;
             mail_assignments::admit_operator(&admission)?;
@@ -2291,7 +2298,7 @@ impl ModuleHandler for ProjectsHandler {
         {
             (HealthStatus::Degraded, Some(summary))
         } else {
-            (HealthStatus::Ok, self.health.replacement.summary())
+            (HealthStatus::Ok, self.health.fence.summary())
         };
         let detail = if damaged {
             Some(store_damage::CODE.into())
@@ -2512,6 +2519,12 @@ impl ProjectsHandler {
         }
         if let Err(error) = self.admit_store_method(&request.method) {
             return error.into_outcome();
+        }
+        if request.method == rest_ops::END {
+            return match Box::pin(self.end_rest(request.params, key, received)).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
         }
         if request.method == store_origin::ADOPT {
             return match self.adopt_store(request.params, key, received).await {
@@ -2996,6 +3009,8 @@ impl ProjectsHandler {
         let mutating = MUTATING_METHODS.contains(&request.method.as_str());
         let before = mutating.then(|| self.with_store(RegistryStore::generation).ok());
         let result = match request.method.as_str() {
+            rest_ops::STATUS => self.rest_status(request.params),
+            rest_ops::END => Err(HandlerError::new("served_path_required", "Letting Fonsos work again requires Verify it's you.")),
             user_profile::GET => self.user_get(request.params),
             user_profile::SET => {
                 let req = user_profile::decode_set(request.params)?;
@@ -3671,7 +3686,8 @@ impl HandlerError {
         self.detail.as_ref()?.get("cause")?.as_str()
     }
 
-    fn into_outcome(self) -> HandlerOutcome {
+    fn into_outcome(mut self) -> HandlerOutcome {
+        rest_ops::attach_cause(&mut self);
         match self.detail {
             Some(detail) => HandlerOutcome::ErrorWithDetail {
                 code: self.code,
@@ -3986,6 +4002,10 @@ fn manifest() -> ModuleManifest {
                     "Read the shared user profile, scoped expertise and an opaque change token (profile renderers or Direct only)."),
                 management_operation(user_profile::SET, ManagementOperationKind::Mutate,
                     "Set or clear one shared user profile field. Core, callosum and trusted Alfonso Desktop skip Verify it's you; the terminal and Fonso shells ask for it."),
+                management_operation(rest_ops::STATUS, ManagementOperationKind::Query,
+                    "Read whether Fonsos on this computer are resting after it was removed from your account."),
+                management_operation(rest_ops::END, ManagementOperationKind::Mutate,
+                    "Let the Fonsos on this computer work again (local Direct only, always after Verify it's you)."),
                 management_operation(
                     "resolve_remote",
                     ManagementOperationKind::Query,
@@ -4635,14 +4655,7 @@ fn install_store_with_time(
     });
     match outcome {
         Ok(opened) => {
-            health.replacement.set(
-                if opened.is_foreign() {
-                    None
-                } else {
-                    opened.active_replacement()
-                }
-                .as_ref(),
-            );
+            health.fence.set(opened.fence());
             enable::refresh(health, &opened);
             if opened.hub_log_base().is_ok_and(|base| base.is_some()) {
                 health.hub_membership.store(1, Ordering::Release);
@@ -5666,6 +5679,7 @@ mod tests {
                 "mail.restriction_ack",
                 "project.ensure_unmanaged",
                 "project.remove_unmanaged",
+                "computer.end_rest",
             ]
         );
         for method in SELF_ADMITTED_METHODS {

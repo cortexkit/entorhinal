@@ -1184,8 +1184,9 @@ mod tests {
                     // The computer name this machine's own Callosum last reported.
                     "member_name_sync",
                     "store_origin",
-                    // Machine-local replacement notice from Connected Devices.
+                    // Machine-local notices from Connected Devices.
                     "computer_replacement",
+                    "computer_removal",
                     // These machine-local consent and agent tables are never sent to other machines:
                     // consent_grant, consent_request, consent_write_plan, consent_feed_cursor,
                     // agent_audit. They describe this machine's permissions and retries.

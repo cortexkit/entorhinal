@@ -1206,6 +1206,7 @@ fn agent_write(method: &str) -> bool {
             | "agent.archive_cancel"
             | "agent.restore_cancel"
             | "agent.set_lid_close_moves"
+            | crate::rest_ops::END
     )
 }
 
@@ -1221,6 +1222,7 @@ fn agent_method(verb: &str) -> Option<&'static str> {
         "list" => "agent.list",
         "show" => "agent.resolve",
         "where" => "agent.where",
+        "end-rest" => crate::rest_ops::END,
         "take" => "agent.take",
         "move" => "agent.move",
         "moves" => "agent.moves",
@@ -1275,7 +1277,9 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
         }
     }
     let count_ok = match command.verb.as_str() {
-        "list" | "moves" | "archives" | "repair-workspaces" | "avatars" => positional.is_empty(),
+        "list" | "moves" | "archives" | "repair-workspaces" | "avatars" | "end-rest" => {
+            positional.is_empty()
+        }
         "rename" | "tag" => positional.len() == 2,
         "retire" => !positional.is_empty(),
         "labels" if flags.contains_key("--none") => positional.len() == 1,
@@ -1313,7 +1317,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
             params["role"] = json!(role.replace('-', "_"));
             params["tag"] = json!(tag);
         }
-        "list" | "moves" | "archives" => (),
+        "list" | "moves" | "archives" | "end-rest" => (),
         "retire" if positional.len() > 1 => {
             method = "agent.dispose_many";
             params["agent_ids"] = json!(positional);
@@ -1384,6 +1388,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
                 | "agent.archive_cancel"
                 | "agent.restore_cancel"
                 | "agent.set_lid_close_moves"
+                | crate::rest_ops::END
         ) {
             params["actor"] = json!("ck-agents");
         }
@@ -1528,10 +1533,12 @@ impl CallFailure {
                 } else {
                     message
                 };
-                let hint = if code == "store_from_another_machine" {
-                    "\nTo use it here, run: ck projects adopt-store"
-                } else {
-                    ""
+                let hint = match code.as_str() {
+                    "store_from_another_machine" => {
+                        "\nTo use it here, run: ck projects adopt-store"
+                    }
+                    "computer_removed" => "\nTo let them work here, run: ck agents end-rest",
+                    _ => "",
                 };
                 (EXIT_REFUSED, format!("{code}: {message}{hint}"))
             }
@@ -2229,6 +2236,21 @@ async fn execute_agents(
     method: &str,
     mut params: Value,
 ) -> Result<Value, (u8, String)> {
+    if method == crate::rest_ops::END {
+        let current = agent_read(caller, crate::rest_ops::STATUS, json!({}))
+            .await
+            .map_err(CallFailure::display)?;
+        if current.get("rest").is_some_and(Value::is_null) {
+            return Ok(current);
+        }
+        let at_ms = current["rest"]["at_ms"].as_i64().ok_or_else(|| {
+            CallFailure::Transport(
+                "The reply did not identify when this computer was removed.".into(),
+            )
+            .display()
+        })?;
+        params["at_ms"] = json!(at_ms);
+    }
     if matches!(
         method,
         "agent.preview_repair_workspaces" | "agent.preview_avatar_manifest"
@@ -2864,6 +2886,7 @@ fn render_report(command: &Command, value: &Value, report: &mut impl Write) -> i
         }
         (Face::Agents, "list" | "show") => line!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "take") => line!("{}", format_agent_take(value)),
+        (Face::Agents, "end-rest") => line!("The Fonsos on this computer are no longer resting."),
         (Face::Agents, "moves") => line!("{}", format_agent_moves(value)),
         (Face::Agents, "archives") => line!("{}", format_archives(value)),
         (Face::Agents, "archive-cancel") => line!("{}", format_archive_status("archive", value)),
@@ -5200,6 +5223,40 @@ mod agent_tests {
                 .pop_front()
                 .expect("unexpected extra RPC")
         }
+    }
+
+    #[tokio::test]
+    async fn agent_rest_cli_confirms_the_removal_it_read() {
+        let caller = Script::new(vec![
+            Ok(json!({"rest":{"reason":"removed_from_account","at_ms":55,"fonsos":3}})),
+            Ok(json!({"rest":null})),
+        ]);
+        assert_eq!(
+            execute(&caller, &["end-rest", "--request-key", "allow"])
+                .await
+                .unwrap(),
+            json!({"rest":null})
+        );
+        let calls = caller.calls();
+        assert_eq!(calls[0].0, "computer.rest_status");
+        assert_eq!(calls[0].1, json!({}));
+        assert_eq!(
+            calls[1],
+            (
+                "computer.end_rest".into(),
+                json!({"at_ms":55,"request_key":"allow"}),
+                Duration::from_secs(300)
+            )
+        );
+        let already_working = Script::new(vec![Ok(json!({"rest":null}))]);
+        execute(&already_working, &["end-rest"]).await.unwrap();
+        assert_eq!(already_working.calls().len(), 1);
+        let (_, text) = CallFailure::Refused {
+            code: "computer_removed".into(),
+            message: "The Fonsos rest here.".into(),
+        }
+        .display();
+        assert!(text.ends_with("To let them work here, run: ck agents end-rest"));
     }
 
     fn batch_preview(id: &str, root: &str, identity: &str, state: &str) -> Value {

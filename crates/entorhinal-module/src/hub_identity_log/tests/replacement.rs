@@ -89,6 +89,16 @@ impl Probe for CopyHub {
 
 #[tokio::test]
 async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() {
+    stopping_and_resuming_hub(false).await;
+}
+
+#[tokio::test]
+async fn agent_rest_readded_restarts_the_tail_and_claim_watch_at_the_same_epoch() {
+    stopping_and_resuming_hub(true).await;
+}
+
+async fn stopping_and_resuming_hub(rest: bool) {
+    use entorhinal_core::computer_removal::{RemovalObservation, RemovedBy, REST_REASON};
     let (dir, descriptor) = crate::tests::scratch_descriptor("same-key-copy-tail");
     let store = RegistryStore::open(&descriptor).unwrap();
     let root = dir.join("project");
@@ -210,6 +220,7 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
     };
     handler.start_catch_up();
     wait_until(|| handler.residence().is_some() && location()["status"] == "held_here").await;
+    let epoch = location()["epoch"].clone();
     assert_eq!(store.identity_log_status().unwrap().state, "enabled");
 
     let mut notice = IncomingReplacement {
@@ -219,10 +230,26 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
         state: ReplacementState::Replaced,
         same_key: true,
     };
-    handler
-        .apply_replacement_notice(Some(notice.clone()), false)
-        .await
-        .unwrap();
+    if rest {
+        handler
+            .apply_removal_observation(
+                RemovalObservation::Removed {
+                    at_ms: 60,
+                    by: RemovedBy::OtherDevice,
+                    box_id: Some(A.into()),
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(location()["epoch"], epoch);
+        assert_eq!(location()["rests"], REST_REASON);
+    } else {
+        handler
+            .apply_replacement_notice(Some(notice.clone()), false)
+            .await
+            .unwrap();
+    }
     assert!(handler.residence().is_none());
     assert_eq!(location()["status"], "held_elsewhere");
     for (sequence, name) in [(2, "Copy"), (3, "Original and copy")] {
@@ -248,13 +275,22 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
         1
     );
 
-    notice.state = ReplacementState::Kept;
-    handler
-        .apply_replacement_notice(Some(notice), false)
-        .await
-        .unwrap();
+    if rest {
+        handler
+            .apply_removal_observation(RemovalObservation::InAccount, true)
+            .await
+            .unwrap();
+    } else {
+        notice.state = ReplacementState::Kept;
+        handler
+            .apply_replacement_notice(Some(notice), false)
+            .await
+            .unwrap();
+    }
     wait_until(|| store.identity_log_status().unwrap().last_applied_position == 3).await;
     wait_until(|| handler.residence().is_some() && location()["status"] == "held_here").await;
+    assert_eq!(location()["epoch"], epoch);
+    assert!(location().get("rests").is_none());
     assert_eq!(*transport.tail_starts.lock().unwrap(), [1, 1]);
     for position in [2, 3] {
         assert_eq!(
@@ -264,8 +300,8 @@ async fn replacement_watch_same_key_restarts_tail_and_applies_own_box_entries() 
     }
     assert_eq!(handler.health.log_state.load(Ordering::Acquire), 0);
     assert!(store.kept_hub_rejoin_plan().unwrap().is_none());
-    assert!(!handler.health.replacement.is_active());
-    assert!(handler.require_not_replaced().is_ok());
+    assert!(!handler.health.fence.is_active());
+    assert!(handler.require_unfenced().is_ok());
     assert_eq!(trust(), approved);
     assert!(store.verify().unwrap().ok);
     assert!(store.rebuild().unwrap().replay.ok);

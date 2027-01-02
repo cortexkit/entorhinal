@@ -50,6 +50,7 @@ pub mod catalog_trust;
 pub mod catalog_updates;
 pub mod catalog_use;
 pub mod claim_cache;
+pub mod computer_removal;
 pub mod computer_replacement;
 pub mod context;
 pub mod current_sessions;
@@ -341,7 +342,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 89] = [
+const MIGRATIONS: [Migration; 90] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -698,6 +699,10 @@ const MIGRATIONS: [Migration; 89] = [
         version: 89,
         statements: hub_reconcile::V89_RECONCILE_FENCE,
     },
+    Migration {
+        version: 90,
+        statements: computer_removal::V90_COMPUTER_REMOVAL,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -742,7 +747,7 @@ pub struct RegistryStore {
     session_notifications: session_notify::SessionNotifications,
     catalog_notifications: catalog_freshness::Notifications,
     foreign: Arc<std::sync::atomic::AtomicBool>,
-    replacement: Arc<std::sync::RwLock<Option<computer_replacement::ComputerReplacement>>>,
+    computer_notices: Arc<std::sync::RwLock<computer_replacement::ComputerNotices>>,
 }
 
 /// The durable local log progress. Reading status never contacts the log or
@@ -973,6 +978,12 @@ impl RegistryStore {
         } else {
             None
         };
+        let removal = if chain_max >= 90 {
+            db.with_conn(computer_removal::read_removal)
+                .map_err(RegistryError::Store)?
+        } else {
+            None
+        };
         let store_folder = std::path::Path::new(path)
             .parent()
             .ok_or_else(|| RegistryError::Database("store has no parent directory".into()))?
@@ -994,7 +1005,12 @@ impl RegistryStore {
             session_notifications: session_notify::SessionNotifications::default(),
             catalog_notifications: catalog_freshness::Notifications::default(),
             foreign: Arc::default(),
-            replacement: Arc::new(std::sync::RwLock::new(replacement)),
+            computer_notices: Arc::new(std::sync::RwLock::new(
+                computer_replacement::ComputerNotices {
+                    replacement,
+                    removal,
+                },
+            )),
         })
     }
 
@@ -1763,10 +1779,8 @@ impl RegistryStore {
         hub: Option<&claim_cache::HubClaimContext<'_>>,
         expected_registration_revision: Option<i64>,
     ) -> Result<SessionBinding, agent::AgentMutationError> {
-        if let Some(replacement) =
-            computer_replacement::read_replacement(tx)?.filter(|row| row.is_fence_active())
-        {
-            return Err(replacement.refusal().into());
+        if let Some(fence) = computer_replacement::read_fence(tx)? {
+            return Err(fence.refusal().into());
         }
         let runner = session_lifecycle::registration_runner(request.runner)?;
         let role = session_lifecycle::registration_role(request.role)?;

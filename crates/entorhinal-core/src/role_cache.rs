@@ -89,9 +89,7 @@ impl RegistryStore {
     ) -> Result<Option<i64>, RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
-                if crate::computer_replacement::read_replacement(tx)?
-                    .is_some_and(|row| row.is_fence_active())
-                {
+                if crate::computer_replacement::read_fence(tx)?.is_some() {
                     return Ok(None);
                 }
                 let high_water = gen_high_water(tx, role)?;

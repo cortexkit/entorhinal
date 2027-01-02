@@ -149,14 +149,11 @@ async fn hub_residence_reclaim_respects_store_and_health_fences() {
             same_key: false,
         }))
         .unwrap();
-    assert!(!f.residence.health.replacement.is_active());
+    assert!(!f.residence.health.fence.is_active());
     assert_no_reclaim(&f, "store replacement fence before health observes it").await;
 
     let f = returning("unexpected_write");
-    f.residence
-        .health
-        .replacement
-        .set(store.active_replacement().as_ref());
+    f.residence.health.fence.set(store.fence());
     assert_no_reclaim(&f, "health replacement fence").await;
 }
 

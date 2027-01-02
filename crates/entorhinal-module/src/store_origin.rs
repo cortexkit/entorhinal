@@ -121,6 +121,13 @@ impl ProjectsHandler {
         {
             return;
         }
+        self.health.fence.set(
+            self.store
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(RegistryStore::fence),
+        );
         self.watches.resync_all();
         self.commits.notify_waiters();
         self.start_replacement_watch();
@@ -184,6 +191,9 @@ impl ProjectsHandler {
                     )))
         {
             self.admit_store_write()?;
+            if crate::rest_ops::needs_active_computer(method) {
+                self.require_unfenced()?;
+            }
         }
         Ok(())
     }

@@ -52,6 +52,7 @@ mod hub_join_history;
 pub(crate) mod hub_reconcile;
 mod hub_switch_protection;
 
+mod agent_rest;
 #[path = "served_vectors/agent_retired_chats.rs"]
 mod agent_retired_chats;
 

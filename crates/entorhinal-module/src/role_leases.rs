@@ -1013,14 +1013,14 @@ impl Leases {
         let mut installed = self.backend.subscribe();
         loop {
             let backend = installed.borrow_and_update().clone();
-            if let Some(backend) = backend.filter(|_| !handler.health.replacement.is_active()) {
+            if let Some(backend) = backend.filter(|_| !handler.health.fence.is_active()) {
                 local_gen = None;
                 tokio::select! {
                     result = self.run_candidate(role, client, backend.as_ref(), &mut controls, &notices) => return result,
                     _ = async {
                         tokio::select! {
                             _ = installed.changed() => {},
-                            _ = handler.health.replacement.changed.notified() => {},
+                            _ = handler.health.fence.changed.notified() => {},
                         }
                     } => {
                         let gen = notices.borrow().gen;
@@ -1064,7 +1064,7 @@ impl Leases {
                         }
                     }
                     _ = installed.changed() => {}
-                    _ = handler.health.replacement.changed.notified() => {}
+                    _ = handler.health.fence.changed.notified() => {}
                     _ = tokio::time::sleep_until(next_pass) => {}
                 }
             }
@@ -1566,7 +1566,7 @@ impl ProjectsHandler {
         grant: &mut Option<i64>,
         watch_open: &Arc<AtomicBool>,
     ) -> Result<View, HandlerError> {
-        if self.health.replacement.is_active() {
+        if self.health.fence.is_active() {
             *grant = None;
             return Ok(View::default());
         }
@@ -1588,10 +1588,7 @@ impl ProjectsHandler {
                     if let Some(hook) = before_local_refresh.filter(|_| prior.is_some()) {
                         hook();
                     }
-                    if store
-                        .active_replacement()
-                        .is_some_and(|row| row.is_fence_active())
-                    {
+                    if store.fence().is_some() {
                         return Ok((View::default(), None));
                     }
                     let local = |gen| View {

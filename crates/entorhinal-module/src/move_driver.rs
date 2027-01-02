@@ -651,7 +651,7 @@ impl Worker {
 
 impl ProjectsHandler {
     pub(crate) fn start_move_driver(&self) {
-        if self.health.origin.is_foreign() {
+        if self.health.origin.is_foreign() || self.health.fence.is_active() {
             return;
         }
         let mut task = self.move_driver_task.lock().unwrap();
@@ -1841,6 +1841,90 @@ mod tests {
         *handler.store.lock().unwrap() = None;
         std::fs::remove_dir_all(dir).unwrap();
         assert!(retried, "the panicked move never ran again");
+    }
+
+    #[tokio::test]
+    async fn agent_rest_parks_an_existing_move_and_restarts_it_without_losing_the_checkpoint() {
+        use entorhinal_core::computer_removal::{RemovalObservation, RemovedBy};
+        let (dir, descriptor) = crate::tests::scratch_descriptor("agent-rest-open-move");
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let row = AgentMove {
+            cut_id: "cut-retained".into(),
+            agent_id: "agent_0000000000000051".into(),
+            side: MoveSide::Source,
+            peer: "other-computer".into(),
+            step: MoveStep::Published,
+            plan: serde_json::json!({"_source":{"published_at_ms":55}}),
+            request_body: None,
+            record_version: 1,
+            claim_version: None,
+            claim_take_body: None,
+            claim_take_version: None,
+            claim_landed_version: None,
+            seal_sent: false,
+            abort_requested: None,
+            hold: None,
+            cut_accept: None,
+            reason: None,
+            detail: None,
+            request_key: None,
+            attempts: 0,
+            activated_at_ms: None,
+            created_at_ms: 50,
+            updated_at_ms: 55,
+            kind: None,
+            archive_id: None,
+            protection_ticket: None,
+        };
+        store.insert_agent_move(&row).unwrap();
+        let handler = ProjectsHandler::with_runtime("agent-rest-open-move".into(), || 700);
+        *handler.store.lock().unwrap() = Some(store.clone());
+        let mut started = handler.move_wake.started.subscribe();
+        handler.start_move_driver();
+        handler.move_wake.notify_one();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            started.wait_for(|count| *count != 0),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handler
+            .apply_removal_observation(
+                RemovalObservation::Removed {
+                    at_ms: 60,
+                    by: RemovedBy::OtherDevice,
+                    box_id: None,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        let checkpoint = store.agent_move(&row.cut_id).unwrap().unwrap();
+        assert_eq!(checkpoint.plan, row.plan);
+        assert_eq!(checkpoint.step, MoveStep::Published);
+        let parked_at = *started.borrow();
+        handler.start_move_driver();
+        assert!(handler.move_driver_task.lock().unwrap().is_none());
+        handler
+            .apply_removal_observation(RemovalObservation::InAccount, true)
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            started.wait_for(|count| *count > parked_at),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handler.stop_move_driver().await;
+        assert_eq!(
+            store.agent_move(&row.cut_id).unwrap().unwrap().plan,
+            row.plan
+        );
+        drop(handler);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

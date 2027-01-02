@@ -107,6 +107,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "mail_history_outbox",
     "mail_local_provider_ack",
     "computer_replacement",
+    "computer_removal",
     "self_identity",
     "member_name_sync",
     "agent_move",
@@ -291,7 +292,10 @@ impl RegistryStore {
         } else {
             IdentityRefresh::default()
         };
-        let mut replacement = self.replacement.write().expect("replacement lock");
+        let mut notices = self
+            .computer_notices
+            .write()
+            .expect("computer notices lock");
         let adopted = self.with_reconcile_changes(|tx| {
             let origin = recorded_origin(tx)?;
             let Some(origin) = origin.filter(|id| id != daemon) else { return Ok(false); };
@@ -337,9 +341,12 @@ impl RegistryStore {
                 detail: None,
             });
         }
-        *replacement = None;
+        notices.replacement = None;
+        if !same_machine {
+            notices.removal = None;
+        }
         self.foreign.store(false, Ordering::Release);
-        drop(replacement);
+        drop(notices);
         self.notify_restore_fleet();
         Ok(())
     }

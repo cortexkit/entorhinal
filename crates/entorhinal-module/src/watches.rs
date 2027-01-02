@@ -618,6 +618,7 @@ impl ProjectsHandler {
         let notified = self.commits.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        let mut rest_revision = self.health.fence.rest_revision();
         let since = request
             .token
             .as_ref()
@@ -679,6 +680,14 @@ impl ProjectsHandler {
             notified.as_mut().enable();
             debounce(&self.commits).await;
             let current = self.shared_fleet().await?;
+            let rest_now = self.health.fence.rest_revision();
+            if rest_revision != rest_now {
+                rest_revision = rest_now;
+                let resync = identity_resync(&current.fleet);
+                self.notice(transport, resync.clone(), resync).await?;
+                previous = current;
+                continue;
+            }
             let generation = &current.fleet["generation"];
             let agents = current
                 .rows
@@ -909,6 +918,10 @@ impl ProjectsHandler {
         initial: Value,
     ) -> Result<(), HandlerError> {
         let truncated = json!({"kind":"resync","truncated":true});
+        let fence_changed = self.health.fence.changed.notified();
+        tokio::pin!(fence_changed);
+        fence_changed.as_mut().enable();
+        let mut rest_revision = self.health.fence.rest_revision();
         self.notice(transport, initial, truncated.clone()).await?;
         loop {
             let mut keys = BTreeSet::new();
@@ -916,12 +929,16 @@ impl ProjectsHandler {
             while keys.is_empty() && !resync {
                 #[cfg(test)]
                 self.health.watch_waiting.notify_waiters();
-                session_keys(
-                    receiver.recv().await,
-                    &request.agent_id,
-                    &mut keys,
-                    &mut resync,
-                )?;
+                tokio::select! {
+                    batch = receiver.recv() => { session_keys(batch, &request.agent_id, &mut keys, &mut resync)?; }
+                    _ = &mut fence_changed => {
+                        fence_changed.set(self.health.fence.changed.notified());
+                        fence_changed.as_mut().enable();
+                        let revision = self.health.fence.rest_revision();
+                        resync = rest_revision != revision;
+                        rest_revision = revision;
+                    }
+                }
             }
             let ceiling = tokio::time::sleep(CEILING);
             let quiet = tokio::time::sleep(QUIET);
