@@ -264,10 +264,13 @@ fn template(code: &str, values: &Value) -> String {
 
 fn plexus_english(code: &str, values: &Value) -> String {
     match code {
-        "calls_service" => format!("Calls: mcp_remote · {}", values["host"].as_str().unwrap()),
-        "sign_in_with" => format!("Sign-in: {} ({})", values["how"].as_str().unwrap(), values["profile"].as_str().unwrap()),
-        "server_tools_ask_first" => "Its tools are listed after you connect. Each one asks you first unless the service marks it read-only.".into(),
-        "server_tools_with_exceptions" => format!("Its tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: {}.", values["tools"]["names"][0].as_str().unwrap()),
+        "calls_service" => format!("Connects to {}", values["host"].as_str().unwrap()),
+        "sign_in_with" => {
+            assert_eq!(values, &json!({"how":"oauth"}));
+            "You sign in on the service's own page".into()
+        }
+        "server_tools_ask_first" => "Its tools are listed after you connect. Each one asks you first, unless the service says that it only reads.".into(),
+        "server_tools_with_exceptions" => format!("Its tools are listed after you connect. Tools that change data ask you first. If the service says that they don't delete or overwrite anything, these don't ask: {}.", values["tools"]["names"][0].as_str().unwrap()),
         "which_fonsos_after_update" => format!("Which Fonsos may use {} after this update? Access ends for anyone not picked.", values["plugins"]["names"][0].as_str().unwrap()),
         "which_fonsos_may_use" => format!("Which Fonsos may use {} and {}?", values["plugins"]["names"][0].as_str().unwrap(), values["plugins"]["names"][1].as_str().unwrap()),
         _ => panic!("unexpected example phrase {code}"),

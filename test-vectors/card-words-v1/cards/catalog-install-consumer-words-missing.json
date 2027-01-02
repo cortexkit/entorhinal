@@ -30,7 +30,7 @@
     "facts": [
       {
         "label": "Plugins (Service Connections)",
-        "value": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only."
+        "value": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads."
       }
     ],
     "kind": "consent",
@@ -62,7 +62,7 @@
           "prepared": {
             "checks": [
               {
-                "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+                "card_section": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.",
                 "display_name": "Service Connections",
                 "kinds": [
                   "plugin"

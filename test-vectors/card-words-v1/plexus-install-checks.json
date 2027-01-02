@@ -72,7 +72,7 @@
           }
         ]
       },
-      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.\n\nCedar\nConnects to cedar.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Tools that change data ask you first. If the service says that they don't delete or overwrite anything, these don't ask: Create draft.\n\nFir\nConnects to fir.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.",
       "card_section_words": {
         "join": "paragraphs",
         "of": [
@@ -93,8 +93,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -120,8 +119,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -155,8 +153,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -268,7 +265,7 @@
   },
   {
     "result": {
-      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.\n\nCedar\nCalls: mcp_remote · cedar.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Writes ask you first, except for these tools when the service marks them as non-destructive writes: Create draft.\n\nFir\nCalls: mcp_remote · fir.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.\n\nCedar\nConnects to cedar.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Tools that change data ask you first. If the service says that they don't delete or overwrite anything, these don't ask: Create draft.\n\nFir\nConnects to fir.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.",
       "card_section_words": {
         "join": "paragraphs",
         "of": [
@@ -289,8 +286,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -316,8 +312,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -351,8 +346,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
@@ -494,7 +488,7 @@
           }
         ]
       },
-      "card_section": "Birch\nCalls: mcp_remote · birch.example.com\nSign-in: oauth (mcp)\nIts tools are listed after you connect. Each one asks you first unless the service marks it read-only.",
+      "card_section": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads.",
       "card_section_words": {
         "join": "paragraphs",
         "of": [
@@ -515,8 +509,7 @@
                 "code": "sign_in_with",
                 "module": "plexus",
                 "values": {
-                  "how": "oauth",
-                  "profile": "mcp"
+                  "how": "oauth"
                 }
               },
               {
