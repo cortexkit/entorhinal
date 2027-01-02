@@ -1235,9 +1235,16 @@ Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavai
 `join_member_removed` (this computer was removed from the selected fleet; readmit it first).
 `pending_writes` counts every write to the previous hub without an outcome (identity-log
 entries, residence, role preference and move records) and every open move, archive or
-restore. A review also refuses `join_residence_unknown` when the claim cache has no
-verified residence for a live Fonso (reconnect to the previous hub until it is known),
-`join_agent_retired_in_fleet` when a returning Fonso is retired or merged in the selected
+restore. When no verified residence is available, a join uses the latest completed
+local move, then the maker recorded in the verified log. For a Fonso in the initial
+snapshot, a chat registered here and not held elsewhere places the Fonso here;
+otherwise the snapshot writer stands in for the maker. The carried `agents` and
+`staying` entries include `place_from: "move" | "maker" | "chats"` only for these
+conclusions, and the digest covers it. `agent.where` still uses verified residence
+only. If the join cannot establish a place, it refuses `join_residence_unknown`
+with `detail.fonsos: [{agent_id, name}]`.
+
+A review also refuses `join_agent_retired_in_fleet` when a returning Fonso is retired or merged in the selected
 fleet but live here, and `join_agent_conflict` when a returning Fonso has a different
 role there, or a carried Fonso's merge target is neither carried nor in that fleet.
 It refuses `join_archived_agents_present` while a live Fonso is archived by this

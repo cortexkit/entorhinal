@@ -50,6 +50,17 @@
       ]
     },
     {
+      "code": "join_residence_unknown",
+      "group": "other",
+      "about": "Nobody can say any more where these Fonsos run: this computer's former main computer can't be reached.",
+      "values": [
+        {
+          "name": "fonsos",
+          "type": "names"
+        }
+      ]
+    },
+    {
       "code": "other_group",
       "group": "other",
       "about": "Restore the backup on a computer that does not share with other computers."

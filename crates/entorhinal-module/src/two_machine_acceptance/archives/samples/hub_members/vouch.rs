@@ -7,6 +7,8 @@ use crate::{
 };
 use entorhinal_core::hub_store::MEMBER_VOUCH;
 
+mod join_placement;
+
 const FONSO: &str = "agent_00000000000000b1";
 
 fn paired(world: &World, boxes: &[&str]) -> Vec<PeerAnchor> {
