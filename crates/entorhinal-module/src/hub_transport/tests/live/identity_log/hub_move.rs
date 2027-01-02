@@ -5,7 +5,7 @@ pub(super) struct Replacement {
     rig: Rig,
     leaf_port: u16,
     client_port: u16,
-    stream: jetstream::stream::Stream,
+    pub(super) stream: jetstream::stream::Stream,
     pub(super) kv: kv::Store,
 }
 

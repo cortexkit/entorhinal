@@ -65,6 +65,7 @@ SELECT incident_id, json_extract(CAST(envelope AS TEXT),'$.body.fleet_id'),
 mod delivery;
 mod lifecycle;
 pub use delivery::{OutgoingPage, RecoverySettlement, RecoveryWork};
+pub(crate) use lifecycle::abandon;
 pub(crate) use lifecycle::open_on;
 pub use lifecycle::{RecoveryIncident, RECOVERY_RETENTION_MS};
 

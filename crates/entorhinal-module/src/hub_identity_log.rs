@@ -409,6 +409,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             writer: self.writer.clone(),
             connected_head: None,
             observed_head: None,
+            compared_hub: None,
             epoch: self.epoch.clone(),
             highest_epoch: None,
             linked: self.linked.clone(),
@@ -435,17 +436,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     fn start_tail(&self, applied: i64, sequence: u64) -> tokio::task::JoinHandle<()> {
         let feed = self.link.transport.tail(sequence).with_durable_cursor();
         let tail = self.tail(applied);
-        self.linked.store(false, Ordering::Release);
-        self.health.hub_membership.store(1, Ordering::Release);
-        self.health.hub.movement.clear_fence_cause();
-        self.health.log_state.store(0, Ordering::Release);
-        self.health
-            .hub
-            .movement
-            .breach
-            .store(false, Ordering::Release);
-        self.health.hub.set_log_hold(None);
-        self.health.hub.set_vouch_blocked_by(Vec::new());
+        tail.clear_tail_fence();
         tokio::spawn(tail.run(feed))
     }
 
@@ -630,6 +621,12 @@ pub(super) trait SharedLog: Send + Sync {
     }
     async fn reconcile_report(&self, _deadline: Instant) -> Result<Value, HandlerError> {
         Err(crate::hub_reconcile::not_needed())
+    }
+    async fn follow_reconcile_fence(
+        &self,
+        _deadline: Instant,
+    ) -> Result<reconcile::follow::FenceState, HandlerError> {
+        Ok(reconcile::follow::FenceState::Open)
     }
     async fn reconcile_review(
         &self,
@@ -828,6 +825,20 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         }
         Ok(moves)
     }
+    async fn follow_reconcile_fence(
+        &self,
+        deadline: Instant,
+    ) -> Result<reconcile::follow::FenceState, HandlerError> {
+        reconcile::follow::follow_fence(
+            &self.link.transport,
+            &self.health,
+            &self.sql,
+            self.permission_recovery.as_ref(),
+            deadline,
+        )
+        .await
+    }
+
     async fn start_installed_tail(
         &self,
         deadline: Instant,
@@ -2055,6 +2066,7 @@ struct Tail<T, U> {
     writer: Arc<tokio::sync::Mutex<()>>,
     connected_head: Option<u64>,
     observed_head: Option<u64>,
+    compared_hub: Option<reconcile::ComparedHub>,
     epoch: Option<Arc<EpochReader<T>>>,
     highest_epoch: Option<u64>,
     linked: Arc<AtomicBool>,
@@ -2062,6 +2074,32 @@ struct Tail<T, U> {
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     async fn run(mut self, mut feed: Feed<LogDelivery>) {
+        while self.run_once(feed).await && self.wait_for_fence_resolution().await {
+            self.clear_tail_fence();
+            self.commits.notify_waiters();
+            feed = self
+                .link
+                .transport
+                .tail(self.sequence())
+                .with_durable_cursor();
+        }
+    }
+
+    fn clear_tail_fence(&self) {
+        self.linked.store(false, Ordering::Release);
+        self.health.hub_membership.store(1, Ordering::Release);
+        self.health.hub.movement.clear_fence_cause();
+        self.health.log_state.store(0, Ordering::Release);
+        self.health
+            .hub
+            .movement
+            .breach
+            .store(false, Ordering::Release);
+        self.health.hub.set_log_hold(None);
+        self.health.hub.set_vouch_blocked_by(Vec::new());
+    }
+
+    async fn run_once(&mut self, mut feed: Feed<LogDelivery>) -> bool {
         let mut peers = self.link.peers.clone().peer_key_updates();
         let (keys, mut key_updates) = watch::channel(());
         let (caught_up, publications) = watch::channel(None);
@@ -2106,9 +2144,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         loop {
             if !self.sql.available() {
                 tasks.abort_all();
-                self.stop(self.sequence() + 1, hub_write::store_unavailable())
+                return self
+                    .stop(self.sequence() + 1, hub_write::store_unavailable())
                     .await;
-                return;
             }
             let anchor_change;
             tokio::select! {
@@ -2141,7 +2179,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                             Err(error) if self.retryable(&error) => {
                                 retry_at = Some(tail_retry.retry(&self.health, "reconnect", &error));
                             }
-                            Err(error) => { tasks.abort_all(); self.stop(self.sequence() + 1, error).await; return; }
+                            Err(error) => { tasks.abort_all(); return self.stop(self.sequence() + 1, error).await; }
                         }
                     }
                     // Keep polling for a reconnect, but do not apply anything
@@ -2192,7 +2230,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 self.snapshot = Snapshot::default();
                                 retry_at = Some(tail_retry.retry(&self.health, "apply", &error));
                             }
-                            Err(error) => { tasks.abort_all(); self.stop(sequence, error).await; return; }
+                            Err(error) => { tasks.abort_all(); return self.stop(sequence, error).await; }
                         }
                     }
                 }},
@@ -2273,8 +2311,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 }
                 Err(error) if !self.retryable(&error) && !public_key_read_failed(&error) => {
                     tasks.abort_all();
-                    self.stop(self.sequence() + 1, error).await;
-                    return;
+                    return self.stop(self.sequence() + 1, error).await;
                 }
                 _ => {}
             }
@@ -2346,7 +2383,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         )
     }
 
-    async fn stop(&self, sequence: u64, error: HandlerError) {
+    async fn stop(&self, sequence: u64, error: HandlerError) -> bool {
         self.linked.store(false, Ordering::Release);
         self.set_barrier(false);
         self.health.hub.set_log_hold(None);
@@ -2371,7 +2408,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         }
         self.health.log_state.store(state, Ordering::Release);
         self.commits.notify_waiters();
-        self.persist_reconcile_fence(&error.code, self.observed_head)
+        let open = self
+            .persist_reconcile_fence(&error.code, self.observed_head)
             .await;
         let cause = movement.status_fence_cause(
             self.health.log_state.load(Ordering::Acquire),
@@ -2388,6 +2426,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             "{}",
             tail_stop_message(cause)
         );
+        open
     }
 
     /// Return when to retry after a failed fleet-record public key read, and
@@ -2428,19 +2467,31 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
     async fn reconnect(&mut self) -> Result<(), HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
         self.observed_head = None;
-        let installed = self
+        self.compared_hub = None;
+        let connection = self.health.hub.movement.connection();
+        let (installed, installed_log) = self
             .sql
             .run(deadline, "installed_hub_id", |store| {
-                Ok(store.installed_hub_id()?)
+                Ok((store.installed_hub_id()?, store.reconcile_installed_log()?))
             })
             .await?;
         self.health.hub.movement.set_installed(installed.clone());
         let head = self.link.transport.log_head(deadline).await?;
+        if connection != self.health.hub.movement.connection() || connection.moving {
+            return Err(HandlerError::new(
+                "hub_unavailable",
+                "hub changed during reconnect",
+            ));
+        }
         // Keep the observed head for an incident even if the remaining checks
         // refuse to reconnect. No readiness barrier is raised until success.
         self.observed_head = Some(head);
         let mut first_hub = None;
-        if let Some(hub) = self.health.hub.movement.connection().hub {
+        if let Some(hub) = connection.hub {
+            self.compared_hub = installed_log.map(|installed| reconcile::ComparedHub {
+                hub_id: hub.id.clone(),
+                installed,
+            });
             if let Some(target) = self.health.hub.movement.join_target() {
                 if hub != target.hub {
                     let movement = &self.health.hub.movement;
@@ -2489,7 +2540,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     if self.sequence() > 0 {
                         self.name_current_fleet(deadline).await?;
                     }
-                    self.install_new_hub(old, hub, true).await?;
+                    self.install_new_hub(old, hub.clone(), true).await?;
+                    if let Some(compared) = &mut self.compared_hub {
+                        compared.installed.hub_id = hub.id;
+                    }
                     return Ok(());
                 }
                 Some(_) => {}
@@ -2498,11 +2552,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         self.require_installed_log(deadline).await?;
         if let Some(id) = first_hub {
             let recorded = id.clone();
-            self.sql
+            let installed = self
+                .sql
                 .run(deadline, "record_first_hub_id", move |store| {
-                    Ok(store.record_first_hub_id(&recorded)?)
+                    store.record_first_hub_id(&recorded)?;
+                    Ok(store.reconcile_installed_log()?)
                 })
                 .await?;
+            self.compared_hub = installed.map(|installed| reconcile::ComparedHub {
+                hub_id: id.clone(),
+                installed,
+            });
             self.health.hub.movement.set_installed(Some(id));
         }
         if head < self.sequence() {
@@ -3156,7 +3216,23 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 .last()
                 .and_then(VerifiedRecord::epoch)
                 .or(self.highest_epoch);
-            self.committed(position);
+            if let Some(compared) = &mut self.compared_hub {
+                if compared.installed.fleet_id.is_none() {
+                    compared.installed.fleet_id = snapshot
+                        .records
+                        .first()
+                        .map(|r| r.header().entry_id.clone());
+                }
+            }
+            self.committed(
+                position,
+                &snapshot
+                    .records
+                    .last()
+                    .expect("complete snapshot")
+                    .header()
+                    .entry_id,
+            );
             for (entry, record) in entries.iter().zip(&snapshot.records) {
                 self.settle_applied(record, hub_sequence(self.base, entry.position)?, deadline)
                     .await;
@@ -3172,7 +3248,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 })
                 .await?;
             self.highest_epoch = record.epoch().or(self.highest_epoch);
-            self.committed(position);
+            self.committed(position, &header.entry_id);
             if header.kind == "member.admitted" {
                 if let Some(epoch) = &self.epoch {
                     epoch.membership_changed.notify_one();
@@ -3230,8 +3306,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         Ok(())
     }
 
-    fn committed(&mut self, position: i64) {
+    fn committed(&mut self, position: i64, entry_id: &str) {
         self.applied = position;
+        if let Some(compared) = &mut self.compared_hub {
+            if position == self.base + 1 && compared.installed.fleet_id.is_none() {
+                compared.installed.fleet_id = Some(entry_id.to_owned());
+            }
+            compared.installed.applied = position;
+            compared.installed.tip_id = Some(entry_id.to_owned());
+        }
         self.update_barrier();
         self.commits.notify_waiters();
     }
@@ -3420,6 +3503,7 @@ mod hub_ready_tail_tests {
             writer: Arc::default(),
             connected_head: None,
             observed_head: None,
+            compared_hub: None,
             epoch: None,
             highest_epoch: None,
             linked: Arc::default(),

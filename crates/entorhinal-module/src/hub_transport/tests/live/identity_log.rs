@@ -68,6 +68,7 @@ async fn hub_reader_regression_epoch_feed_only_receives_epoch_and_join_keys() {
 
 struct Leaf {
     state: Arc<LeafState>,
+    isolated_health: Option<Arc<HealthGauges>>,
     join_log: Option<crate::hub_join::log_cache::Reader>,
     join_bound: bool,
 }
@@ -91,7 +92,7 @@ struct JoinProbe {
 
 struct LeafState {
     box_id: BoxId,
-    client: async_nats::Client,
+    client: StdMutex<async_nats::Client>,
     health: Arc<HealthGauges>,
     gate: StdMutex<Option<Gate>>,
     refuse_log_kind_after: StdMutex<Option<(&'static str, usize)>>,
@@ -115,8 +116,15 @@ enum Gate {
 }
 
 impl Leaf {
+    fn transport_health(&self) -> &Arc<HealthGauges> {
+        self.isolated_health.as_ref().unwrap_or(&self.state.health)
+    }
+
     fn session(&self) -> Session {
-        let mut session = Session::new(self.client.clone(), self.health.clone());
+        let mut session = Session::new(
+            self.client.lock().unwrap().clone(),
+            self.transport_health().clone(),
+        );
         session.round_trips = self.join.round_trips.lock().unwrap().clone();
         session
     }
@@ -153,6 +161,15 @@ impl Leaf {
 }
 
 impl LogTransport for Leaf {
+    fn for_reconcile(self: &Arc<Self>, _: &str, health: Arc<HealthGauges>) -> Arc<Self> {
+        Arc::new(Self {
+            state: self.state.clone(),
+            isolated_health: Some(health),
+            join_log: None,
+            join_bound: false,
+        })
+    }
+
     async fn for_join(
         self: &Arc<Self>,
         target: &crate::hub_join::Target,
@@ -161,6 +178,7 @@ impl LogTransport for Leaf {
     ) -> Result<Arc<Self>, HandlerError> {
         let mut bound = Self {
             state: self.state.clone(),
+            isolated_health: None,
             join_log: None,
             join_bound: true,
         };
@@ -181,7 +199,7 @@ impl LogTransport for Leaf {
         revision: u64,
         deadline: Instant,
     ) -> Result<Option<i64>, HandlerError> {
-        self.health.hub.require_bucket()?;
+        self.transport_health().hub.require_bucket()?;
         self.session()
             .kv_published_at(key, revision, deadline)
             .await
@@ -192,7 +210,7 @@ impl LogTransport for Leaf {
             "a join replay transport must not follow the installed log"
         );
         let leaf = self.clone();
-        Feed::log(self.health.clone(), applied, move |cursor| {
+        Feed::log(self.transport_health().clone(), applied, move |cursor| {
             Binding {
                 session: leaf.session(),
                 changes: None,
@@ -249,7 +267,7 @@ impl Transport for Leaf {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<KvEntry>, HandlerError> {
-        self.health.hub.require_bucket()?;
+        self.transport_health().hub.require_bucket()?;
         self.requests.lock().unwrap().push(format!("read:{key}"));
         Transport::kv_entry(&self.session(), key, deadline).await
     }
@@ -259,7 +277,7 @@ impl Transport for Leaf {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<KvEntry>, HandlerError> {
-        self.health.hub.require_bucket()?;
+        self.transport_health().hub.require_bucket()?;
         self.requests.lock().unwrap().push(format!("fence:{key}"));
         self.session().kv_fence_entry(key, deadline).await
     }
@@ -425,11 +443,12 @@ async fn leaf(
         .await
         .unwrap();
     let leaf = Arc::new(Leaf {
+        isolated_health: None,
         join_log: None,
         join_bound: false,
         state: Arc::new(LeafState {
             box_id: id.parse().unwrap(),
-            client,
+            client: StdMutex::new(client),
             health,
             gate: StdMutex::default(),
             refuse_log_kind_after: StdMutex::default(),
@@ -859,6 +878,7 @@ mod epochs;
 mod head_handover;
 mod hub_join;
 mod hub_move;
+mod hub_reconcile;
 mod residence;
 mod retirement;
 

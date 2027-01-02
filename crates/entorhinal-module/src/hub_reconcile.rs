@@ -17,15 +17,26 @@ use callosum::{HoldOutcome, PermissionRecoveryClient, CALL_BUDGET};
 pub(crate) async fn handoff_hold(
     sql: &crate::hub_write::HubSql,
     client: &dyn PermissionRecoveryClient,
+    movement: &crate::hub_move::MoveState,
     incident: &Incident,
 ) -> Result<(), HandlerError> {
-    if incident.hold_acknowledged {
+    let target = || {
+        let connection = movement.connection();
+        !connection.moving
+            && connection
+                .hub
+                .is_some_and(|hub| hub.id == incident.identity.hub_id)
+    };
+    if incident.hold_acknowledged || !target() {
         return Ok(());
     }
     if !client
         .advertises_permission_recovery(Instant::now() + CALL_BUDGET)
         .await?
     {
+        return Ok(());
+    }
+    if !target() {
         return Ok(());
     }
     let result = acknowledge_hold(sql, client, incident, Instant::now() + CALL_BUDGET).await;
@@ -52,16 +63,15 @@ async fn acknowledge_hold(
 ) -> Result<(), HandlerError> {
     if !incident.hold_acknowledged {
         let intent = crate::hub_recovery::hold_intent(&incident.identity)?;
-        let (hub, fleet) = (
-            incident.identity.hub_id.clone(),
-            incident.identity.fleet_id.clone(),
-        );
+        let identity = incident.identity.clone();
         let wake = sql.clone();
         sql.apply(
             deadline,
             "save_local_permission_recovery_hold",
             move |store| {
-                store.save_hub_recovery_intent(&hub, &fleet, intent)?;
+                if !store.save_reconcile_hold_intent(&identity, intent)? {
+                    return Err(apply::stale());
+                }
                 wake.recovery_pending().notify_one();
                 Ok(())
             },

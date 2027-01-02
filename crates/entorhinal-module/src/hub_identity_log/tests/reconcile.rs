@@ -233,6 +233,7 @@ async fn fixture() -> (
     observe_hub(&tail.health, "ab");
     store
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &IncidentIdentity {
                 incident_id: "fa".repeat(16),
                 fleet_id: format!("{:032x}", 1),
@@ -559,6 +560,11 @@ async fn hub_reconcile_split_detection_durably_acknowledges_only_a_held_reply() 
         phase: Mutex::new(Some("holding")),
     });
     tail.permission_recovery = recovery.clone();
+    observe_hub(&tail.health, "ab");
+    tail.compared_hub = Some(crate::hub_identity_log::reconcile::ComparedHub {
+        hub_id: "ab".repeat(32),
+        installed: store.reconcile_installed_log().unwrap().unwrap(),
+    });
     tail.persist_reconcile_fence("hub_log_gap", Some(0)).await;
     let waiting = store.hub_reconcile_incident().unwrap().unwrap();
     assert!(!waiting.hold_acknowledged);

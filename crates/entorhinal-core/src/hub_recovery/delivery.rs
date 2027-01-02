@@ -39,6 +39,7 @@ impl RegistryStore {
                 "SELECT key,envelope FROM hub_recovery_record r WHERE state='verified' AND key>?1 AND changed_revision<=?2
                  AND json_extract(CAST(envelope AS TEXT),'$.body.fleet_id')=?3
                   AND json_extract(CAST(envelope AS TEXT),'$.body.hub_id')=?4
+                  AND NOT EXISTS(SELECT 1 FROM hub_recovery_incident i WHERE i.incident_id=r.incident_id AND i.abandoned=1)
                   AND NOT (kind='page' AND EXISTS(SELECT 1 FROM hub_recovery_incident i, json_each(i.settled_starts) s
                     WHERE i.incident_id=r.incident_id AND i.fleet_id=?3 AND i.hub_id=?4 AND s.value=r.recovery_id))
                   ORDER BY key LIMIT 11",
@@ -59,6 +60,26 @@ impl RegistryStore {
                     save_intents(tx, &[intent])?;
                 }
                 Ok(())
+            })
+            .map_err(RegistryError::Store)
+    }
+
+    pub fn save_reconcile_hold_intent(
+        &self,
+        identity: &crate::hub_reconcile::IncidentIdentity,
+        intent: RecoveryIntent,
+    ) -> Result<bool, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                if crate::hub_reconcile::incident(tx)?.is_none_or(|open| open.identity != *identity)
+                    || crate::hub_store::fleet_identity(tx)?.as_ref() != Some(&identity.fleet_id)
+                {
+                    return Ok(false);
+                }
+                // Before reset the intent belongs to the compared hub, not the
+                // installed one. Delivery still requires an installed scope.
+                save_intents(tx, &[intent])?;
+                Ok(true)
             })
             .map_err(RegistryError::Store)
     }

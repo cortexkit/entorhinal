@@ -110,9 +110,16 @@ impl ProjectsHandler {
         if self.health.origin.is_foreign() || self.health.replacement.is_active() {
             return;
         }
-        if let Ok(Some(incident)) = self.with_store(|store| store.hub_reconcile_incident()) {
-            crate::hub_move::restore_reconcile_fence(&self.health, &incident);
-        }
+        let _ = self.with_store(|store| {
+            if let Some(incident) = store.hub_reconcile_incident()? {
+                crate::hub_move::restore_reconcile_fence(
+                    &self.health,
+                    store.installed_hub_id()?,
+                    &incident,
+                );
+            }
+            Ok(())
+        });
         self.schedule_catch_up();
     }
 
@@ -196,6 +203,8 @@ impl Worker {
             tokio::select! {
                 _ = ticks.tick(), if !installed => {},
                 _ = self.wake.notified() => woken = true,
+                _ = self.health.hub.movement.changed().notified(),
+                    if installed && matches!(self.health.log_state.load(Ordering::Acquire), 4 | 6) => {},
                 _ = async { tokio::time::sleep_until(probes.woken_due().expect("armed probe")).await },
                     if !installed && probes.woken_due().is_some() => probes.woken = false,
                 // Pairing a computer can give this one a hub to join.
@@ -233,12 +242,13 @@ impl Worker {
                                 store.hub_startup_checkpoint()?,
                                 store.pending_hub_reconcile()?,
                                 store.hub_reconcile_status()?,
+                                store.installed_hub_id()?,
                             ))
                         })
                         .await;
-                    let (incident, base, pending, status) = match checkpoint {
-                        Ok((HubStartup::Reconcile(incident, base), pending, status)) => {
-                            (incident, base, pending, status)
+                    let (incident, base, pending, status, installed) = match checkpoint {
+                        Ok((HubStartup::Reconcile(incident, base), pending, status, installed)) => {
+                            (incident, base, pending, status, installed)
                         }
                         Ok(_) => {
                             hub_retry = Some(Instant::now());
@@ -250,7 +260,7 @@ impl Worker {
                             continue;
                         }
                     };
-                    crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+                    crate::hub_move::restore_reconcile_fence(&self.health, installed, &incident);
                     if let Some(pending) = pending {
                         if status.is_some_and(|status| {
                             status.incident_id == pending.incident_id && status.state == "failed"
@@ -326,12 +336,6 @@ impl Worker {
                         back_off(&mut hub_retry, &mut backoff);
                         continue;
                     }
-                    let _ = crate::hub_reconcile::handoff_hold(
-                        sql,
-                        self.hub_runtime.permission_recovery.as_ref(),
-                        &incident,
-                    )
-                    .await;
                     // Keep a connected log reader for the preview, but do not
                     // resume any ordinary join or tail while the fence exists.
                     let Some(base) = base else {

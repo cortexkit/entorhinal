@@ -57,32 +57,45 @@ pub(super) fn candidate(
     if saved.as_ref().is_some_and(|(_, _, _, _, step)| *step != 0) {
         return Ok(Err(not_cancellable()));
     }
-    let members = crate::hub_store::active_hub_members(conn)?;
-    if members.len() != 1 || own.is_none_or(|id| !members.contains(id)) {
-        return Ok(Err(domain(
-            "hub_has_other_members",
-            "the installed fleet is not verified as standalone",
-        )));
+    let installed = hub_move::installed_id(conn)?;
+    let parted = if saved.is_none() && installed.as_deref().is_some_and(|id| id != selected.id) {
+        parted_at(conn, &selected.id)?
+    } else {
+        None
+    };
+    if parted.is_none() {
+        let members = crate::hub_store::active_hub_members(conn)?;
+        if members.len() != 1 || own.is_none_or(|id| !members.contains(id)) {
+            return Ok(Err(domain(
+                "hub_has_other_members",
+                "the installed fleet is not verified as standalone",
+            )));
+        }
     }
-    let Some(installed_hub_id) =
-        hub_move::installed_id(conn)?.filter(|id| entorhinal_catalog::is_hex(id, 64))
-    else {
+    let Some(installed_hub_id) = installed.filter(|id| entorhinal_catalog::is_hex(id, 64)) else {
         return Ok(Err(not_cancellable()));
     };
     if selected.id == installed_hub_id {
         return Ok(Err(no_join()));
     }
-    let (source, identity, fleet_id, old_fleet, saved_join_id) = match saved {
-        Some((Some(join_id), hub_id, fleet_id, old_fleet, 0)) if hub_id == selected.id => (
+    let (source, identity, fleet_id, old_fleet, saved_join_id) = match (saved, parted.as_ref()) {
+        (Some((Some(join_id), hub_id, fleet_id, old_fleet, 0)), _) if hub_id == selected.id => (
             "saved",
             join_id.clone(),
             Some(fleet_id),
             old_fleet,
             Some(join_id),
         ),
-        Some((Some(_), _, _, _, 0)) => return Ok(Err(not_ready())),
-        Some(_) => return Ok(Err(not_cancellable())),
-        None => match &selected.observed {
+        (Some((Some(_), _, _, _, 0)), _) => return Ok(Err(not_ready())),
+        (Some(_), _) => return Ok(Err(not_cancellable())),
+        (None, Some(open)) => (
+            "parted",
+            open.incident_id.clone(),
+            None,
+            open.fleet_id.clone(),
+            None,
+        ),
+        (None, None) => match &selected.observed {
             Some(join) if join.hub_id == selected.id => (
                 "observed",
                 join.join_id.clone(),
@@ -125,7 +138,26 @@ pub(super) fn candidate(
         old_fleet,
         target_generation: selected.generation,
         saved_join_id,
+        parted_incident_id: parted.map(|open| open.incident_id),
     }))
+}
+
+pub(super) fn parted_at(
+    conn: &Connection,
+    selected: &str,
+) -> rusqlite::Result<Option<crate::hub_reconcile::IncidentIdentity>> {
+    let Some(open) = crate::hub_reconcile::incident(conn)? else {
+        return Ok(None);
+    };
+    if open.cause != crate::hub_reconcile::Cause::ListsParted || open.identity.hub_id != selected {
+        return Ok(None);
+    }
+    let pending = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_reconcile UNION ALL SELECT 1 FROM pending_join)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    Ok((!pending).then_some(open.identity))
 }
 
 fn offline_origin(conn: &Connection, selected: &str) -> rusqlite::Result<Option<(String, String)>> {

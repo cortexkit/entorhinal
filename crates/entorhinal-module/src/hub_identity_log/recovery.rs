@@ -397,12 +397,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 && incident.identity.fleet_id == fleet
         }) {
             let intent = hub_recovery::hold_intent(&incident.identity)?;
-            let hub = hub.to_owned();
-            let fleet = fleet.to_owned();
+            let identity = incident.identity.clone();
             if let Err(error) = self
                 .sql
                 .apply(deadline, "save_detected_hold_intent", move |store| {
-                    Ok(store.save_hub_recovery_intent(&hub, &fleet, intent)?)
+                    store.save_reconcile_hold_intent(&identity, intent)?;
+                    Ok(())
                 })
                 .await
             {

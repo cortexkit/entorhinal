@@ -237,6 +237,7 @@ fn tail_with(
             writer: Arc::default(),
             connected_head: None,
             observed_head: None,
+            compared_hub: None,
             epoch: None,
             highest_epoch: None,
             linked: Arc::default(),

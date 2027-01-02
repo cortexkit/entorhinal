@@ -19,6 +19,9 @@ fn hub_recovery_migration_limits_incidents_and_keeps_first_verified_bytes() {
     db.execute_batch("CREATE TABLE identity_log_state(id INTEGER PRIMARY KEY); INSERT INTO identity_log_state VALUES(1);").unwrap();
     db.execute_batch(V86_HUB_RECOVERY).unwrap();
     db.execute_batch(V88_HUB_RECOVERY_DELIVERY).unwrap();
+    db.execute_batch("CREATE TABLE hub_leave_reservation(id INTEGER); CREATE TABLE hub_leave_receipt(id INTEGER);").unwrap();
+    db.execute_batch(crate::hub_reconcile::V89_RECONCILE_FENCE)
+        .unwrap();
     let tx = db.transaction().unwrap();
     save_intents(
         &tx,

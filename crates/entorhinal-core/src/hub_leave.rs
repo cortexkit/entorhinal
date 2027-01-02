@@ -94,6 +94,7 @@ pub struct LeaveCandidate {
     pub old_fleet: String,
     target_generation: u64,
     saved_join_id: Option<String>,
+    parted_incident_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -111,6 +112,7 @@ pub struct Reservation {
     pub binding: JoinBinding,
     pub target_generation: Option<u64>,
     saved_join_id: Option<String>,
+    parted_incident_id: Option<String>,
 }
 
 pub enum Prepare {
@@ -180,12 +182,13 @@ fn read_binding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reservation> {
                 )
             })?,
         saved_join_id: row.get(7)?,
+        parted_incident_id: row.get(8)?,
     })
 }
 
 fn reservation(conn: &Connection) -> rusqlite::Result<Option<Reservation>> {
     conn.query_row(
-        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id FROM hub_leave_reservation",
+        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id,parted_incident_id FROM hub_leave_reservation",
         [], read_binding,
     ).optional()
 }
@@ -193,7 +196,7 @@ fn reservation(conn: &Connection) -> rusqlite::Result<Option<Reservation>> {
 // An existing receipt without a reservation id records that the request was aborted.
 fn receipt(conn: &Connection, key: &str) -> rusqlite::Result<Option<Option<Reservation>>> {
     conn.query_row(
-        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id FROM hub_leave_receipt WHERE request_key=?1",
+        "SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id,parted_incident_id FROM hub_leave_receipt WHERE request_key=?1",
         [key],
         |r| if r.get::<_, Option<String>>(1)?.is_some() { read_binding(r).map(Some) } else { Ok(None) },
     ).optional()
@@ -337,7 +340,7 @@ impl RegistryStore {
                 };
                 let binding = current.binding;
                 tx.execute(
-                    "INSERT INTO hub_leave_reservation VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
+                    "INSERT INTO hub_leave_reservation VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     params![
                         key,
                         reservation_id,
@@ -347,6 +350,7 @@ impl RegistryStore {
                         binding.fleet_id,
                         current.target_generation.to_string(),
                         current.saved_join_id,
+                        current.parted_incident_id,
                     ],
                 )?;
                 Ok(Ok(Reservation {
@@ -355,6 +359,7 @@ impl RegistryStore {
                     binding,
                     target_generation: Some(current.target_generation),
                     saved_join_id: current.saved_join_id,
+                    parted_incident_id: current.parted_incident_id,
                 }))
             })
             .map_err(RegistryError::Store)?
@@ -405,9 +410,18 @@ impl RegistryStore {
             {
                 return Ok(Err(not_cancellable()));
             }
+            if let Some(expected) = &active.parted_incident_id {
+                let Some(open) = review::parted_at(tx, &active.binding.hub_id)? else {
+                    return Ok(Err(not_cancellable()));
+                };
+                if open.incident_id != *expected {
+                    return Ok(Err(not_cancellable()));
+                }
+                crate::hub_reconcile::end_fence(tx, &open)?;
+            }
             tx.execute("DELETE FROM pending_join WHERE step=0", [])?;
             tx.execute(
-                "INSERT INTO hub_leave_receipt SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id
+                "INSERT INTO hub_leave_receipt SELECT request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id,target_generation,saved_join_id,parted_incident_id
                  FROM hub_leave_reservation WHERE id=1",
                 [],
             )?;

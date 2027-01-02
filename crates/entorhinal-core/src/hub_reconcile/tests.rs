@@ -7,6 +7,7 @@ fn detect(store: &RegistryStore, cause: Cause) -> Incident {
     )).unwrap();
     store
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &IncidentIdentity {
                 incident_id: crate::hub_leave::new_id().unwrap(),
                 fleet_id: "fleet".into(),
@@ -19,6 +20,45 @@ fn detect(store: &RegistryStore, cause: Cause) -> Incident {
         )
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn hub_reconcile_records_compared_hub_without_committing_the_move() {
+    let fixture = Fixture::new("reconcile-compared-hub");
+    let store = &fixture.store;
+    store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute_batch(
+                "UPDATE identity_log_state SET state='enabled',hub_log_base=0,
+          installed_hub_id='origin',last_applied_position=3 WHERE id=1;",
+            )
+        })
+        .unwrap();
+    let checked = store.reconcile_installed_log().unwrap().unwrap();
+    let identity = IncidentIdentity {
+        incident_id: "ab".repeat(16),
+        fleet_id: "fleet".into(),
+        hub_id: "surviving".into(),
+        origin: "cd".repeat(16),
+    };
+    store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute_batch("UPDATE identity_log_state SET last_applied_position=4 WHERE id=1;")
+        })
+        .unwrap();
+    assert!(store
+        .record_hub_reconcile_incident(&checked, &identity, Cause::ListsParted, 0, Some(4))
+        .unwrap()
+        .is_none());
+    let checked = store.reconcile_installed_log().unwrap().unwrap();
+    let incident = store
+        .record_hub_reconcile_incident(&checked, &identity, Cause::ListsParted, 1, Some(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(incident.identity.hub_id, "surviving");
+    assert_eq!(store.installed_hub_id().unwrap().as_deref(), Some("origin"));
 }
 
 fn checkpoint(store: &RegistryStore, open: &Incident) -> PendingReconcile {

@@ -106,6 +106,7 @@ async fn hub_reconcile_served_apply_requires_direct_and_does_not_prompt_while_re
             store.initialize_hub_join_replay(&"ac".repeat(32))?;
             let incident = store
                 .record_hub_reconcile_incident(
+                    &store.reconcile_installed_log()?.unwrap(),
                     &entorhinal_core::hub_reconcile::IncidentIdentity {
                         incident_id: "bc".repeat(16),
                         fleet_id: "cd".repeat(16),
@@ -117,7 +118,11 @@ async fn hub_reconcile_served_apply_requires_direct_and_does_not_prompt_while_re
                     Some(0),
                 )?
                 .unwrap();
-            crate::hub_move::restore_reconcile_fence(&f.handler.health, &incident);
+            crate::hub_move::restore_reconcile_fence(
+                &f.handler.health,
+                store.installed_hub_id()?,
+                &incident,
+            );
             store.identity_log_status()
         })
         .unwrap();

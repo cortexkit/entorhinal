@@ -41,10 +41,36 @@ pub(super) fn ignored(
 ) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM hub_recovery_incident i WHERE incident_id=?1 AND hub_id=?2 AND fleet_id=?3
-         AND (expired_at IS NOT NULL OR EXISTS (SELECT 1 FROM json_each(i.settled_starts) WHERE value=?4)))",
+          AND (abandoned=1 OR expired_at IS NOT NULL OR EXISTS (SELECT 1 FROM json_each(i.settled_starts) WHERE value=?4)))",
         params![id, hub, fleet, page_start],
         |r| r.get(0),
     )
+}
+
+pub(crate) fn abandon(
+    tx: &Transaction<'_>,
+    identity: &crate::hub_reconcile::IncidentIdentity,
+) -> rusqlite::Result<()> {
+    let id = &identity.incident_id;
+    // Keep the status row until Connected Devices reports that its hold ended.
+    if tx.execute(
+        "UPDATE hub_recovery_incident SET abandoned=1,fact_revision=fact_revision+1
+         WHERE incident_id=?1 AND hub_id=?2 AND fleet_id=?3",
+        params![id, identity.hub_id, identity.fleet_id],
+    )? != 0
+    {
+        tx.execute(
+            "DELETE FROM hub_recovery_record WHERE incident_id=?1 AND state='waiting'",
+            [id],
+        )?;
+        tx.execute(
+            "UPDATE hub_recovery_record SET needs_publish=0,handed_off=1,waiting_candidate=NULL
+                    WHERE incident_id=?1",
+            [id],
+        )?;
+        advance_revision(tx)?;
+    }
+    Ok(())
 }
 
 impl RegistryStore {

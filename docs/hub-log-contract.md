@@ -27,6 +27,16 @@ entries on the surviving branch after the common prefix, with `total` and
 `more` counts. The digest covers both previews along with the blockers and
 permission witnesses. Offline witnesses may still hold permission changes.
 
+The incident names the hub whose list was compared, even if this computer
+still has another hub installed. Before apply, choosing a reachable hub with
+this computer's entire applied list, an empty hub, or another fleet ends the
+incident and resumes normal tailing, seeding, or join review. Choosing another
+divergent hub in the same fleet opens a new incident. An unknown, moving, or
+unreachable hub cannot change the incident. If the incident's own hub regains
+the entire applied list, the incident ends automatically only if Connected
+Devices has not acknowledged the permission hold. Otherwise review and apply
+the report to complete permission recovery, even when nothing needs carrying.
+
 `hub.reconcile_apply` takes the reviewed `report_digest` and choices by entry
 ID. For destructive changes, choose `apply_again` or `leave_untouched`
 explicitly. For other local changes, use `carry` or `drop`.
@@ -34,7 +44,8 @@ Apply refuses before prompting unless Callosum advertises `permission-recovery/v
 and confirms that permission consumers are durably paused for this incident.
 After confirmation and revalidation, apply saves the recovery ID and witness
 list, gets Callosum's acknowledgment that recovery has started, and keeps a
-`store.db.pre-reconcile-*` backup before resetting the local store. The RPC
+`store.db.pre-reconcile-*` backup before resetting the local store. Reset installs
+the reviewed hub in the same transaction that gives up the old list. The RPC
 returns `running` as soon as the backup and replay checkpoint are durable.
 Catch-up replays the hub branch (`replay_hub`), carries confirmed local changes
 (`replay_local`) and restores local roots before finalizing (`finishing`). It
@@ -82,6 +93,9 @@ same-fleet reconciliation keeps them locally, including unsigned intents; a
 new fleet join, store adoption and replacement restore discard them. Returning
 from an unapplied hub join keeps the original store's records. An existing
 record never becomes evidence for a different fleet or hub.
+Ending an unapplied incident drops its queued intents; they are not published or
+relayed after the incident ends. Connected Devices ends its own hold when the
+hub changes; the local recovery status is retained until that is confirmed.
 
 An envelope is at most 15,872 bytes. The hub's 16,384-byte message limit
 includes the JetStream create headers; reserving 512 bytes for that framing

@@ -79,6 +79,7 @@ async fn hub_recovery_propagates_saved_hold_after_power_cut_and_resumes_remote_h
     let store = origin.sql.test_store();
     store
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &origin.identity,
             entorhinal_core::hub_reconcile::Cause::HubLogGap,
             1,
@@ -173,16 +174,17 @@ async fn hub_recovery_keeps_two_origins_beside_its_own_incident_and_rejects_a_fo
         incident_id: "0".repeat(32),
         ..reader.identity.clone()
     };
-    reader
-        .sql
-        .test_store()
+    let store = reader.sql.test_store();
+    store
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &own,
             entorhinal_core::hub_reconcile::Cause::HubLogGap,
             1,
             Some(11),
         )
         .unwrap();
+    drop(store);
     let other = IncidentIdentity {
         origin: E.into(),
         incident_id: "9".repeat(32),

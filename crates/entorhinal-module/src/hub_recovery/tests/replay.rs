@@ -415,6 +415,7 @@ async fn hub_recovery_origin_restarts_after_admission_before_signing_intents() {
     let store = f.sql.test_store();
     store
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &f.identity,
             entorhinal_core::hub_reconcile::Cause::HubLogGap,
             1,

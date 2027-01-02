@@ -355,11 +355,12 @@ impl MoveState {
 
 pub(super) fn restore_reconcile_fence(
     health: &crate::HealthGauges,
+    installed: Option<String>,
     incident: &entorhinal_core::hub_reconcile::Incident,
 ) {
     use entorhinal_core::hub_reconcile::Cause;
     let movement = &health.hub.movement;
-    movement.set_installed(Some(incident.identity.hub_id.clone()));
+    movement.set_installed(installed);
     movement.set_fence_cause(incident.cause.as_str());
     movement
         .breach

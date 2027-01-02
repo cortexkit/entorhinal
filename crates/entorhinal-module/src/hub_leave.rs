@@ -1,4 +1,4 @@
-//! Callosum reserves a standalone, unapplied join before switching the bus back.
+//! Callosum reserves an unapplied hub selection before switching the bus back.
 
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -297,6 +297,10 @@ impl ProjectsHandler {
         }
         let key_owned = key.to_owned();
         let id_owned = id.to_owned();
+        let sql = self.hub_sql();
+        let _publishing = timeout_at(deadline, sql.recovery_writer().lock())
+            .await
+            .map_err(|_| not_ready())?;
         let finalized = self
             .move_sql(received, move |handler| {
                 handler.health.hub.movement.with_connection(|connection| {
@@ -308,6 +312,7 @@ impl ProjectsHandler {
             })
             .await?;
         if finalized {
+            sql.recovery_pending().notify_one();
             movement.set_join_target(None)?;
             movement.join_applying.store(false, Ordering::Release);
             movement.join_changes.fetch_add(1, Ordering::Release);

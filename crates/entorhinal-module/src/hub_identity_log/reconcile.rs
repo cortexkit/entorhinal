@@ -7,8 +7,14 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+pub(super) struct ComparedHub {
+    pub hub_id: String,
+    pub installed: entorhinal_core::hub_reconcile::InstalledLog,
+}
+
 mod describe;
 mod execution;
+pub(crate) mod follow;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +32,7 @@ pub(super) fn require_no_incident(
     store: &RegistryStore,
 ) -> Result<(), HandlerError> {
     if let Some(incident) = store.hub_reconcile_incident()? {
-        crate::hub_move::restore_reconcile_fence(health, &incident);
+        crate::hub_move::restore_reconcile_fence(health, store.installed_hub_id()?, &incident);
         return Err(HandlerError::new(
             incident.cause.as_str(),
             "The installed hub history is fenced",
@@ -36,46 +42,89 @@ pub(super) fn require_no_incident(
 }
 
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
-    pub(super) async fn persist_reconcile_fence(&self, code: &str, head: Option<u64>) {
+    pub(super) async fn wait_for_fence_resolution(&mut self) -> bool {
+        let movement = &self.health.hub.movement;
+        while self.sql.available() {
+            let changed = movement.changed().notified();
+            let committed = self.commits.notified();
+            tokio::pin!(changed, committed);
+            changed.as_mut().enable();
+            committed.as_mut().enable();
+            let deadline = Instant::now() + READ_BUDGET;
+            if let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await {
+                match follow::follow_fence(
+                    &self.link.transport,
+                    &self.health,
+                    &self.sql,
+                    self.permission_recovery.as_ref(),
+                    deadline,
+                )
+                .await
+                {
+                    Ok(follow::FenceState::Ended) => {
+                        self.snapshot = Snapshot::default();
+                        return true;
+                    }
+                    Ok(follow::FenceState::Applying) => return false,
+                    Ok(follow::FenceState::Open) => (),
+                    Err(error) => tracing::debug!(
+                        code = error.code,
+                        "could not recheck the split-history fence"
+                    ),
+                }
+            }
+            tokio::select! {
+                _ = changed => {},
+                _ = committed => {},
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+            }
+        }
+        false
+    }
+
+    pub(super) async fn persist_reconcile_fence(&self, code: &str, head: Option<u64>) -> bool {
         let cause = match code {
             "hub_log_position_conflict" | "hub_invariant_breach" => Cause::ListsParted,
             "hub_log_gap" => Cause::HubLogGap,
-            _ => return,
+            _ => return false,
         };
+        let Some(compared) = &self.compared_hub else {
+            return false;
+        };
+        let expected = compared.installed.clone();
+        let Some(fleet_id) = expected.fleet_id.clone() else {
+            return false;
+        };
+        let hub_id = compared.hub_id.clone();
         let deadline = Instant::now() + READ_BUDGET;
         let origin = self.membership.own_box().to_owned();
         match self
             .sql
             .run(deadline, "persist_reconcile_fence", move |store| {
-                if let Some(incident) = store.hub_reconcile_incident()? {
-                    return Ok(Some(incident));
-                }
-                let (Some(hub_id), Some(fleet_id)) =
-                    (store.installed_hub_id()?, store.hub_reconcile_fleet_id()?)
-                else {
-                    return Ok(None);
-                };
                 let identity = IncidentIdentity {
                     incident_id: entorhinal_core::hub_leave::new_id()?,
                     fleet_id,
                     hub_id,
                     origin,
                 };
-                Ok(store.record_hub_reconcile_incident(
+                let incident = store.record_hub_reconcile_incident(
+                    &expected,
                     &identity,
                     cause,
                     crate::unix_millis(),
                     head,
-                )?)
+                )?;
+                Ok((store.installed_hub_id()?, incident))
             })
             .await
         {
-            Ok(Some(incident)) => {
-                crate::hub_move::restore_reconcile_fence(&self.health, &incident);
+            Ok((installed, Some(incident))) => {
+                crate::hub_move::restore_reconcile_fence(&self.health, installed, &incident);
                 self.sql.recovery_pending().notify_one();
                 if let Err(error) = crate::hub_reconcile::handoff_hold(
                     &self.sql,
                     self.permission_recovery.as_ref(),
+                    &self.health.hub.movement,
                     &incident,
                 )
                 .await
@@ -85,10 +134,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         "split-history permission hold remains unacknowledged"
                     );
                 }
+                true
             }
-            Ok(None) => (),
+            Ok((_, None)) => false,
             Err(error) => {
-                tracing::error!(target: "identity_log", code = error.code, cause = error.message, "could not persist the split-history fence")
+                tracing::error!(target: "identity_log", code = error.code, cause = error.message, "could not persist the split-history fence");
+                false
             }
         }
     }
@@ -309,7 +360,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Err(stale());
         }
         let prefix = common_prefix(&local.entries, &target);
-        if prefix == local.entries.len() {
+        if prefix == local.entries.len() && !local.incident.hold_acknowledged {
             return Err(crate::hub_reconcile::not_needed());
         }
         let hub_branch: BTreeSet<_> = target[prefix..]

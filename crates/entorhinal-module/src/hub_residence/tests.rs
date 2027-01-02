@@ -486,7 +486,7 @@ async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_h
                 VALUES('hub.snapshot','{}','log',0,'entorhinal','local','log',?1,1)", [&fleet]).unwrap();
     drop(db);
     let handler = ProjectsHandler::with_runtime("fenced-recovery-readiness".into(), || 0);
-    *handler.store.lock().unwrap() = Some(store);
+    *handler.store.lock().unwrap() = Some(store.clone());
     handler.health.origin.set_daemon(Some(A.into()));
     install_observed_claim(&handler, AGENT, A);
     handler.hub_residence.lock().unwrap().take();
@@ -495,6 +495,7 @@ async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_h
         .sql
         .test_store()
         .record_hub_reconcile_incident(
+            &store.reconcile_installed_log().unwrap().unwrap(),
             &entorhinal_core::hub_reconcile::IncidentIdentity {
                 incident_id: "5".repeat(32),
                 fleet_id: fleet.clone(),
@@ -507,7 +508,11 @@ async fn hub_recovery_fenced_residence_keeps_old_read_replies_and_saves_bucket_h
         )
         .unwrap()
         .unwrap();
-    crate::hub_move::restore_reconcile_fence(&handler.health, &fence);
+    crate::hub_move::restore_reconcile_fence(
+        &handler.health,
+        store.installed_hub_id().unwrap(),
+        &fence,
+    );
     let deadline = Instant::now() + BUDGET;
     let reply = |value: Result<Vec<u8>, HandlerError>| {
         value.map_err(|error| (error.code, error.message, error.detail))

@@ -5,7 +5,7 @@ use subc_client_rs::CallOptions;
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::time::{timeout_at, Instant};
 
-use super::Hub;
+use super::{configured::warn_refusal, Hub};
 use crate::{
     hub_move::HubRef,
     hub_restore::{Reason, RenewClient, Renewed},
@@ -63,9 +63,12 @@ impl RenewClient for Hub {
                 }})).expect("serializable renew request"),
                 CallOptions::default(),
             ).await.map_err(|error| match service_call_error(error) {
-                TransportError::Refusal { code, detail, message } => HandlerError {
-                    code, detail, message: message.unwrap_or_else(|| "The message bus refused to renew the shared list.".into()),
-                },
+                TransportError::Refusal { code, detail, message } => {
+                    warn_refusal(METHOD, &code);
+                    HandlerError {
+                        code, detail, message: message.unwrap_or_else(|| "The message bus refused to renew the shared list.".into()),
+                    }
+                }
                 _ => unavailable(),
             })?;
             decode(&reply)
@@ -85,6 +88,7 @@ fn decode(reply: &[u8]) -> Result<Renewed, HandlerError> {
     let result = reply["result"].take();
     if let Some(error) = result.get("error").or_else(|| reply.get("error")) {
         if let Some(code) = error["code"].as_str() {
+            warn_refusal(METHOD, code);
             return Err(HandlerError {
                 code: code.into(),
                 message: "The message bus refused to renew the shared list.".into(),

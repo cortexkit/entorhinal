@@ -149,6 +149,24 @@ pub(crate) fn observe_switch(conn: &Connection, target: &str) -> rusqlite::Resul
     Ok(())
 }
 
+pub(crate) fn settle_hub_install(conn: &Connection, target: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE identity_log_state SET installed_hub_id=?1,
+         hub_move_hold_until_ms=NULL,
+         hub_move_hold_key=CASE WHEN hub_move_persistent=1 THEN hub_move_hold_key END
+         WHERE id=1",
+        [target],
+    )?;
+    observe_switch(conn, target)
+}
+
+pub(crate) fn rebase_hub_cache(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM hub_kv_cache", [])?;
+    conn.execute("UPDATE hub_epoch_status SET revision=1", [])?;
+    conn.execute("DELETE FROM hub_seed_epoch_marker", [])?;
+    Ok(())
+}
+
 fn readiness(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(crate::hub_store::log_wire_complete(conn)?
         && conn.query_row(
@@ -417,26 +435,18 @@ impl RegistryStore {
 
     pub fn install_hub_id(&self, expected: &str, new_id: &str) -> Result<bool, RegistryError> {
         self.with_where_changes(|tx| {
-            let installed = tx.execute(
-                "UPDATE identity_log_state SET installed_hub_id=?1,
-                 hub_move_hold_until_ms=NULL,
-                 hub_move_hold_key=CASE WHEN hub_move_persistent=1 THEN hub_move_hold_key END
-                 WHERE id=1 AND installed_hub_id=?2 AND NOT EXISTS(SELECT 1 FROM hub_leave_reservation)",
-                params![new_id, expected],
-            )? != 0;
-            if installed {
-                observe_switch(tx, new_id)?;
-                tx.execute("DELETE FROM hub_kv_cache", [])?;
-                tx.execute("UPDATE hub_epoch_status SET revision=1", [])?;
-                tx.execute("DELETE FROM hub_seed_epoch_marker", [])?;
-                tx.execute(
-                    "INSERT INTO hub_seed_epoch_marker(id,hub_id,epoch)
-                     SELECT 1,?1,json_extract(body,'$.e') FROM hub_committed_epoch
-                     WHERE json_type(body,'$.e')='integer'",
-                    [new_id],
-                )?;
+            if installed_id(tx)?.as_deref() != Some(expected) || crate::hub_leave::reserved(tx)? {
+                return Ok(false);
             }
-            Ok(installed)
+            settle_hub_install(tx, new_id)?;
+            rebase_hub_cache(tx)?;
+            tx.execute(
+                "INSERT INTO hub_seed_epoch_marker(id,hub_id,epoch)
+                 SELECT 1,?1,json_extract(body,'$.e') FROM hub_committed_epoch
+                 WHERE json_type(body,'$.e')='integer'",
+                [new_id],
+            )?;
+            Ok(true)
         })
         .map_err(RegistryError::Store)
     }

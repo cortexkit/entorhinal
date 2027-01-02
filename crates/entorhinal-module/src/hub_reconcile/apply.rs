@@ -6,7 +6,7 @@ use crate::{catch_up::READ_DEADLINE, hub_identity_log::reconcile::Review, hub_sw
 
 use super::*;
 
-fn stale() -> HandlerError {
+pub(super) fn stale() -> HandlerError {
     HandlerError::new("reconcile_report_stale", "Split-history report has changed")
 }
 
@@ -78,6 +78,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(APPLY, key)?;
+        self.require_no_hub_leave()?;
         let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
         if !entorhinal_catalog::is_hex(&request.report_digest, 64)
             || request
@@ -107,9 +108,13 @@ impl ProjectsHandler {
             .await?;
 
         let deadline = Instant::now() + READ_DEADLINE;
+        let _join = timeout_at(deadline, runtime.health.hub.movement.join_worker.lock())
+            .await
+            .map_err(|_| busy())?;
         let _writer = timeout_at(deadline, runtime.writer.lock())
             .await
             .map_err(|_| busy())?;
+        self.require_no_hub_leave()?;
         require_capability(client, deadline).await?;
         require_no_checkpoint(&sql, deadline).await?;
         let current = self
@@ -117,6 +122,12 @@ impl ProjectsHandler {
             .await
             .map_err(stale_if_resolved)?;
         if current.identity != incident.identity || !current.hold_acknowledged {
+            return Err(stale());
+        }
+        let connection = runtime.health.hub.movement.connection();
+        if connection.moving
+            || connection.hub.as_ref().map(|hub| hub.id.as_str()) != Some(&current.identity.hub_id)
+        {
             return Err(stale());
         }
         let reviewed = log
@@ -179,6 +190,7 @@ impl ProjectsHandler {
 
         runtime.stop_for_join().await;
         let now = (self.clock)();
+        let health = runtime.health.clone();
         let running = sql
             .apply(
                 deadline,
@@ -188,10 +200,18 @@ impl ProjectsHandler {
                     checkpoint.plan["roots"] = store.capture_reconcile_roots()?;
                     checkpoint.backup_path =
                         store.preserve_pre_reconcile_backup(now, &checkpoint.report_digest)?;
-                    Ok(store.reset_for_reconcile(&checkpoint, &fonsos)?)
+                    health.hub.movement.with_connection(|active| {
+                        if *active != connection {
+                            return Err(stale());
+                        }
+                        Ok(store.reset_for_reconcile(&checkpoint, &fonsos)?)
+                    })
                 },
             )
             .await;
+        if running.is_ok() {
+            runtime.health.hub.finish_move(incident.identity.hub_id);
+        }
         self.schedule_catch_up();
         self.catch_up_wake.notify_one();
         crate::encode_result(super::status::progress_reply(&running?))

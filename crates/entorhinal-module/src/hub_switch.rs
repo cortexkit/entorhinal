@@ -492,16 +492,34 @@ impl Switch {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         self.probe.activate();
-        if let Some(incident) = runtime
+        let (installed, incident) = runtime
             .sql
             .run(deadline, "hub_reconcile_incident", |store| {
-                Ok(store.hub_reconcile_incident()?)
+                Ok((store.installed_hub_id()?, store.hub_reconcile_incident()?))
             })
-            .await?
-        {
-            crate::hub_move::restore_reconcile_fence(&runtime.health, &incident);
-            let needs_log = runtime.shared.lock().unwrap().is_none();
-            if needs_log {
+            .await?;
+        if let Some(incident) = incident {
+            use crate::hub_identity_log::reconcile::follow::{follow_fence, FenceState};
+            crate::hub_move::restore_reconcile_fence(&runtime.health, installed, &incident);
+            let existing = runtime.shared.lock().unwrap().clone();
+            let resolution = if let Some(log) = &existing {
+                log.follow_reconcile_fence(deadline).await
+            } else if let Some((hub, _)) = self.probe.transport() {
+                follow_fence(
+                    hub,
+                    &runtime.health,
+                    &runtime.sql,
+                    runtime.permission_recovery.as_ref(),
+                    deadline,
+                )
+                .await
+            } else {
+                Ok(FenceState::Open)
+            };
+            if matches!(resolution, Ok(FenceState::Ended)) {
+                return self.start_after_fence(runtime, base, deadline).await;
+            }
+            if existing.is_none() {
                 let log = self.identity_log(runtime, base, deadline).await?;
                 let snapshot = runtime
                     .sql
@@ -517,13 +535,32 @@ impl Switch {
                 )?;
                 *runtime.shared.lock().unwrap() = Some(log);
             }
-            return Ok(());
+            resolution?;
+            return Err(HandlerError::new(
+                incident.cause.as_str(),
+                "The installed hub history is fenced",
+            ));
         }
+        self.start_after_fence(runtime, base, deadline).await
+    }
+
+    async fn start_after_fence(
+        &self,
+        runtime: &Runtime,
+        base: i64,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
         {
             let tail = runtime.tail.lock().unwrap();
             if tail.as_ref().is_some_and(|tail| !tail.is_finished()) {
                 return Ok(());
             }
+        }
+        if runtime.residence.is_fenced() {
+            // The read-only startup watcher cannot renew roles or manage
+            // fleet keys. Start normal hub consumers once the list is usable.
+            runtime.stop_for_join().await;
+            *runtime.shared.lock().unwrap() = None;
         }
         let existing = runtime.shared.lock().unwrap().clone();
         if let Some(log) = existing {

@@ -13,8 +13,11 @@ use crate::{
     RegistryError, RegistryStore,
 };
 
+mod fence;
 mod roots;
 mod status;
+pub(crate) use fence::{end as end_fence, V89_RECONCILE_FENCE};
+pub use fence::{FenceHistory, FenceResolution};
 pub(crate) use status::V82_HUB_RECONCILE_STATUS;
 pub use status::{ReconcileStatus, ReconcileStatusSnapshot};
 #[cfg(test)]
@@ -74,8 +77,29 @@ impl Cause {
 pub struct IncidentIdentity {
     pub incident_id: String,
     pub fleet_id: String,
+    /// The hub whose branch was compared, not necessarily the installed hub.
     pub hub_id: String,
     pub origin: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledLog {
+    pub hub_id: String,
+    pub base: i64,
+    pub applied: i64,
+    pub fleet_id: Option<String>,
+    pub tip_id: Option<String>,
+}
+
+fn installed_log(conn: &Connection) -> rusqlite::Result<Option<InstalledLog>> {
+    conn.query_row(
+        "SELECT installed_hub_id,hub_log_base,last_applied_position,
+                (SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=hub_log_base+1),
+                (SELECT entry_id FROM registry_journal WHERE origin='log' AND log_position=last_applied_position)
+         FROM identity_log_state WHERE id=1 AND hub_log_base IS NOT NULL AND installed_hub_id IS NOT NULL",
+        [],
+        |r| Ok(InstalledLog { hub_id: r.get(0)?, base: r.get(1)?, applied: r.get(2)?, fleet_id: r.get(3)?, tip_id: r.get(4)? }),
+    ).optional()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -243,7 +267,36 @@ fn permission_unavailable() -> rusqlite::Error {
     )
 }
 
+fn insert_incident(
+    tx: &Transaction<'_>,
+    identity: &IncidentIdentity,
+    cause: Cause,
+    now: i64,
+    applied: i64,
+    hub_head: Option<u64>,
+) -> rusqlite::Result<()> {
+    if !entorhinal_catalog::is_hex(&identity.incident_id, 32)
+        || !entorhinal_catalog::is_hex(&identity.origin, 32)
+    {
+        return Err(refusal(
+            "invalid_params",
+            "Split-history incident and origin must be lowercase 32-digit hex IDs",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO hub_reconcile_incident(id,incident_id,fleet_id,hub_id,origin,cause,
+         detected_at_ms,local_applied_position,hub_head_at_detection) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![identity.incident_id,identity.fleet_id,identity.hub_id,identity.origin,
+                cause.as_str(),now,applied,hub_head.map(to_i64).transpose()?],
+    )?;
+    Ok(())
+}
+
 impl RegistryStore {
+    pub fn reconcile_installed_log(&self) -> Result<Option<InstalledLog>, RegistryError> {
+        self.read(installed_log)
+    }
+
     pub fn hub_reconcile_fleet_id(&self) -> Result<Option<String>, RegistryError> {
         self.read(crate::hub_store::fleet_identity)
     }
@@ -254,32 +307,34 @@ impl RegistryStore {
 
     pub fn record_hub_reconcile_incident(
         &self,
+        expected: &InstalledLog,
         identity: &IncidentIdentity,
         cause: Cause,
         now: i64,
         hub_head: Option<u64>,
     ) -> Result<Option<Incident>, RegistryError> {
-        self.db.with_conn_fenced(|tx| {
-            if let Some(open) = incident(tx)? {
-                // A restart or another failed probe must not replace the identity
-                // that Connected Devices uses to deduplicate recovery requests.
-                return Ok(Some(open));
-            }
-            if !entorhinal_catalog::is_hex(&identity.incident_id, 32)
-                || !entorhinal_catalog::is_hex(&identity.origin, 32)
-            {
-                return Err(refusal("invalid_params", "Split-history incident and origin must be lowercase 32-digit hex IDs"));
-            }
-            tx.execute(
-                "INSERT INTO hub_reconcile_incident(id,incident_id,fleet_id,hub_id,origin,cause,
-                 detected_at_ms,local_applied_position,hub_head_at_detection)
-                 SELECT 1,?1,?2,?3,?4,?5,?6,last_applied_position-hub_log_base,?7 FROM identity_log_state
-                 WHERE id=1 AND hub_log_base IS NOT NULL AND installed_hub_id=?3",
-                params![identity.incident_id,identity.fleet_id,identity.hub_id,identity.origin,
-                        cause.as_str(),now,hub_head.map(to_i64).transpose()?],
-            )?;
-            incident(tx)
-        }).map_err(RegistryError::Store)
+        self.db
+            .with_conn_fenced(|tx| {
+                if installed_log(tx)?.as_ref() != Some(expected) || crate::hub_leave::reserved(tx)?
+                {
+                    return Ok(None);
+                }
+                if let Some(open) = incident(tx)? {
+                    // A restart or another failed probe must not replace the identity
+                    // that Connected Devices uses to deduplicate recovery requests.
+                    return Ok(Some(open));
+                }
+                insert_incident(
+                    tx,
+                    identity,
+                    cause,
+                    now,
+                    expected.applied - expected.base,
+                    hub_head,
+                )?;
+                incident(tx)
+            })
+            .map_err(RegistryError::Store)
     }
 
     pub fn record_hold_acknowledged(&self, incident_id: &str) -> Result<(), RegistryError> {
@@ -537,6 +592,9 @@ impl RegistryStore {
                 return Err(permission_unavailable());
             }
             require_no_pending_reconcile(tx)?;
+            if crate::hub_leave::reserved(tx)? {
+                return Err(stale());
+            }
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_move
                 WHERE step NOT IN ('released','aborted','done','taken_over'))", [], |r| r.get(0))? {
                 return Err(refusal("reconcile_blocked", "Settle open moves and archives before applying"));
@@ -554,6 +612,10 @@ impl RegistryStore {
             )?;
             crate::store_origin::clear_local_projections(tx, true)?;
             crate::mail_assignments::clear_local(tx)?;
+            if crate::hub_move::installed_id(tx)?.as_deref() != Some(&checkpoint.hub_id) {
+                crate::hub_move::rebase_hub_cache(tx)?;
+            }
+            crate::hub_move::settle_hub_install(tx, &checkpoint.hub_id)?;
             tx.execute_batch(
                 "DELETE FROM registry_journal;
                  DELETE FROM relocate_root_receipt;

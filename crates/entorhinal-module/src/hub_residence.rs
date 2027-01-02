@@ -461,6 +461,14 @@ impl ProjectsHandler {
 }
 
 impl Runtime {
+    pub(super) fn is_fenced(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|running| running.fenced)
+    }
+
     pub(super) fn activate<T: LogTransport, U: Trust + Send + Sync + 'static>(
         &self,
         log: Arc<IdentityLog<T, U>>,
