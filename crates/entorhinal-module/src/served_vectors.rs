@@ -55,6 +55,7 @@ mod hub_switch_protection;
 mod agent_rest;
 #[path = "served_vectors/agent_retired_chats.rs"]
 mod agent_retired_chats;
+mod computer_state_watch;
 
 #[path = "served_vectors/catalog_default_installs.rs"]
 mod catalog_default_installs;

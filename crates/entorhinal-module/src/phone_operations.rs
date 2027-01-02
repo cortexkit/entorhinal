@@ -431,6 +431,14 @@ pub(super) const PHONE_OPERATIONS: &[(&str, PhoneOperationDetails)] = &[
         },
     ),
     (
+        watches::COMPUTER_STATE,
+        PhoneOperationDetails {
+            audience: &["app"],
+            title: "Follow this computer's status",
+            description: "See when this computer goes out of sync or its Fonsos rest.",
+        },
+    ),
+    (
         watches::PROJECT_COMPUTERS,
         PhoneOperationDetails {
             audience: &["app", "phone"],

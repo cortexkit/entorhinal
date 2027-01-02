@@ -243,6 +243,7 @@ struct Worker {
     health: Arc<HealthGauges>,
     incarnation: String,
     commits: Arc<Notify>,
+    reconcile_wake: Arc<dyn Fn() + Send + Sync>,
     watches: Arc<super::watches::Watches>,
     providers: Arc<dyn super::sessions::ProviderResolver>,
     sql: Arc<SqlOperations>,
@@ -254,11 +255,13 @@ struct Worker {
 
 impl ProjectsHandler {
     fn bus_changes_worker(&self) -> Worker {
+        let commits = self.commits.clone();
         Worker {
             store: Arc::downgrade(&self.store),
             health: self.health.clone(),
             incarnation: self.incarnation.clone(),
             commits: self.commits.clone(),
+            reconcile_wake: Arc::new(move || commits.notify_waiters()),
             watches: self.watches.clone(),
             providers: self.provider_resolver.clone(),
             sql: self.bus_changes_sql.clone(),
@@ -379,7 +382,7 @@ impl Worker {
     async fn snapshot(&self) -> Result<Option<Values>, String> {
         let slot = self.store.clone();
         let incarnation = self.incarnation.clone();
-        let commits = self.commits.clone();
+        let wake = self.reconcile_wake.clone();
         let watches = self.watches.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
@@ -394,9 +397,8 @@ impl Worker {
             }
             // The store may have opened or been replaced after the worker started.
             // Attach the wakeup before reading the committed marker.
-            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || commits.notify_waiters());
             store.set_waiting_change_listener(wake.clone());
-            store.set_reconcile_change_listener(wake);
+            store.listen_for_reconcile_changes(&wake);
             let profile = store
                 .user_get(UserGetRequest::default())
                 .map_err(|e| e.to_string())?;
@@ -471,7 +473,7 @@ impl Worker {
         // status watch, not a registry sequence or the identity journal head.
         values
             .map(|mut values| {
-                let token = format!("{}:{}", self.incarnation, self.health.fence.rest_revision());
+                let token = self.health.fence.rest_token(&self.incarnation);
                 values.insert("computer.rest", encode(&Token { token: &token })?);
                 values.insert(
                     "catalog.status",

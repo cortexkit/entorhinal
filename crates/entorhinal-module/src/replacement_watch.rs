@@ -72,6 +72,10 @@ impl Gauge {
         self.rest_revision.load(Ordering::Acquire)
     }
 
+    pub(super) fn rest_token(&self, incarnation: &str) -> String {
+        format!("{incarnation}:{}", self.rest_revision())
+    }
+
     pub(super) fn summary(&self) -> Option<String> {
         let at_ms = match self.current.read().unwrap().as_ref()? {
             ComputerFence::Replaced(row) => row.at_ms,

@@ -1728,6 +1728,10 @@ impl ProjectsHandler {
             rest_ops::admit_end(&admission)?;
             return Ok((admission, None));
         }
+        if method == watches::COMPUTER_STATE {
+            rest_ops::admit_state_watch(&admission)?;
+            return Ok((admission, None));
+        }
         if method == mail_assignments::WATCH {
             self.admit_store_write()?;
             mail_assignments::admit_operator(&admission)?;
@@ -4316,6 +4320,7 @@ fn manifest() -> ModuleManifest {
                 (watches::CATALOG, "Watch pinned catalog status and freshness changes until cancelled or drained."),
                 (watches::CATALOG_INSTALLED, "Watch for changes to the installed catalog inventory on this computer."),
                 (watches::PROJECT_COMPUTERS, "Watch for changes that may affect the computers listed for projects and workspaces, until cancelled or drained."),
+                (watches::COMPUTER_STATE, "Watch for changes to this computer's sync and rest status; Direct or paired desktop only."),
                 (watches::SESSIONS, "Watch a Fonso's session binding changes, including runner moves, until cancelled or drained."),
                 (current_sessions::WATCH, "Watch for changes to this computer's list of current Fonso chats."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
@@ -4446,6 +4451,7 @@ fn manifest() -> ModuleManifest {
         (watches::CATALOG.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG_INSTALLED.to_owned(), OperationDelivery::WATCH),
         (watches::PROJECT_COMPUTERS.to_owned(), OperationDelivery::WATCH),
+        (watches::COMPUTER_STATE.to_owned(), OperationDelivery::WATCH),
         (project_folder::WATCH.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (current_sessions::WATCH.to_owned(), OperationDelivery::WATCH),
@@ -7629,6 +7635,7 @@ mod tests {
                 "catalog.review_prepare",
                 "catalog.review_source",
                 "catalog.review_status",
+                "computer.state_watch",
                 record_creation::WORKSPACE,
                 "enumerate",
                 "project.computers",
