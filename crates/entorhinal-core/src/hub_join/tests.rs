@@ -167,6 +167,43 @@ fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
 }
 
 #[test]
+fn hub_join_ignores_leases_and_notices_that_a_stop_interrupted() {
+    let fixture = Fixture::new("hub-join-old-leases");
+    let store = &fixture.store;
+    store
+        .db
+        .with_conn_fenced(|conn| {
+            for (step, key) in [
+                ("role.renew", "role.connector_home"),
+                ("role.acquire", "role.watch.github"),
+                ("role.handback", "role.dreamer.global"),
+                ("node.advertise", "node.box"),
+                ("nodehold.publish", "nodehold.box"),
+            ] {
+                conn.execute(
+                    "INSERT INTO hub_attempt(request_key,params_digest,key,expected,value,step)
+                     VALUES(?1,'digest',?2,7,x'01',?1)",
+                    [step, key],
+                )?;
+                conn.execute(
+                    "INSERT INTO hub_attempt_send(request_key,op_id,sent_at_ms,process)
+                     VALUES(?1,?1,100,'an earlier start')",
+                    [step],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    store.require_hub_join_settled().unwrap();
+    assert!(store
+        .begin_hub_join("target", "new", "old", &json!({}))
+        .unwrap());
+    store.reset_for_hub_join(0, 1).unwrap();
+    assert!(store.hub_attempt("role.renew").unwrap().is_none());
+}
+
+#[test]
 fn hub_join_history_keeps_a_second_empty_join_to_the_same_hub() {
     let fixture = Fixture::new("hub-join-empty-history");
     let store = &fixture.store;

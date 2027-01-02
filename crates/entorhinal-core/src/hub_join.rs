@@ -88,10 +88,18 @@ pub(crate) fn read_join_history(conn: &Connection) -> rusqlite::Result<Vec<JoinH
 /// releases, role preferences and move records alike (any `hub_attempt` with
 /// no outcome), and every open move, archive or restore checkpoint, which may
 /// still owe the old fleet a residence write.
+///
+/// Role leases and a computer's notices about itself don't count. They owe
+/// the old fleet nothing, because a lease runs out by itself and the next
+/// notice replaces the last one. Nobody settles one that a stop of the
+/// program interrupted, since the next start sends a new one, so counting
+/// them would block the join for ever.
 fn pending_writes(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT (SELECT count(*) FROM pending_entry) +
-                (SELECT count(*) FROM hub_attempt WHERE outcome IS NULL) +
+                (SELECT count(*) FROM hub_attempt WHERE outcome IS NULL
+                  AND step NOT IN ('role.renew','role.acquire','role.handback',
+                                   'node.advertise','nodehold.publish')) +
                 (SELECT count(*) FROM agent_move
                   WHERE step NOT IN ('released','aborted','done','taken_over'))",
         [],
