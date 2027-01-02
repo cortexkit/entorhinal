@@ -1,0 +1,16 @@
+name: Trial build
+on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    defaults: {run: {shell: bash}}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --workspace --bin ck-entorhinal && strip target/release/ck-entorhinal && mkdir out && cp target/release/ck-entorhinal out/ && cd out && (sha256sum ck-entorhinal || shasum -a 256 ck-entorhinal) > SHA256SUMS && ./ck-entorhinal --manifest | head -c 200
+      - uses: actions/upload-artifact@v4
+        with: {name: trial, path: out}
