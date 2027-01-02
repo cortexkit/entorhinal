@@ -30,6 +30,7 @@ github_skill_not_checked = From GitHub. CortexKit doesn't check it and can't tak
 install_has_unapproved_publisher = It includes packages from an outside publisher that you haven't approved yet.
 install_packages_prompt = { $caller } wants to install { $target }.
 install_packages_title = { $caller }: install { $target }
+outside_publisher = Outside publisher
 project_kind = Kind of project
 register_project_prompt = { $caller } wants to add the project "{ $target }".
 register_project_title = { $caller }: add project { $target }

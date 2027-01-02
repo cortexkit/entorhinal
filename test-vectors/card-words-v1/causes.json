@@ -19,6 +19,7 @@
     {"code":"install_has_unapproved_publisher","as":"sentence","about":"This package install includes an outside publisher that does not already have approval.","values":[]},
     {"code":"install_packages_prompt","as":"sentence","about":"A Fonso asks to install the named catalog package and its dependencies; the target includes the exact version.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},
     {"code":"install_packages_title","as":"title","about":"Shows the Fonso and the requested package with its exact version on an install card.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},
+    {"code":"outside_publisher","as":"label","about":"Names a publisher that CortexKit doesn't vouch for, and its packages in this installation. The value has the publisher's scope, the first characters of its key, and one package per line.","values":[]},
     {"code":"project_kind","as":"label","about":"Labels what kind of work a new project is for, such as Software. Its Fonsos remember things in the way that fits this kind.","values":[]},
     {"code":"register_project_prompt","as":"sentence","about":"A Fonso asks to add the named project, so that Fonsos can work in it.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},
     {"code":"register_project_title","as":"title","about":"Shows the Fonso and the project that it wants to add.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},

@@ -86,12 +86,19 @@ fn catalog(
     let package = json!({"name":"@cortexkit/plugin-birch","version":"2.0.0","kind":"plugin",
         "manifest_sha256":"22".repeat(32),"archive_sha256":"33".repeat(32),"publisher_fingerprint":"44".repeat(32),
         "root":true,"range":null,"trust":"first_party","capabilities":[],"has_scripts":false,"root_certified":true});
+    let mut packages = vec![package];
+    if policy == CardPolicy::PublisherCheck {
+        // The requested package can be CortexKit's and need one that isn't.
+        packages.push(json!({"name":"@example/skill-fern","version":"1.2.0","kind":"skill",
+            "manifest_sha256":"55".repeat(32),"archive_sha256":"66".repeat(32),"publisher_fingerprint":"77".repeat(32),
+            "root":false,"range":"^1.2.0","trust":"first_contact","capabilities":[],"has_scripts":false,"root_certified":false}));
+    }
     let context = CardContext {
         caller_label: "Example Fonso".into(),
         target_kind: "catalog_plan".into(),
         target_label: "@cortexkit/plugin-birch@2.0.0".into(),
         target_scope: json!({"operation":"install","fleet":fleet,"target":{
-            "prepared":{"packages":[package],"checks":[check],"moves":null,"connect_ref":"example-connect"},
+            "prepared":{"packages":packages,"checks":[check],"moves":null,"connect_ref":"example-connect"},
             "publisher":"44".repeat(32)}}),
         approves_folder: false,
         applies_to_every_computer: false,

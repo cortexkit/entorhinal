@@ -576,7 +576,7 @@ async fn catalog_install_tool_reply_excludes_large_consumer_sections() {
         .find(|c| c.method == "consent.request")
         .unwrap()
         .params;
-    assert_eq!(card["facts"][0]["value"], section);
+    assert_eq!(card["facts"][1]["value"], section);
 }
 
 fn card_picks_case(name: &str) -> Value {
@@ -659,8 +659,8 @@ async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
         .find(|c| c.method == "consent.request")
         .unwrap()
         .params;
-    assert_eq!(card["facts"][0]["value"], "Verified skill section");
-    assert_eq!(card["facts"][0]["label"], "Skills (Agent Coordination)");
+    assert_eq!(card["facts"][1]["value"], "Verified skill section");
+    assert_eq!(card["facts"][1]["label"], "Skills (Agent Coordination)");
     let selection = f.store().catalog_install_selection().unwrap();
     assert_eq!(selection.pins.len(), 1);
     assert_agent_pin_tables_dropped(&f.store());
@@ -1510,7 +1510,10 @@ async fn catalog_install_consent_card_names_package_and_consumers() {
     );
     assert_eq!(
         card["facts"],
-        json!([{"label": "Skills (Agent Coordination)", "value": "Verified skill section"}])
+        json!([
+            {"label": "Outside publisher", "value": "@example · e59aba440dbd\n@example/hello-skill 1.0.0"},
+            {"label": "Skills (Agent Coordination)", "value": "Verified skill section"}
+        ])
     );
     for (field, text) in [
         ("title", card["title"].clone()),

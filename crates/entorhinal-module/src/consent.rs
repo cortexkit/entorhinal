@@ -258,20 +258,33 @@ pub(super) fn render_filing(
             }
         }
         let packages = &context.target_scope["target"]["prepared"]["packages"];
-        if packages
-            .as_array()
-            .is_some_and(|p| p.iter().any(|p| p["source"] == "github"))
-        {
+        let named = context.policy == CardPolicy::PublisherCheck
+            || packages
+                .as_array()
+                .is_some_and(|p| p.iter().any(|p| p["source"] == "github"));
+        if named {
             let packages: Vec<entorhinal_core::catalog_agent::PreparedPackage> =
                 serde_json::from_value(packages.clone()).map_err(|_| {
-                    domain_error(
-                        "invalid_request",
-                        "invalid GitHub skill pins on consent card",
-                    )
+                    domain_error("invalid_request", "invalid package pins on consent card")
                 })?;
             let facts = card["facts"]
                 .as_array_mut()
                 .expect("catalog facts are an array");
+            if context.policy == CardPolicy::PublisherCheck {
+                let publishers = crate::consent_words::outside_publishers(&packages);
+                if publishers.is_empty() {
+                    return Err(domain_error(
+                        "invalid_request",
+                        "the card asks to trust a publisher that it can't name",
+                    ));
+                }
+                // Who is to be trusted comes before what the package can do.
+                for (index, value) in publishers.into_iter().enumerate() {
+                    let label = CardText::literal("Outside publisher", "outside_publisher");
+                    facts.insert(index, json!({"label":label.english,"value":value}));
+                    fact_words.insert(index, json!({"label":label.words,"value":"as_written"}));
+                }
+            }
             for (label, value) in crate::consent_words::github_facts(&packages) {
                 complete &= value.valid();
                 facts.push(json!({"label":label.english,"value":value.english}));

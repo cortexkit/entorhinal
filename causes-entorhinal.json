@@ -506,6 +506,12 @@
       ]
     },
     {
+      "code": "outside_publisher",
+      "as": "label",
+      "about": "Names a publisher that CortexKit doesn't vouch for, and its packages in this installation. The value has the publisher's scope, the first characters of its key, and one package per line.",
+      "values": []
+    },
+    {
       "code": "project_kind",
       "as": "label",
       "about": "Labels what kind of work a new project is for, such as Software. Its Fonsos remember things in the way that fits this kind.",

@@ -29,6 +29,10 @@
     "expires_in_ms": 600000,
     "facts": [
       {
+        "label": "Outside publisher",
+        "value": "@example · 777777777777\n@example/skill-fern 1.2.0"
+      },
+      {
         "label": "Plugins (Service Connections)",
         "value": "Birch\nConnects to birch.example.com\nYou sign in on the service's own page\nIts tools are listed after you connect. Each one asks you first, unless the service says that it only reads."
       }
@@ -86,6 +90,20 @@
                 "root_certified": true,
                 "trust": "first_party",
                 "version": "2.0.0"
+              },
+              {
+                "archive_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "capabilities": [],
+                "has_scripts": false,
+                "kind": "skill",
+                "manifest_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+                "name": "@example/skill-fern",
+                "publisher_fingerprint": "7777777777777777777777777777777777777777777777777777777777777777",
+                "range": "^1.2.0",
+                "root": false,
+                "root_certified": false,
+                "trust": "first_contact",
+                "version": "1.2.0"
               }
             ]
           },

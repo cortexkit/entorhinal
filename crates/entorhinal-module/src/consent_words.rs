@@ -127,6 +127,31 @@ pub(super) fn catalog_label(
     Some(label)
 }
 
+/// Each publisher that CortexKit doesn't vouch for, by its scope and the start
+/// of its key's fingerprint, with its packages in this installation.
+pub(super) fn outside_publishers(
+    packages: &[entorhinal_core::catalog_agent::PreparedPackage],
+) -> Vec<String> {
+    let mut publishers = BTreeMap::<String, Vec<String>>::new();
+    for package in packages.iter().filter(|package| !package.root_certified) {
+        if let Some(source) = package.pin.source.catalog() {
+            let name = &package.pin.name;
+            let scope = name
+                .split_once('/')
+                .map_or(name.as_str(), |(scope, _)| scope);
+            let key: String = source.publisher_fingerprint.chars().take(12).collect();
+            publishers
+                .entry(format!("{scope} · {key}"))
+                .or_default()
+                .push(format!("{name} {}", package.pin.version));
+        }
+    }
+    publishers
+        .into_iter()
+        .map(|(publisher, packages)| format!("{publisher}\n{}", packages.join("\n")))
+        .collect()
+}
+
 pub(super) fn github_facts(
     packages: &[entorhinal_core::catalog_agent::PreparedPackage],
 ) -> impl Iterator<Item = (CardText, CardText)> + '_ {
