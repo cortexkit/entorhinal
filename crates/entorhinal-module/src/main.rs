@@ -2426,6 +2426,7 @@ impl ModuleHandler for ProjectsHandler {
             metrics["providerCacheHits"] = json!(providers.hits);
             metrics["providerCacheMisses"] = json!(providers.misses);
             metrics["providerWatchLive"] = json!(providers.watch_live);
+            metrics["moduleListFetches"] = json!(providers.module_list_fetches);
         }
         report.with_summary(summary)
     }
