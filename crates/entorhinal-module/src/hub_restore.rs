@@ -175,7 +175,7 @@ impl Attempt {
             switch.finish(runtime, deadline).await?;
             return Ok(true);
         }
-        // Both readers and the renew call run under the worker's writer lock.
+        // The caller holds the shared writer lock until the renew call returns.
         // Finish the preflight before checking authors so nothing here can
         // append between the ownership check and the renew request.
         let capabilities = async {
@@ -211,7 +211,8 @@ impl Attempt {
         };
         let head = switch.head(deadline).await?;
         // A previous process may have begun restoring this very list but not
-        // yet committed the new hub id. Resume the seed instead of losing it.
+        // yet committed the new hub id. Go on copying our list there instead of
+        // giving the hub another key and starting over.
         if switch
             .restore_seed_landed(runtime, base, &hub, head, deadline)
             .await?

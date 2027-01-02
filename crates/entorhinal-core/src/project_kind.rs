@@ -41,7 +41,7 @@ impl RegistryStore {
         .ok_or_else(|| crate::mutations::domain("project_unknown", id))
     }
 
-    /// What the signed defaults call a kind of project.
+    /// The title of a kind of project in the Catalog's signed list of defaults.
     pub fn project_kind_title(&self, domain: &str) -> Result<Option<String>, RegistryError> {
         self.read(|conn| {
             let held = catalog_defaults::selected_registry(conn)?
