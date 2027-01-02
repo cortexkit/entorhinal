@@ -468,7 +468,11 @@ impl RegistryStore {
                     now_ms,
                     "entorhinal",
                 )?;
-                crate::store_restore::clear_restore_projections(tx, true)?;
+                crate::store_restore::clear_restore_projections(
+                    tx,
+                    true,
+                    &serde_json::Value::Null,
+                )?;
 
                 // Never emit `agent.dispose` or mark Fonsos retired here:
                 // downstream modules treat `retired` as permanent deletion.

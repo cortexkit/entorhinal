@@ -71,6 +71,7 @@ pub mod prompt_text;
 pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
 pub mod enable_state;
+mod first_list_place;
 pub mod hub_join;
 pub mod hub_leave;
 pub mod hub_move;
@@ -344,7 +345,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 90] = [
+const MIGRATIONS: [Migration; 91] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -704,6 +705,10 @@ const MIGRATIONS: [Migration; 90] = [
     Migration {
         version: 90,
         statements: computer_removal::V90_COMPUTER_REMOVAL,
+    },
+    Migration {
+        version: 91,
+        statements: first_list_place::V91_FIRST_LIST_PLACE,
     },
 ];
 

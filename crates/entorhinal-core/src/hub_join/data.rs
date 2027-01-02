@@ -18,7 +18,7 @@ use crate::{
 };
 
 mod losses;
-mod placement;
+pub(crate) mod placement;
 
 pub(crate) const LOCAL_ROOTS: &str = "hub.join_roots";
 

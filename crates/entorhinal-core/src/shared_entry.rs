@@ -1250,6 +1250,7 @@ mod tests {
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.
                     "hub_kv_cache",
+                    "first_list_place",
                     "hub_log_writer",
                     "hub_log_entry",
                     "hub_move_admission",

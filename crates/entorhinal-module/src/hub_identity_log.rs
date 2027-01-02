@@ -1034,6 +1034,27 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await
     }
 
+    pub(super) async fn write_first_archive(
+        &self,
+        request_key: &str,
+        digest: &str,
+        step: &Step,
+        deadline: Instant,
+    ) -> Result<hub_write::Landed, HandlerError> {
+        // The snapshot is installed, but the normal membership barrier is
+        // still closed: starting the tail before seeding could mark it ready.
+        self.health.hub.require_bucket()?;
+        let applied = self.applied_sequence(deadline).await?;
+        let episode = self.membership.can_write(applied).ok_or_else(|| {
+            HandlerError::new(
+                "hub_not_ready",
+                "Waiting to finish setting up this computer.",
+            )
+        })?;
+        self.write_epoch_step_as(episode, request_key, digest, step, deadline)
+            .await
+    }
+
     pub(super) async fn write_join_request(
         &self,
         writer_ep: u64,

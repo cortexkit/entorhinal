@@ -111,6 +111,21 @@ fn evidence(conn: &Connection, id: &str, through: i64) -> rusqlite::Result<Optio
     }))
 }
 
+pub(crate) fn evidence_computer(
+    conn: &Connection,
+    id: &str,
+    through: i64,
+    own: &str,
+) -> rusqlite::Result<Option<String>> {
+    Ok(
+        evidence(conn, id, through)?.and_then(|evidence| match evidence.place(own).0 {
+            Residence::Here => Some(own.into()),
+            Residence::Away(holder) => holder,
+            Residence::Unknown | Residence::ArchivedHere => None,
+        }),
+    )
+}
+
 pub(super) fn explain(mut item: Value, source: Option<&str>) -> Value {
     if let Some(source) = source {
         item["place_from"] = source.into();

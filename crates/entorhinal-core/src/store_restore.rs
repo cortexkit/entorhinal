@@ -1125,8 +1125,9 @@ fn read_undo(undo_dir: &Path) -> Result<Option<(UndoMarker, bool)>, OfflineResto
 /// restored store must not keep believing.
 ///
 /// Fleet membership and per-machine observations (`member_name`, `member_box`,
-/// `folder_presence`) belong to the old computer's hub presence and are cleared
-/// in every mode. On a new computer (`this_computer == false`), local checkout
+/// `folder_presence`) belong to the old computer's hub presence. Keep only the
+/// names needed to explain which other computers still hold a Fonso. On a new
+/// computer (`this_computer == false`), local checkout
 /// paths and folder approvals from the old machine's filesystem are cleared too
 /// so no `/Users/<old-user>/...` path remains in a live table. Shared entity
 /// tables keep their original rows and IDs here; `store.adopt` replay calls this
@@ -1134,10 +1135,14 @@ fn read_undo(undo_dir: &Path) -> Result<Option<(UndoMarker, bool)>, OfflineResto
 pub(crate) fn clear_restore_projections(
     tx: &Transaction<'_>,
     this_computer: bool,
+    retained_names: &serde_json::Value,
 ) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM member_name WHERE author NOT IN (SELECT value FROM json_each(?1) WHERE type='text')",
+        [retained_names.to_string()],
+    )?;
     tx.execute_batch(
         "DELETE FROM hub_membership;
-        DELETE FROM member_name;
         DELETE FROM member_box;
         DELETE FROM folder_presence;
         DELETE FROM mail_computer_ack;
@@ -1237,7 +1242,12 @@ impl RegistryStore {
             .expect("computer notices lock");
         let inventory = self
             .with_reconcile_changes(|tx| {
+                tx.execute("DELETE FROM first_list_place", [])?;
+                crate::first_list_place::capture(tx, source_machine_id)?;
                 for table in crate::store_origin::LOCAL_TABLES {
+                    if *table == "first_list_place" {
+                        continue;
+                    }
                     if this_computer
                         && matches!(
                             *table,
@@ -1266,17 +1276,21 @@ impl RegistryStore {
                     tx.execute("DELETE FROM catalog_poll_clock", [])?;
                 }
 
-                clear_restore_projections(tx, this_computer)?;
+                let retained_names = serde_json::json!(crate::first_list_place::other_computers(tx)?);
+                clear_restore_projections(tx, this_computer, &retained_names)?;
 
                 // Detach from the old fleet's identity log; a later join or hub
                 // bootstrap starts from a clean disabled state.
                 reset_identity_log(tx)?;
 
-                let payload = serde_json::json!({
+                let mut payload = serde_json::json!({
                     "storeMachineId": source_machine_id,
                     "restoreRun": restore_run,
                     "restoreMode": if this_computer { "same_computer" } else { "last_computer" },
                 });
+                if retained_names.as_array().is_some_and(|names| !names.is_empty()) {
+                    payload["retainedNames"] = retained_names;
+                }
                 tx.execute(
                     "INSERT INTO registry_journal(op,payload_json,actor,created_at,principal,stream,origin) VALUES('store.adopt',?1,'restore',?2,'direct','local','here')",
                     params![payload.to_string(), now],

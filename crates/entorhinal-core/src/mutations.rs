@@ -2357,10 +2357,18 @@ pub(crate) fn replay_journal(
         if op == "store.adopt" {
             match request["restoreMode"].as_str() {
                 Some("last_computer") => {
-                    crate::store_restore::clear_restore_projections(tx, false)?;
+                    crate::store_restore::clear_restore_projections(
+                        tx,
+                        false,
+                        &request["retainedNames"],
+                    )?;
                 }
                 Some("same_computer") => {
-                    crate::store_restore::clear_restore_projections(tx, true)?;
+                    crate::store_restore::clear_restore_projections(
+                        tx,
+                        true,
+                        &request["retainedNames"],
+                    )?;
                 }
                 _ => crate::store_origin::clear_local_projections(
                     tx,

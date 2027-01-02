@@ -132,6 +132,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "hub_log_writer",
     "hub_log_entry",
     "hub_kv_cache",
+    "first_list_place",
     "hub_anchor",
     "hub_held_epoch",
     "hub_committed_epoch",

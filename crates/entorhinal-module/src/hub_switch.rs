@@ -227,6 +227,9 @@ impl Runtime {
         seeds: Arc<snapshot::Seeds>,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        // The image cannot encode an archived holder. Send those records
+        // after installing the image and before the tail can mark it ready.
+        snapshot::write_first_archives(&log, deadline).await?;
         let tail = log.start_installed_tail(deadline).await?;
         if let Err(error) = self.residence.activate(log.clone(), feed, seeds) {
             tail.abort();
