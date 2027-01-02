@@ -70,6 +70,7 @@ impl Work {
             .ok_or_else(|| approval.not_needed())?;
         let (candidates, requires) = self.verify_locked_selection(&selection).await?;
         let reached = reached_packages(&approval.name, &requires);
+        let recorded = self.recorded_skips(&selection, &selection).await?;
         let prepared: Vec<_> = super::super::prepared_packages(&selection, &candidates)
             .into_iter()
             .filter(|pkg| reached.contains(&pkg.pin.name))
@@ -77,11 +78,17 @@ impl Work {
         let packages_to_approve = self
             .db({
                 let prepared = prepared.clone();
+                let recorded = recorded.clone();
                 move |store| {
                     let mut needed = Vec::new();
                     for pkg in prepared {
-                        if store
-                            .catalog_install_local_approval_needed(&pkg.pin, pkg.root_certified)?
+                        if !recorded
+                            .get(&pkg.pin.name)
+                            .is_some_and(|reason| reason.tokens().is_some())
+                            && store.catalog_install_local_approval_needed(
+                                &pkg.pin,
+                                pkg.root_certified,
+                            )?
                         {
                             needed.push(pkg.pin);
                         }
@@ -132,7 +139,6 @@ impl Work {
         let mut incomplete = super::Incomplete::default();
         let mut checked = Vec::new();
         if let Some(catalog) = catalog {
-            let recorded = self.recorded_skips(&selection, &selection).await?;
             let skipped =
                 super::super::skipped_packages(&selection, &requires, &catalog, &recorded);
             let flow_consumer = catalog.kinds().contains(&Kind::Flow);

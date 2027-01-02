@@ -1059,3 +1059,49 @@ fn catalog_install_target_activation_clears_the_proof_of_a_skipped_package() {
     assert_eq!(pending(&f.store), None);
     approve(&f.store, &next, "next").unwrap();
 }
+
+#[test]
+fn catalog_install_target_activation_clears_the_proof_of_a_held_dependency_promoted_to_root() {
+    let f = Fixture::new("install-target-held-proof");
+    let (parent, child) = (pin("@example/parent"), pin("@example/child"));
+    let mut previous = selection(vec![parent.clone()]);
+    let mut dependency = child.exact_pin();
+    dependency.root = false;
+    dependency.range = None;
+    previous.closure.insert(0, dependency.clone());
+    replace(&f.store, previous, "install-dependency");
+    activate(&f.store, "initial", &[]);
+    replace(
+        &f.store,
+        selection(vec![child.clone(), parent]),
+        "promote-dependency",
+    );
+    let card = approve(&f.store, &child, "reviewed").unwrap();
+    let current = f.store.catalog_install_selection().unwrap();
+    let mut detail = prepared(&current);
+    assert_eq!(detail.packages[0].pin.name, child.name);
+    detail.packages[0].pin = dependency;
+    let graph = InstallGenerationGraph {
+        held: BTreeMap::from([(child.name, vec!["cap/example.new@1".into()])]),
+        ..Default::default()
+    };
+    f.store
+        .catalog_ready_install_generation(
+            "holding",
+            (
+                &current.digest().unwrap(),
+                &current.incarnation_digest(),
+                Some(&card),
+            ),
+            graph,
+            &detail,
+            ["plexus".into()].into(),
+            104,
+        )
+        .unwrap();
+    assert_eq!(pending(&f.store).as_deref(), Some(card.as_str()));
+    f.store
+        .catalog_ack_install_generation("holding", "plexus", 105)
+        .unwrap();
+    assert_eq!(pending(&f.store), None);
+}

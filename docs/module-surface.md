@@ -1367,6 +1367,16 @@ stay on the computer that launched them and do not block a move.
 | `role.take` | mutate | Direct, after Verify it's you | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
 | `agent.take` | mutate | Direct, after Verify it's you | On a ready hub, take a Fonso whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims Fonsos carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
 
+When a named release needs a capability no module here provides or declares,
+`catalog.install_status` lists it in `skipped` with `reason: "capability_missing"`
+and the missing `tokens`. If an older release is already active,
+`catalog.installed` shows it as `here: "active"` alongside the named release
+as `here: "skipped"`. A release held at the named version is just `active`.
+`catalog.install_generation` sends consumers the held release as a normal
+closure entry, without skip information. Its `locked` list includes known
+holds with their active incarnations so consumers can keep their permissions.
+See [the recorded replies](../test-vectors/catalog-capability-missing-v1/).
+
 Each `agent.current_sessions` row is `{agent_id, harness, runner, session,
 ref_kind, ref, project_root, registered_at_ms, ended_at_ms, liveness,
 registration_revision}`. The session fields use `agent.sessions` encoding:

@@ -8,6 +8,9 @@ use crate::catalog_install_target::INSTALL_STATUS;
 use entorhinal_core::catalog_install_target::InstallSkipReason;
 use std::collections::BTreeMap;
 
+#[path = "capability_missing_tests/holds.rs"]
+mod holds;
+
 const SAMPLES: &str = "catalog-capability-missing-v1";
 const INSTALLED: &str = "catalog.installed";
 const CRON_FLOW: &str = "@example/cron-flow";
@@ -249,7 +252,7 @@ async fn catalog_install_target_capability_missing_skips_flow_until_token_is_pro
 }
 
 #[tokio::test]
-async fn catalog_install_target_never_skips_installed_flow_for_missing_capability() {
+async fn catalog_install_target_capability_missing_after_downgrade_holds_same_release() {
     let (source, f) = source_and_receiver().await;
     let work = f.tools.handler.install_work();
     f.consumers
@@ -265,32 +268,71 @@ async fn catalog_install_target_never_skips_installed_flow_for_missing_capabilit
     assert_eq!(active["state"], "active");
     assert_eq!(closure_names(&active).len(), 2);
 
-    // Basal is uninstalled here, and another computer removes the hello flow.
-    // Leaving the installed cron flow out would make its consumer remove it
-    // with its state, so this computer's build is refused and retried instead.
+    // The named release stays active when this module no longer provides its
+    // token. The same selection need not be shared again to detect the loss.
     f.consumers.listed.lock().unwrap().clear();
+    assert!(work
+        .reconcile(|| Ok("downgraded".into()), 111)
+        .await
+        .unwrap());
+    let active = ack(&f, "downgraded").await;
+    assert_eq!(active["state"], "active");
+    let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+    assert_eq!(status["active"]["skipped"], json!([]));
+    assert_eq!(
+        f.store().catalog_install_generations().unwrap()[0].1.held[CRON_FLOW],
+        [CRON]
+    );
+    assert!(!work
+        .reconcile(|| panic!("the same-version hold already applies"), 112)
+        .await
+        .unwrap());
+    result(
+        f.op(
+            Principal::Direct,
+            SET,
+            json!({
+                "request_key":"remove-hello-during-downgrade", "add":[], "remove":[FLOW_NAME]
+            }),
+        )
+        .await,
+    );
+    assert_eq!(
+        f.store().catalog_install_selection().unwrap().closure[0].name,
+        CRON_FLOW
+    );
+
+    // Removing the other flow still applies; removing the held flow itself
+    // does too, because no held release depends on it.
     result(
         source
             .op(
                 Principal::Direct,
                 SET,
-                json!({"request_key":"remove-hello","add":[],"remove":[FLOW_NAME]}),
+                json!({"request_key":"remove-flows","add":[],"remove":[FLOW_NAME, CRON_FLOW]}),
             )
             .await,
     );
     replace(
         &f.store(),
         source.store().catalog_install_selection().unwrap(),
-        "receive-remove-hello",
+        "receive-remove-flows",
     );
-    let error = work
-        .reconcile(|| Ok("cron-gone".into()), 111)
+    let removing = result(
+        f.op(
+            crate::tests::reserved(crate::WRITER_MODULE),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(removing["locked"], json!([]));
+    assert!(work
+        .reconcile(|| Ok("flows-removed".into()), 113)
         .await
-        .unwrap_err();
-    assert_eq!(error.code, "no_matching_version");
-    let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
-    assert_eq!(status["active"]["generation_id"], "with-cron");
-    assert_eq!(status["ready"], json!([]));
+        .unwrap());
+    let active = ack(&f, "flows-removed").await;
+    assert!(closure_names(&active).is_empty());
 }
 
 #[tokio::test]

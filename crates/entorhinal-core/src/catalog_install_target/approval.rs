@@ -176,13 +176,20 @@ fn generation_contains_card_package(
     name: &str,
     version: &str,
 ) -> rusqlite::Result<bool> {
+    // A held release can still have its old dependency pin even after it was
+    // made a selected root. The matching generation settles that root too.
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM (
            SELECT pin.value FROM catalog_generation AS g, json_each(g.closure) AS pin
            WHERE g.generation_id=?1
            UNION ALL
            SELECT pin.value FROM catalog_generation AS g, json_each(g.install_pins,'$.skipped_pins') AS pin
-           WHERE g.generation_id=?1)
+           WHERE g.generation_id=?1
+           UNION ALL
+           SELECT json_set(pin.value,'$.root',json('true')) FROM catalog_generation AS g,
+                  json_each(g.install_pins,'$.pins') AS pin,
+                  json_each(g.install_pins,'$.held') AS held
+           WHERE g.generation_id=?1 AND held.key=json_extract(pin.value,'$.name'))
          WHERE json_extract(value,'$.name')=?2 AND json_extract(value,'$.version')=?3
            AND (json_extract(value,'$.root') OR json_extract(value,'$.source')='github'))",
         params![generation_id, name, version],

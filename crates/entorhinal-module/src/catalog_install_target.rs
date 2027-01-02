@@ -65,6 +65,7 @@ tokio::task_local! {
 mod automatic;
 pub(super) mod defaults;
 pub(super) mod github;
+mod held;
 mod persona_review;
 mod propose_tool;
 pub(super) mod remove;
@@ -1108,12 +1109,25 @@ fn skipped_packages(
     catalog: &InstalledCatalog,
     local: &LocalSkips,
 ) -> BTreeMap<String, SkippedInstallPackage> {
+    generation_skips(selection, requires, catalog, local, &BTreeMap::new())
+}
+
+fn generation_skips(
+    selection: &InstallSelection,
+    requires: &Requirements,
+    catalog: &InstalledCatalog,
+    local: &LocalSkips,
+    held: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, SkippedInstallPackage> {
     let kinds = catalog.kinds();
     let mut skipped: BTreeMap<_, _> = selection
         .closure
         .iter()
         .filter_map(|pin| {
-            let reason = if pin.kind != Kind::Skill && !kinds.contains(&pin.kind) {
+            let reason = if !held.contains_key(&pin.name)
+                && pin.kind != Kind::Skill
+                && !kinds.contains(&pin.kind)
+            {
                 InstallSkipReason::NoConsumer
             } else {
                 local.get(&pin.name)?.clone()
@@ -1130,9 +1144,16 @@ fn skipped_packages(
     // A dependency is used only if an applicable root reaches it without
     // passing through an inapplicable package.
     let mut used = BTreeSet::new();
-    let mut queue: Vec<_> = selection.pins.iter().map(|pin| &pin.name).collect();
+    let mut queue: Vec<_> = selection
+        .pins
+        .iter()
+        .map(|pin| &pin.name)
+        .chain(held.keys())
+        .collect();
     while let Some(name) = queue.pop() {
-        if !skipped.contains_key(name) && used.insert(name) {
+        // A skip on a held name refers to the named release, not to the
+        // active release whose dependencies still need to be reached.
+        if (held.contains_key(name) || !skipped.contains_key(name)) && used.insert(name) {
             queue.extend(requires.get(name).into_iter().flatten());
         }
     }
@@ -1149,47 +1170,22 @@ fn skipped_packages(
     skipped
 }
 
-/// Catalog packages of the locked selection whose locked release needs
-/// capability tokens that this computer neither provides (`caps`, from running
-/// modules) nor expects (declared by an enabled module that is starting or
-/// updating). Each is left out as `capability_missing` with those tokens. The
-/// shared lock fixes the release, so there is no older version to fall back
-/// to here: the computer that chose the lock already preferred the newest
-/// release its own modules could use.
-///
-/// A package with any version in this computer's active generation (`active`)
-/// is never left out, because its consumer would then remove an installed
-/// package along with its state. Its build is refused by resolution instead,
-/// and retried, until the token is back.
+/// A declared token may not be running yet. Wait for its module instead of
+/// treating the package as inapplicable while that module starts or updates.
 fn capability_missing(
-    selection: &InstallSelection,
-    candidates: &Candidates,
+    required: &BTreeMap<String, Vec<String>>,
     caps: &[String],
     declared: &BTreeSet<String>,
-    active: &BTreeSet<String>,
-) -> LocalSkips {
-    selection
-        .closure
+) -> BTreeMap<String, Vec<String>> {
+    required
         .iter()
-        .filter(|pin| !active.contains(&pin.name))
-        .filter_map(|pin| {
-            let (package, _) = candidates.get(&(pin.name.clone(), pin.version.clone()))?;
-            let tokens: BTreeSet<_> = package
-                .manifest
-                .requires
-                .capabilities
+        .filter_map(|(name, required)| {
+            let tokens: BTreeSet<_> = required
                 .iter()
                 .filter(|token| !caps.contains(token) && !declared.contains(*token))
                 .cloned()
                 .collect();
-            (!tokens.is_empty()).then(|| {
-                (
-                    pin.name.clone(),
-                    InstallSkipReason::CapabilityMissing {
-                        tokens: tokens.into_iter().collect(),
-                    },
-                )
-            })
+            (!tokens.is_empty()).then(|| (name.clone(), tokens.into_iter().collect()))
         })
         .collect()
 }
@@ -1197,6 +1193,7 @@ fn capability_missing(
 struct LockedResolution<'a> {
     selection: &'a InstallSelection,
     skipped: &'a BTreeMap<String, SkippedInstallPackage>,
+    held: &'a BTreeMap<String, Vec<String>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1234,14 +1231,11 @@ fn resolve(
     for ((name, version), (package, _)) in candidates {
         let manifest = &package.manifest;
         let mut requires = manifest.requires.clone();
-        // A package this computer leaves out needs no local capability, and
-        // neither does a held release this computer's newest generation left
-        // out as capability_missing (`waived`): an edit made here keeps it in
-        // the shared set for computers that can use it.
-        if locked
-            .as_ref()
-            .is_some_and(|locked| locked.skipped.contains_key(name))
-            || waived.get(name) == Some(version)
+        // Validate the shared graph even when a release won't run here. An
+        // edit can likewise retain a named release for other computers.
+        if locked.as_ref().is_some_and(|locked| {
+            locked.skipped.contains_key(name) || locked.held.contains_key(name)
+        }) || waived.get(name) == Some(version)
         {
             requires.capabilities.clear();
         }
@@ -1287,9 +1281,9 @@ fn resolve(
         .map(|(name, version)| {
             let package = &candidates[&(name.clone(), version.clone())].0;
             if package.manifest.kind == Kind::Ability
-                && !locked
-                    .as_ref()
-                    .is_some_and(|locked| locked.skipped.contains_key(name))
+                && !locked.as_ref().is_some_and(|locked| {
+                    locked.skipped.contains_key(name) || locked.held.contains_key(name)
+                })
                 && !package.manifest.body["ability"]["platforms"]
                     .as_array()
                     .expect("verified ability lists its platforms")
@@ -1740,22 +1734,7 @@ impl Work {
         held: &InstallSelection,
         next: &InstallSelection,
     ) -> Result<LocalSkips, HandlerError> {
-        let digest = held
-            .digest()
-            .map_err(entorhinal_core::RegistryError::from)?;
-        let incarnation = held.incarnation_digest();
-        let generations = self
-            .db(|store| Ok(store.catalog_install_generations()?))
-            .await?;
-        let mut matching = generations.iter().rev().filter(|(generation, facts)| {
-            generation.pin_digest == digest
-                && facts.incarnation_digest.as_deref() == Some(&incarnation)
-        });
-        let newest = matching
-            .clone()
-            .find(|(generation, _)| generation.state == "ready")
-            .or_else(|| matching.next());
-        let Some((_, facts)) = newest else {
+        let Some(facts) = self.recorded_install_facts(held).await? else {
             return Ok(LocalSkips::new());
         };
         Ok(local_skips(&facts.skipped)
@@ -1767,6 +1746,28 @@ impl Work {
                     .any(|pin| pin.name == *name && pin.version == *version)
             })
             .collect())
+    }
+
+    async fn recorded_install_facts(
+        &self,
+        selection: &InstallSelection,
+    ) -> Result<Option<InstallGenerationFacts>, HandlerError> {
+        let digest = selection
+            .digest()
+            .map_err(entorhinal_core::RegistryError::from)?;
+        let incarnation = selection.incarnation_digest();
+        let generations = self
+            .db(|store| Ok(store.catalog_install_generations()?))
+            .await?;
+        let mut matching = generations.iter().rev().filter(|(generation, facts)| {
+            generation.pin_digest == digest
+                && facts.incarnation_digest.as_deref() == Some(&incarnation)
+        });
+        let newest = matching
+            .clone()
+            .find(|(generation, _)| generation.state == "ready")
+            .or_else(|| matching.next());
+        Ok(newest.map(|(_, facts)| facts.clone()))
     }
 
     async fn caps(&self) -> Result<Vec<String>, HandlerError> {
@@ -2274,19 +2275,24 @@ impl Work {
         } else {
             self.caps().await?
         };
-        // A held release this computer left out for a missing capability
-        // token stays held at its version, so an edit made here doesn't fail
-        // on it. A release the edit newly asks for still needs the tokens.
-        let waived: BTreeMap<_, _> = self
-            .recorded_skips(old, old)
-            .await?
-            .into_iter()
-            .filter(|(_, reason)| reason.tokens().is_some())
-            .filter_map(|(name, _)| {
-                let version = held.get(&name)?.clone();
-                Some((name, version))
-            })
-            .collect();
+        // Keep the shared version when an edit leaves it alone, including
+        // after a module downgrade that held the named version itself.
+        let waived: BTreeMap<_, _> =
+            self.recorded_install_facts(old)
+                .await?
+                .into_iter()
+                .flat_map(|facts| {
+                    facts.held.into_keys().chain(
+                        facts.skipped.into_iter().filter_map(|(name, skip)| {
+                            skip.reason.tokens().is_some().then_some(name)
+                        }),
+                    )
+                })
+                .filter_map(|name| {
+                    let version = held.get(&name)?.clone();
+                    Some((name, version))
+                })
+                .collect();
         // An add or update keeps the other selected roots exact, and dependencies
         // stay at their held versions while they still fit. When the new release
         // needs a different version of a dependency that is not a selected root,
@@ -2482,29 +2488,61 @@ impl Work {
         let result = timeout_at(deadline, async {
             let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
             catalog.require_known_kinds()?;
+            let active = recent
+                .iter()
+                .rev()
+                .find(|(g, _)| matches!(g.state.as_str(), "active" | "degraded"));
             let newest = recent
                 .iter()
+                .rev()
                 .find(|(g, _)| g.state == "ready")
-                .or_else(|| recent.first());
+                .or(active);
             let local =
                 newest.map_or_else(LocalSkips::new, |(_, facts)| local_skips(&facts.skipped));
-            // Running modules' tokens matter only to tell whether a recorded
-            // capability_missing skip still stands.
-            let caps = if local.values().any(|reason| reason.tokens().is_some()) {
-                self.caps().await?
-            } else {
-                vec![]
-            };
             let declared = catalog.capability_tokens();
+            let mut caps = None;
+            let mut missing = BTreeMap::new();
+            if let Some((g, facts)) = newest.filter(|(g, _)| g.pin_digest == digest) {
+                let legacy;
+                let required = if let Some(required) = &facts.named_capabilities {
+                    required
+                } else {
+                    // Generations written before holds recorded only the
+                    // skips, not tokens that were available at the time.
+                    legacy = self
+                        .active_inputs(&g.closure)
+                        .await?
+                        .manifests
+                        .into_iter()
+                        .filter_map(|(name, m)| {
+                            (!m.requires.capabilities.is_empty())
+                                .then_some((name, m.requires.capabilities))
+                        })
+                        .collect();
+                    &legacy
+                };
+                if !required.is_empty()
+                    || local.values().any(|reason| reason.tokens().is_some())
+                    || !facts.held.is_empty()
+                {
+                    let tokens = self.caps().await?;
+                    missing = capability_missing(required, &tokens, &declared);
+                    caps = Some(tokens);
+                }
+            }
             // A module_off skip came from a consumer check, so carry it over
             // until the daemon stops listing that module as turned off. A
             // capability_missing skip stands until a module here declares one
             // of its tokens. Then rebuild, so the package is evaluated again.
+            let still_missing = |tokens: &[String]| {
+                !tokens.iter().any(|token| {
+                    caps.as_ref().is_some_and(|caps| caps.contains(token))
+                        || declared.contains(token)
+                })
+            };
             let stands = |reason: &InstallSkipReason| match reason {
                 InstallSkipReason::ModuleOff { module } => !catalog.lists_enabled(module),
-                InstallSkipReason::CapabilityMissing { tokens } => !tokens
-                    .iter()
-                    .any(|token| caps.contains(token) || declared.contains(token)),
+                InstallSkipReason::CapabilityMissing { tokens } => still_missing(tokens),
                 InstallSkipReason::NoConsumer | InstallSkipReason::DependentSkipped => true,
             };
             if newest.is_some_and(|(g, facts)| {
@@ -2512,7 +2550,12 @@ impl Work {
                     && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
                     && facts.connect_refs == selection.connect_refs
                     && local.values().all(stands)
-                    && skipped_packages(&selection, &facts.requires, &catalog, &local)
+                    && facts.held.values().all(|tokens| still_missing(tokens))
+                    && missing.iter().all(|(name, tokens)| {
+                        facts.held.get(name) == Some(tokens)
+                            || local.get(name).and_then(InstallSkipReason::tokens) == Some(tokens)
+                    })
+                    && generation_skips(&selection, &facts.requires, &catalog, &local, &facts.held)
                         == facts.skipped
             }) {
                 // Nothing will be built, so no activation will free the slot of
@@ -2536,7 +2579,7 @@ impl Work {
                 card.clone(),
                 generation,
                 now,
-                catalog,
+                (catalog, active),
             )
             .await
         })
@@ -2595,7 +2638,10 @@ impl Work {
         card: Option<String>,
         generation: impl FnOnce() -> Result<String, HandlerError>,
         now: i64,
-        catalog: InstalledCatalog,
+        (catalog, active): (
+            InstalledCatalog,
+            Option<&(CatalogGeneration, InstallGenerationFacts)>,
+        ),
     ) -> Result<bool, HandlerError> {
         let card = self
             .db(move |store| {
@@ -2613,45 +2659,100 @@ impl Work {
             })
             .await?;
         let roots = Self::locked_roots(&selection);
-        let (candidates, requires) = self.verify_locked_selection(&selection).await?;
+        let active_pins = active.map_or(&[][..], |(g, _)| g.closure.as_slice());
+        // Snapshot the local bytes before verifying the named versions. If a
+        // held archive has disappeared, fetching a named release cannot make
+        // that hold valid again inside this build.
+        let active_inputs = self.active_inputs(active_pins).await?;
+        let active_names = active_pins
+            .iter()
+            .map(|pin| pin.name.clone())
+            .collect::<BTreeSet<_>>();
+        let (mut candidates, mut requires) = self.verify_locked_selection(&selection).await?;
         let no_consumer = skipped_packages(&selection, &requires, &catalog, &LocalSkips::new());
         // Running modules' tokens matter only for a release that requires one;
         // resolution and the capability_missing pre-pass ignore them otherwise.
         // Skip the daemon read when nothing here needs it, so a pass refused
         // later (for example by consumer discovery) costs one catalog read.
-        let caps = if selection.closure.iter().any(|pin| {
-            pin.source.catalog().is_some()
-                && !no_consumer.contains_key(&pin.name)
-                && candidates
-                    .get(&(pin.name.clone(), pin.version.clone()))
-                    .is_some_and(|(package, _)| !package.manifest.requires.capabilities.is_empty())
-        }) {
+        let named_capabilities: BTreeMap<_, _> = selection
+            .closure
+            .iter()
+            .filter_map(|pin| {
+                // A package with no consumer here cannot be checked or kept,
+                // but an active dependency may still be needed by a hold.
+                if no_consumer.get(&pin.name).is_some_and(|skip| {
+                    skip.reason == InstallSkipReason::NoConsumer
+                        || !active_names.contains(&pin.name)
+                }) {
+                    return None;
+                }
+                let tokens = &candidates
+                    .get(&(pin.name.clone(), pin.version.clone()))?
+                    .0
+                    .manifest
+                    .requires
+                    .capabilities;
+                (!tokens.is_empty()).then(|| (pin.name.clone(), tokens.clone()))
+            })
+            .collect();
+        let caps = if !named_capabilities.is_empty() {
             self.caps().await?
         } else {
             vec![]
         };
-        // Package names with a version in this computer's active generation.
-        let active: BTreeSet<String> = self
-            .db(|store| Ok(store.catalog_install_generations()?))
-            .await?
+        let missing = capability_missing(&named_capabilities, &caps, &catalog.capability_tokens());
+        let holds = if let Some((_, active_facts)) =
+            active.filter(|_| missing.keys().any(|name| active_names.contains(name)))
+        {
+            let kinds = catalog.kinds();
+            let usable_active: Vec<_> = active_pins
+                .iter()
+                .filter(|pin| pin.kind == Kind::Skill || kinds.contains(&pin.kind))
+                .cloned()
+                .collect();
+            held::plan(
+                &selection,
+                &candidates,
+                &mut requires,
+                &usable_active,
+                &active_facts.requires,
+                &active_inputs,
+                &missing,
+            )?
+        } else {
+            held::Holds {
+                kept: BTreeMap::new(),
+                omitted: missing,
+            }
+        };
+        let mut local: LocalSkips = holds
+            .omitted
             .into_iter()
-            .filter(|(generation, _)| matches!(generation.state.as_str(), "active" | "degraded"))
-            .flat_map(|(generation, _)| generation.closure)
-            .map(|pin| pin.name)
+            .chain(holds.kept.iter().filter_map(|(name, tokens)| {
+                let named = selection.closure.iter().find(|pin| &pin.name == name)?;
+                let old = active_pins
+                    .iter()
+                    .find(|pin| &pin.name == name)
+                    .expect("active hold");
+                (named.version != old.version || named.source != old.source)
+                    .then(|| (name.clone(), tokens.clone()))
+            }))
+            .map(|(name, tokens)| (name, InstallSkipReason::CapabilityMissing { tokens }))
             .collect();
-        let mut local = capability_missing(
-            &selection,
-            &candidates,
-            &caps,
-            &catalog.capability_tokens(),
-            &active,
-        );
-        // A package already left out for its kind, or reached only through
-        // one, keeps that reason.
-        local.retain(|name, _| !no_consumer.contains_key(name));
-        let skipped = skipped_packages(&selection, &requires, &catalog, &local);
+        let kept = holds.kept;
+        let skipped = generation_skips(&selection, &requires, &catalog, &local, &kept);
         let mut packages = prepared_packages(&selection, &candidates);
-        packages.retain(|package| !skipped.contains_key(&package.pin.name));
+        packages.retain(|package| {
+            !skipped.contains_key(&package.pin.name) && !kept.contains_key(&package.pin.name)
+        });
+        if let Some((active, _)) = active.filter(|_| !kept.is_empty()) {
+            packages.extend(
+                self.verify_held(active, &active_inputs, &kept, &mut candidates)
+                    .await?,
+            );
+            packages.sort_by(|a, b| a.pin.name.cmp(&b.pin.name));
+        }
+        held::require_dependencies(&kept, &requires, &packages)?;
         let consumers = catalog
             .discover(self.daemon.as_ref(), &packages)
             .await
@@ -2664,6 +2765,7 @@ impl Work {
             Some(LockedResolution {
                 selection: &selection,
                 skipped: &skipped,
+                held: &kept,
             }),
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2682,10 +2784,9 @@ impl Work {
                 "resolved dependencies do not match the shared install lock",
             ));
         }
-        for package in packages
-            .iter_mut()
-            .filter(|p| !p.root_certified && p.pin.source.catalog().is_some())
-        {
+        for package in packages.iter_mut().filter(|p| {
+            !kept.contains_key(&p.pin.name) && !p.root_certified && p.pin.source.catalog().is_some()
+        }) {
             let lookup = package.pin.clone();
             if self
                 .db(move |store| Ok(store.catalog_install_local_approval_needed(&lookup, false)?))
@@ -2707,10 +2808,14 @@ impl Work {
         let (checks, consumers) = if packages.is_empty() {
             (vec![], BTreeSet::new())
         } else {
-            let (mut checks, module_off) =
-                catalog_consumer::check_install_target(&consumers, &generation, &packages, &active)
-                    .await
-                    .map_err(|error| catalog.attribute_install_failure(error, &packages))?;
+            let (mut checks, module_off) = catalog_consumer::check_install_target(
+                &consumers,
+                &generation,
+                &packages,
+                &active_names,
+            )
+            .await
+            .map_err(|error| catalog.attribute_install_failure(error, &packages))?;
             if !module_off.is_empty() {
                 // Leave out what a consumer skipped for a turned-off module,
                 // and every package reached only through those. A consumer
@@ -2720,8 +2825,11 @@ impl Work {
                         .into_iter()
                         .map(|(name, module)| (name, InstallSkipReason::ModuleOff { module })),
                 );
-                skipped = skipped_packages(&selection, &requires, &catalog, &local);
-                packages.retain(|package| !skipped.contains_key(&package.pin.name));
+                skipped = generation_skips(&selection, &requires, &catalog, &local, &kept);
+                packages.retain(|package| {
+                    kept.contains_key(&package.pin.name) || !skipped.contains_key(&package.pin.name)
+                });
+                held::require_dependencies(&kept, &requires, &packages)?;
                 for check in &mut checks {
                     check
                         .kinds
@@ -2745,6 +2853,8 @@ impl Work {
             dependency_of: dependencies(&selection, &requires),
             requires,
             skipped,
+            held: kept,
+            named_capabilities: Some(named_capabilities),
             installed_consumers: Some(catalog.consumer_ids()),
         };
         self.db(move |store| {
@@ -2914,6 +3024,65 @@ fn install_reply(
         object.insert("error".into(), Value::Null);
     }
     reply
+}
+
+fn consumer_locked_packages(
+    selection: &InstallSelection,
+    active: Option<&(CatalogGeneration, InstallGenerationFacts)>,
+    ready: &[&(CatalogGeneration, InstallGenerationFacts)],
+    kinds: &[Kind],
+) -> Vec<Value> {
+    let mut locked: BTreeMap<_, _> = selection
+        .closure
+        .iter()
+        .filter(|pin| kinds.contains(&pin.kind))
+        .map(|pin| (pin.name.as_str(), selection.incarnation(&pin.name)))
+        .collect();
+    // Consumers remove permissions for identities not in `locked`. Staging
+    // a hold protects that identity; the active hold wins until replacement.
+    for ((generation, facts), is_active) in ready
+        .iter()
+        .copied()
+        .map(|g| (g, false))
+        .chain(active.map(|g| (g, true)))
+    {
+        if facts.held.is_empty() {
+            continue;
+        }
+        let still_needed = is_active.then(|| {
+            // A subsequent edit may remove a held package. Keep it only if
+            // another hold that survives the edit still needs it.
+            let selected_holds = facts
+                .held
+                .keys()
+                .filter(|name| {
+                    selection
+                        .closure
+                        .binary_search_by(|pin| pin.name.cmp(name))
+                        .is_ok()
+                })
+                .map(String::as_str);
+            catalog_consumer::dependency_closure(selected_holds, &facts.requires)
+        });
+        for pin in &generation.closure {
+            if facts.held.contains_key(&pin.name)
+                && kinds.contains(&pin.kind)
+                && still_needed
+                    .as_ref()
+                    .is_none_or(|names| names.contains(pin.name.as_str()))
+            {
+                let incarnation = facts
+                    .incarnations
+                    .get(&pin.name)
+                    .map_or(LEGACY_INCARNATION, String::as_str);
+                locked.insert(pin.name.as_str(), incarnation);
+            }
+        }
+    }
+    locked
+        .into_iter()
+        .map(|(name, incarnation)| json!({"name":name,"incarnation":incarnation}))
+        .collect()
 }
 
 impl ProjectsHandler {
@@ -3482,11 +3651,9 @@ impl ProjectsHandler {
             let selection = snapshot.selection;
             let selected = selection.digest().map_err(entorhinal_core::RegistryError::from)?;
             let incarnations = selection.incarnation_digest();
-            let ready = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations) && facts.connect_refs == selection.connect_refs);
-            let locked: Vec<_> = selection.closure.iter().filter(|pin| kinds.contains(&pin.kind)).map(|pin| {
-                json!({"name":pin.name,"incarnation":selection.incarnation(&pin.name)})
-            }).collect();
-            let mut result = json!({"generation":snapshot.generation,"active":active.map(|(g,f)| install_reply(g,f,&kinds,true)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds,true)).collect::<Vec<_>>(), "locked":locked});
+            let ready: Vec<_> = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations) && facts.connect_refs == selection.connect_refs).collect();
+            let locked = consumer_locked_packages(&selection, active, &ready, &kinds);
+            let mut result = json!({"generation":snapshot.generation,"active":active.map(|(g,f)| install_reply(g,f,&kinds,true)), "ready":ready.into_iter().map(|(g,f)| install_reply(g,f,&kinds,true)).collect::<Vec<_>>(), "locked":locked});
             if let Some(code) = snapshot.error { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;

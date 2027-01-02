@@ -5,8 +5,9 @@ for example `cap/basal.cron@1`. A token is provided on a computer when a
 running module declares the matching capability, here `cap-basal-cron/v1`.
 When a shared install set holds a package whose locked release needs a token
 that no module on this computer declares, the package waits on this computer:
-it is left out of this computer's install generation, and the other packages
-still install. Before this change the whole generation was refused.
+it is left out of this computer's install generation if it has no active
+release here; otherwise the computer holds the release it has. Other packages
+can still install, update and be removed.
 
 The samples use two flows selected on a computer whose Basal provides the
 cron token: `@example/hello-flow` (the `flow` package of the `ck-catalog-v1`
@@ -31,18 +32,36 @@ vectors in `crates/entorhinal-catalog/tests/vectors/ck-catalog-v1/`) and
 - `installed-after-capability-provided`: after the new generation is
   acknowledged, both flows are `here: "active"`.
 
+`held-install-status.json`, `held-installed.json` and `held-install-generation.json`
+record the receiving computer with `@example/cron-flow@1.0.0` already active
+when the shared set names `2.0.0`, which needs the cron token. Install status
+lists `2.0.0` as skipped, installed shows it alongside active `1.0.0`, and the
+consumer's generation contains only `1.0.0` of that flow. A dependency no
+longer in the shared set is still in the closure and `locked` while `1.0.0`
+needs it. After the module update, `2.0.0` is active, with no skip, separate
+held row, or old dependency.
+
 Rules:
 
 - A token that an enabled module declares while it is starting or updating is
   on its way. The build then waits: it is refused (`no_matching_version`) and
   retried, and the package is not skipped.
-- A package with any version in this computer's active generation is never
-  skipped this way. Leaving it out would make its consumer remove an installed
-  package with its state; the build is refused and retried until the token is
-  back.
-- The shared lock fixes each release, so a computer never falls back to
-  another version. The computer that planned the selection already chose the
-  newest release its own modules can use.
+- A package already active here keeps its exact active release, including a
+  release still named in the lock after a module downgrade. Only a different
+  named release is reported as skipped.
+- `no_consumer` still wins: when the module that uses a package is gone, the
+  computer does not hold that package for a missing token.
+- A held release uses a named dependency if it fits, or keeps the active one
+  otherwise, even if removed from the lock. A named release incompatible with
+  a held dependency is held if already active, or skipped otherwise, using the
+  tokens from the original hold. These rules repeat until the holds settle.
+- A package removed from the lock is not held unless needed by a held release.
+  A withdrawn release can be held, but a revoked release, missing record or
+  archive, or unsatisfied dependency still refuses the build.
+- Consumers use `locked` to decide when to remove permissions. It retains
+  packages and their incarnations once a hold is staged. Before the hold is
+  staged, a dependency removed from the shared set can lose its permissions;
+  a person can grant them again if the held release still needs them.
 - While the generation stands, no new generation is prepared for the same
   selection until a module here declares one of the skipped package's tokens.
 - An edit to the install set made on a computer that skipped a release keeps
@@ -52,19 +71,17 @@ Rules:
   selection skipped this way like a `no_consumer` skip: it is not checked and
   the review is incomplete.
 
-Rollback: the generation stores the skip as `reason: "no_consumer"` plus
-`tokens`, and this build reads that pair back as `capability_missing`. A build
-from before this change ignores `tokens` and reads the skip as `no_consumer`,
-so install status, `catalog.installed` and its install worker stay readable.
+Rollback: the generation stores a skip as `reason: "no_consumer"` plus
+`tokens`, so older builds can still read it. An older build reads a held
+release in the closure as before, but refuses the next build that needs a hold.
 
 Verify or regenerate from the worktree root (setting
 `ENTO_WRITE_SERVED_VECTORS=1` writes the samples), then update `SHA256SUMS`:
 
 ```sh
-cargo test --workspace --all-targets --locked -- catalog_install_target_capability_missing_skips_flow_until_token_is_provided
-ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_target_capability_missing_skips_flow_until_token_is_provided
+cargo test --workspace --all-targets --locked -- capability_missing
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- capability_missing
 ```
 
-`catalog_install_target_never_skips_installed_flow_for_missing_capability` and
-`catalog_install_target_edit_here_keeps_capability_missing_release` cover the
-installed-package rule and edits made on the skipping computer.
+The missing-capability tests also cover holds after a module downgrade,
+refusing to hold a revoked version, and edits made on the holding computer.

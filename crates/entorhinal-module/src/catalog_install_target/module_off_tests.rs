@@ -482,6 +482,21 @@ pub(super) fn serve_flow_variant(
     capabilities: &[&str],
     packages: Value,
 ) {
+    let entry = serve_flow_release(registry, name, "1.0.0", capabilities, packages);
+    let url = format!("/v1/packages/{}", &name[1..]);
+    registry.serve(
+        &url,
+        Reply::bytes(json!({"name":name,"versions":[entry]}).to_string()),
+    );
+}
+
+pub(super) fn serve_flow_release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    capabilities: &[&str],
+    packages: Value,
+) -> Value {
     use base64::Engine as _;
     use entorhinal_catalog::archive;
     let records = vectors("record");
@@ -497,6 +512,7 @@ pub(super) fn serve_flow_variant(
     let mut manifest: Value =
         serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
     manifest["name"] = json!(name);
+    manifest["version"] = json!(version);
     manifest["requires"]["packages"] = packages;
     if !capabilities.is_empty() {
         manifest["requires"]["capabilities"] = json!(capabilities);
@@ -532,21 +548,21 @@ pub(super) fn serve_flow_variant(
     record["archive_bytes"] = json!(archive.len());
     record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
     record["name"] = json!(name);
+    record["version"] = json!(version);
     record["flow_version"] = flow_doc["version"].clone();
     let signed_record = signed(record.clone(), &records["keys"]["trusted"]);
     let mut status = vectors("status")["records"][0]["record"].clone();
     status["name"] = json!(name);
+    status["version"] = json!(version);
     status["archive_sha256"] = json!(archive_digest);
     let status = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
     let url = format!("/v1/packages/{}", &name[1..]);
-    registry.serve(&url, Reply::bytes(json!({"name":name,"versions":[{
-        "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":status,
-    }]}).to_string()));
-    registry.serve(&format!("{url}/1.0.0/ck.json"), Reply::bytes(manifest));
+    registry.serve(&format!("{url}/{version}/ck.json"), Reply::bytes(manifest));
     registry.serve(
         &format!("/v1/archives/{archive_digest}"),
         Reply::bytes(archive),
     );
+    json!({"version":version,"record":record,"signature":signed_record["signature"],"status":status})
 }
 
 pub(super) fn check_requests(consumer: &FakeConsumer) -> Vec<Value> {

@@ -528,6 +528,16 @@ impl<'a> Readiness<'a> {
         }
         (Here::Unknown, None)
     }
+
+    fn waits_for_capability(&self, pin: &CatalogPin) -> bool {
+        self.ready.into_iter().chain(self.active).any(|g| {
+            g.facts
+                .skipped
+                .get(&pin.name)
+                .is_some_and(|skip| skip.reason.tokens().is_some())
+                && g.skips(pin, &self.selection_digest)
+        })
+    }
 }
 
 impl RegistryStore {
@@ -606,8 +616,12 @@ fn read_installed(
                 || publisher
                     .as_ref()
                     .is_some_and(|p| p.first_party == Some(true));
-            let approval_here = (pinned && local_approval_needed(conn, pin, certified)?)
-                .then_some(ApprovalHere::Needed);
+            // The named release doesn't need permission while capability
+            // checks leave it out, even when an older release is active here.
+            let approval_here = (pinned
+                && !readiness.waits_for_capability(pin)
+                && local_approval_needed(conn, pin, certified)?)
+            .then_some(ApprovalHere::Needed);
             let selected = pinned && roots.contains(pin.name.as_str());
             Ok(InstalledPackage {
                 publisher,

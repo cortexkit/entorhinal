@@ -1217,6 +1217,14 @@ pub struct InstallGenerationFacts {
     // both the applied closure and the list of roots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_pins: Vec<CatalogPin>,
+    /// Tokens that keep each active release in the local closure. A hold can
+    /// exist without a skip, for example after a module was downgraded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, Vec<String>>,
+    /// Capabilities of applicable named releases, so a module downgrade can
+    /// invalidate an otherwise unchanged generation without fetching packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_capabilities: Option<BTreeMap<String, Vec<String>>>,
     // The marker distinguishes a recorded empty set from an older generation.
     // The IDs themselves live in catalog_install_ack.
     #[serde(default)]
@@ -1239,8 +1247,8 @@ pub enum InstallSkipReason {
     /// A consumer's check said the package needs `module`, which is turned
     /// off on this computer.
     ModuleOff { module: String },
-    /// The package's locked release needs capability tokens that no enabled
-    /// module on this computer declares. `tokens` lists those tokens, sorted.
+    /// Missing local tokens prevent the named release from applying, directly
+    /// or because a package needs a different version to stay active.
     CapabilityMissing { tokens: Vec<String> },
 }
 
@@ -1407,6 +1415,8 @@ pub struct InstallGenerationGraph {
     pub dependency_of: BTreeMap<String, Vec<String>>,
     pub requires: BTreeMap<String, Vec<String>>,
     pub skipped: BTreeMap<String, SkippedInstallPackage>,
+    pub held: BTreeMap<String, Vec<String>>,
+    pub named_capabilities: Option<BTreeMap<String, Vec<String>>>,
     pub installed_consumers: Option<BTreeSet<String>>,
 }
 
@@ -1585,13 +1595,45 @@ impl RegistryStore {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             let closure: Vec<_> = detail.packages.iter().map(|p| p.pin.clone()).collect();
-            if !selection.closure.iter().filter(|pin| !graph.skipped.contains_key(&pin.name)).eq(&closure) {
+            let mut expected: BTreeMap<_, _> = selection.closure.iter()
+                .filter(|pin| !graph.skipped.contains_key(&pin.name) && !graph.held.contains_key(&pin.name))
+                .map(|pin| (pin.name.as_str(), pin)).collect();
+            // A hold can only copy the currently active pin, never a package
+            // picked by a stale build against a superseded generation.
+            let active = if graph.held.is_empty() {
+                None
+            } else {
+                read_install_generations(tx).map_err(store_error)?.into_iter().rev()
+                    .find(|(g, _)| matches!(g.state.as_str(), "active" | "degraded"))
+            };
+            for name in graph.held.keys() {
+                let Some(pin) = active.as_ref().and_then(|(g, _)| g.closure.iter().find(|pin| &pin.name == name)) else {
+                    return Err(CatalogWriteError::Refused("plan_stale"));
+                };
+                expected.insert(name, pin);
+            }
+            if !expected.into_values().eq(&closure) {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             if blocked_status(tx, &closure).map_err(store_error)?.is_some() {
                 return Err(CatalogWriteError::Refused("activation_blocked"));
             }
-            let facts = publisher_facts(&closure, Some(detail));
+            let mut facts = publisher_facts(&closure, Some(detail));
+            let mut incarnations = selection.incarnations;
+            if let Some((active, active_facts)) = active {
+                facts.retain(|fact| !graph.held.contains_key(&fact.name));
+                facts.extend(active.publisher_facts.into_iter().filter(|fact| graph.held.contains_key(&fact.name)));
+                facts.sort_by(|a, b| a.name.cmp(&b.name));
+                // Consumers use incarnation to distinguish a replacement from
+                // the package whose state they already have.
+                for name in graph.held.keys() {
+                    if let Some(incarnation) = active_facts.incarnations.get(name) {
+                        incarnations.insert(name.clone(), incarnation.clone());
+                    } else {
+                        incarnations.remove(name);
+                    }
+                }
+            }
             let installed_by = if card_id.is_some() {
                 let (name, version): (String, String) = tx.query_row("SELECT name,version FROM catalog_install_pending_proof", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(store_error)?;
                 selection.pins.iter().find(|pin| pin.name == name && pin.version == version).map(|p| p.installed_by.as_str())
@@ -1601,7 +1643,7 @@ impl RegistryStore {
             // The local closure contains only applied packages, but both digests
             // attest the full shared selection, including inapplicable packages.
             let skipped_pins = selection.closure.into_iter().filter(|pin| graph.skipped.contains_key(&pin.name)).collect();
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, skipped_pins, incarnation_digest: None, consumers_recorded: true, consumers: None };
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, skipped_pins, held: graph.held, named_capabilities: graph.named_capabilities, incarnation_digest: None, consumers_recorded: true, consumers: None };
             tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the

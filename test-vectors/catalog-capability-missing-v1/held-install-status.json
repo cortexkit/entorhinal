@@ -1,0 +1,4 @@
+[
+  {"case":"holding","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"active\":{\"generation_id\":\"holding\",\"skipped\":[{\"name\":\"@example/cron-flow\",\"reason\":\"capability_missing\",\"tokens\":[\"cap/basal.cron@1\"],\"version\":\"2.0.0\"}],\"state\":\"active\"},\"ready\":[]}}","request_bytes":"{\"method\":\"catalog.install_status\",\"params\":{}}"},
+  {"case":"module-updated","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"active\":{\"generation_id\":\"module-updated\",\"skipped\":[],\"state\":\"active\"},\"ready\":[]}}","request_bytes":"{\"method\":\"catalog.install_status\",\"params\":{}}"}
+]

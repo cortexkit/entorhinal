@@ -778,29 +778,39 @@ checks never ask consumers to skip a package, so a review of a package that
 no generation has skipped yet still sends it to the consumer check.
 
 A package whose locked release needs capability tokens
-(`requires.capabilities`, `cap/<area>[.<verb>]@<major>`) that no module on
-this computer provides is left out the same way (`capability_missing`, with
-`tokens` listing the missing tokens, sorted), along with dependencies reached
-only through it. Everything else still installs. A token counts as provided
-when a running module declares `cap-<area>-<verb>/v<major>`. A token that an
-enabled module declares while it is starting or updating is on its way: the
-build then waits (it is refused and retried) instead of leaving the package
-out. A package with any version in this computer's active generation is never
-left out this way, since its consumer would then remove an installed package
-with its state; its build is refused and retried until the token is back.
-The shared lock fixes the release, so this computer never falls back to
-another version: the computer that planned the selection already chose the
-newest release its own modules can use. `catalog.install_status` lists the
-skip as `{name, version, reason: "capability_missing", tokens}`, and
-`catalog.installed` reports `here: "skipped"`. While the generation stands, it
-is kept until a module here declares one of the tokens; the next pass then
-prepares a new generation, which includes the package once the token is
-provided. An edit to the install set made on this computer keeps such a
-skipped release at its locked version without needing its tokens; a release
-the edit newly asks for still needs them. Install reviews treat the skip like
-`no_consumer`, as for `module_off`. A generation stores the skip as
-`no_consumer` plus `tokens`, so an older build reads it as a `no_consumer`
-skip after a rollback.
+(`requires.capabilities`, `cap/<area>[.<verb>]@<major>`) that no module here
+provides or declares waits on this computer. If the package is already active,
+the computer keeps that exact release so the consumer does not remove its
+state. Otherwise it leaves the package out, along with dependencies reached
+only through it. Other installs, updates, and removals still apply. The shared
+lock continues to name the same release for all computers. If no module here
+consumes the package, `no_consumer` still takes precedence.
+
+A held release can use a named dependency that still fits. Otherwise the
+computer keeps its active dependency, even if the dependency was removed from
+the lock. A named release incompatible with a held dependency is in turn held
+if already active, or skipped if not. This continues until no more packages
+need to be held. A removed package is not held unless a held release still
+needs it. A withdrawn release may be held; a revoked or missing held release
+or an unsatisfied held dependency still refuses the build.
+
+`catalog.install_status` lists the named release as
+`{name, version, reason: "capability_missing", tokens}`. For a dependent hold
+or skip, `tokens` comes from the package that started it. `catalog.installed`
+shows the held release as `here: "active"` and the named release as
+`here: "skipped"`. If both are the same release, for example after a module
+downgrade, it is only active, not skipped. Consumers check, prefetch and
+receive the actual closure, including held releases, without skip details.
+
+A running module provides a token by declaring `cap-<area>-<verb>/v<major>`.
+Once an enabled module declares one of the missing tokens, the next pass
+rechecks the selection; if the module is still starting or updating, the
+build waits for the token instead of applying the named release prematurely.
+Until something changes, no new generation is prepared. Local edits keep the
+named release without needing its tokens unless the edit asks for a new
+release. Reviews treat the skip like `no_consumer`, as for `module_off`.
+An older build can read the stored generation, including held releases, but
+refuses the next build that needs a hold.
 
 A module absent from `catalog.list` does not count as installed for this
 purpose. A `disabled` row normally permits a skip, but the daemon also reports
