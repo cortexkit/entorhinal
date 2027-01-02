@@ -110,7 +110,7 @@ fn require_held(outcome: HoldOutcome) -> Result<(), HandlerError> {
         HoldOutcome::GuardsPending { modules } => {
             let mut error = HandlerError::new(
                 "guards_pending",
-                "Permission recovery is waiting for participating modules",
+                "Some parts of CortexKit on this computer haven't paused shared permissions yet. Try again in a minute. If it stays like this, update them first.",
             );
             error.detail = modules.map(|modules| serde_json::json!({"modules": modules}));
             Err(error)
