@@ -195,11 +195,81 @@ fn incomplete() -> HandlerError {
     )
 }
 
+/// Some kinds of entries, such as `folder_presence.set`, are journaled without
+/// the key that signed them. The writer's applied keys are still on record, and
+/// the signature itself proves which of them it was.
+fn verify_applied(
+    entry: UnverifiedRecord,
+    signer: Option<&str>,
+    anchors: &[entorhinal_core::hub_store::HubAnchor],
+) -> Result<VerifiedRecord, HandlerError> {
+    if let Some(signer) = signer {
+        return entry.verify(signer);
+    }
+    let header = entry.header();
+    let key = anchors
+        .iter()
+        .filter(|anchor| anchor.box_id == header.writer && anchor.episode == header.writer_ep)
+        .map(|anchor| entorhinal_catalog::hex(&anchor.public_key))
+        .find(|key| entry.signed_by(key))
+        .ok_or_else(incomplete)?;
+    entry.verify(&key)
+}
+
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     pub(super) async fn review_reconcile(&self, deadline: Instant) -> Result<Review, HandlerError> {
         timeout_at(deadline, self.review_reconcile_inner(deadline))
             .await
             .map_err(|_| HandlerError::new("hub_unavailable", "Split-history report timed out"))?
+    }
+
+    /// A change that other computers in the group can't read yet would stop the
+    /// join halfway, after this computer's registry was reset. Find it before.
+    async fn too_old_for(
+        &self,
+        replay: &[(String, Value)],
+        head: u64,
+        deadline: Instant,
+    ) -> Result<Option<Value>, HandlerError> {
+        let mut ops = BTreeSet::new();
+        for (_, body) in replay {
+            ops.extend(Self::required_shared_ops_for_body(body)?);
+        }
+        let mut computers = BTreeSet::new();
+        for op in ops {
+            match self
+                .require_members_shared_op(op, head, false, true, deadline)
+                .await
+            {
+                Ok(()) => (),
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "peer_build_too_old" | "fleet_not_ready" | "too_old"
+                    ) =>
+                {
+                    let detail = error.detail.unwrap_or_default();
+                    if let Some(names) = detail["computers"].as_array() {
+                        computers.extend(names.iter().filter_map(Value::as_str).map(str::to_owned));
+                    } else if let Some(id) = detail["computer_id"].as_str() {
+                        let name = self
+                            .sql
+                            .run(deadline, "reconcile_old_computer_name", {
+                                let id = id.to_owned();
+                                move |store| Ok(store.reconcile_member_names()?.remove(&id))
+                            })
+                            .await?;
+                        computers.insert(name.unwrap_or_else(|| id.to_owned()));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((!computers.is_empty()).then(|| {
+            let names: Vec<_> = computers.iter().map(String::as_str).collect();
+            json!({"kind":"computers_too_old","computers":names,
+                "message":format!("Update CortexKit first on: {}. Then try again.", names.join(", "))})
+        }))
     }
 
     async fn review_reconcile_inner(&self, deadline: Instant) -> Result<Review, HandlerError> {
@@ -377,7 +447,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         };
         for (i, entry) in local.entries[prefix..].iter().enumerate() {
             let parsed = UnverifiedRecord::parse(LOG_KEY, &entry.bytes)?;
-            let verified = parsed.verify(entry.signer.as_deref().ok_or_else(incomplete)?)?;
+            let verified = verify_applied(parsed, entry.signer.as_deref(), &local.anchors)?;
             let body: Value = serde_json::from_slice(&verified.open(vault.as_ref()).await?)
                 .map_err(crate::invalid_params)?;
             let header = verified.header();
@@ -426,6 +496,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 .blockers
                 .push(json!({"kind":"open_moves_or_archives","hub_cut_ids":open_moves}));
         }
+        classified.blockers.extend(
+            isolated
+                .too_old_for(&classified.replay, head, deadline)
+                .await?,
+        );
         let entries = std::mem::take(&mut classified.replay);
         let local_session_agents = local.session_agents.clone();
         Ok(Review {
@@ -486,7 +561,8 @@ fn report(
         "hub_branch_sha256": branch_sha256(&target[prefix..]),
         "target_tip_sha256": target.last().map(|entry| entorhinal_catalog::sha256_hex(&entry.bytes)),
         "target_membership": members, "committed_epoch": epoch, "witnesses": classified.witnesses,
-        "blockers": classified.blockers, "items": classified.items, "hub_added": classified.hub_added,
+        "blockers": classified.blockers, "items": classified.items,
+        "automatic": classified.automatic, "hub_added": classified.hub_added,
         "permission_witnesses_note": "Computers that are offline may still hold permission changes from the lost history. Those changes cannot be checked until the computers reconnect.",
     });
     let mut bound = result.clone();
@@ -499,6 +575,9 @@ fn report(
 struct Classified {
     blockers: Vec<Value>,
     items: Vec<Value>,
+    /// Rows that settle themselves. They stay apart from `items`, because a
+    /// reader stops the join at a row there that offers nothing to choose.
+    automatic: Vec<Value>,
     witnesses: Vec<String>,
     replay: Vec<(String, Value)>,
     hub_added: Value,
@@ -571,10 +650,17 @@ impl Classified {
             }
         } else if matches!(
             kind,
-            "member.set_name" | "member.set_box" | "member_box" | "folder_presence"
+            "member.set_name"
+                | "member.set_box"
+                | "member_box"
+                | "folder_presence"
+                | entorhinal_core::folder_presence::OP
         ) {
             item["category"] = json!("self_attested_republish");
-            item["default_action"] = json!(if own {
+            // Every computer publishes its folders by itself once it follows
+            // the list again, and only when the other computers can read them.
+            let publishes_itself = kind == entorhinal_core::folder_presence::OP;
+            item["default_action"] = json!(if own && !publishes_itself {
                 "republish"
             } else {
                 "republish_by_writer"
@@ -598,17 +684,25 @@ impl Classified {
             item["local_effects"] = local_effects(local, &body);
         }
         if own
-            && matches!(
+            && (matches!(
                 item["category"].as_str(),
-                Some("own_change" | "own_destructive" | "self_attested_republish")
-            )
+                Some("own_change" | "own_destructive")
+            ) || item["default_action"] == "republish")
         {
             self.replay.push((header.entry_id.clone(), body));
         }
         for field in ["subject", "action", "writer_name"] {
             item[field] = description[field].clone();
         }
-        self.items.push(item);
+        let rows = if matches!(
+            item["category"].as_str(),
+            Some("already_present" | "member_not_open" | "self_attested_republish")
+        ) {
+            &mut self.automatic
+        } else {
+            &mut self.items
+        };
+        rows.push(item);
         Ok(())
     }
 }

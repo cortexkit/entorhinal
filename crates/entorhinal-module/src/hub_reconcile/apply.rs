@@ -24,26 +24,31 @@ fn planned(item: &Value, request: &Apply) -> bool {
 
 fn summary(report: &Value, request: &Apply) -> Result<String, HandlerError> {
     let items = report["items"].as_array().ok_or_else(stale)?;
-    let repeat = items
-        .iter()
-        .filter(|item| item["category"] == "own_destructive" && planned(item, request))
-        .count();
-    let keep = items
-        .iter()
-        .filter(|item| item["category"] != "own_destructive" && planned(item, request))
-        .count();
-    let drop = items
-        .iter()
-        .filter(|item| {
-            item["category"] == "other_computer_change"
-                || (item["category"] == "own_change" && !planned(item, request))
-        })
-        .count();
-    let untouched = items
-        .iter()
-        .filter(|item| item["category"] == "own_destructive" && !planned(item, request))
-        .count();
-    Ok(format!("Reconcile the split hub history: carry {keep} changes, drop {drop}, repeat {repeat} destructive changes and leave {untouched} unrepeated. Keep a backup of this computer's divergent history before resetting its registry."))
+    let count = |category: &str, chosen: bool| {
+        items
+            .iter()
+            .filter(|item| item["category"] == category && planned(item, request) == chosen)
+            .count()
+    };
+    let kept = count("own_change", true);
+    let left = count("own_change", false) + count("other_computer_change", false);
+    let mut parts = vec![format!(
+        "Join this computer's shared list with your main computer's again? Changes kept from this computer: {kept}. Changes left out: {left}."
+    )];
+    let repeated = count("own_destructive", true);
+    if repeated > 0 {
+        parts.push(format!(
+            "Removals made again on all your computers: {repeated}."
+        ));
+    }
+    let untouched = count("own_destructive", false);
+    if untouched > 0 {
+        parts.push(format!(
+            "Removals made here that aren't repeated: {untouched}."
+        ));
+    }
+    parts.push("A copy of this computer's list is kept.".into());
+    Ok(parts.join(" "))
 }
 
 fn recovery_plan(
@@ -260,8 +265,10 @@ fn checkpoint(
 ) -> Result<(PendingReconcile, Vec<String>), HandlerError> {
     let report = reviewed.report;
     let items = report["items"].as_array().ok_or_else(stale)?;
+    let automatic = report["automatic"].as_array().ok_or_else(stale)?;
     let ids: std::collections::BTreeSet<_> = items
         .iter()
+        .chain(automatic)
         .filter(|item| planned(item, &request))
         .filter_map(|item| item["entry_id"].as_str())
         .collect();

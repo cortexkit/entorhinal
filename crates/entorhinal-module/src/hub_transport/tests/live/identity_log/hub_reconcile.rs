@@ -204,6 +204,11 @@ struct Split {
 
 impl Split {
     async fn new() -> Option<Self> {
+        Self::with_lost(None).await
+    }
+
+    /// `lost` is one more entry that only Fern's own hub has.
+    async fn with_lost(lost: Option<(&str, Value)>) -> Option<Self> {
         let mut rig = IdentityRig::new_with_members(&[A, B]).await?;
         let recovery = Arc::new(Recovery::default());
         rig.b.handler.permission_recovery = recovery.clone();
@@ -274,6 +279,10 @@ impl Split {
                 project(&format!("pj-fern-{n}")),
             )
             .await;
+        }
+        if let Some((kind, body)) = lost {
+            seed(&fern_leaf, &rig.keys, B, 10, 210, kind, body).await;
+            within(through(&rig.b.handler, 10)).await;
         }
         within(through(&rig.b.handler, 9)).await;
         within(through(&rig.a.handler, 9)).await;
@@ -567,6 +576,72 @@ async fn hub_reconcile_live_cross_hub_report_and_apply_resume_after_reset() {
     within(through_base(&restarted, 0, 12)).await;
     assert!(f.rig.stream.direct_get(12).await.is_ok());
     assert!(f.fern.stream.direct_get(10).await.is_err());
+}
+
+/// A computer writes where its folders are after nearly every project change,
+/// and the journal doesn't name the key that signed such an entry.
+#[tokio::test]
+async fn hub_reconcile_live_folder_records_need_no_choice_and_do_not_stop_the_join() {
+    let op = entorhinal_core::folder_presence::OP;
+    let lost = json!({"op":op,"machine":B,"subjects":[
+        {"subject_kind":"project","subject_id":"pj-fern-9","keys":[null]}]});
+    let Some(mut f) = Split::with_lost(Some((op, lost))).await else {
+        return;
+    };
+    let report = served(f.handler(), REPORT, json!({}), DIRECT).await;
+    assert_eq!(report["local_applied"], 10);
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| !item["choices"].is_null()));
+    assert_eq!(report["automatic"].as_array().unwrap().len(), 1);
+    assert_eq!(report["automatic"][0]["op"], op);
+    let running = served(
+        f.handler(),
+        APPLY,
+        json!({"report_digest":report["report_digest"]}),
+        DIRECT,
+    )
+    .await;
+    assert_eq!(running["state"], "running");
+    let (restarted, _) = f.resume_on(ALDER).await;
+    ready(&restarted).await;
+    assert_eq!(
+        served(&restarted, STATUS, json!({}), DIRECT).await["state"],
+        "done"
+    );
+    let store = restarted.hub_sql().test_store();
+    for id in ["pj-alder-9", "pj-fern-8", "pj-fern-9"] {
+        assert!(!store.resolve_project_id(id).unwrap().gone, "missing {id}");
+    }
+}
+
+/// Alder has never said that it can read a project without a folder. Found only
+/// while replaying, that would leave this computer without a usable registry.
+#[tokio::test]
+async fn hub_reconcile_live_names_a_computer_that_is_too_old_before_the_reset() {
+    let mut lost = project("pj-fern-rootless");
+    lost["tables"]["project"]["upsert"][0]["rootless"] = json!(1);
+    let Some(f) = Split::with_lost(Some(("project.shared", lost))).await else {
+        return;
+    };
+    let report = served(f.handler(), REPORT, json!({}), DIRECT).await;
+    let blocker = &report["blockers"][0];
+    assert_eq!(blocker["kind"], "computers_too_old");
+    assert_eq!(blocker["computers"].as_array().unwrap().len(), 1);
+    assert!(blocker["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Update CortexKit first on: "));
+    let digest = json!({"report_digest":report["report_digest"]});
+    let refused = f
+        .handler()
+        .handle_served_request(&body(APPLY, digest), DIRECT)
+        .await;
+    assert!(
+        matches!(refused, crate::HandlerOutcome::Error { ref code, .. } | crate::HandlerOutcome::ErrorWithDetail { ref code, .. } if code == "reconcile_blocked")
+    );
+    assert_eq!(f.store().installed_hub_id().unwrap(), Some(FERN.repeat(32)));
+    assert!(f.store().pending_hub_reconcile().unwrap().is_none());
 }
 
 #[tokio::test]

@@ -32,6 +32,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
         let recovery_id = incident.recovery_id.ok_or_else(stale)?;
         let health: Arc<HealthGauges> = Arc::default();
+        // This computer's advertisement on the hub can be missing or come from
+        // an older version until the repaired list is followed again. What it
+        // replays it also understands.
+        health
+            .hub
+            .movement
+            .join_applying
+            .store(true, Ordering::Release);
         let transport = self
             .link
             .transport

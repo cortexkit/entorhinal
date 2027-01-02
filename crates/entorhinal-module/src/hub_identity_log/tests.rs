@@ -2127,9 +2127,13 @@ async fn hub_identity_log_reconcile_gap_restarts_fenced_and_reports_empty_hub_br
         report["hub_branch_sha256"],
         entorhinal_catalog::sha256_hex([])
     );
-    assert_eq!(report["items"].as_array().unwrap().len(), 1);
-    assert_eq!(report["items"][0]["category"], "self_attested_republish");
-    assert_eq!(report["items"][0]["position"], 3);
+    assert_eq!(report["items"], json!([]));
+    assert_eq!(report["automatic"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["automatic"][0]["category"],
+        "self_attested_republish"
+    );
+    assert_eq!(report["automatic"][0]["position"], 3);
     assert_eq!(report["blockers"][0]["kind"], "member_removed_reopened");
     assert_eq!(report["blockers"][0]["removed_box_id"], B);
     assert_eq!(report["blockers"][0]["action"], "remove_again_now");
@@ -2182,8 +2186,8 @@ async fn hub_identity_log_reconcile_fork_stops_at_first_mismatch_even_when_later
     assert_eq!(report["common_prefix"], 1);
     assert_eq!(report["hub_head"], 5);
     assert_eq!(report["incident_id"], first.identity.incident_id);
-    assert_eq!(report["items"].as_array().unwrap().len(), 3);
-    assert_eq!(report["items"][1]["position"], 3);
+    assert_eq!(report["automatic"].as_array().unwrap().len(), 3);
+    assert_eq!(report["automatic"][1]["position"], 3);
     let changed = signed(&tail, 5, 55, A, member(A)).await;
     put(&tail, &changed);
     let updated = log
