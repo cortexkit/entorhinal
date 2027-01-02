@@ -152,7 +152,14 @@ fn fit_with_options(
             folders
                 .iter()
                 .zip(paths)
-                .map(|(folder, path)| shorten_path(folder, &path, false))
+                .map(|(folder, path)| {
+                    let compact = shorten_path(folder, &path, false);
+                    // Two folders can differ only in what was cut out of a
+                    // long name, and each gets a question of its own. So every
+                    // path that is not shown whole carries its code.
+                    let shortened = compact != *path;
+                    (compact, shortened)
+                })
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -239,14 +246,14 @@ fn fit_choices(
     prefix: &str,
     suffix: &str,
     folders: &[Folder<'_>],
-    paths: &[String],
+    paths: &[(String, bool)],
     drop_middle: bool,
     shorten_leaf: bool,
 ) -> Option<String> {
     let choices: Vec<_> = folders
         .iter()
         .zip(paths)
-        .map(|(folder, path)| {
+        .map(|(folder, (path, already_shortened))| {
             let mut choices = Vec::new();
             if shorten_leaf {
                 let shortened = shorten_path(folder, path, true);
@@ -254,7 +261,7 @@ fn fit_choices(
                     choices.extend(path_choices(folder, &shortened, true, drop_middle));
                 }
             }
-            choices.extend(path_choices(folder, path, false, drop_middle));
+            choices.extend(path_choices(folder, path, *already_shortened, drop_middle));
             choices
         })
         .collect();
@@ -352,10 +359,10 @@ fn shorten_path(folder: &Folder<'_>, path: &str, shorten_leaf: bool) -> String {
 fn path_choices(
     folder: &Folder<'_>,
     path: &str,
-    leaf_shortened: bool,
+    shortened: bool,
     drop_middle: bool,
 ) -> Vec<Choice> {
-    let full = folder.choice(path, leaf_shortened);
+    let full = folder.choice(path, shortened);
     if !folder.is_path || !drop_middle {
         return vec![full];
     }
@@ -450,7 +457,8 @@ mod tests {
         let short = "abcdefghijklmnopqrstuvwx";
         let path = format!("/base/{short}/12345678\ne\u{301}long-middle-o\u{301}123456789/atlas");
         let layouts = [vec![Folder::new("", &path, "")]];
-        let shown = format!(r#""/base/{short}/12345678\u{{a}}…123456789/atlas""#);
+        let code = &entorhinal_catalog::sha256_hex(&path)[..6];
+        let shown = format!(r#""/base/{short}/12345678\u{{a}}…123456789/atlas" (path {code})"#);
         let prefix = "x".repeat(OPERATOR_SUMMARY_LIMIT - shown.chars().count());
         assert_eq!(
             fit_with_home(&prefix, "", &layouts, Vec::new),
@@ -472,6 +480,12 @@ mod tests {
             fit_with_home(&prefix, "", &layout, Vec::new),
             Some(format!("{prefix}{shown}"))
         );
+        // Each folder is usually asked about in a question of its own.
+        let prefix = "x".repeat(140);
+        let alone =
+            |path: &str| fit_with_home(&prefix, "", &[vec![Folder::new("", path, "")]], Vec::new);
+        assert!(alone(&east).unwrap().ends_with("(path 3970f4)"));
+        assert!(alone(&west).unwrap().ends_with("(path 2b9001)"));
     }
 
     #[test]

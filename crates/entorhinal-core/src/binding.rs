@@ -1985,10 +1985,10 @@ impl RegistryStore {
                 break;
             }
             if Instant::now() >= deadline {
-                if retrying {
-                    pending.push(root);
-                    pending.extend(roots);
-                }
+                // Slow folders can use up the whole pass. The ones behind them
+                // were never looked at, so they are tried again as well.
+                pending.push(root);
+                pending.extend(roots);
                 break;
             }
             // A root may have been removed or bound during the backoff. Check
@@ -5884,6 +5884,10 @@ mod root_read_limit_tests {
             Ok(_) => panic!("a stuck root must not be read again"),
         };
         assert_eq!(failure.reason, IdentityReason::FolderUnreadable);
+        // A pass without time left tries every folder again, not none.
+        let pass = fixture.store.bind_startup_roots(Instant::now()).unwrap();
+        assert!(pass.entries.is_empty());
+        assert_eq!(pass.retry.unwrap().roots.len(), 3);
         let pass = fixture.store.bind_startup_roots(deadline()).unwrap();
         assert_eq!(pass.entries.len(), 3);
         assert!(pass

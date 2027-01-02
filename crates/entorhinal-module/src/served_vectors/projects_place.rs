@@ -1845,7 +1845,17 @@ async fn capture_checked_approval_prompts(
         let path = path.replace('\\', "/");
         let (scratch, folder) = path.split_once('/').unwrap();
         assert!(scratch.starts_with("entorhinal"), "{prompt}");
-        let published_prompt = format!("{before}\"~/fixture/{folder}\"{suffix}");
+        // The code belongs to the scratch directory's real path.
+        let (code, suffix) = suffix
+            .strip_prefix(" (path ")
+            .unwrap()
+            .split_once(')')
+            .unwrap();
+        assert!(
+            code.len() == 6 && code.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{prompt}"
+        );
+        let published_prompt = format!("{before}\"~/fixture/{folder}\" (path 000000){suffix}");
         let record = format!(
             "  {}",
             json!({"method":method,"params":params,"prompt":published_prompt})

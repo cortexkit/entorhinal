@@ -1527,7 +1527,7 @@ mod tests {
         let common = format!("/first/{}/Projects", "d".repeat(180));
         let roots = [format!("{common}/one"), format!("{common}/two")];
         let parents = [format!("/first/{}/Containers/worker", "d".repeat(180))];
-        let suffix = format!("; Place in domain {}", "domain".repeat(8));
+        let suffix = format!("; Place in domain {}", "domain".repeat(5));
         let summary = prompt::fit(
             r#"Register project "P""#,
             &suffix,
@@ -1537,7 +1537,7 @@ mod tests {
         assert_eq!(
             summary,
             format!(
-                r#"Register project "P": "one", "two" in "/first/dddddddddd…dddddddddd/Projects" (worker container "/first/…/worker" (path 44f8ab)){suffix}"#
+                r#"Register project "P": "one", "two" in "/first/dddddddddd…dddddddddd/Projects" (path a8d55d) (worker container "/first/…/worker" (path 44f8ab)){suffix}"#
             )
         );
     }

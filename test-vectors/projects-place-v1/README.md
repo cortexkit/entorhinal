@@ -238,7 +238,10 @@ Each recorder test uses a separate scratch store; `list.json` and
 of the JSON files relative to this directory.
 `paired-approval-prompts.json` records `{method, params, prompt}` with the same
 request substitutions and the summary delivered to Desktop. The prompt replaces
-the scratch directory with `~/fixture` and uses forward slashes on every platform.
+the scratch directory with `~/fixture`, uses forward slashes on every platform,
+and shows `000000` as the code. A path that isn't shown whole is followed by
+`(path 3f9a2c)`, the first six digits of the SHA-256 of the full path, so that
+two folders that look alike can be told apart.
 
 From the repository root, regenerate with:
 
