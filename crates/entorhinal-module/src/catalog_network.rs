@@ -169,6 +169,7 @@ pub(crate) struct RegistryReply {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplyKind {
+    Theme,
     General,
     Defaults,
     ScopeKeys,
@@ -351,6 +352,27 @@ impl RegistryClient {
             "json_too_large",
         )
         .await
+    }
+    pub(crate) async fn fetch_theme(
+        &self,
+        path: &str,
+        preview: bool,
+    ) -> Result<Option<Vec<u8>>, NetworkError> {
+        let (cap, code) = if preview {
+            (
+                entorhinal_catalog::theme::PREVIEW_BYTES,
+                "theme_package_broken",
+            )
+        } else {
+            (self.limits.json_bytes, "json_too_large")
+        };
+        let reply = tokio::time::timeout(
+            self.limits.json_timeout,
+            self.download_reply(path, cap, code, None, ReplyKind::Theme),
+        )
+        .await
+        .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))??;
+        Ok((!reply.unset).then_some(reply.bytes))
     }
     pub(crate) async fn fetch_feed(
         &self,
@@ -535,6 +557,14 @@ impl RegistryClient {
                 continue;
             }
             let status = response.status();
+            if kind == ReplyKind::Theme && status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(RegistryReply {
+                    bytes: vec![],
+                    etag: None,
+                    not_modified: false,
+                    unset: true,
+                });
+            }
             if kind == ReplyKind::Defaults && status == reqwest::StatusCode::NOT_FOUND {
                 let bytes = Self::read_reply(response, cap, cap_code).await?;
                 if std::str::from_utf8(&bytes)
@@ -614,8 +644,16 @@ impl RegistryClient {
                 .and_then(|tag| tag.to_str().ok())
                 .filter(|tag| tag.starts_with('"') && tag.ends_with('"') && tag.len() <= 4096)
                 .map(str::to_string);
+            let expected = response.content_length();
+            let bytes = Self::read_reply(response, cap, cap_code).await?;
+            if kind == ReplyKind::Theme && expected.is_some_and(|n| n != bytes.len() as u64) {
+                return Err(NetworkError::new(
+                    "invalid_reply",
+                    "The registry sent the wrong number of bytes.",
+                ));
+            }
             return Ok(RegistryReply {
-                bytes: Self::read_reply(response, cap, cap_code).await?,
+                bytes,
                 etag,
                 not_modified: false,
                 unset: false,

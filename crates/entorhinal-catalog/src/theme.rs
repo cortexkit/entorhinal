@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const JSON_BYTES: usize = 64 * 1024;
-const PREVIEW_BYTES: usize = 600 * 1024;
+pub const PREVIEW_BYTES: usize = 600 * 1024;
 const BACKGROUND_BYTES: usize = 4 * 1024 * 1024;
 const WASM_BYTES: usize = 1024 * 1024;
 const JS_BYTES: usize = 256 * 1024;
@@ -17,20 +17,20 @@ const BACKGROUND_SIDE: u32 = 8192;
 const BACKGROUND_PIXELS: u64 = 50_000_000;
 pub(crate) const LICENSE: &str = "CC-BY-4.0";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Light,
     Dark,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Preview {
     pub sha256: String,
     pub bytes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct File {
     pub path: String,
     pub sha256: String,
@@ -116,6 +116,11 @@ pub fn check(members: &BTreeMap<String, &[u8]>) -> Result<Theme, Vec<Problem>> {
         }]);
     };
     check_members(&manifest, members)
+}
+
+/// A separate preview download follows the same header and size rules as the archive member.
+pub fn valid_preview(bytes: &[u8]) -> bool {
+    bytes.len() <= PREVIEW_BYTES && preview_rules(bytes).is_empty()
 }
 
 pub(crate) fn check_members(
@@ -240,7 +245,7 @@ pub(crate) fn check_members(
 
 type Rules = Vec<(&'static str, Value)>;
 
-pub(crate) fn has_address(text: &str) -> bool {
+pub fn has_address(text: &str) -> bool {
     text.contains('@')
         || text.contains("://")
         || text

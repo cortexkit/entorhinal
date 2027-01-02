@@ -481,6 +481,7 @@ pub(crate) const KEYS: &[&str] = &[
     "project.removal",
     "project.removals",
     "registry",
+    "themes",
 ];
 
 #[tokio::test]

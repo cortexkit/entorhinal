@@ -316,6 +316,7 @@ struct Worker {
     #[cfg(test)]
     test_update_caps: Option<Vec<String>>,
     snapshots: tokio::sync::Mutex<()>,
+    commits: Arc<tokio::sync::Notify>,
 }
 impl Worker {
     async fn publish_statuses(&self) -> Result<(), Cow<'static, str>> {
@@ -372,6 +373,16 @@ impl Worker {
         let (fresh_scopes, statuses) = self.scopes(scopes).await;
         let defaults = self.defaults().await;
         let updates = self.maybe_updates(true, &fresh_scopes).await.map(|_| ());
+        // One theme that can't be checked must not delay the next look at the
+        // packages' revocations. The theme check writes its own warning.
+        let _ = crate::themes::poll(
+            self.store.clone(),
+            self.sources.clone(),
+            self.sql.clone(),
+            self.commits.clone(),
+            self.clock,
+        )
+        .await;
         statuses.and(defaults).and(updates)
     }
 
@@ -893,14 +904,21 @@ impl Worker {
         // of either resets it. The hourly backoff needs its own count.
         let mut hourly_failures = 0u64;
         let mut fast = FastLane::new(initial_delay, (self.clock)());
+        let mut themes_swept = false;
         loop {
             if self.store.upgrade().is_none() {
                 return;
             }
-            if self.store().is_none() {
+            let Some(store) = self.store() else {
                 self.wake.notified().await;
                 self.pack_wake.notify_one();
                 continue;
+            };
+            if !themes_swept {
+                crate::themes::sweep_at_start(store, &self.sql).await;
+                themes_swept = true;
+            } else {
+                drop(store);
             }
             self.listen();
             self.freshness_wake.notify_one();
@@ -1079,6 +1097,7 @@ impl ProjectsHandler {
             #[cfg(test)]
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
+            commits: self.commits.clone(),
         }
     }
 }

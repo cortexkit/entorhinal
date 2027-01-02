@@ -15,7 +15,9 @@ use std::time::Duration;
 
 mod feed;
 mod install_cache;
+mod theme;
 pub(crate) use install_cache::{InstallRecords, RegistryPass};
+pub(crate) use theme::{accept_theme_proof, ThemeProof};
 
 pub(super) const REVOCATION_SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -97,6 +99,28 @@ fn strict(bytes: &[u8]) -> Result<Value, CatalogError> {
 }
 fn document(value: &Value) -> Result<String, CatalogError> {
     jcs::to_string(value).map_err(|_| CatalogError::new("invalid_reply", "invalid signed document"))
+}
+fn version_entry<'a>(
+    reply: &'a Value,
+    name: &str,
+    version: &str,
+) -> Result<&'a Value, CatalogError> {
+    if reply["name"] != name {
+        return Err(mismatch("name"));
+    }
+    let entry = reply["versions"]
+        .as_array()
+        .ok_or_else(|| CatalogError::new("invalid_reply", "missing versions"))?
+        .iter()
+        .find(|r| r["version"] == version)
+        .ok_or_else(|| CatalogError::new("version_unknown", "version not served"))?;
+    if entry["record"]["name"] != name {
+        return Err(mismatch("name"));
+    }
+    if entry["record"]["version"] != version {
+        return Err(mismatch("version"));
+    }
+    Ok(entry)
 }
 fn identity(expected: &CatalogRegistry, current: &CatalogRegistry) -> Result<(), CatalogError> {
     if expected.url != current.url
@@ -776,23 +800,8 @@ impl CatalogTrust {
             fetched = self.package_listing(name).await?;
             &fetched
         };
-        if reply["name"] != name {
-            return Err(mismatch("name").into());
-        }
-        let versions = reply["versions"]
-            .as_array()
-            .ok_or_else(|| CatalogError::new("invalid_reply", "missing versions"))?;
-        let entry = versions
-            .iter()
-            .find(|r| r["version"] == version)
-            .ok_or_else(|| CatalogError::new("version_unknown", "version not served"))?;
+        let entry = version_entry(reply, name, version)?;
         let record_text = document(&entry["record"])?;
-        if entry["record"]["name"] != name {
-            return Err(mismatch("name").into());
-        }
-        if entry["record"]["version"] != version {
-            return Err(mismatch("version").into());
-        }
         let status_text = document(&entry["status"]["record"])?;
         let status_sig = entry["status"]["signature"]
             .as_str()

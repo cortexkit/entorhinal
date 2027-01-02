@@ -31,6 +31,64 @@ pub(crate) const UNWITHDRAW: &str = "catalog.unwithdraw";
 /// The writes that change an already published version's status.
 pub(crate) const STATUS_WRITES: &[&str] = &[WITHDRAW, UNWITHDRAW];
 pub(crate) use scopes::PUBLISHABLE_SCOPES;
+
+impl Publisher {
+    pub(crate) fn theme_client(
+        &self,
+        url: &str,
+        allowlist: &[String],
+        limits: crate::catalog_network::Limits,
+    ) -> Result<Arc<crate::catalog_network::RegistryClient>, crate::catalog_blob::CatalogError>
+    {
+        #[cfg(test)]
+        if let Some(client) = &self.client {
+            return Ok(client.clone());
+        }
+        crate::catalog_network::RegistryClient::new(url, allowlist, limits).map(Arc::new)
+    }
+}
+
+/// Local signatures identify candidate names; the looks endpoint decides which
+/// versions actually reached the registry. A signature is made before upload.
+pub(crate) fn theme_publish_names(
+    folder: &Path,
+) -> Result<std::collections::BTreeSet<String>, HandlerError> {
+    let mut names = std::collections::BTreeSet::new();
+    for subfolder in ["publishes", "publish-releases"] {
+        let entries = match std::fs::read_dir(folder.join("catalog").join(subfolder)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(storage)?;
+            if !entry.file_type().map_err(storage)?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|_| path.extension().is_some_and(|s| s == "json"))
+            else {
+                continue;
+            };
+            // Release checkpoints are not signed records. Only their sibling
+            // files include the package identity in the saved document.
+            if subfolder == "publish-releases" && stem.split('.').count() != 3 {
+                continue;
+            }
+            if let Some(signed) = storage::load::<Signed>(&path)? {
+                if catalog::names::map_name(&signed.record.name)
+                    .is_ok_and(|n| n.name.starts_with("theme-"))
+                {
+                    names.insert(signed.record.name);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 pub(crate) use release::admit_release;
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";

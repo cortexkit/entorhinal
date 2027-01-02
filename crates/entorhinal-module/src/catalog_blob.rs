@@ -31,7 +31,13 @@ impl std::fmt::Display for CatalogError {
 impl std::error::Error for CatalogError {}
 impl From<std::io::Error> for CatalogError {
     fn from(error: std::io::Error) -> Self {
-        Self::new("blob_io", error.to_string())
+        let detail = (error.kind() == std::io::ErrorKind::StorageFull)
+            .then(|| serde_json::json!({"disk_full": true}));
+        Self {
+            code: "blob_io".into(),
+            message: error.to_string(),
+            detail,
+        }
     }
 }
 
@@ -70,7 +76,12 @@ pub struct BlobStore {
 }
 impl BlobStore {
     pub fn new(store_folder: &Path) -> Result<Self, CatalogError> {
-        let root = entorhinal_core::catalog_blob::blob_root(store_folder);
+        Self::open(entorhinal_core::catalog_blob::blob_root(store_folder))
+    }
+    pub(crate) fn for_themes(store_folder: &Path) -> Result<Self, CatalogError> {
+        Self::open(store_folder.join("catalog").join("theme-blobs")).map_err(theme_disk_error)
+    }
+    fn open(root: PathBuf) -> Result<Self, CatalogError> {
         for path in [root.parent().expect("blob store has a parent"), &root] {
             fs::create_dir_all(path)?;
             #[cfg(unix)]
@@ -95,6 +106,29 @@ impl BlobStore {
     #[allow(dead_code)]
     pub fn publish(&self, bytes: &[u8]) -> Result<String, CatalogError> {
         self.publish_before_rename(bytes, || Ok(()))
+    }
+    pub(crate) fn publish_theme(&self, bytes: &[u8]) -> Result<String, CatalogError> {
+        self.publish_before_rename(bytes, || Ok(()))
+            .map_err(theme_disk_error)
+    }
+    pub(crate) fn sweep_themes(
+        &self,
+        keep: &std::collections::BTreeSet<String>,
+    ) -> Result<(), CatalogError> {
+        for item in fs::read_dir(&self.root)? {
+            let item = item?;
+            let name = item.file_name();
+            if name.to_str().is_some_and(|name| {
+                (is_hex(name, 64) && !keep.contains(name))
+                    || name
+                        .strip_prefix('.')
+                        .and_then(|n| n.strip_suffix(".tmp"))
+                        .is_some_and(|n| is_hex(n, 32))
+            }) {
+                fs::remove_file(item.path())?;
+            }
+        }
+        Ok(())
     }
     fn publish_before_rename(
         &self,
@@ -148,6 +182,21 @@ impl BlobStore {
     ) -> Result<serde_json::Value, CatalogError> {
         let range = BlobRange::new(offset, length)?;
         range.encode(&self.read_verified(digest)?)
+    }
+}
+
+fn theme_disk_error(error: CatalogError) -> CatalogError {
+    if error
+        .detail
+        .as_ref()
+        .is_some_and(|d| d["disk_full"] == true)
+    {
+        CatalogError::new(
+            "theme_disk_full",
+            "There is not enough space to save this theme.",
+        )
+    } else {
+        error
     }
 }
 

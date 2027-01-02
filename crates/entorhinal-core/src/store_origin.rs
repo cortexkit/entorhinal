@@ -175,6 +175,8 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_fast_lane",
     "catalog_update_poll",
     "catalog_browse_state",
+    "theme_install",
+    "theme_status",
     "catalog_browse_page",
     "catalog_browse_package",
     "catalog_feed",

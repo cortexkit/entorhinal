@@ -363,6 +363,46 @@ statements in which each status key vouched for its successor, clears v1 default
 and adds root state to the registry keys.
 There is no SQLite blob column or blob index.
 
+## Themes on this computer
+
+Themes are signed `@scope/theme-…` packages, but they never enter a Fonso's
+install set and give their publisher no permissions. The Direct-only
+`theme.*` operations are listed in [the module surface](module-surface.md#themes).
+The public listing and previews come from the registry mapped to `@cortexkit`.
+Exact installs use the same registry, proving the publisher's keys for the
+theme's own scope even when that scope is not mapped here. The service's look
+controls listing, not the signed content. A named version can be installed
+without being listed; a withdrawn, revoked or tombstoned version cannot.
+
+After the record, signed status, manifest and archive verify, the reader
+checks the same theme rules as the publisher. Only then does it put the files
+in the private content store under `catalog/theme-blobs/<sha256>` and commit
+the new inventory. A failed replacement leaves the old files readable.
+Readers can pin a file hash when reading it in chunks. Cleanup keeps all
+hashes still referenced by an installed theme, and frees the rest after a
+replacement or removal and on startup. A restore onto another computer
+clears the theme inventory and puts aside the old catalog directory with the
+other machine-local files.
+
+The hourly Catalog poll checks the exact signed status and the current look
+of each installed theme. Subject to the normal status verification, a
+withdrawal leaves local reads working. Revocation or a tombstone frees the
+files and keeps a `removed` row so the app can explain what happened. An
+unreachable service leaves the last known results alone. A listing that
+falls back to a lower version never offers a downgrade. The `themes` change
+marker advances when the inventory, a visible status, or an offered update
+changes. An authenticated status hold survives removing or replacing a theme,
+so serving an older signed status cannot undo a removal later. A replay of an
+older available status still returns `package_removed`; different signed bytes
+at the same sequence are treated as a broken package.
+
+Publishing continues to use `catalog.publish_release`. `theme.published`
+checks the same publisher scopes as `catalog.publishable_scopes`, then asks
+for looks by names found in this computer's signed publish cache. The
+service does not enumerate unpublished or refused names by scope, and themes
+published from another computer are visible only there unless this computer
+also has a local signed record for the name.
+
 ## Trust and durable status
 
 `GET /v1/registry/keys` serves `ck-registry-keys/v2`, a list of independent

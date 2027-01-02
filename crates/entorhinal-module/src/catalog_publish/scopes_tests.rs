@@ -71,6 +71,97 @@ fn recorded(caller: &str, case: &str, reply: Value) -> String {
 }
 
 #[tokio::test]
+async fn theme_published_uses_local_names_and_authoritative_looks() {
+    let mut f = Fixture::new(vault(vec![EXAMPLE_CREDENTIAL_ID]), Ok(()));
+    let mut records = Vec::new();
+    let key = key_entry(&f.vault.key);
+    let source: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-themes-v1-pretag/routes.json"
+    ))
+    .unwrap();
+    let looks = source["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "looks")
+        .unwrap()["reply"]["body"]
+        .clone();
+    let registry = registry(
+        &mut f,
+        [
+            (EXAMPLE_PATH, (200, scope_reply("example", &key))),
+            ("/v1/themes/example/theme-lantern", (200, looks.clone())),
+            (
+                "/v1/themes/example/theme-never-uploaded",
+                (404, json!({"error":{"code":"not_found"}})),
+            ),
+        ],
+    )
+    .await;
+    let folder = f
+        .handler
+        .with_store(|store| Ok(store.store_folder().to_path_buf()))
+        .unwrap();
+    for (name, path) in [
+        (
+            "@example/theme-lantern",
+            "publish-releases/request.release.archive.json",
+        ),
+        ("@example/theme-never-uploaded", "publishes/pending.json"),
+        ("@acme/theme-another-scope", "publishes/another.json"),
+    ] {
+        let records = crate::catalog_trust::tests::vectors("record");
+        let mut record = records["valid"][0]["record"].clone();
+        record["name"] = name.into();
+        let key = &records["keys"]["trusted"];
+        let signed = crate::catalog_trust::tests::signed(record.clone(), key);
+        storage::save(
+            &folder.join("catalog").join(path),
+            &Signed {
+                record: serde_json::from_value(record).unwrap(),
+                canonical: String::new(),
+                signature: signed["signature"].as_str().unwrap().into(),
+                key_id: "test-key".into(),
+            },
+        )
+        .unwrap();
+    }
+    let reply = served(&f, "theme.published", json!({})).await.unwrap();
+    assert_eq!(
+        reply["result"],
+        json!({"themes":[{"name":"@example/theme-lantern","versions":looks["versions"]}]})
+    );
+    let mut paths = registry.lookups.lock().unwrap().clone();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            EXAMPLE_PATH,
+            "/v1/themes/example/theme-lantern",
+            "/v1/themes/example/theme-never-uploaded"
+        ]
+    );
+    records.push(json!({"case":"local published theme looks","op":"theme.published","request":{},"principal":{"kind":"direct"},"reply":reply}).to_string());
+
+    bind_device(
+        &f,
+        DEVICE,
+        crate::tests::reserved("callosum"),
+        crate::tests::app_stamp(),
+    )
+    .await;
+    let refusal = served_on(&f, DEVICE, "theme.published", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "caller_forbidden");
+    let reply = json!({"code": refusal.code, "message": refusal.message, "detail": refusal.detail});
+    records.push(json!({"case":"paired desktop is not admitted","op":"theme.published","request":{},"principal":{"kind":"reserved","moduleId":"callosum"},"reply":reply}).to_string());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+    crate::served_vectors::published_file("themes-v1", "publishing.json", records);
+}
+
+#[tokio::test]
 async fn catalog_publishable_scopes_served_vectors() {
     let mut records = Vec::new();
     for (caller, case, stamp, ids, expected) in [

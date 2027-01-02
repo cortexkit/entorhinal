@@ -17,7 +17,7 @@ CREATE TABLE catalog_publisher_revocation (
 ALTER TABLE catalog_generation ADD COLUMN provisional_key_revocation INTEGER NOT NULL DEFAULT 0;
 "#;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct CatalogStatus {
     pub name: String,
     pub version: String,

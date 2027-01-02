@@ -766,6 +766,59 @@ fn add_v58_review_tables(expected: &mut Vec<Vec<Value>>) {
     ]);
 }
 
+fn add_theme_schema(expected_schema: &mut Vec<Vec<Value>>) {
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("theme_install"),
+            json!("theme_install"),
+            json!(concat!(
+                "CREATE TABLE theme_install (\n",
+                "    name TEXT PRIMARY KEY NOT NULL,\n",
+                "    version TEXT NOT NULL,\n",
+                "    archive_sha256 TEXT NOT NULL,\n",
+                "    publisher TEXT NOT NULL,\n",
+                "    listed INTEGER CHECK (listed IN (0,1)),\n",
+                "    installed_at_ms INTEGER NOT NULL,\n",
+                "    metadata TEXT NOT NULL,\n",
+                "    registry_url TEXT NOT NULL,\n",
+                "    registry_incarnation TEXT NOT NULL,\n",
+                "    state TEXT NOT NULL CHECK (state IN ('ok','withdrawn','removed')),\n",
+                "    update_version TEXT\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_theme_install_1"),
+            json!("theme_install"),
+            Value::Null,
+        ],
+        vec![
+            json!("table"),
+            json!("theme_status"),
+            json!("theme_status"),
+            json!(concat!(
+                "CREATE TABLE theme_status (\n",
+                "    name TEXT NOT NULL,\n",
+                "    version TEXT NOT NULL,\n",
+                "    sequence INTEGER NOT NULL,\n",
+                "    digest TEXT NOT NULL,\n",
+                "    state TEXT NOT NULL,\n",
+                "    proof TEXT NOT NULL,\n",
+                "    PRIMARY KEY (name,version)\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_theme_status_1"),
+            json!("theme_status"),
+            Value::Null,
+        ],
+    ]);
+}
+
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let conn = file.read();
     check_legacy_rows(&conn, name);
@@ -1597,6 +1650,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             .as_str()
             .is_some_and(|table| RETIRED_SHARED_TABLES.contains(&table))
     });
+    add_theme_schema(&mut expected_schema);
     expected_schema.sort_unstable_by(|a, b| {
         (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
     });
@@ -1627,6 +1681,8 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_failure",
         "catalog_update_poll",
         "catalog_browse_state",
+        "theme_install",
+        "theme_status",
         "catalog_browse_page",
         "catalog_browse_package",
         "agent_waiting",
@@ -1901,7 +1957,9 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=i64::from(entorhinal_core::SCHEMA_VERSION)).collect::<Vec<_>>(),
+                (28..=90)
+                    .chain([i64::from(entorhinal_core::SCHEMA_VERSION)])
+                    .collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }

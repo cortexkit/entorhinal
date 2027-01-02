@@ -68,6 +68,7 @@ pub mod project_removed;
 #[cfg(test)]
 mod project_removed_tests;
 pub mod prompt_text;
+pub mod theme_install;
 pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
 pub mod enable_state;
@@ -346,7 +347,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 92] = [
+const MIGRATIONS: [Migration; 93] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -714,6 +715,10 @@ const MIGRATIONS: [Migration; 92] = [
     Migration {
         version: 92,
         statements: hub_own_start::V92_HUB_OWN_START,
+    },
+    Migration {
+        version: 93,
+        statements: theme_install::V93_THEME_INSTALL,
     },
 ];
 
