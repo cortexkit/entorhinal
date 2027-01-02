@@ -255,11 +255,13 @@ impl RegistryStore {
             .map_err(RegistryError::Store)
     }
 
-    /// Counts the local records the adoption confirmation is about to describe.
+    /// Counts the projects and living Fonsos that the adoption confirmation
+    /// names. Retired Fonsos keep their row, but nobody gets them back.
     pub fn adoption_counts(&self) -> Result<(i64, i64), RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                "SELECT (SELECT COUNT(*) FROM project), (SELECT COUNT(*) FROM agent)",
+                "SELECT (SELECT COUNT(*) FROM project),
+                        (SELECT COUNT(*) FROM agent WHERE terminal_reason IS NULL)",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
