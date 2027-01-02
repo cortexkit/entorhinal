@@ -922,6 +922,8 @@ impl RegistryStore {
             db.set_drive_cache_flush(flush)
                 .map_err(RegistryError::Store)?;
         }
+        db.with_conn_fenced(|conn| conn.pragma_update(None, "cache_size", -1024))
+            .map_err(RegistryError::Store)?;
         // Another writer may have changed the store during the lease handoff.
         legacy_sharing::refuse(
             db.with_conn(|conn| legacy_sharing::is_legacy(conn, chain_max))

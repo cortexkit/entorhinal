@@ -1,4 +1,4 @@
-//! A small fixed pool of WAL readers independent of the leased writer. Every
+//! A small pool of WAL readers independent of the leased writer. Every
 //! query closure runs on one reader inside one transaction, so it observes one
 //! committed snapshot, including its journal generation. One slow read holds
 //! only its own reader; the others keep answering.
@@ -6,8 +6,8 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Condvar, Mutex},
-    time::Instant,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use cortexkit_store_types::{StorageBackend, StorageDescriptor};
@@ -15,9 +15,9 @@ use rusqlite::{ffi, params_from_iter, types::Value, Connection, OpenFlags};
 
 use crate::{RegistryError, RegistryStore};
 
-/// How many read-only connections a store opens. A burst of more reads than
-/// this waits for a free reader rather than opening another connection.
+/// A burst of more reads than this waits for a reader to become free.
 pub(crate) const READERS: usize = 4;
+const READER_IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 /// A test seam run inside every read snapshot while the read holds its reader.
 pub(crate) type ReadHook = Arc<dyn Fn() + Send + Sync>;
@@ -46,10 +46,33 @@ impl RegistryStore {
 }
 
 pub(crate) struct ReadConnection {
-    idle: Mutex<Vec<Connection>>,
+    path: String,
+    readers: Mutex<Readers>,
     returned: Condvar,
     hook: Mutex<Option<ReadHook>>,
     damage: crate::store_damage::Damage,
+}
+
+struct Readers {
+    idle: Vec<(Instant, Connection)>,
+    open: usize,
+    opening: usize,
+}
+
+impl Readers {
+    fn expire(&mut self, now: Instant) {
+        // Idle readers are ordered by return time. Keep at least one open
+        // connection even if the remaining reservations are still opening.
+        while self.open > 1
+            && self
+                .idle
+                .first()
+                .is_some_and(|(at, _)| now.duration_since(*at) >= READER_IDLE_LIMIT)
+        {
+            self.idle.remove(0);
+            self.open -= 1;
+        }
+    }
 }
 
 impl ReadConnection {
@@ -62,11 +85,15 @@ impl ReadConnection {
                 "registry requires SQLite storage".into(),
             ));
         };
-        let readers = (0..READERS)
-            .map(|_| open_reader(path))
-            .collect::<Result<Vec<_>, _>>()?;
+        let reader = open_reader(path, None)?
+            .ok_or_else(|| RegistryError::Database("registry reads require SQLite WAL".into()))?;
         Ok(Self {
-            idle: Mutex::new(readers),
+            path: path.clone(),
+            readers: Mutex::new(Readers {
+                idle: vec![(Instant::now(), reader)],
+                open: 1,
+                opening: 0,
+            }),
             returned: Condvar::new(),
             hook: Mutex::new(None),
             damage,
@@ -123,60 +150,104 @@ impl ReadConnection {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = hook;
     }
 
-    /// Wait for a free reader. The returned guard puts it back when the read
-    /// ends, including when the query panics (its transaction rolls back first).
+    fn readers(&self) -> MutexGuard<'_, Readers> {
+        self.readers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take a free reader, open one if there is room, or wait. The guard puts
+    /// it back when the read ends, including after a panic and rollback.
     /// Fails once the deadline set by `with_read_deadline` has passed.
     fn checkout(&self) -> rusqlite::Result<Reader<'_>> {
         let deadline = READ_DEADLINE.get();
-        let mut idle = self
-            .idle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut readers = self.readers();
+        let mut tried_open = false;
         loop {
+            readers.expire(Instant::now());
             let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
             if remaining.is_some_and(|left| left.is_zero()) {
                 // The wakeup that ended this wait may have announced a free
                 // reader. Pass it on so another waiting read takes it.
-                if !idle.is_empty() {
+                if !readers.idle.is_empty() {
                     self.returned.notify_one();
                 }
-                return Err(rusqlite::Error::SqliteFailure(
-                    ffi::Error::new(ffi::SQLITE_BUSY),
-                    Some("the read deadline passed before a reader was free".into()),
-                ));
+                return Err(read_deadline_passed());
             }
-            if let Some(connection) = idle.pop() {
+            if let Some((_, connection)) = readers.idle.pop() {
                 return Ok(Reader {
                     pool: self,
                     connection: Some(connection),
                 });
             }
-            idle = match remaining {
+            if !tried_open && readers.open + readers.opening < READERS {
+                tried_open = true;
+                readers.opening += 1;
+                drop(readers);
+                let opened = open_reader(&self.path, deadline);
+                readers = self.readers();
+                readers.opening -= 1;
+                match opened {
+                    Ok(Some(connection)) => {
+                        readers.open += 1;
+                        readers.idle.push((Instant::now(), connection));
+                        self.returned.notify_one();
+                    }
+                    Err(error) if cortexkit_store::sqlite_error_is_damaged(&error) => {
+                        return Err(error);
+                    }
+                    // This store already has a working reader. Fall back to
+                    // waiting for one instead of retrying an open that failed.
+                    _ => {}
+                }
+                continue;
+            }
+            readers = match remaining {
                 Some(left) => {
                     self.returned
-                        .wait_timeout(idle, left)
+                        .wait_timeout(readers, left)
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .0
                 }
                 None => self
                     .returned
-                    .wait(idle)
+                    .wait(readers)
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             };
         }
     }
 }
 
-fn open_reader(path: &str) -> Result<Connection, RegistryError> {
+fn read_deadline_passed() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_BUSY),
+        Some("the read deadline passed before a reader was free".into()),
+    )
+}
+
+fn open_reader(path: &str, deadline: Option<Instant>) -> rusqlite::Result<Option<Connection>> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // SQLite cannot interrupt the filesystem open itself. Bound its lock
+    // wait while configuring the new reader, then restore the query timeout.
+    let timeout = if let Some(at) = deadline {
+        let timeout: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        let timeout = Duration::from_millis(timeout.into());
+        let remaining = at.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(read_deadline_passed());
+        }
+        conn.busy_timeout(timeout.min(remaining))?;
+        Some(timeout)
+    } else {
+        None
+    };
     let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
     if !journal_mode.eq_ignore_ascii_case("wal") {
-        return Err(RegistryError::Database(
-            "registry reads require SQLite WAL".into(),
-        ));
+        return Ok(None);
     }
-    conn.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON;")?;
-    Ok(conn)
+    conn.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON; PRAGMA cache_size=-512;")?;
+    if let Some(timeout) = timeout {
+        conn.busy_timeout(timeout)?;
+    }
+    Ok(Some(conn))
 }
 
 struct Reader<'a> {
@@ -193,11 +264,10 @@ impl Reader<'_> {
 impl Drop for Reader<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
-            self.pool
-                .idle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(connection);
+            let mut readers = self.pool.readers();
+            let now = Instant::now();
+            readers.idle.push((now, connection));
+            readers.expire(now);
             self.pool.returned.notify_one();
         }
     }
@@ -458,6 +528,49 @@ mod tests {
                 ..Default::default()
             }
         }
+    }
+
+    #[test]
+    fn read_connection_grows_only_when_busy_and_expires_oldest_first() {
+        let f = Fixture::new();
+        let pool = &f.store.reader;
+        assert_eq!(pool.readers().open, 1);
+        let first = pool.checkout().unwrap();
+        let mut second = pool.checkout().unwrap();
+        assert_eq!(pool.readers().open, 2);
+        assert_eq!(
+            second
+                .connection()
+                .pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            -512
+        );
+        second
+            .connection()
+            .pragma_update(None, "cache_size", -511)
+            .unwrap();
+        drop(first);
+        drop(second);
+
+        let mut latest = pool.checkout().unwrap();
+        let cache_size = |conn: &Connection| {
+            conn.pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(cache_size(latest.connection()), -511);
+        {
+            let mut state = pool.readers();
+            state.idle[0].0 -= READER_IDLE_LIMIT;
+            assert_eq!(cache_size(&state.idle[0].1), -512);
+        }
+        drop(latest);
+        assert_eq!(pool.readers().open, 1);
+
+        let mut state = pool.readers();
+        let expired = state.idle[0].0 + READER_IDLE_LIMIT;
+        state.expire(expired);
+        assert_eq!(state.open, 1, "the last reader stays open");
+        assert_eq!(cache_size(&state.idle[0].1), -511);
     }
 
     #[test]
