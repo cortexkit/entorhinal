@@ -383,7 +383,7 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     );
     assert_eq!(
         plan.report["summary"][0],
-        "Sync this computer with your other computers? 1 Fonso stays in the old group."
+        "Sync this computer with your other computers? 1 Fonso stays where it is now."
     );
 }
 

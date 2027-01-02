@@ -473,8 +473,8 @@ fn join_question(agents: usize, projects: usize, staying: usize, computers: &[St
     };
     match staying {
         0 => {}
-        1 => question.push_str(" 1 Fonso stays in the old group."),
-        n => question.push_str(&format!(" {n} Fonsos stay in the old group.")),
+        1 => question.push_str(" 1 Fonso stays where it is now."),
+        n => question.push_str(&format!(" {n} Fonsos stay where they are now.")),
     }
     question
 }
@@ -500,7 +500,7 @@ fn join_question_omits_empty_counts() {
     );
     assert_eq!(
         join_question(1, 0, 2, &computers),
-        "Sync this computer's 1 Fonso with Studio and Workshop? 2 Fonsos stay in the old group."
+        "Sync this computer's 1 Fonso with Studio and Workshop? 2 Fonsos stay where they are now."
     );
 }
 

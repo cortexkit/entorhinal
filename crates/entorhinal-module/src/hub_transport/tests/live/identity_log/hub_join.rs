@@ -829,7 +829,7 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["fleet_computers"], json!(["Studio"]));
     assert_eq!(
         report["summary"][0],
-        "Sync this computer's 3 Fonsos and 2 projects with Studio? 1 Fonso stays in the old group."
+        "Sync this computer's 3 Fonsos and 2 projects with Studio? 1 Fonso stays where it is now."
     );
     assert_eq!(
         report["staying"],
