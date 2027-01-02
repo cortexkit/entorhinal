@@ -92,6 +92,8 @@ pub mod placement;
 mod project_move;
 mod project_unplace;
 pub use agent::supervisors::CrossingLink;
+#[cfg(feature = "test-fixtures")]
+mod memory_benchmark;
 mod read_connection;
 pub mod record_creation;
 pub mod register_many;
