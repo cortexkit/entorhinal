@@ -185,7 +185,10 @@ fn mismatch() -> HandlerError {
 }
 
 fn stale() -> HandlerError {
-    HandlerError::new("reconcile_report_stale", "Split-history report has changed")
+    HandlerError::new(
+        "reconcile_report_stale",
+        "Something changed since this review. Look at it again.",
+    )
 }
 
 fn incomplete() -> HandlerError {
@@ -220,7 +223,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     pub(super) async fn review_reconcile(&self, deadline: Instant) -> Result<Review, HandlerError> {
         timeout_at(deadline, self.review_reconcile_inner(deadline))
             .await
-            .map_err(|_| HandlerError::new("hub_unavailable", "Split-history report timed out"))?
+            .map_err(|_| {
+                HandlerError::new(
+                    "hub_unavailable",
+                    "Comparing this computer with your main computer took too long. Try again.",
+                )
+            })?
     }
 
     /// A change that other computers in the group can't read yet would stop the

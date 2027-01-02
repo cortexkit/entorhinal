@@ -55,7 +55,7 @@ CREATE TABLE pending_reconcile (
 "#;
 
 pub const PERMISSION_RECOVERY_MESSAGE: &str =
-    "Split-history apply waits for Connected Devices permission recovery";
+    "Waiting for Connected Devices to get the shared permissions ready.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -242,7 +242,7 @@ pub(crate) fn require_no_pending_reconcile(conn: &Connection) -> rusqlite::Resul
     })? {
         return Err(refusal(
             "reconcile_in_progress",
-            "Split-history reconciliation is in progress",
+            "This computer is already getting back in sync with your main computer. Wait until that is done.",
         ));
     }
     Ok(())
@@ -257,7 +257,10 @@ fn stale() -> rusqlite::Error {
 }
 
 fn stale_report() -> RegistryError {
-    domain("reconcile_report_stale", "Split-history report has changed")
+    domain(
+        "reconcile_report_stale",
+        "Something changed since this review. Look at it again.",
+    )
 }
 
 fn permission_unavailable() -> rusqlite::Error {

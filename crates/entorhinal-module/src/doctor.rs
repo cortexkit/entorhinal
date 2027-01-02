@@ -349,7 +349,7 @@ fn root_findings(
         if verification.is_some_and(|verified| verified.outdated_root_paths.contains(&root.path)) {
             add(
                 "registry.root_key_outdated",
-                "This project folder still goes by its old name on your other computers. Nothing is lost. You can refresh its shared name.",
+                "This project folder still goes by its old name on your other computers. Nothing is lost. You can give it the new name there, too.",
                 root,
                 None,
             )?;

@@ -247,6 +247,7 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             // Preserve the capability lists as published when these samples
             // were captured, rather than adding later capabilities.
             ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
+                && op != entorhinal_core::mail_assignments::END_ALL_OP
                 && op != entorhinal_core::agent::HEAD_HANDOVER_OP
                 && op != entorhinal_core::hub_store::MEMBER_VOUCH
                 && op != entorhinal_core::catalog_auto_updates::AUDIT_OP
