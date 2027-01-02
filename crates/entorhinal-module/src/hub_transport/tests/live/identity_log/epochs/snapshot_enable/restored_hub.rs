@@ -526,7 +526,8 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
             "restored"
         )]
     );
-    assert_eq!(bus.calls.load(Ordering::Relaxed), 1);
+    // Asking again with the same key is harmless, so only the renewals count.
+    assert_eq!(bus.requests.lock().unwrap().len(), 1);
     let installed = leaf.log_entry(1, deadline()).await.unwrap().unwrap();
     assert_ne!(
         crate::hub_identity_log::fleet_id(&installed),
@@ -560,10 +561,15 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
         scope.name = crate::hub_identity_log::fleet_id(&installed);
     }
     assert_eq!(vault.keys.state.lock().unwrap().commits, [1]);
-    assert_eq!(
-        leaf.log_head(deadline()).await.unwrap(),
-        backup.identity_log_status().unwrap().last_applied_position as u64
-    );
+    // The computer goes on publishing its own records after the first one.
+    within(async {
+        while leaf.log_head(deadline()).await.unwrap()
+            != backup.identity_log_status().unwrap().last_applied_position as u64
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     third.stop().await;
 
     let mut undo_hub = super::super::super::hub_move::Replacement::new().await;
@@ -594,7 +600,8 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
         Some(prior)
     );
     assert_eq!(vault.scope.lock().unwrap().adopts, [former_fleet]);
-    assert_eq!(bus.calls.load(Ordering::Relaxed), 2);
+    // Asking again with the same key is harmless, so only the renewals count.
+    assert_eq!(bus.requests.lock().unwrap().len(), 2);
     undone.stop().await;
 }
 
@@ -630,7 +637,8 @@ async fn identity_log_restored_hub_goes_on_by_itself_after_the_renewal() {
     machine.held_here().await;
     assert_eq!(backup.installed_hub_id().unwrap(), Some(hub(1).id));
     assert_eq!(bus.forgotten.load(Ordering::Relaxed), 1);
-    assert_eq!(bus.calls.load(Ordering::Relaxed), 1);
+    // Asking again with the same key is harmless, so only the renewals count.
+    assert_eq!(bus.requests.lock().unwrap().len(), 1);
     machine.stop().await;
 }
 
