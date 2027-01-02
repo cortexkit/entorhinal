@@ -27,6 +27,7 @@ pub(crate) const RESTORE: &str = "agent.restore_watch";
 pub(crate) const CATALOG: &str = "catalog.status_watch";
 pub(crate) const CATALOG_INSTALLED: &str = "catalog.installed_watch";
 pub(crate) const PROJECT_COMPUTERS: &str = "project.computers_watch";
+pub(crate) const COMPUTER_STATE: &str = "computer.state_watch";
 pub(crate) const SESSIONS: &str = "agent.sessions_watch";
 const NOTICE_LIMIT: usize = 192 * 1024;
 const HISTORY_LIMIT: usize = 256;
@@ -271,6 +272,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | CATALOG
             | CATALOG_INSTALLED
             | PROJECT_COMPUTERS
+            | COMPUTER_STATE
             | crate::project_folder::WATCH
             | SESSIONS
             | crate::current_sessions::WATCH
@@ -329,6 +331,7 @@ impl ProjectsHandler {
             let catalog = request.method == CATALOG;
             let installed = request.method == CATALOG_INSTALLED;
             let computers = request.method == PROJECT_COMPUTERS;
+            let computer_state = request.method == COMPUTER_STATE;
             let folders = request.method == crate::project_folder::WATCH;
             let current_sessions = request.method == crate::current_sessions::WATCH;
             let recovery = request.method == crate::hub_recovery::WATCH;
@@ -343,7 +346,7 @@ impl ProjectsHandler {
             let mail = (request.method == crate::mail_assignments::WATCH)
                 .then(|| crate::mail_assignments::watch_agent(request.params.clone()))
                 .transpose()?;
-            if installed || computers || folders || current_sessions {
+            if installed || computers || computer_state || folders || current_sessions {
                 crate::catalog_installed::expect_empty(&request.method, request.params.clone())?;
             }
             let identity = if request.method == IDENTITY || catalog {
@@ -439,6 +442,8 @@ impl ProjectsHandler {
                         self.catalog_installed_watch(transport).await
                     } else if computers {
                         self.project_computers_watch(transport).await
+                    } else if computer_state {
+                        self.computer_state_watch(transport).await
                     } else if let Some(agent) = mail {
                         self.mail_assignments_watch(transport, agent).await
                     } else if folders {
@@ -841,6 +846,61 @@ impl ProjectsHandler {
             seq += 1;
             changed.await;
             debounce(&self.commits).await;
+        }
+    }
+
+    async fn computer_state_watch(
+        &self,
+        transport: &impl WatchTransport,
+    ) -> Result<(), HandlerError> {
+        let reconcile_changed = Arc::new(Notify::new());
+        let wake = reconcile_changed.clone();
+        let listener: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake.notify_waiters());
+        let fence_changed = &self.health.fence.changed;
+        let sql = self.served_hub_sql();
+        let mut previous: Option<(String, String)> = None;
+        let mut seq = 0;
+        loop {
+            let reconcile = reconcile_changed.notified();
+            let fence = fence_changed.notified();
+            tokio::pin!(reconcile, fence);
+            // A transition during the read or a blocked send must trigger
+            // another read even if the watch has not started waiting yet.
+            reconcile.as_mut().enable();
+            fence.as_mut().enable();
+            let wake = listener.clone();
+            let reconcile_token = sql
+                .run(
+                    Instant::now() + crate::catch_up::READ_DEADLINE,
+                    COMPUTER_STATE,
+                    move |store| {
+                        store.listen_for_reconcile_changes(&wake);
+                        Ok(store.hub_reconcile_token()?)
+                    },
+                )
+                .await?;
+            let rest_token = self.health.fence.rest_token(&self.incarnation);
+            let mut changed = Vec::with_capacity(2);
+            if previous
+                .as_ref()
+                .is_none_or(|(token, _)| *token != reconcile_token)
+            {
+                changed.push("reconcile");
+            }
+            if previous
+                .as_ref()
+                .is_none_or(|(_, token)| *token != rest_token)
+            {
+                changed.push("rest");
+            }
+            if !changed.is_empty() {
+                let notice = json!({"kind":"changed","changed":changed,"cursor":{"incarnation":self.incarnation,"seq":seq}});
+                self.notice(transport, notice.clone(), notice).await?;
+                seq += 1;
+            }
+            previous = Some((reconcile_token, rest_token));
+            tokio::select! { _ = reconcile => {}, _ = fence => {} }
+            debounce_any(&[&reconcile_changed, fence_changed]).await;
         }
     }
 

@@ -18,6 +18,7 @@ mod roots;
 mod status;
 pub(crate) use fence::{end as end_fence, V89_RECONCILE_FENCE};
 pub use fence::{FenceHistory, FenceResolution};
+pub(crate) use status::Notifications;
 pub(crate) use status::V82_HUB_RECONCILE_STATUS;
 pub use status::{ReconcileStatus, ReconcileStatusSnapshot};
 #[cfg(test)]

@@ -17,6 +17,24 @@ use super::{
 pub(super) const STATUS: &str = "computer.rest_status";
 pub(super) const END: &str = "computer.end_rest";
 
+pub(super) fn admit_state_watch(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    if admission.flow_id.is_some() {
+        return Err(HandlerError::new(
+            "flow_scope_not_admitted",
+            "computer.state_watch is not admitted on flow routes",
+        ));
+    }
+    if (admission.principal == Some(Principal::Direct) && admission.is_unscoped_local())
+        || (admission.paired_app_device().is_some() && admission.claim_scope().is_none())
+    {
+        return Ok(());
+    }
+    Err(HandlerError::new(
+        "caller_forbidden",
+        "computer.state_watch requires an unscoped Direct or paired desktop route",
+    ))
+}
+
 pub(super) fn admit_end(admission: &RouteAdmission) -> Result<(), HandlerError> {
     super::refuse_flow_write(END, admission.flow_id.as_deref())?;
     if admission.principal != Some(Principal::Direct) || !admission.is_unscoped_local() {

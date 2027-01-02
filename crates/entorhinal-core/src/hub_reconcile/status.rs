@@ -1,5 +1,11 @@
 use super::*;
 use crate::{where_notify::Listener, StoreError};
+use std::sync::{Arc, Mutex, Weak};
+
+type WeakListener = Weak<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Notifications(Arc<Mutex<Vec<WeakListener>>>);
 
 pub(crate) const V82_HUB_RECONCILE_STATUS: &str = r#"
 CREATE TABLE hub_reconcile_status (
@@ -76,10 +82,15 @@ impl RegistryStore {
         })
     }
 
-    /// Install a nonblocking signal shared by store clones. It must not retain
-    /// the store; the publisher reads the committed marker on its own task.
-    pub fn set_reconcile_change_listener(&self, listener: Listener) {
-        *self.reconcile_change_listener.lock().unwrap() = Some(listener);
+    /// Register a nonblocking signal shared by store clones. Readers keep
+    /// their callback alive so a disconnected reader cannot accumulate here.
+    pub fn listen_for_reconcile_changes(&self, listener: &Listener) {
+        let listener = Arc::downgrade(listener);
+        let mut listeners = self.reconcile_notifications.0.lock().unwrap();
+        listeners.retain(|entry| entry.strong_count() > 0);
+        if !listeners.iter().any(|entry| entry.ptr_eq(&listener)) {
+            listeners.push(listener);
+        }
     }
 
     pub(crate) fn with_reconcile_changes<T>(
@@ -118,10 +129,18 @@ impl RegistryStore {
             self.db.with_conn_fenced(work)
         };
         if result.is_ok() && changed {
-            // The publisher may have subscribed during the transaction, before
-            // its startup read could see this commit.
-            let listener = self.reconcile_change_listener.lock().unwrap().clone();
-            if let Some(listener) = listener {
+            // A reader may have subscribed during the transaction, before its
+            // first read could see this commit. Signal the live readers without
+            // holding the listener lock.
+            let listeners = self
+                .reconcile_notifications
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>();
+            for listener in listeners {
                 listener();
             }
         }
