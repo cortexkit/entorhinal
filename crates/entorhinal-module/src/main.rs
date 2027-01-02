@@ -4318,7 +4318,7 @@ fn manifest() -> ModuleManifest {
         "peer-sharing/v1".to_owned(),
         serde_json::Map::from_iter([("shares".to_owned(), json!([{
             "id": "hub-move",
-            "label": "Check this computer during a hub move",
+            "label": "Check this computer before the main computer changes",
             "operations": [hub_move::STATUS],
             "peer_classes": ["computer"],
         }]))]),
@@ -5504,7 +5504,10 @@ mod tests {
             .unwrap();
         assert_eq!(shares.len(), 1);
         assert_eq!(shares[0]["id"], "hub-move");
-        assert_eq!(shares[0]["label"], "Check this computer during a hub move");
+        assert_eq!(
+            shares[0]["label"],
+            "Check this computer before the main computer changes"
+        );
         assert_eq!(shares[0]["operations"], json!([hub_move::STATUS]));
         assert_eq!(shares[0]["peer_classes"], json!(["computer"]));
     }

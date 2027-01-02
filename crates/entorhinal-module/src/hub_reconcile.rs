@@ -145,7 +145,7 @@ pub(super) fn not_needed() -> HandlerError {
 pub(super) fn busy() -> HandlerError {
     HandlerError::new(
         "reconcile_in_progress",
-        "Split-history reconciliation is in progress",
+        "This computer is already getting back in sync with your main computer. Wait until that is done.",
     )
 }
 
@@ -153,7 +153,7 @@ pub(super) fn admit(admission: &RouteAdmission) -> Result<(), HandlerError> {
     if admission.principal != Some(Principal::Direct) || !admission.is_unscoped_local() {
         return Err(HandlerError::new(
             "write_not_permitted",
-            "Split-history reconciliation requires an unscoped Direct operator route",
+            "Only a person at this computer can bring it back in sync.",
         ));
     }
     Ok(())

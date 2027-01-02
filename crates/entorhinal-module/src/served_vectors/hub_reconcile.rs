@@ -133,7 +133,7 @@ async fn hub_reconcile_served_apply_requires_direct_and_does_not_prompt_while_re
     assert_eq!(refused["code"], "permission_recovery_unavailable");
     assert_eq!(
         refused["message"],
-        "Split-history apply waits for Connected Devices permission recovery"
+        "Waiting for Connected Devices to get the shared permissions ready."
     );
     assert!(confirmer.summaries.lock().unwrap().is_empty());
     record(

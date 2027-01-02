@@ -7,7 +7,10 @@ use crate::{catch_up::READ_DEADLINE, hub_identity_log::reconcile::Review, hub_sw
 use super::*;
 
 pub(super) fn stale() -> HandlerError {
-    HandlerError::new("reconcile_report_stale", "Split-history report has changed")
+    HandlerError::new(
+        "reconcile_report_stale",
+        "Something changed since this review. Look at it again.",
+    )
 }
 
 fn planned(item: &Value, request: &Apply) -> bool {
