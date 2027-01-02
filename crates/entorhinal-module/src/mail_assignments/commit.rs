@@ -353,6 +353,13 @@ impl ProjectsHandler {
                     Ok(Err(OperatorConfirmError::Declined)) => {
                         return Err(not_verified("operator_declined", None));
                     }
+                    Ok(Err(OperatorConfirmError::DeclinedRecently { retry_after_ms })) => {
+                        let mut refusal = not_verified("operator_declined", None);
+                        let mut detail = crate::agent_ops::backoff_detail(retry_after_ms);
+                        detail["cause"] = json!("operator_declined");
+                        refusal.detail = Some(detail);
+                        return Err(refusal);
+                    }
                     Ok(Err(OperatorConfirmError::PresenceUnavailableWithReason(reason))) => {
                         return Err(not_verified("operator_presence_unavailable", Some(reason)));
                     }

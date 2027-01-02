@@ -89,6 +89,7 @@ struct Prompt {
     calls: Mutex<Vec<(RouteKey, String)>>,
     words: Mutex<Option<Value>>,
     decline: AtomicBool,
+    declined_recently: AtomicBool,
     unavailable: AtomicBool,
     on_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -108,6 +109,10 @@ impl OperatorConfirmer for Prompt {
             Err(OperatorConfirmError::PresenceUnavailable)
         } else if self.decline.load(Ordering::Acquire) {
             Err(OperatorConfirmError::Declined)
+        } else if self.declined_recently.load(Ordering::Acquire) {
+            Err(OperatorConfirmError::DeclinedRecently {
+                retry_after_ms: Some(4_000),
+            })
         } else {
             Ok(())
         }

@@ -39,6 +39,10 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OperatorConfirmError {
     Declined,
+    /// Nobody was asked, because the last question was cancelled moments ago.
+    DeclinedRecently {
+        retry_after_ms: Option<u64>,
+    },
     PresenceUnavailable,
     PresenceUnavailableWithReason(&'static str),
     PresenceUnsupportedPlatform,
@@ -49,6 +53,9 @@ pub(super) const CONFIRMATION_UNAVAILABLE_MESSAGE: &str =
     "Not changed. Verifying it's you didn't complete.";
 
 pub(super) const OPERATOR_DECLINED_MESSAGE: &str = "Not changed. You declined Verify it's you.";
+
+const OPERATOR_BACKOFF_MESSAGE: &str =
+    "Not changed. Verify it's you was just cancelled. Wait a moment, then try again.";
 
 #[async_trait]
 pub(super) trait OperatorConfirmer: Send + Sync {
@@ -160,6 +167,9 @@ fn map_operator_confirmation(
     match result {
         Ok(()) => Ok(()),
         Err(SdkConfirmError::Declined) => Err(OperatorConfirmError::Declined),
+        Err(SdkConfirmError::Backoff { retry_after_ms }) => {
+            Err(OperatorConfirmError::DeclinedRecently { retry_after_ms })
+        }
         Err(SdkConfirmError::Unsupported) => Err(OperatorConfirmError::Unsupported),
         Err(SdkConfirmError::PresenceUnsupportedPlatform) => {
             Err(OperatorConfirmError::PresenceUnsupportedPlatform)
@@ -188,10 +198,22 @@ fn map_operator_confirmation(
     }
 }
 
+/// The same reason as the daemon's own refusal has.
+pub(super) fn backoff_detail(retry_after_ms: Option<u64>) -> Value {
+    let mut detail = serde_json::json!({"reason": "backoff"});
+    if let Some(wait) = retry_after_ms {
+        detail["retry_after_ms"] = wait.into();
+    }
+    detail
+}
+
 impl From<OperatorConfirmError> for HandlerError {
     fn from(error: OperatorConfirmError) -> Self {
         let (code, message) = match error {
             OperatorConfirmError::Declined => ("operator_declined", OPERATOR_DECLINED_MESSAGE),
+            OperatorConfirmError::DeclinedRecently { .. } => {
+                ("operator_declined", OPERATOR_BACKOFF_MESSAGE)
+            }
             OperatorConfirmError::PresenceUnavailable
             | OperatorConfirmError::PresenceUnavailableWithReason(_)
             | OperatorConfirmError::PresenceUnsupportedPlatform => (
@@ -205,11 +227,17 @@ impl From<OperatorConfirmError> for HandlerError {
         };
         let mut refusal = HandlerError::new(code, message);
         refusal.detail = match error {
-            OperatorConfirmError::PresenceUnsupportedPlatform => Some("unsupported_platform"),
-            OperatorConfirmError::PresenceUnavailableWithReason(reason) => Some(reason),
+            OperatorConfirmError::PresenceUnsupportedPlatform => {
+                Some(serde_json::json!({"reason": "unsupported_platform"}))
+            }
+            OperatorConfirmError::PresenceUnavailableWithReason(reason) => {
+                Some(serde_json::json!({"reason": reason}))
+            }
+            OperatorConfirmError::DeclinedRecently { retry_after_ms } => {
+                Some(backoff_detail(retry_after_ms))
+            }
             _ => None,
-        }
-        .map(|reason| serde_json::json!({"reason": reason}));
+        };
         refusal
     }
 }
@@ -888,6 +916,14 @@ pub(crate) mod tests {
         for (error, expected) in [
             (SdkConfirmError::Declined, OperatorConfirmError::Declined),
             (
+                SdkConfirmError::Backoff {
+                    retry_after_ms: Some(4_000),
+                },
+                OperatorConfirmError::DeclinedRecently {
+                    retry_after_ms: Some(4_000),
+                },
+            ),
+            (
                 SdkConfirmError::PresenceUnavailable,
                 OperatorConfirmError::PresenceUnavailable,
             ),
@@ -925,6 +961,18 @@ pub(crate) mod tests {
                 Err(expected),
                 "{error:?}"
             );
+        }
+        for (retry_after_ms, detail) in [
+            (
+                Some(4_000),
+                json!({"reason":"backoff","retry_after_ms":4_000}),
+            ),
+            (None, json!({"reason":"backoff"})),
+        ] {
+            let refusal =
+                HandlerError::from(OperatorConfirmError::DeclinedRecently { retry_after_ms });
+            assert_eq!(refusal.code, "operator_declined");
+            assert_eq!(refusal.detail, Some(detail));
         }
     }
 
@@ -1807,6 +1855,7 @@ pub(crate) mod tests {
                         || crate::hub_join::WRITES.contains(method)
                         || crate::hub_reconcile::WRITES.contains(method)
                         || *method == crate::project_pack::SEED
+                        || crate::themes::METHODS.contains(method)
                         || crate::catalog_ops::WRITES
                             .iter()
                             .chain(std::iter::once(&crate::catalog_publish::PUBLISH))
@@ -1830,7 +1879,10 @@ pub(crate) mod tests {
                             CALLER,
                             method,
                             Value::Null,
-                            if folder_job_write || registration_remove {
+                            if folder_job_write
+                                || registration_remove
+                                || crate::themes::METHODS.contains(method)
+                            {
                                 "caller_forbidden"
                             } else {
                                 "write_not_permitted"

@@ -1861,7 +1861,8 @@ archive operations, only `agent.archive_targets` is advertised to paired phones.
 Each new paired-device write needs confirmation on the asking device. The
 prompt names the answering computer and the asking device. The trusted local
 desktop exception does not apply. Flow-scoped writes stay refused.
-`operator_declined` means no approval was given; `operator_presence_unavailable`
+`operator_declined` means no approval was given (with `detail: {reason: "backoff", retry_after_ms?}` nobody was asked, because the last
+question was cancelled moments ago); `operator_presence_unavailable`
 may carry a `detail.reason` when the daemon SDK exposes one. On a paired-desktop
 route the holder names why its check could not run: `no_key` when the asking
 desktop has no approval key on the holder (set up approvals with that computer

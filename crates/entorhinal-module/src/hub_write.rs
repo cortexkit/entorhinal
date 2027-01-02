@@ -799,7 +799,9 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
         next: Option<NextStep<'_>>,
         deadline: Instant,
     ) -> Result<Landed, HandlerError> {
-        self.run_inner(request, first, next, None, deadline).await
+        // A write is the deepest part of joining and key changes. On the heap,
+        // it doesn't count towards every caller's share of the thread's stack.
+        Box::pin(self.run_inner(request, first, next, None, deadline)).await
     }
 
     pub(super) async fn run_local(

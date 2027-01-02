@@ -8,7 +8,7 @@ Caller admission rules reflected by these recordings:
 - Provider routes (`mail.restrictions`, `mail.access`, `mail.restriction_ack`): require unscoped local `reserved:<module_id>` declaring `mail-source/v1`.
 - Active-owner feed (`mail.active`): requires unscoped local `reserved:basal` or `reserved:prefrontal`.
 
-## Recordings (36 files)
+## Recordings
 
 ### Operator (`direct` + `operator_app: "alfonso-desktop"`)
 - `prepare-assign.json`: first mailbox assignment (`needs_presence: true`, `rule_change: "none"`).
@@ -78,6 +78,7 @@ Caller admission rules reflected by these recordings:
 - `restrictions-offline.json`: the same rows after the hub's subscription was lost, with `sync_state: "offline"`. It stays `offline` until everything the hub held at the new connection is applied.
 - `access-pending-apple-mail.json`: a pending assignment has no `effective_ms` and an empty `history`.
 - `commit-not-verified-declined.json`: the person declined; `detail.cause` is `operator_declined`.
+- `commit-not-verified-just-cancelled.json`: nobody was asked, because the last check was cancelled moments ago; `detail` has the same `cause` with `reason: "backoff"`, and `retry_after_ms` if it's known.
 - `commit-not-verified-not-shown.json`: no answer came from the person; `detail.cause` is `operator_presence_unavailable`, with `reason` when one is known. A closed route answers `route_closed`.
 
 ### Ending all assigned addresses (10 additional recordings)
