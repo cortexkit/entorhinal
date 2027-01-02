@@ -384,6 +384,8 @@ fn seed_hub_tables(store: &RegistryStore) {
          INSERT INTO hub_move_admission(request_key,hold_until_ms) VALUES('move-hub-1',999999);
         INSERT INTO hub_move_receipt VALUES('move-receipt-1',1,'hub-target');
         INSERT INTO hub_move_committed_hold VALUES(1,'move-receipt-1');
+        INSERT INTO hub_own_start VALUES(1,'move-receipt-1',0,'hub-old','fleet-old',NULL,NULL);
+        INSERT INTO first_list_place VALUES('agent-1','box',2,NULL);
         INSERT INTO hub_leave_reservation(id,request_key,reservation_id,join_id,hub_id,installed_hub_id,fleet_id)
             VALUES(1,'leave-req-1','res-1','join-1','hub-new','hub-old','fleet-new');
         INSERT INTO hub_recovery_record(key,kind,incident_id,signer,envelope,body_sha256,state)
