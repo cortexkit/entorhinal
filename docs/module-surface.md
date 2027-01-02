@@ -38,6 +38,15 @@ computer ID during registration, so the offline check cannot tell whether
 the store belongs to another computer; `ck health entorhinal` reports this
 while the module runs.
 
+Until adoption, changes to a copied store refuse `store_from_another_machine`:
+"This database comes from another computer. You can read it here, but nothing
+can be changed yet." `store.adopt {same_machine?}` requires an unscoped Direct
+operator and confirmation. Unless `same_machine` is true, a previously shared
+store requires a live read of the same first entry in its shared list before
+and after confirmation. If the read can't prove this, the operation refuses
+`shared_list_not_reached` with a `wait` cause in `detail.causes` and leaves the
+database unchanged.
+
 ## Placement facts
 
 - `placement.read {after?, limit?}` is open to every principal and uses the read

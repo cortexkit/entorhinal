@@ -1528,7 +1528,12 @@ impl CallFailure {
                 } else {
                     message
                 };
-                (EXIT_REFUSED, format!("{code}: {message}"))
+                let hint = if code == "store_from_another_machine" {
+                    "\nTo use it here, run: ck projects adopt-store"
+                } else {
+                    ""
+                };
+                (EXIT_REFUSED, format!("{code}: {message}{hint}"))
             }
             Self::MissingTargetFolder { code, message, .. } => {
                 (EXIT_REFUSED, format!("{code}: {message}"))
@@ -3626,6 +3631,17 @@ mod tests {
             parse_as(Face::Agents, &["adopt-store", "--same-machine"]),
             Invocation::Refuse(_)
         ));
+    }
+
+    #[test]
+    fn adopt_store_hint_is_added_to_the_cli_refusal() {
+        let (exit, message) = CallFailure::Refused {
+            code: "store_from_another_machine".into(),
+            message: crate::store_origin::FOREIGN_MESSAGE.into(),
+        }
+        .display();
+        assert_eq!(exit, EXIT_REFUSED);
+        assert_eq!(message, "store_from_another_machine: This database comes from another computer. You can read it here, but nothing can be changed yet.\nTo use it here, run: ck projects adopt-store");
     }
 
     #[test]

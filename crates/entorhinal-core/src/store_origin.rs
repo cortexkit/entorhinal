@@ -255,6 +255,17 @@ impl RegistryStore {
             .map_err(RegistryError::Store)
     }
 
+    /// Counts the local records the adoption confirmation is about to describe.
+    pub fn adoption_counts(&self) -> Result<(i64, i64), RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM project), (SELECT COUNT(*) FROM agent)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+    }
+
     /// Called only after module admission and operator confirmation. Unless
     /// `same_machine` is set, the adoption journal entry and state clearing
     /// commit atomically with the new provenance. The journal itself is kept.

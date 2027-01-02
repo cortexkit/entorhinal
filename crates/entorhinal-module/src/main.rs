@@ -2254,7 +2254,7 @@ impl ModuleHandler for ProjectsHandler {
                 Some("The Fonsos and Projects store isn't open.".to_owned()),
             )
         } else if self.health.origin.is_foreign() {
-            degraded("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
+            degraded(store_origin::FOREIGN_MESSAGE)
         } else if self.health.log_state.load(Ordering::Relaxed) != 0
             || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
         {

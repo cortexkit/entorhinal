@@ -4,6 +4,8 @@ use super::*;
 use std::sync::OnceLock;
 
 pub(super) const ADOPT: &str = "store.adopt";
+pub(super) const FOREIGN_MESSAGE: &str =
+    "This database comes from another computer. You can read it here, but nothing can be changed yet.";
 
 #[derive(Default)]
 pub(super) struct Origin {
@@ -62,21 +64,51 @@ impl Origin {
     }
 }
 
-fn adoption_summary(old: &str, daemon: &str, action: &str) -> String {
-    use entorhinal_core::prompt_text::escape_untrusted as escape;
-    format!(
-        "Adopt store {} on {}: {action}.",
-        escape(old),
-        escape(daemon)
-    )
+fn adoption_summary(sharing: bool, projects: i64, fonsos: i64) -> String {
+    let mut summary = "Use the copied database on this computer? ".to_owned();
+    let counted = |count, singular, plural| match count {
+        0 => None,
+        1 => Some(format!("1 {singular}")),
+        _ => Some(format!("{count} {plural}")),
+    };
+    let projects_text = counted(projects, "project", "projects");
+    if sharing {
+        let subjects = [projects_text, counted(fonsos, "Fonso", "Fonsos")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if !subjects.is_empty() {
+            let verb = if (projects, fonsos) == (1, 0) || (projects, fonsos) == (0, 1) {
+                "comes"
+            } else {
+                "come"
+            };
+            summary.push_str(&format!(
+                "{} {verb} back from your shared list. ",
+                subjects.join(" and ")
+            ));
+        }
+        summary
+            .push_str("Folder links, approvals and permissions of the other computer are removed.");
+    } else {
+        if let Some(subject) = projects_text {
+            let verb = if projects == 1 { "stays" } else { "stay" };
+            summary.push_str(&format!("{subject} {verb}. "));
+        }
+        summary
+            .push_str("Folder links' approvals and permissions of the other computer are removed.");
+    }
+    summary
 }
 
-#[test]
-fn prompt_text_store_adoption_escapes_both_ids() {
-    entorhinal_core::prompt_text::fixtures::assert_prompt(
-        "Adopt store Sample Name on Sample Name: nothing is cleared.",
-        |name| adoption_summary(name, name, "nothing is cleared"),
-    );
+fn shared_list_not_reached() -> HandlerError {
+    use cortexkit_causes::{Cause, Group};
+    let code = "shared_list_not_reached";
+    HandlerError {
+        code: code.into(),
+        message: "This database shared its projects and Fonsos with other computers, and none of them can be reached. Nothing was changed. Connect this computer with one of them first, or bring your backup back.".into(),
+        detail: Some(json!({"causes": [Cause::new(code, Group::WAIT).with_module(MODULE_ID)]})),
+    }
 }
 
 impl ProjectsHandler {
@@ -130,7 +162,7 @@ impl ProjectsHandler {
         if self.health.origin.is_foreign() {
             return Err(HandlerError {
                 code: "store_from_another_machine".into(),
-                message: "store belongs to another machine; use ck projects adopt-store".into(),
+                message: FOREIGN_MESSAGE.into(),
                 detail: Some(
                     json!({"storeMachineId":self.health.origin.store_id(),"daemonMachineId":self.health.origin.daemon_id()}),
                 ),
@@ -154,6 +186,24 @@ impl ProjectsHandler {
             self.admit_store_write()?;
         }
         Ok(())
+    }
+
+    async fn prove_shared_list(
+        &self,
+        store: &RegistryStore,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), HandlerError> {
+        let local = store.hub_log_wire(1)?.ok_or_else(shared_list_not_reached)?;
+        let switch = self
+            .hub_switch
+            .as_ref()
+            .ok_or_else(shared_list_not_reached)?;
+        // A foreign store must not follow the log. Read directly from the
+        // connected hub without installing a follower or using cached entries.
+        match tokio::time::timeout_at(deadline, switch.first_log_entry(deadline)).await {
+            Ok(Ok(Some(first))) if first == local => Ok(()),
+            _ => Err(shared_list_not_reached()),
+        }
     }
 
     pub(super) async fn adopt_store(
@@ -188,27 +238,27 @@ impl ProjectsHandler {
             .origin
             .daemon_id()
             .expect("foreign requires daemon id");
-        let old = self
-            .health
-            .origin
-            .store_id()
-            .expect("foreign requires store id");
         let store = self.with_store(|s| Ok(s.clone()))?;
-        let sharing = store
-            .identity_log_status()
-            .map_err(|e| HandlerError::new("storage_error", e.to_string()))?
-            .state
-            != "disabled";
-        let action = if request.same_machine {
-            "nothing is cleared"
-        } else if sharing {
-            "reset registry; rejoin the shared log afterwards"
+        let deadline = received + crate::shared_write::OPERATOR_BOUND;
+        let same_machine = request.same_machine;
+        let sharing = !same_machine && store.identity_log_status()?.state != "disabled";
+        let summary = if same_machine {
+            "Use this database on this computer again? Nothing is removed.".to_owned()
         } else {
-            "keep projects; clear local authority and execution state"
+            if sharing {
+                self.prove_shared_list(&store, received + crate::catch_up::READ_DEADLINE)
+                    .await?;
+            }
+            let (projects, fonsos) = store.adoption_counts()?;
+            adoption_summary(sharing, projects, fonsos)
         };
-        let summary = adoption_summary(old, daemon, action);
         let mut guard = agent_ops::ConfirmationGuard::take(&self.confirmation_slot, key)?;
-        let deadline = received + Duration::from_secs(270);
+        if !self.health.origin.is_foreign() {
+            return Err(HandlerError::new(
+                "store_not_foreign",
+                "store was already adopted",
+            ));
+        }
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
@@ -232,7 +282,19 @@ impl ProjectsHandler {
             ));
         }
         let store = self.with_store(|s| Ok(s.clone()))?;
-        let same_machine = request.same_machine;
+        if sharing {
+            self.prove_shared_list(
+                &store,
+                deadline.min(tokio::time::Instant::now() + crate::catch_up::READ_DEADLINE),
+            )
+            .await?;
+            if *guard.cancelled.borrow()
+                || !self.route_admissions().contains_key(&key)
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Err(agent_ops::OperatorConfirmError::Declined.into());
+            }
+        }
         let id = daemon.to_owned();
         let now = (self.clock)();
         let worker_store = store.clone();

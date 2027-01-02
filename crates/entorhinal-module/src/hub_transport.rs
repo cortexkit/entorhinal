@@ -696,6 +696,22 @@ impl Hub {
         }
     }
 
+    pub(super) async fn first_log_entry(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        let binding = self.open(deadline).await.map_err(|e| unavailable(&e.0))?;
+        let first = binding.session.log_entry(1, deadline).await?;
+        // A reply from a replaced connection does not identify the current hub.
+        if binding
+            .changes
+            .is_some_and(|changes| changes.has_changed().unwrap_or(true))
+        {
+            return Err(unavailable("hub_connection_changed"));
+        }
+        Ok(first)
+    }
+
     pub(super) fn epoch_watch(self: &Arc<Self>, own_box: String) -> Feed<KvDelivery> {
         let hub = self.clone();
         Feed::epoch(self.health.clone(), move |_| {

@@ -6,6 +6,7 @@ const OLD: &str = "11111111111111111111111111111111";
 const NEW: &str = "22222222222222222222222222222222";
 const DIRECT: RouteKey = (70, 1);
 const CORE: RouteKey = (71, 1);
+const FIRST_ENTRY: &[u8] = b"first entry of the copied store's list";
 
 struct Fixture {
     handler: ProjectsHandler,
@@ -15,6 +16,10 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(recorded: Option<&str>, daemon: Option<&str>) -> Self {
+        Self::with_projects(recorded, daemon, 0).await
+    }
+
+    async fn with_projects(recorded: Option<&str>, daemon: Option<&str>, projects: u64) -> Self {
         let (dir, descriptor) = crate::tests::scratch_descriptor("store-origin");
         let store = RegistryStore::open(&descriptor).unwrap();
         store
@@ -25,6 +30,14 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned();
+        for i in 0..projects {
+            store
+                .register(entorhinal_core::RegisterRequest {
+                    name: format!("Project {i}"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
         if let Some(id) = recorded {
             store.check_store_origin(Some(id), 1).unwrap();
         }
@@ -67,6 +80,17 @@ impl Fixture {
             unreachable!()
         };
         Connection::open(path).unwrap()
+    }
+
+    fn seed_shared_list(&self) {
+        let conn = self.conn();
+        conn.execute("UPDATE identity_log_state SET state='enabled'", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO hub_log_entry (position, bytes) VALUES (1, ?1)",
+            [FIRST_ENTRY],
+        )
+        .unwrap();
     }
     async fn stop(self) {
         crate::tests::stop_store_tasks(&self.handler).await;
@@ -126,7 +150,6 @@ impl agent_ops::OperatorConfirmer for Confirm {
         _: RouteKey,
     ) -> Result<(), agent_ops::OperatorConfirmError> {
         assert!(summary.chars().count() <= 200);
-        assert!(summary.contains(OLD) && summary.contains(NEW));
         self.summaries.lock().unwrap().push(summary.into());
         if self.declined {
             Err(agent_ops::OperatorConfirmError::Declined)
@@ -360,7 +383,7 @@ async fn foreign_store_starts_no_machine_background_work_and_health_is_lock_free
     assert_eq!(health.status, HealthStatus::Degraded);
     assert_eq!(
         health.summary.as_deref(),
-        Some("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
+        Some("This database comes from another computer. You can read it here, but nothing can be changed yet.")
     );
     let metrics = health.metrics.unwrap();
     assert_eq!(metrics["storeOrigin"], "foreign");
@@ -415,7 +438,7 @@ async fn foreign_store_where_many_watch_and_role_never_hold_here() {
 
 #[tokio::test]
 async fn adopt_store_confirmed_clears_self_identity_and_readmits_writes() {
-    let mut f = Fixture::new(Some(OLD), Some(NEW)).await;
+    let mut f = Fixture::with_projects(Some(OLD), Some(NEW), 2).await;
     let confirm = Arc::new(Confirm {
         declined: false,
         summaries: Mutex::default(),
@@ -435,7 +458,10 @@ async fn adopt_store_confirmed_clears_self_identity_and_readmits_writes() {
         f.handler.health().await.metrics.unwrap()["storeOrigin"],
         "this_machine"
     );
-    assert!(confirm.summaries.lock().unwrap()[0].contains("keep projects"));
+    assert_eq!(
+        confirm.summaries.lock().unwrap()[0],
+        "Use the copied database on this computer? 2 projects stay. Folder links' approvals and permissions of the other computer are removed."
+    );
     assert!(f.handler.with_store(|s| s.verify()).unwrap().ok);
     refused(f.call(ADOPT, json!({}), DIRECT).await, "store_not_foreign");
     refused(
@@ -473,7 +499,10 @@ async fn adopt_store_declined_and_non_direct_change_nothing_same_machine_keeps_a
     });
     f.handler.operator_confirmer = confirm.clone();
     result(f.call(ADOPT, json!({"same_machine":true}), DIRECT).await);
-    assert!(confirm.summaries.lock().unwrap()[0].contains("nothing is cleared"));
+    assert_eq!(
+        confirm.summaries.lock().unwrap()[0],
+        "Use this database on this computer again? Nothing is removed."
+    );
     assert_eq!(
         f.handler
             .with_store(RegistryStore::persisted_self_author)
@@ -486,6 +515,183 @@ async fn adopt_store_declined_and_non_direct_change_nothing_same_machine_keeps_a
         before
     );
     f.stop().await;
+}
+
+enum SharedAnswer {
+    Entry(&'static [u8]),
+    Empty,
+    Unreachable,
+    Stalled,
+}
+
+struct SharedProbe {
+    answers: Mutex<std::collections::VecDeque<SharedAnswer>>,
+    reads: std::sync::atomic::AtomicUsize,
+    confirm: Arc<Confirm>,
+}
+
+#[async_trait]
+impl crate::hub_switch::Probe for SharedProbe {
+    fn activate(&self) {
+        assert_eq!(self.confirm.summaries.lock().unwrap().len(), 1);
+    }
+
+    async fn head(&self, _: tokio::time::Instant) -> Result<u64, HandlerError> {
+        Err(crate::hub_leave::not_ready())
+    }
+
+    async fn local_box(&self, _: tokio::time::Instant) -> Result<String, HandlerError> {
+        panic!("a log read does not need a local signing identity");
+    }
+
+    async fn first_log_entry(
+        &self,
+        _: tokio::time::Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        let prior_reads = self.reads.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(self.confirm.summaries.lock().unwrap().len(), prior_reads);
+        let answer = self.answers.lock().unwrap().pop_front().unwrap();
+        match answer {
+            SharedAnswer::Entry(bytes) => Ok(Some(bytes.to_vec())),
+            SharedAnswer::Empty => Ok(None),
+            SharedAnswer::Unreachable => Err(crate::hub_leave::not_ready()),
+            SharedAnswer::Stalled => std::future::pending().await,
+        }
+    }
+}
+
+async fn shared_adoption_fixture(
+    answers: Option<Vec<SharedAnswer>>,
+) -> (Fixture, Arc<Confirm>, Option<Arc<SharedProbe>>) {
+    let mut f = Fixture::with_projects(Some(OLD), Some(NEW), 2).await;
+    f.seed_shared_list();
+    let confirm = Arc::new(Confirm {
+        declined: false,
+        summaries: Mutex::default(),
+    });
+    let probe = answers.map(|answers| {
+        Arc::new(SharedProbe {
+            answers: Mutex::new(answers.into()),
+            reads: Default::default(),
+            confirm: confirm.clone(),
+        })
+    });
+    f.handler.hub_switch = probe
+        .clone()
+        .map(|probe| crate::hub_switch::Switch::with_probe(probe));
+    f.handler.operator_confirmer = confirm.clone();
+    (f, confirm, probe)
+}
+
+async fn assert_shared_adoption_refused(f: &Fixture) {
+    let before = f.handler.with_store(RegistryStore::generation).unwrap();
+    let outcome = f.call(ADOPT, json!({}), DIRECT).await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+        panic!("expected a refusal for the shared list, got {outcome:?}");
+    };
+    assert_eq!(code, "shared_list_not_reached");
+    assert_eq!(
+        detail,
+        json!({"causes":[{"module":"entorhinal","code":"shared_list_not_reached","group":"wait"}]})
+    );
+    assert!(f.handler.health.origin.is_foreign());
+    assert_eq!(
+        f.handler.with_store(RegistryStore::generation).unwrap(),
+        before
+    );
+    assert_eq!(
+        f.handler
+            .with_store(RegistryStore::adoption_counts)
+            .unwrap(),
+        (2, 1)
+    );
+}
+
+#[tokio::test]
+async fn adopt_shared_store_without_proof_refuses_before_prompting() {
+    for answers in [
+        None,
+        Some(vec![SharedAnswer::Unreachable]),
+        Some(vec![SharedAnswer::Empty]),
+        Some(vec![SharedAnswer::Entry(b"first entry of another list")]),
+        Some(vec![SharedAnswer::Stalled]),
+    ] {
+        let (f, confirm, probe) = shared_adoption_fixture(answers).await;
+        tokio::time::pause();
+        assert_shared_adoption_refused(&f).await;
+        tokio::time::resume();
+        assert!(confirm.summaries.lock().unwrap().is_empty());
+        if let Some(probe) = probe {
+            assert_eq!(probe.reads.load(Ordering::Relaxed), 1);
+        }
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn adopt_shared_store_refuses_if_hub_is_lost_after_confirmation() {
+    let (f, confirm, probe) = shared_adoption_fixture(Some(vec![
+        SharedAnswer::Entry(FIRST_ENTRY),
+        SharedAnswer::Unreachable,
+    ]))
+    .await;
+    assert_shared_adoption_refused(&f).await;
+    assert_eq!(confirm.summaries.lock().unwrap().len(), 1);
+    assert_eq!(probe.unwrap().reads.load(Ordering::Relaxed), 2);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn adopt_shared_store_with_proof_reads_before_and_after_the_counted_question() {
+    let (f, confirm, probe) = shared_adoption_fixture(Some(vec![
+        SharedAnswer::Entry(FIRST_ENTRY),
+        SharedAnswer::Entry(FIRST_ENTRY),
+    ]))
+    .await;
+    assert_eq!(
+        f.handler
+            .with_store(RegistryStore::adoption_counts)
+            .unwrap(),
+        (2, 1)
+    );
+    assert_eq!(
+        result(f.call(ADOPT, json!({}), DIRECT).await)["storeOrigin"],
+        "this_machine"
+    );
+    assert_eq!(probe.unwrap().reads.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        confirm.summaries.lock().unwrap().as_slice(),
+        ["Use the copied database on this computer? 2 projects and 1 Fonso come back from your shared list. Folder links, approvals and permissions of the other computer are removed."]
+    );
+    assert_eq!(
+        f.handler
+            .with_store(RegistryStore::adoption_counts)
+            .unwrap(),
+        (0, 0)
+    );
+    f.stop().await;
+}
+
+#[test]
+fn adopt_store_question_omits_zero_counts_and_agrees_with_singular_counts() {
+    for (sharing, projects, fonsos, count_text) in [
+        (true, 0, 0, ""),
+        (true, 1, 0, "1 project comes back from your shared list. "),
+        (true, 0, 1, "1 Fonso comes back from your shared list. "),
+        (true, 0, 5, "5 Fonsos come back from your shared list. "),
+        (false, 0, 5, ""),
+        (false, 1, 5, "1 project stays. "),
+    ] {
+        let removal = if sharing {
+            "Folder links, approvals and permissions of the other computer are removed."
+        } else {
+            "Folder links' approvals and permissions of the other computer are removed."
+        };
+        assert_eq!(
+            adoption_summary(sharing, projects, fonsos),
+            format!("Use the copied database on this computer? {count_text}{removal}")
+        );
+    }
 }
 
 struct ServedScratch {
@@ -583,7 +789,10 @@ async fn adopt_store_uses_real_sdk_confirmation_on_fake_daemon() {
         );
         let requests: Vec<_> = module.confirm_requests().collect();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].1.summary.contains(OLD) && requests[0].1.summary.contains(NEW));
+        assert_eq!(
+            requests[0].1.summary,
+            "Use the copied database on this computer? Folder links' approvals and permissions of the other computer are removed."
+        );
         assert!(requests[0].1.summary.chars().count() <= 200);
         assert_eq!(
             (requests[0].1.route_channel, requests[0].1.route_epoch),

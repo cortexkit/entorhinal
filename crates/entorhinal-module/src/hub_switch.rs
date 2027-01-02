@@ -58,6 +58,10 @@ pub(super) struct Switch {
 pub(super) trait Probe: Send + Sync {
     fn activate(&self);
     async fn head(&self, deadline: Instant) -> Result<u64, HandlerError>;
+    async fn first_log_entry(&self, deadline: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+        let (hub, _) = self.transport().ok_or_else(crate::hub_leave::not_ready)?;
+        hub.first_log_entry(deadline).await
+    }
     async fn local_box(&self, deadline: Instant) -> Result<String, HandlerError>;
     fn transport(&self) -> Option<(&Arc<Hub>, &Arc<Callosum>)> {
         None
@@ -235,6 +239,13 @@ impl Runtime {
 }
 
 impl Switch {
+    pub(super) async fn first_log_entry(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        self.probe.first_log_entry(deadline).await
+    }
+
     pub(super) fn renew_client(&self) -> Result<&dyn RenewClient, HandlerError> {
         self.probe
             .renew_client()

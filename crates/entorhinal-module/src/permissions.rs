@@ -63,7 +63,7 @@ impl Revoker {
             if store.is_foreign() {
                 return Err(HandlerError::new(
                     "store_from_another_machine",
-                    "permission revocation requires a local store",
+                    crate::store_origin::FOREIGN_MESSAGE,
                 ));
             }
             Ok(store.revoke_permission_grant(&id, requested_at_ms, clock(), &principal)?)

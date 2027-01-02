@@ -480,7 +480,7 @@ sentence names the cause:
 |---|---|
 | Waiting for the previous run to release the Fonsos and Projects store. | Wait. The module retries by itself. |
 | The Fonsos and Projects store isn't open. | The database could not be opened. The health details name the reason. |
-| This store was copied from another computer; run `ck projects adopt-store` to use it here. | See "A database copied from another computer" below. |
+| This database comes from another computer. You can read it here, but nothing can be changed yet. | See "A database copied from another computer" below. |
 | Shared Fonso and project records aren't syncing with the hub. | Check `ck projects log status` and your hub connection. Reads keep working from the last records. |
 | A Fonso move between computers hit an error. | Run `ck agents moves` to see which move and why. |
 | This computer can't reach the local message bus. | The module keeps retrying. Check the health of the local message bus. |
@@ -499,6 +499,7 @@ unknown, and 64 when the command itself was malformed.
 | `binding_unapproved` | The folder isn't approved. Run `ck projects trust <folder>`, then `ck projects approve <folder>`. |
 | `root_not_bound` | A folder can't be approved yet. If `trust` shows `replaced` or `unbound`, run `ck projects rebind <folder>`, then approve it. |
 | `store_from_another_machine` | See "A database copied from another computer" below. |
+| `shared_list_not_reached` | The copied database's shared list couldn't be reached, so nothing was changed. Connect to the same shared list or restore your backup. |
 | `operator_presence_unavailable` | Verify it's you got no answer or couldn't be shown, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running to show it. |
 | `operator_declined` | Verify it's you was declined or timed out. Run the command again. |
 | `operator_confirmation_busy` | Verify it's you is already open for another change. Answer it, then try again. |
@@ -525,7 +526,12 @@ package updates. To use the database here:
 ck projects adopt-store
 ```
 
-Verify it's you. This clears what belonged to the other computer: folder
+If sharing was on, the command checks that it can reach the same shared list
+before it asks you to verify it's you, and checks again after you confirm. If
+it can't, it refuses without changing the database; connect to the same shared
+list or restore your backup before trying again.
+
+After you confirm, adoption clears what belonged to the other computer: folder
 bindings and approvals, permissions, moves, sessions and package state. If
 sharing was off, your projects and folder paths stay; bind and approve the
 folders again. If sharing was on, run `ck projects log enable` to join your
