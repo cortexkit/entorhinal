@@ -3,7 +3,7 @@ use crate::{
     log_client::{LogTransport, TransportError},
     participant_discovery::ParticipantDiscovery,
 };
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 
 struct DiscoveryUnavailable;
 
@@ -13,7 +13,7 @@ impl ParticipantDiscovery for DiscoveryUnavailable {
         Err(TransportError::Unavailable)
     }
 
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
         Err(TransportError::Unavailable)
     }
 

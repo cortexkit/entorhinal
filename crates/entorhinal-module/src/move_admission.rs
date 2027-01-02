@@ -1604,7 +1604,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::{Arc, Mutex};
-    use subc_client_rs::{CatalogList, HandlerOutcome, SupervisorListResponse};
+    use subc_client_rs::{HandlerOutcome, SupervisorListResponse};
 
     const DIRECT: RouteKey = (80, 1);
     const ORCH: RouteKey = (81, 1);
@@ -1650,8 +1650,8 @@ mod tests {
             self.daemon.supervisor_list().await
         }
 
-        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-            self.daemon.catalog_list().await
+        async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+            self.daemon.table().await
         }
 
         async fn open_participant(
@@ -4042,8 +4042,8 @@ mod tests {
                 self.inner.supervisor_list().await
             }
 
-            async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-                self.inner.catalog_list().await
+            async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+                self.inner.table().await
             }
 
             async fn open_participant(

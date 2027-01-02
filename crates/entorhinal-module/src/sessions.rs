@@ -145,6 +145,10 @@ pub(super) trait ProviderResolver: Send + Sync {
         None
     }
 
+    fn catalog_watch_liveness(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+
     fn cache_health(&self) -> ProviderCacheHealth {
         ProviderCacheHealth::default()
     }
@@ -175,6 +179,8 @@ struct CachedProviderResolver {
     misses: AtomicU64,
     watch_live: AtomicBool,
     catalog_changes: tokio::sync::watch::Sender<Option<u64>>,
+    catalog_watch_liveness: tokio::sync::watch::Sender<bool>,
+    module_tables: Arc<crate::module_table::ModuleTableCache>,
 }
 
 impl CachedProviderResolver {
@@ -186,18 +192,28 @@ impl CachedProviderResolver {
             misses: AtomicU64::new(0),
             watch_live: AtomicBool::new(false),
             catalog_changes: tokio::sync::watch::channel(None).0,
+            catalog_watch_liveness: tokio::sync::watch::channel(false).0,
+            module_tables: Arc::default(),
         }
     }
 
     fn invalidate(&self, live: bool) {
+        self.invalidate_at(live, None);
+    }
+
+    fn invalidate_at(&self, live: bool, generation: Option<u64>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.epoch = state.epoch.wrapping_add(1);
         state.live = live;
         state.answers.clear();
-        self.watch_live.store(live, Ordering::Relaxed);
+        self.module_tables.watch_generation(generation);
+        if self.watch_live.swap(live, Ordering::Relaxed) != live {
+            self.catalog_watch_liveness.send_replace(live);
+        }
     }
 
     fn note_catalog_generation(&self, generation: u64) {
+        self.invalidate_at(true, Some(generation));
         // The first notice establishes a baseline; losing the watch or
         // resubscribing at the same generation is not a catalog change.
         self.catalog_changes.send_if_modified(|previous| {
@@ -261,10 +277,21 @@ pub(super) struct SubcProviderResolver {
 }
 
 impl SubcProviderResolver {
+    #[cfg(test)]
     pub(super) fn from_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Self {
+        Self::with_module_tables(args, Arc::default())
+    }
+
+    pub(super) fn with_module_tables(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+        module_tables: Arc<crate::module_table::ModuleTableCache>,
+    ) -> Self {
         let connection = Arc::new(SubcProviderConnection::from_args(args));
         Self {
-            cache: Arc::new(CachedProviderResolver::new(connection.clone())),
+            cache: Arc::new(CachedProviderResolver {
+                module_tables,
+                ..CachedProviderResolver::new(connection.clone())
+            }),
             connection,
             watch_task: Mutex::new(None),
             stop: tokio_util::sync::CancellationToken::new(),
@@ -316,6 +343,10 @@ impl ProviderResolver for SubcProviderResolver {
         let changes = self.cache.catalog_changes.subscribe();
         self.start_watch();
         Some(changes)
+    }
+
+    fn catalog_watch_liveness(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.cache.catalog_watch_liveness.subscribe())
     }
 
     async fn stop(&self) {
@@ -400,7 +431,6 @@ async fn watch_providers(connection: &SubcProviderConnection, cache: &CachedProv
                 {
                     return Err("consumer replaced".into());
                 }
-                cache.invalidate(true);
                 cache.note_catalog_generation(initial.generation);
             }
             if outage {
@@ -414,7 +444,6 @@ async fn watch_providers(connection: &SubcProviderConnection, cache: &CachedProv
                     _ = connection.reset_watch.notified() => return Err("consumer replaced".into()),
                     notice = subscription.next() => match notice {
                         Ok(Some(notice)) => {
-                            cache.invalidate(true);
                             cache.note_catalog_generation(notice.generation);
                         }
                         Ok(None) => return Err("catalog watch ended".into()),
@@ -2846,10 +2875,12 @@ pub(super) mod tests {
         let daemon = FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![]));
         let connection_file = f.dir.join("subc.json");
         let _wire = WireDaemon::start(daemon.clone(), &connection_file).await;
-        let resolver = Arc::new(SubcProviderResolver::from_args([
-            "--subc".into(),
-            connection_file.into_os_string(),
-        ]));
+        let args = ["--subc".into(), connection_file.into_os_string()];
+        let connector = crate::log_client::SubcConnector::from_args(args.clone());
+        let resolver = Arc::new(SubcProviderResolver::with_module_tables(
+            args,
+            connector.module_tables.clone(),
+        ));
         f.handler.provider_resolver = resolver.clone();
         assert!(daemon.calls().is_empty());
         assert!(resolver.connection.consumer.lock().await.is_none());
@@ -2864,7 +2895,13 @@ pub(super) mod tests {
                 .filter(|call| matches!(call, DaemonCall::CatalogList))
                 .count()
         };
-        resolver.cache.invalidate(true);
+        let before_table = lists();
+        let table = connector.table().await.unwrap();
+        assert!(Arc::ptr_eq(&table, &connector.table().await.unwrap()));
+        assert_eq!(lists() - before_table, 1);
+
+        // Force a session-provider miss without interrupting the shared watch.
+        resolver.cache.state.lock().unwrap().answers.clear();
         let before = lists();
         for route_id in 100..150 {
             let route = (route_id, 1);
@@ -2883,6 +2920,7 @@ pub(super) mod tests {
             "fifty fresh routes share the live cache"
         );
         let epoch = resolver.cache.state.lock().unwrap().epoch;
+        daemon.restart(DaemonSnapshot::new(2, vec![], vec![]));
         daemon.catalog_notice(Some(2));
         tokio::time::timeout(Duration::from_secs(5), async {
             while resolver.cache.state.lock().unwrap().epoch == epoch {
@@ -2923,6 +2961,12 @@ pub(super) mod tests {
         assert_eq!(metrics["providerCacheMisses"], health.misses);
         assert_eq!(metrics["providerWatchLive"], true);
 
+        let before_table = lists();
+        let updated = connector.table().await.unwrap();
+        assert!(!Arc::ptr_eq(&table, &updated));
+        assert!(Arc::ptr_eq(&updated, &connector.table().await.unwrap()));
+        assert_eq!(lists() - before_table, 1);
+
         f.handler
             .on_draining(
                 subc_client_rs::RouteCloseReason::Restart,
@@ -2931,6 +2975,9 @@ pub(super) mod tests {
             .await;
         assert!(!resolver.cache_health().watch_live);
         assert!(resolver.watch_task.lock().unwrap().is_none());
+        connector.table().await.unwrap();
+        connector.table().await.unwrap();
+        assert_eq!(lists() - before_table, 3);
     }
 
     #[tokio::test]

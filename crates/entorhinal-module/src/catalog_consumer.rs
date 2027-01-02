@@ -1,5 +1,6 @@
 //! Each consumer capability declares one package kind; none is a wildcard.
 use crate::log_client::{LogTransport, SubcConnector, TransportError};
+use crate::module_table::{ModuleFacts, ModuleTable};
 use crate::{HandlerError, WRITER_MODULE};
 use async_trait::async_trait;
 use entorhinal_catalog::Kind;
@@ -12,8 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use subc_client_rs::{CatalogEntry, CatalogList};
-use subc_protocol::{manifest::ProviderRole, RouteTarget};
+use subc_protocol::RouteTarget;
 
 pub const SKILL: &str = "ck-catalog-consumer-skill/v1";
 pub const PERSONA: &str = "ck-catalog-consumer-persona/v1";
@@ -60,21 +60,17 @@ pub fn parse_kind(capability: &str) -> Option<Kind> {
 
 #[async_trait]
 pub(crate) trait ConsumerDiscovery: Send + Sync {
-    /// Running registrations only.
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.catalog_list().await
+    async fn table(&self) -> Result<Arc<ModuleTable>, TransportError>;
+    async fn installed_table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.table().await
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError>;
 }
 pub struct SubcConsumers(pub Arc<SubcConnector>);
 #[async_trait]
 impl ConsumerDiscovery for SubcConsumers {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.0.running_catalog().await
-    }
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.0.installed_catalog().await
+    async fn table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.0.table().await
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
         self.0
@@ -205,7 +201,8 @@ impl Consumer {
 /// daemon reports as `disabled` while it is stopped for an update, stays here,
 /// so its packages wait for it instead of leaving the install generation.
 pub(super) struct InstalledCatalog {
-    enabled: Vec<CatalogEntry>,
+    table: Arc<ModuleTable>,
+    enabled_indices: Vec<usize>,
 }
 
 fn strip_asks(facts: &mut serde_json::Map<String, Value>) {
@@ -216,8 +213,8 @@ fn strip_asks(facts: &mut serde_json::Map<String, Value>) {
 
 impl InstalledCatalog {
     pub(super) async fn read(daemon: &dyn ConsumerDiscovery) -> Result<Self, HandlerError> {
-        let catalog = daemon
-            .installed_catalog()
+        let table = daemon
+            .installed_table()
             .await
             .map_err(|e| unavailable("daemon", e))?;
         // `configured_enabled` is the `enabled` value from the daemon's
@@ -225,40 +222,50 @@ impl InstalledCatalog {
         // purpose apart from one stopped for an update: both read `disabled`.
         // An absent value (older daemon, or no settings entry) is unknown, so
         // the module is kept and waited for rather than skipped.
-        let mut enabled: Vec<_> = catalog
+        let mut enabled_indices: Vec<_> = table
             .modules
-            .into_iter()
-            .filter(|entry| entry.configured_enabled != Some(false))
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| (entry.configured_enabled != Some(false)).then_some(index))
             .collect();
-        enabled.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-        Ok(Self { enabled })
+        enabled_indices
+            .sort_by(|&a, &b| table.modules[a].module_id.cmp(&table.modules[b].module_id));
+        Ok(Self {
+            table,
+            enabled_indices,
+        })
+    }
+
+    fn enabled(&self) -> impl Iterator<Item = &ModuleFacts> {
+        self.enabled_indices
+            .iter()
+            .map(|&index| &self.table.modules[index])
     }
 
     pub(super) fn consumer_ids(&self) -> BTreeSet<String> {
-        self.enabled
-            .iter()
+        self.enabled()
             .filter(|entry| declared_kinds(entry).next().is_some())
-            .map(|entry| entry.module_id.clone())
+            .map(|entry| entry.module_id.to_string())
             .collect()
     }
 
     /// Whether the daemon lists `module` and its settings don't turn it off.
     /// A module that is listed but not running yet still counts as on.
     pub(super) fn lists_enabled(&self, module: &str) -> bool {
-        self.enabled.iter().any(|entry| entry.module_id == module)
+        self.enabled()
+            .any(|entry| entry.module_id.as_ref() == module)
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
-        self.enabled.iter().flat_map(declared_kinds).collect()
+        self.enabled().flat_map(declared_kinds).collect()
     }
 
     /// The listed modules, not turned off, that declare they consume `kind`,
     /// in module ID order.
     pub(super) fn consumers_of(&self, kind: Kind) -> Vec<String> {
-        self.enabled
-            .iter()
+        self.enabled()
             .filter(|entry| declared_kinds(entry).any(|declared| declared == kind))
-            .map(|entry| entry.module_id.clone())
+            .map(|entry| entry.module_id.to_string())
             .collect()
     }
 
@@ -274,7 +281,7 @@ impl InstalledCatalog {
             .as_ref()
             .and_then(|detail| detail.get("module_id"))
             .and_then(Value::as_str)
-            .and_then(|id| self.enabled.iter().find(|entry| entry.module_id == id))
+            .and_then(|id| self.enabled().find(|entry| entry.module_id.as_ref() == id))
         else {
             return error;
         };
@@ -291,9 +298,8 @@ impl InstalledCatalog {
     /// so packages needing it wait instead of being left out. Malformed
     /// declarations confer nothing.
     pub(super) fn capability_tokens(&self) -> BTreeSet<String> {
-        self.enabled
-            .iter()
-            .flat_map(declared_capabilities)
+        self.enabled()
+            .flat_map(ModuleFacts::provided)
             .filter(|name| name.starts_with("cap-"))
             .filter_map(|name| entorhinal_catalog::resolver::manifest_to_capability(name).ok())
             .collect()
@@ -303,9 +309,8 @@ impl InstalledCatalog {
         // The daemon can list a non-running module without its declarations.
         // Missing declarations are not evidence that the module consumes nothing.
         if let Some(entry) = self
-            .enabled
-            .iter()
-            .find(|entry| !entry.is_running() && entry.capabilities.is_none())
+            .enabled()
+            .find(|entry| !entry.is_running() && entry.provides.is_none())
         {
             return Err(unavailable(&entry.module_id, &entry.state));
         }
@@ -319,7 +324,7 @@ impl InstalledCatalog {
     ) -> Result<Vec<Consumer>, HandlerError> {
         let needed: Vec<_> = packages.iter().map(|package| package.pin.kind).collect();
         let mut required = Vec::new();
-        for entry in &self.enabled {
+        for entry in self.enabled() {
             let kinds: Vec<_> = declared_kinds(entry)
                 .filter(|kind| needed.contains(kind))
                 .collect();
@@ -335,12 +340,12 @@ impl InstalledCatalog {
             }
             // The daemon can report a missing role as target_unavailable without
             // saying whether the target will come back. The SDK retries that answer.
-            if !entry.roles.iter().any(|role| {
-                matches!(role, ProviderRole::InternalService { service_id, .. } if service_id == SERVICE)
-            }) {
+            if !entry.catalog_consumer {
                 return Err(HandlerError {
                     code: "consumer_unavailable".into(),
-                    message: format!("catalog consumer {module} does not provide the {SERVICE} role"),
+                    message: format!(
+                        "catalog consumer {module} does not provide the {SERVICE} role"
+                    ),
                     detail: Some(json!({"module_id": module, "reason": ROLE_NOT_PROVIDED})),
                 });
             }
@@ -360,11 +365,11 @@ impl InstalledCatalog {
                 .unwrap_or(module)
                 .to_owned();
             consumers.push(Consumer {
-                module: module.clone(),
+                module: module.to_string(),
                 display_name,
                 kinds,
                 declared_kinds: declared_kinds(entry).collect(),
-                check_replaces: declared_capabilities(entry).any(|s| s == CHECK_REPLACES),
+                check_replaces: entry.provides(CHECK_REPLACES),
                 route,
             });
         }
@@ -430,16 +435,8 @@ fn failed_package<'a>(
     })
 }
 
-fn declared_capabilities(entry: &CatalogEntry) -> impl Iterator<Item = &str> {
-    entry
-        .capabilities
-        .iter()
-        .flat_map(|caps| &caps.provides)
-        .map(String::as_str)
-}
-
-fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
-    declared_capabilities(entry).filter_map(parse_kind)
+fn declared_kinds(entry: &ModuleFacts) -> impl Iterator<Item = Kind> + '_ {
+    entry.provided().filter_map(parse_kind)
 }
 
 /// Whether every one of the running `modules` declares `capability`. A daemon
@@ -449,12 +446,11 @@ pub(super) async fn modules_declare(
     modules: &BTreeSet<&str>,
     capability: &str,
 ) -> bool {
-    daemon.catalog_list().await.is_ok_and(|catalog| {
+    daemon.table().await.is_ok_and(|catalog| {
         modules.iter().all(|module| {
-            catalog.modules.iter().any(|entry| {
-                entry.module_id == *module
-                    && declared_capabilities(entry).any(|declared| declared == capability)
-            })
+            catalog
+                .running()
+                .any(|entry| entry.module_id.as_ref() == *module && entry.provides(capability))
         })
     })
 }

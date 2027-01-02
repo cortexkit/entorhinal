@@ -657,12 +657,12 @@ async fn mail_sync_waits_for_each_live_provider_then_activates_and_keeps_scope()
     let review = f.prepare(OPERATOR_APP, AGENT, assign()).await;
     let applied = f.ok(OPERATOR_APP, COMMIT, commit(&review, "pending")).await;
     assert_eq!(applied["state"], "pending");
-    f.handler.mail_sync_pass().await.unwrap();
+    assert!(f.handler.mail_sync_pass().await.unwrap());
     let rows = f.store().mail_assignments_for_agent(AGENT).unwrap();
     assert_eq!(rows.computer_acks[0].status, MailAckStatus::Waiting);
     assert_eq!(rows.assignments[0].state, AssignmentState::Pending);
     f.ack(PLEXUS).await;
-    f.handler.mail_sync_pass().await.unwrap();
+    assert!(f.handler.mail_sync_pass().await.unwrap());
     assert_eq!(
         f.store()
             .mail_assignments_for_agent(AGENT)
@@ -689,6 +689,7 @@ async fn mail_sync_waits_for_each_live_provider_then_activates_and_keeps_scope()
     .unwrap();
     f.handler.stop_mail_sync().await;
     f.handler.hub_sql.wait().await;
+    assert!(!f.handler.mail_sync_pass().await.unwrap());
     let rows = f.store().mail_assignments_for_agent(AGENT).unwrap();
     assert_eq!(rows.computer_acks[0].status, MailAckStatus::Confirmed);
     assert_eq!(rows.assignments[0].effective_ms, Some(700));

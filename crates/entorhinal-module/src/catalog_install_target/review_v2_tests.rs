@@ -105,7 +105,7 @@ struct Daemon(Arc<Modules>);
 
 #[async_trait]
 impl ConsumerDiscovery for Daemon {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
         let stopped = self
             .0
             .prefrontal_stopped
@@ -196,10 +196,14 @@ impl ConsumerDiscovery for Daemon {
             }
         }
         modules.extend(self.0.listed.lock().unwrap().iter().cloned());
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog,
+        ))
     }
 
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+    async fn installed_table(
+        &self,
+    ) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
         if self
             .0
             .installed_unreadable
@@ -207,7 +211,7 @@ impl ConsumerDiscovery for Daemon {
         {
             return Err(TransportError::Unavailable);
         }
-        self.catalog_list().await
+        self.table().await
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use entorhinal_core::hub_reconcile::{IncidentIdentity, PERMISSION_RECOVERY_MESSAGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use subc_client_rs::{CallOptions, CatalogList};
+use subc_client_rs::CallOptions;
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::time::{timeout_at, Duration, Instant};
 
@@ -227,17 +227,9 @@ fn status_request(incident_id: &str) -> Value {
     request(STATUS, json!({"incident_id": incident_id}))
 }
 
-fn advertised(catalog: &CatalogList) -> bool {
-    catalog.modules.iter().any(|entry| {
-        entry.module_id == MODULE
-            && entry.is_present()
-            && entry.is_running()
-            && entry.capabilities.as_ref().is_some_and(|capabilities| {
-                capabilities
-                    .provides
-                    .iter()
-                    .any(|value| value == CAPABILITY)
-            })
+fn advertised(catalog: &crate::module_table::ModuleTable) -> bool {
+    catalog.running().any(|entry| {
+        entry.module_id.as_ref() == MODULE && entry.is_present() && entry.provides(CAPABILITY)
     })
 }
 
@@ -247,7 +239,7 @@ impl PermissionRecoveryClient for SubcConnector {
         &self,
         deadline: Instant,
     ) -> Result<bool, HandlerError> {
-        timeout_at(deadline, self.installed_catalog())
+        timeout_at(deadline, self.table())
             .await
             .map_err(|_| unavailable())?
             .map(|catalog| advertised(&catalog))

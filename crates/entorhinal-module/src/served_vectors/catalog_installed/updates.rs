@@ -42,8 +42,10 @@ struct Consumers;
 
 #[async_trait::async_trait]
 impl ConsumerDiscovery for Consumers {
-    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![]).catalog)
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![]).catalog,
+        ))
     }
 
     async fn open(&self, _: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

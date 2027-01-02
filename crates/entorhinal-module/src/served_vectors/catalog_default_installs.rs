@@ -757,12 +757,12 @@ struct CountedConsumer {
 
 #[async_trait::async_trait]
 impl ConsumerDiscovery for CountedConsumer {
-    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({
             "module_id":WRITER_MODULE,"display_name":"Agent Coordination","ready":true,
             "roles":[crate::catalog_agent::tests::consumer_role()],"control_ops":[],
             "capabilities":{"provides":[crate::catalog_consumer::PERSONA,crate::catalog_consumer::SKILL],"requires":[]},
-        })]).catalog)
+        })]).catalog))
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
         assert_eq!(module, WRITER_MODULE);

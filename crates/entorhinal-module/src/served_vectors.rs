@@ -7595,8 +7595,10 @@ struct CatalogConsumerVectorDiscovery {
 
 #[async_trait::async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for CatalogConsumerVectorDiscovery {
-    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-        Ok(self.snapshot.catalog.clone())
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            self.snapshot.catalog.clone(),
+        ))
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

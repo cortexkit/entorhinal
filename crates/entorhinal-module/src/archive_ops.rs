@@ -1295,7 +1295,7 @@ mod tests {
         path::PathBuf,
         sync::atomic::{AtomicI64, Ordering},
     };
-    use subc_client_rs::{CatalogList, HandlerOutcome, SupervisorListResponse};
+    use subc_client_rs::{HandlerOutcome, SupervisorListResponse};
 
     const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const AWAY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1318,8 +1318,8 @@ mod tests {
             self.daemon.supervisor_list().await
         }
 
-        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-            self.daemon.catalog_list().await
+        async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+            self.daemon.table().await
         }
 
         async fn open_participant(

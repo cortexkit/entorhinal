@@ -36,17 +36,19 @@ struct AbilityDiscovery(Arc<RecordedAbility>);
 
 #[async_trait]
 impl ConsumerDiscovery for AbilityDiscovery {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        Ok(DaemonSnapshot::new(
-            1,
-            vec![],
-            vec![
-                json!({"module_id":CEREBELLUM,"display_name":LABEL,"state":"running",
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            DaemonSnapshot::new(
+                1,
+                vec![],
+                vec![
+                    json!({"module_id":CEREBELLUM,"display_name":LABEL,"state":"running",
                 "ready":true,"roles":[consumer_role()],"control_ops":[],
                 "capabilities":{"provides":[catalog_consumer::ABILITY],"requires":[]}}),
-            ],
-        )
-        .catalog)
+                ],
+            )
+            .catalog,
+        ))
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

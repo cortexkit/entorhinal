@@ -253,8 +253,8 @@ impl ParticipantDiscovery for Discovery {
         self.0.supervisor_list().await
     }
 
-    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-        self.0.catalog_list().await
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.0.table().await
     }
 
     async fn open_participant(

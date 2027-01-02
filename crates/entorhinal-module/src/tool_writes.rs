@@ -326,26 +326,20 @@ impl ProjectsHandler {
             drop(store);
             // Older Approvals builds refuse unknown card fields. An already
             // filed card keeps the offer it had when it was first sent.
-            let capabilities = if saved.is_none() {
-                tokio::time::timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
+            let catalog = if saved.is_none() {
+                tokio::time::timeout_at(deadline, self.catalog_agent.consumers.table())
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(|catalog| {
-                        catalog
-                            .modules
-                            .into_iter()
-                            .find(|entry| entry.module_id == "cingulate")
-                            .and_then(|entry| entry.capabilities)
-                    })
             } else {
                 None
             };
-            let provides = |capability| {
-                capabilities
-                    .as_ref()
-                    .is_some_and(|caps| caps.provides.iter().any(|name| name == capability))
-            };
+            let approvals = catalog.as_ref().and_then(|catalog| {
+                catalog
+                    .running()
+                    .find(|entry| entry.module_id.as_ref() == "cingulate")
+            });
+            let provides = |capability| approvals.is_some_and(|entry| entry.provides(capability));
             let everyday = tool.name == "projects_register"
                 && provides(crate::consent::CARD_CHECK_SETTING_CAPABILITY);
             let context = CardContext {

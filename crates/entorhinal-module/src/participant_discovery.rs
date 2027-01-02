@@ -10,12 +10,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use cortexkit_role_agent_data::{PROVIDES, REQUIRED_OPS, SERVICE_ID};
 use serde_json::{json, Value};
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 use subc_protocol::{manifest::ProviderRole, RouteTarget};
 
 use super::log_client::{
     service_call_error, warn_call_error, LogTransport, SubcConnector, TransportError,
 };
+use super::module_table::ModuleTable;
 
 pub(crate) fn provider_role() -> ProviderRole {
     serde_json::from_value(json!({
@@ -38,11 +39,9 @@ pub(crate) fn participant_target(module_id: &str) -> RouteTarget {
 #[async_trait]
 pub(crate) trait ParticipantDiscovery: Send + Sync {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError>;
-    /// Running registrations only.
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
-    /// Includes non-running entries for node advertisements, not for route discovery.
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.catalog_list().await
+    async fn table(&self) -> Result<Arc<ModuleTable>, TransportError>;
+    async fn fresh_table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.table().await
     }
     async fn open_participant(
         &self,
@@ -76,12 +75,12 @@ impl ParticipantDiscovery for SubcParticipantDiscovery {
             })
     }
 
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.connector.running_catalog().await
+    async fn table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.connector.table().await
     }
 
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.connector.installed_catalog().await
+    async fn fresh_table(&self) -> Result<Arc<ModuleTable>, TransportError> {
+        self.connector.fresh_table().await
     }
 
     async fn open_participant(
@@ -148,16 +147,16 @@ pub(crate) async fn discover_participants_with_capabilities(
         .map_err(|error| ParticipantUnavailable {
             detail: json!({"op": "supervisor.list", "refusal": refusal(error)}),
         })?;
+    // Read a fresh inventory before a move or archive freezes its participant set.
     let catalog = daemon
-        .catalog_list()
+        .fresh_table()
         .await
         .map_err(|error| ParticipantUnavailable {
             detail: json!({"op": "catalog.list", "refusal": refusal(error)}),
         })?;
     let registered: BTreeMap<_, _> = catalog
-        .modules
-        .iter()
-        .map(|entry| (entry.module_id.as_str(), entry))
+        .running()
+        .map(|entry| (entry.module_id.as_ref(), entry))
         .collect();
     // A supervised process that speaks no subc wire (`protocol: none`, such as
     // the message bus) never registers, so it can never be a participant and
@@ -185,11 +184,7 @@ pub(crate) async fn discover_participants_with_capabilities(
                 detail: json!({"module_id": module_id, "state": supervisor.state}),
             });
         };
-        if !entry
-            .capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.provides.iter().any(|name| name == PROVIDES))
-        {
+        if !entry.provides(PROVIDES) {
             continue;
         }
         if !entry.ready {
@@ -227,17 +222,7 @@ pub(crate) async fn discover_participants_with_capabilities(
                         "route_refusal": refusal(error),
                     }),
                 })?;
-        let advertised_end_account_wait =
-            registered[module_id]
-                .capabilities
-                .as_ref()
-                .is_some_and(|capabilities| {
-                    capabilities
-                        .provides
-                        .iter()
-                        .any(|name| name == END_ACCOUNT_WAIT_CAPABILITY)
-                });
-        if advertised_end_account_wait {
+        if registered[module_id].provides(END_ACCOUNT_WAIT_CAPABILITY) {
             end_account_wait.insert(module_id.to_owned());
         }
         if let Some(name) = registered[module_id]

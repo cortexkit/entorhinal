@@ -1164,11 +1164,10 @@ impl NodeAdvertisement {
             .supervisor_list()
             .await
             .map_err(|error| DiscoveryIssue::inventory("supervisor.list", error))?;
-        let catalog =
-            tokio::time::timeout(crate::catch_up::READ_DEADLINE, daemon.installed_catalog())
-                .await
-                .map_err(|_| DiscoveryIssue::with_detail("catalog.list", "timeout"))?
-                .map_err(|error| DiscoveryIssue::inventory("catalog.list", error))?;
+        let catalog = tokio::time::timeout(crate::catch_up::READ_DEADLINE, daemon.table())
+            .await
+            .map_err(|_| DiscoveryIssue::with_detail("catalog.list", "timeout"))?
+            .map_err(|error| DiscoveryIssue::inventory("catalog.list", error))?;
         let configured: HashMap<_, _> = supervisor
             .modules
             .iter()
@@ -1179,7 +1178,7 @@ impl NodeAdvertisement {
         let mut skips = BTreeMap::new();
         let mut described = false;
         for entry in &catalog.modules {
-            let module = entry.module_id.as_str();
+            let module = entry.module_id.as_ref();
             catalogued.insert(module);
             if let Some(issue) = supervisor_skip(configured.get(module).copied()) {
                 skips.insert(module.into(), issue);
@@ -1207,11 +1206,7 @@ impl NodeAdvertisement {
                 );
                 continue;
             }
-            if !entry
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.provides.iter().any(|cap| cap == PROVIDES))
-            {
+            if !entry.provides(PROVIDES) {
                 skips.insert(
                     module.into(),
                     DiscoveryIssue::with_detail("catalog_missing_capability", PROVIDES),

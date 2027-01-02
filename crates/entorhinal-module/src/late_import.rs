@@ -27,10 +27,11 @@ use cortexkit_role_agent_data::{
 use entorhinal_core::agent_waiting::{
     LateClaim, WaitingDiscard, WaitingReason, WaitingRefusal, WaitingRow,
 };
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::SupervisorListResponse;
 
 use crate::{
     door_client::DoorError,
+    module_table::ModuleTable,
     move_driver::{
         backoff, cut_not_ready, cut_wait_expired, participant_action, retry_wait, Worker,
         CUT_NOT_READY_NOTE,
@@ -149,22 +150,21 @@ async fn catalog_changed(catalog: &mut Option<tokio::sync::watch::Receiver<Optio
 /// state change alters the entries and so the fingerprint.
 fn fingerprints(
     supervisor: &SupervisorListResponse,
-    catalog: &CatalogList,
+    catalog: &ModuleTable,
 ) -> BTreeMap<String, Option<String>> {
     supervisor
         .modules
         .iter()
         .map(|configured| {
-            let entry = catalog
-                .modules
-                .iter()
-                .find(|entry| entry.module_id == configured.module_id);
-            let running = configured.enabled && entry.is_some_and(|entry| entry.ready);
-            let fingerprint = running.then(|| {
+            let entry = catalog.running().find(|entry| {
+                entry.module_id.as_ref() == configured.module_id
+                    && entry.ready
+                    && configured.enabled
+            });
+            let fingerprint = entry.map(|entry| {
                 format!(
-                    "{:?}|{}",
-                    configured,
-                    serde_json::to_string(&entry).unwrap_or_default()
+                    "{configured:?}|{:?}|{:?}|{:?}|{:?}",
+                    entry.module_version, entry.incarnation, entry.spawn, entry.state,
                 )
             });
             (configured.module_id.clone(), fingerprint)
@@ -302,7 +302,7 @@ impl LateImports {
             let lists = match worker.discovery.supervisor_list().await {
                 Ok(supervisor) => worker
                     .discovery
-                    .catalog_list()
+                    .table()
                     .await
                     .ok()
                     .map(|catalog| (supervisor, catalog)),

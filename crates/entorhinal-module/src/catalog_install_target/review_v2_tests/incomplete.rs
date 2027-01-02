@@ -14,7 +14,7 @@ const CRON_PERSONA: &str = "@example/persona-cron";
 struct WithCron;
 
 impl LocalCapabilities for WithCron {
-    fn tokens(&self, catalog: &CatalogList) -> Vec<String> {
+    fn tokens(&self, catalog: &crate::module_table::ModuleTable) -> Vec<String> {
         let mut tokens = TestCapabilities.tokens(catalog);
         tokens.push(CRON.into());
         tokens

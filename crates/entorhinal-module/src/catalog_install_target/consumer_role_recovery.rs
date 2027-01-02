@@ -10,12 +10,8 @@ struct CatalogWithFakeRoute {
 
 #[async_trait]
 impl ConsumerDiscovery for CatalogWithFakeRoute {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.catalog.catalog_list().await
-    }
-
-    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
-        self.catalog.installed_catalog().await
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.catalog.table().await
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

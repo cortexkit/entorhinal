@@ -10,12 +10,11 @@ const CUT_OWNER: &str = "engram-cut-owner/v1";
 pub(super) async fn supports_cut_owner(
     discovery: &dyn ParticipantDiscovery,
 ) -> Result<bool, TransportError> {
-    Ok(discovery.catalog_list().await?.modules.iter().any(|entry| {
-        entry.module_id == "engram"
-            && entry.capabilities.as_ref().is_some_and(|capabilities| {
-                capabilities.provides.iter().any(|name| name == CUT_OWNER)
-            })
-    }))
+    Ok(discovery
+        .table()
+        .await?
+        .running()
+        .any(|entry| entry.module_id.as_ref() == "engram" && entry.provides(CUT_OWNER)))
 }
 
 pub(super) fn changes_chats(code: &str) -> bool {

@@ -7,13 +7,14 @@ use entorhinal_core::mail_assignments::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use subc_client_rs::{CallError, CallOptions, CatalogList};
+use subc_client_rs::{CallError, CallOptions};
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::{
     task::JoinHandle,
     time::{timeout, Instant},
 };
 
+use crate::module_table::ModuleTable;
 use crate::{hub_write::HubSql, log_client::SubcConnector, HandlerError, ProjectsHandler};
 
 use super::prepare::StoreReview;
@@ -91,10 +92,10 @@ impl ProjectsHandler {
         }
         let sql = self.mail_sql();
         let clock = self.clock;
-        let client = SubcConnector::from_args(std::env::args_os());
+        let client = self.mail.history_client.clone();
         *task = Some(tokio::spawn(async move {
             while sql.available() {
-                if drain(&sql, &client, clock()).await.is_err() {
+                if drain(&sql, client.as_ref(), clock()).await.is_err() {
                     tracing::debug!(target: "mail_history", "mail history outbox unavailable");
                 }
                 tokio::time::sleep(RETRY).await;
@@ -118,19 +119,17 @@ pub(super) enum Support {
     Unavailable,
 }
 
-pub(super) fn support(catalog: &CatalogList) -> Support {
+pub(super) fn support(catalog: &ModuleTable) -> Support {
     let Some(entry) = catalog
-        .modules
-        .iter()
-        .find(|row| row.module_id == APPROVALS && row.is_running())
+        .running()
+        .find(|row| row.module_id.as_ref() == APPROVALS)
     else {
         return Support::Unavailable;
     };
-    if entry.capabilities.as_ref().is_some_and(|caps| {
-        ["history-given/v1", "history-removals/v1"]
-            .into_iter()
-            .all(|word| caps.provides.iter().any(|cap| cap == word))
-    }) {
+    if ["history-given/v1", "history-removals/v1"]
+        .into_iter()
+        .all(|word| entry.provides(word))
+    {
         Support::Ready
     } else {
         Support::Unsupported
@@ -157,14 +156,9 @@ impl Approvals for SubcConnector {
         if crate::log_client::subc_connection_file(std::env::args_os()).is_none() {
             return Support::Unavailable;
         }
-        let Ok(consumer) = self.consumer().await else {
-            return Support::Unavailable;
-        };
-        consumer
-            .catalog_list()
+        self.table()
             .await
-            .as_ref()
-            .map_or(Support::Unavailable, support)
+            .map_or(Support::Unavailable, |catalog| support(&catalog))
     }
 
     async fn report(&self, method: &'static str, params: Value) -> Delivery {

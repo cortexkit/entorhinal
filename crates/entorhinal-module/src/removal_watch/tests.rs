@@ -104,10 +104,10 @@ fn agent_rest_applies_every_keybook_record_from_each_stored_state() {
 
 #[async_trait::async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for FakeDaemon {
-    async fn catalog_list(
+    async fn table(
         &self,
-    ) -> Result<subc_client_rs::CatalogList, crate::log_client::TransportError> {
-        ParticipantDiscovery::catalog_list(self).await
+    ) -> Result<Arc<crate::module_table::ModuleTable>, crate::log_client::TransportError> {
+        ParticipantDiscovery::table(self).await
     }
 
     async fn open(

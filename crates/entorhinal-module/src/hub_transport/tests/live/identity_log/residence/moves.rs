@@ -55,10 +55,10 @@ impl ParticipantDiscovery for Discovery {
     ) -> Result<subc_client_rs::SupervisorListResponse, crate::log_client::TransportError> {
         self.0.supervisor_list().await
     }
-    async fn catalog_list(
+    async fn table(
         &self,
-    ) -> Result<subc_client_rs::CatalogList, crate::log_client::TransportError> {
-        self.0.catalog_list().await
+    ) -> Result<Arc<crate::module_table::ModuleTable>, crate::log_client::TransportError> {
+        self.0.table().await
     }
     async fn open_participant(
         &self,

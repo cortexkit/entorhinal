@@ -309,7 +309,7 @@ impl Leases {
     /// new declarations no longer admit for its role. The watch ends like any
     /// other closed watch, so its lease lapses and another computer's
     /// candidate can take the role.
-    pub(super) fn apply_catalog(&self, catalog: &subc_client_rs::CatalogList) {
+    pub(super) fn apply_catalog(&self, catalog: &crate::module_table::ModuleTable) {
         let notes = self.declarations.lock().unwrap().apply(catalog);
         for note in notes {
             match note {
@@ -340,14 +340,14 @@ impl Leases {
         }
     }
 
-    /// Reads `catalog.list` once and installs it. False when no reader is
-    /// attached or the read failed; the last good declarations stay in use.
+    /// Applies the current module table. False when no reader is attached or
+    /// the read failed; the last good declarations stay in use.
     pub(super) async fn refresh_declarations(&self) -> bool {
         let Some(source) = self.declaration_source.lock().unwrap().clone() else {
             return false;
         };
         let _one_read = self.declaration_reads.lock().await;
-        match tokio::time::timeout(DECLARATION_READ, source.installed_catalog()).await {
+        match tokio::time::timeout(DECLARATION_READ, source.table()).await {
             Ok(Ok(catalog)) => {
                 self.apply_catalog(&catalog);
                 true

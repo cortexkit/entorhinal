@@ -473,8 +473,10 @@ struct ManifestCheckDiscovery(DaemonSnapshot, Arc<ManifestCheck>);
 
 #[async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for ManifestCheckDiscovery {
-    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
-        Ok(self.0.catalog.clone())
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            self.0.catalog.clone(),
+        ))
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

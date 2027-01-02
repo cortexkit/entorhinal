@@ -382,7 +382,7 @@ async fn project_pack_remote_record_triggers_archive_fetch() {
 
     #[async_trait::async_trait]
     impl crate::catalog_consumer::ConsumerDiscovery for OfflineConsumers {
-        async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+        async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
             Err(TransportError::Unavailable)
         }
 

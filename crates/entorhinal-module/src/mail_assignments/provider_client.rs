@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use entorhinal_core::mail_assignments::{MailAckReason, MailSource};
@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use subc_client_rs::{CallError, CallOptions};
 use subc_protocol::{BindIdentity, RouteTarget};
 
-use crate::{log_client::SubcConnector, HandlerError};
+use crate::{log_client::SubcConnector, module_table::ModuleTable, HandlerError};
 
 pub(super) const CAPABILITY: &str = "mail-source/v1";
 
@@ -51,11 +51,10 @@ pub(super) struct Address {
 #[async_trait]
 pub(super) trait MailSourceClient: Send + Sync {
     async fn providers(&self) -> Result<Providers, HandlerError>;
+    async fn fresh_providers(&self) -> Result<Providers, HandlerError> {
+        self.providers().await
+    }
     async fn source_addresses(&self, module: &str) -> Result<Addresses, HandlerError>;
-}
-
-pub(super) fn client() -> Arc<dyn MailSourceClient> {
-    Arc::new(SubcConnector::from_args(std::env::args_os()))
 }
 
 fn discovery_unavailable() -> HandlerError {
@@ -69,75 +68,92 @@ pub(super) fn source_unavailable() -> HandlerError {
     )
 }
 
-#[async_trait]
-impl MailSourceClient for SubcConnector {
-    async fn providers(&self) -> Result<Providers, HandlerError> {
+impl SubcConnector {
+    async fn mail_provider_snapshot(&self, fresh: bool) -> Result<Providers, HandlerError> {
         // Unit tests without a daemon must not open the operator's connection.
         #[cfg(test)]
         if crate::log_client::subc_connection_file(std::env::args_os()).is_none() {
             return Err(discovery_unavailable());
         }
         let consumer = self.consumer().await.map_err(|_| discovery_unavailable())?;
-        let (running, supervisor, live_catalog) = tokio::try_join!(
-            consumer.resolve_providers(CAPABILITY),
-            consumer.supervisor_list(),
-            consumer.catalog_list(),
-        )
-        .map_err(|_| discovery_unavailable())?;
-        let installed = self
-            .installed_catalog()
-            .await
-            .map_err(|_| discovery_unavailable())?;
-        let live_spawns: BTreeMap<String, (Option<String>, Option<u64>)> = live_catalog
-            .modules
-            .into_iter()
-            .map(|entry| (entry.module_id, (entry.incarnation, entry.spawn)))
-            .collect();
-        let mut providers: Providers = installed
-            .modules
-            .into_iter()
-            .filter(|entry| {
-                entry
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == CAPABILITY))
-            })
-            .map(|entry| (entry.module_id, Availability::Restarting))
-            .collect();
-        providers.extend(running.iter().map(|module| {
-            let (incarnation, spawn) = live_spawns.get(module).cloned().unwrap_or((None, None));
-            (
-                module.clone(),
-                Availability::Ready {
-                    incarnation,
-                    spawn,
-                    last_exit_ms: None,
-                },
-            )
-        }));
-        for entry in supervisor.modules {
-            if known_source(&entry.module_id).is_none() && !providers.contains_key(&entry.module_id)
-            {
-                continue;
-            }
-            let availability = if entry.live && running.contains(&entry.module_id) {
-                let (incarnation, catalog_spawn) = live_spawns
-                    .get(&entry.module_id)
-                    .cloned()
-                    .unwrap_or((None, None));
-                Availability::Ready {
-                    incarnation,
-                    spawn: catalog_spawn.or(entry.spawn_generation),
-                    last_exit_ms: entry.last_exit_ms,
+        let (supervisor, catalog) = tokio::try_join!(
+            async {
+                consumer
+                    .supervisor_list()
+                    .await
+                    .map_err(|_| discovery_unavailable())
+            },
+            async {
+                if fresh {
+                    // A mail restriction acknowledgement must match the provider
+                    // process running now, even if its restart notice is still in flight.
+                    self.fresh_table().await
+                } else {
+                    self.table().await
                 }
-            } else if entry.live {
-                Availability::TooOld
+                .map_err(|_| discovery_unavailable())
+            },
+        )?;
+        Ok(provider_availability(&catalog, supervisor))
+    }
+}
+
+fn provider_availability(
+    catalog: &ModuleTable,
+    supervisor: subc_client_rs::SupervisorListResponse,
+) -> Providers {
+    // Like the SDK's capability lookup, running claimants need not be ready to
+    // accept a new route. The supervisor separately reports whether they live.
+    let mut providers: Providers = catalog
+        .modules
+        .iter()
+        .filter(|entry| entry.provides(CAPABILITY))
+        .map(|entry| {
+            let availability = if entry.is_running() {
+                Availability::Ready {
+                    incarnation: entry.incarnation.as_deref().map(str::to_owned),
+                    spawn: entry.spawn,
+                    last_exit_ms: None,
+                }
             } else {
                 Availability::Restarting
             };
-            providers.insert(entry.module_id, availability);
+            (entry.module_id.to_string(), availability)
+        })
+        .collect();
+    for entry in supervisor.modules {
+        if known_source(&entry.module_id).is_none() && !providers.contains_key(&entry.module_id) {
+            continue;
         }
-        Ok(providers)
+        let availability = if entry.live {
+            match providers.get_mut(&entry.module_id) {
+                Some(Availability::Ready {
+                    spawn,
+                    last_exit_ms,
+                    ..
+                }) => {
+                    *spawn = spawn.or(entry.spawn_generation);
+                    *last_exit_ms = entry.last_exit_ms;
+                    continue;
+                }
+                _ => Availability::TooOld,
+            }
+        } else {
+            Availability::Restarting
+        };
+        providers.insert(entry.module_id, availability);
+    }
+    providers
+}
+
+#[async_trait]
+impl MailSourceClient for SubcConnector {
+    async fn providers(&self) -> Result<Providers, HandlerError> {
+        self.mail_provider_snapshot(false).await
+    }
+
+    async fn fresh_providers(&self) -> Result<Providers, HandlerError> {
+        self.mail_provider_snapshot(true).await
     }
 
     async fn source_addresses(&self, module: &str) -> Result<Addresses, HandlerError> {
@@ -207,5 +223,57 @@ pub(super) fn waiting_reason(availability: &Availability) -> MailAckReason {
         Availability::Ready { .. } => MailAckReason::NotConfirmed,
         Availability::Restarting => MailAckReason::Restarting,
         Availability::TooOld => MailAckReason::TooOld,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_daemon::DaemonSnapshot;
+
+    #[test]
+    fn one_inventory_classifies_mail_providers_and_keeps_supervisor_spawn_fallback() {
+        let process = |module_id, live, spawn_generation| {
+            json!({"module_id":module_id, "enabled":true, "state":"running", "health":"ok",
+                   "live":live, "spawn_generation":spawn_generation, "last_exit_ms":123})
+        };
+        let provider = |module_id, state, spawn| {
+            json!({"module_id":module_id, "state":state, "ready":false, "roles":[], "control_ops":[],
+                    "capabilities":{"provides":[CAPABILITY]}, "incarnation":"daemon", "spawn":spawn})
+        };
+        let snapshot = DaemonSnapshot::new(
+            1,
+            vec![process("plexus", true, 8), process("cerebellum", true, 9)],
+            vec![
+                provider("plexus", "running", None),
+                provider("away", "restarting", Some(10)),
+                provider("external", "running", Some(7)),
+            ],
+        );
+        let table = ModuleTable::from_catalog(snapshot.catalog);
+        let providers = provider_availability(&table, snapshot.supervisor);
+        assert_eq!(
+            providers,
+            BTreeMap::from([
+                ("away".into(), Availability::Restarting),
+                ("cerebellum".into(), Availability::TooOld),
+                (
+                    "external".into(),
+                    Availability::Ready {
+                        incarnation: Some("daemon".into()),
+                        spawn: Some(7),
+                        last_exit_ms: None
+                    }
+                ),
+                (
+                    "plexus".into(),
+                    Availability::Ready {
+                        incarnation: Some("daemon".into()),
+                        spawn: Some(8),
+                        last_exit_ms: Some(123)
+                    }
+                ),
+            ])
+        );
     }
 }

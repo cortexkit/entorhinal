@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::module_table::ModuleTable;
 use serde_json::{Map, Value};
-use subc_client_rs::CatalogList;
 
 use super::valid_role;
 
@@ -28,33 +28,33 @@ const MAX_PATTERNS: usize = 64;
 const BUILT_IN: [(&str, &str); 1] = [("magic-context", "dreamer.*")];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Pattern {
-    Exact(String),
+pub(crate) enum Pattern {
+    Exact(Box<str>),
     /// The prefix with its trailing dot, so `watch.*` is stored as `watch.`.
-    Prefix(String),
+    Prefix(Box<str>),
 }
 
 impl Pattern {
     fn parse(text: &str) -> Option<Self> {
         match text.strip_suffix(".*") {
-            Some(prefix) => valid_role(prefix).then(|| Self::Prefix(format!("{prefix}."))),
-            None => valid_role(text).then(|| Self::Exact(text.to_owned())),
+            Some(prefix) => valid_role(prefix).then(|| Self::Prefix(format!("{prefix}.").into())),
+            None => valid_role(text).then(|| Self::Exact(text.into())),
         }
     }
 
     fn matches(&self, role: &str) -> bool {
         match self {
-            Self::Exact(name) => name == role,
-            Self::Prefix(prefix) => role.len() > prefix.len() && role.starts_with(prefix.as_str()),
+            Self::Exact(name) => name.as_ref() == role,
+            Self::Prefix(prefix) => role.len() > prefix.len() && role.starts_with(prefix.as_ref()),
         }
     }
 }
 
-type Declaration = Vec<Pattern>;
+pub(crate) type Declaration = Box<[Pattern]>;
 
 /// Reads a `role-lease/v1` object. Members other than `roles` are ignored, so a
 /// later version can add some without older readers dropping the declaration.
-fn parse(object: &Map<String, Value>) -> Result<Declaration, String> {
+pub(crate) fn parse(object: &Map<String, Value>) -> Result<Declaration, String> {
     let roles = object
         .get("roles")
         .ok_or("roles is missing")?
@@ -135,16 +135,16 @@ impl Declarations {
     }
 
     /// Replaces the state with one catalog read. Returns the lines to log.
-    pub(super) fn apply(&mut self, catalog: &CatalogList) -> Vec<Note> {
+    pub(super) fn apply(&mut self, catalog: &ModuleTable) -> Vec<Note> {
         let mut notes = Vec::new();
         self.loaded = true;
         self.running.clear();
         for entry in &catalog.modules {
-            let module = &entry.module_id;
-            let object = entry.role_declarations.get(CAPABILITY);
+            let module = entry.module_id.as_ref();
+            let declaration = entry.role_lease.as_ref();
             let running = entry.is_running();
             let first_party = entry.first_party == Some(true);
-            let declared = match object.map(parse) {
+            let declared = match declaration {
                 Some(Ok(declared)) => Some(declared),
                 Some(Err(reason)) if first_party => {
                     notes.push(Note::Warn(format!(
@@ -155,9 +155,9 @@ impl Declarations {
                 _ => None,
             };
             match entry.first_party {
-                Some(true) => match &declared {
+                Some(true) => match declared {
                     Some(declared) => {
-                        self.claims.insert(module.clone(), declared.clone());
+                        self.claims.insert(module.to_owned(), declared.clone());
                     }
                     None if running => {
                         self.claims.remove(module);
@@ -168,7 +168,7 @@ impl Declarations {
                 // its last first-party entry declared.
                 None if !running => {}
                 _ => {
-                    if object.is_some() {
+                    if declaration.is_some() {
                         notes.push(Note::Info(format!(
                             "role_declaration_ignored module={module:?} reason=not_first_party"
                         )));
@@ -178,10 +178,10 @@ impl Declarations {
             }
             if running {
                 self.running.insert(
-                    module.clone(),
+                    module.to_owned(),
                     Own {
                         first_party,
-                        declared: declared.filter(|_| first_party),
+                        declared: declared.filter(|_| first_party).cloned(),
                     },
                 );
             }

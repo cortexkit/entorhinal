@@ -79,21 +79,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
         if pending.step <= 1 {
             let vault = Arc::new(ReadOnlyVault(self.link.vault.clone()));
-            let historical = Arc::new(IdentityLog::new(
-                sql.clone(),
-                health.clone(),
-                Arc::default(),
-                Arc::default(),
-                self.box_id.clone(),
-                0,
-                Link {
-                    transport: transport.clone(),
-                    trust: self.link.trust.clone(),
-                    signer: self.link.signer.clone(),
-                    peers: self.link.peers.clone(),
-                    vault,
-                },
-            ));
+            let historical = Arc::new(
+                IdentityLog::new(
+                    sql.clone(),
+                    health.clone(),
+                    Arc::default(),
+                    Arc::default(),
+                    self.box_id.clone(),
+                    0,
+                    Link {
+                        transport: transport.clone(),
+                        trust: self.link.trust.clone(),
+                        signer: self.link.signer.clone(),
+                        peers: self.link.peers.clone(),
+                        vault,
+                    },
+                )
+                .with_permission_recovery(self.permission_recovery.clone()),
+            );
             historical.membership.discover(head, deadline).await?;
             let mut tail = historical
                 .prepare_preview_tail(&pending.hub_id, head, first, deadline)
@@ -162,7 +165,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     peers: self.link.peers.clone(),
                     vault: self.link.vault.clone(),
                 },
-            );
+            )
+            .with_permission_recovery(self.permission_recovery.clone());
             writer.membership = tail.membership.clone();
             // The epoch reader and the writer must judge the same membership proof.
             if writer.epoch.is_some() {

@@ -28,7 +28,9 @@ impl outbox::Approvals for Approvals {
             "module_id":"cingulate","state":"running","roles":[],"control_ops":[],
             "capabilities":{"provides":self.catalog.lock().unwrap().clone()}
         }]});
-        outbox::support(&serde_json::from_value(catalog).unwrap())
+        outbox::support(&crate::module_table::ModuleTable::from_catalog(
+            serde_json::from_value(catalog).unwrap(),
+        ))
     }
 
     async fn report(&self, method: &'static str, params: Value) -> outbox::Delivery {

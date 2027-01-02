@@ -3,7 +3,9 @@ use super::*;
 #[test]
 fn hub_reconcile_capability_requires_running_callosum_and_exact_provides() {
     let catalog = |modules| {
-        serde_json::from_value::<CatalogList>(json!({"generation":1,"modules":modules})).unwrap()
+        crate::module_table::ModuleTable::from_catalog(
+            serde_json::from_value(json!({"generation":1,"modules":modules})).unwrap(),
+        )
     };
     let module = |id, state, provides: &[&str]| {
         json!({

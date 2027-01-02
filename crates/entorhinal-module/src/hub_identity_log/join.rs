@@ -126,21 +126,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let scratch_slot = Arc::new(Mutex::new(Some(copy.clone())));
         let sql = self.sql.for_scratch(&scratch_slot);
         let verified = async {
-            let isolated = Arc::new(IdentityLog::new(
-                sql.clone(),
-                Arc::default(),
-                Arc::default(),
-                Arc::default(),
-                self.box_id.clone(),
-                0,
-                Link {
-                    transport: self.link.transport.clone(),
-                    trust: self.link.trust.clone(),
-                    signer: self.link.signer.clone(),
-                    peers: self.link.peers.clone(),
-                    vault: self.link.vault.clone(),
-                },
-            ));
+            let isolated = Arc::new(
+                IdentityLog::new(
+                    sql.clone(),
+                    Arc::default(),
+                    Arc::default(),
+                    Arc::default(),
+                    self.box_id.clone(),
+                    0,
+                    Link {
+                        transport: self.link.transport.clone(),
+                        trust: self.link.trust.clone(),
+                        signer: self.link.signer.clone(),
+                        peers: self.link.peers.clone(),
+                        vault: self.link.vault.clone(),
+                    },
+                )
+                .with_permission_recovery(self.permission_recovery.clone()),
+            );
             let head = isolated.log_head(deadline).await?;
             if head == 0 {
                 return Err(crate::hub_switch::waiting());
@@ -353,21 +356,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
         runtime.health.hub.finish_move(saved.hub_id.clone());
         movement.set_join_target(None)?;
-        let log = Arc::new(IdentityLog::new(
-            runtime.sql.clone(),
-            runtime.health.clone(),
-            runtime.writer.clone(),
-            runtime.commits.clone(),
-            self.box_id.clone(),
-            base,
-            Link {
-                transport: self.link.transport.clone(),
-                trust: self.link.trust.clone(),
-                signer: self.link.signer.clone(),
-                vault: self.link.vault.clone(),
-                peers: self.link.peers.clone(),
-            },
-        ));
+        let log = Arc::new(
+            IdentityLog::new(
+                runtime.sql.clone(),
+                runtime.health.clone(),
+                runtime.writer.clone(),
+                runtime.commits.clone(),
+                self.box_id.clone(),
+                base,
+                Link {
+                    transport: self.link.transport.clone(),
+                    trust: self.link.trust.clone(),
+                    signer: self.link.signer.clone(),
+                    vault: self.link.vault.clone(),
+                    peers: self.link.peers.clone(),
+                },
+            )
+            .with_permission_recovery(runtime.permission_recovery.clone()),
+        );
         Steps::measure(&mut timings.first_tail, async {
             let tail = log.start_installed_tail(deadline).await?;
             *runtime.tail.lock().unwrap() = Some(tail);
@@ -856,21 +862,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             fleet: fleet.into(),
             held: Mutex::new(held.iter().copied().collect()),
         });
-        let isolated = Arc::new(IdentityLog::new(
-            sql.clone(),
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-            self.box_id.clone(),
-            0,
-            Link {
-                transport,
-                trust: self.link.trust.clone(),
-                signer: self.link.signer.clone(),
-                peers: self.link.peers.clone(),
-                vault: vault.clone(),
-            },
-        ));
+        let isolated = Arc::new(
+            IdentityLog::new(
+                sql.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+                self.box_id.clone(),
+                0,
+                Link {
+                    transport,
+                    trust: self.link.trust.clone(),
+                    signer: self.link.signer.clone(),
+                    peers: self.link.peers.clone(),
+                    vault: vault.clone(),
+                },
+            )
+            .with_permission_recovery(self.permission_recovery.clone()),
+        );
         isolated.membership.discover(head, deadline).await?;
         if review
             && isolated

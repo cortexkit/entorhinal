@@ -446,22 +446,20 @@ impl ProjectsHandler {
                 "The mail provider route closed before confirmation was recorded",
             ));
         }
-        let module_id = self.mail_provider(admission, deadline).await?;
+        let module_id = Self::mail_provider_module(admission)?.to_owned();
+        let mut providers = timeout_at(deadline, self.mail.client.fresh_providers())
+            .await
+            .map_err(|_| super::hub_not_ready())??;
         let caller_process = admission
             .caller_process()
             .map(|(inc, spawn)| (inc.to_owned(), spawn));
-        let (live_incarnation, live_spawn, live_exit_ms) = match self
-            .mail_providers(deadline)
-            .await
-            .ok()
-            .and_then(|set| set.get(&module_id).cloned())
-        {
+        let (live_incarnation, live_spawn, live_exit_ms) = match providers.remove(&module_id) {
             Some(super::provider_client::Availability::Ready {
                 incarnation,
                 spawn,
                 last_exit_ms,
             }) => (incarnation, spawn, last_exit_ms),
-            _ => (None, None, None),
+            _ => return Err(super::forbidden()),
         };
         if let (Some((c_inc, c_spawn)), Some(live_inc), Some(live_sp)) = (
             caller_process.as_ref(),

@@ -382,7 +382,7 @@ fn declare_connector_role(handler: &ProjectsHandler) {
         .declarations
         .lock()
         .unwrap()
-        .apply(&catalog);
+        .apply(&crate::module_table::ModuleTable::from_catalog(catalog));
 }
 
 async fn tick(ms: u64) {

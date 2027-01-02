@@ -8,7 +8,6 @@ use futures_util::{
     stream::{self, BoxStream},
     StreamExt,
 };
-use subc_client_rs::CatalogList;
 use tokio::time::{timeout_at, Instant};
 
 use crate::{
@@ -22,16 +21,17 @@ use crate::{
     hub_transport::{Hub, Session},
     hub_write::Trust,
     log_client::SubcConnector,
+    module_table::ModuleTable,
     HandlerError, HealthGauges, ProjectsHandler,
 };
 
 pub(super) mod snapshot;
 const CUTS: &str = "engram-hub-cuts/v1";
-pub(super) fn advertised_hub_cuts(catalog: &CatalogList, previous: bool) -> bool {
+pub(super) fn advertised_hub_cuts(catalog: &ModuleTable, previous: bool) -> bool {
     let Some(engram) = catalog
         .modules
         .iter()
-        .find(|module| module.module_id == "engram")
+        .find(|module| module.module_id.as_ref() == "engram")
     else {
         return false;
     };
@@ -43,10 +43,7 @@ pub(super) fn advertised_hub_cuts(catalog: &CatalogList, previous: bool) -> bool
     if !engram.is_running() {
         return previous;
     }
-    engram
-        .capabilities
-        .as_ref()
-        .is_some_and(|caps| caps.provides.iter().any(|cap| cap == CUTS))
+    engram.provides(CUTS)
 }
 
 #[derive(Clone)]

@@ -6,7 +6,7 @@ use crate::{
 
 pub(super) async fn advertise(machine: &ArchiveMachine, provides: &[&str]) {
     let supervisor = machine.daemon.supervisor_list().await.unwrap();
-    let mut catalog = machine.daemon.catalog_list().await.unwrap();
+    let mut catalog = machine.daemon.raw_catalog();
     catalog.modules.retain(|entry| entry.module_id != "engram");
     catalog.modules.push(
         serde_json::from_value(json!({

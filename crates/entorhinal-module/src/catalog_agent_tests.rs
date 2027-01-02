@@ -11,7 +11,6 @@ use crate::tool_provider::tests::{
 use crate::{Principal, RouteAdmission, RouteKey};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
-use subc_client_rs::CatalogList;
 use tokio::time::Instant;
 
 const NAME: &str = "@example/hello-skill";
@@ -107,7 +106,7 @@ pub(crate) async fn fleet_connect_fixture(
     (registry, consumers)
 }
 impl LocalCapabilities for TestCapabilities {
-    fn tokens(&self, _: &CatalogList) -> Vec<String> {
+    fn tokens(&self, _: &crate::module_table::ModuleTable) -> Vec<String> {
         vec!["cap/example.read@1".into()]
     }
 }
@@ -336,7 +335,7 @@ pub(crate) fn fixture_consumer_for_kind(store: &RegistryStore, kind: &str) -> Ar
 }
 #[async_trait]
 impl ConsumerDiscovery for FakeConsumers {
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
         let roles = if self.has_role.load(Ordering::SeqCst) {
             vec![consumer_role()]
         } else {
@@ -372,7 +371,9 @@ impl ConsumerDiscovery for FakeConsumers {
             modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":cingulate_capabilities,"requires":[]}}));
         }
         modules.extend(self.listed.lock().unwrap().iter().cloned());
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
+        Ok(crate::module_table::ModuleTable::from_catalog(
+            crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog,
+        ))
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
         if !self.has_role.load(Ordering::SeqCst) {
@@ -1331,6 +1332,7 @@ fn catalog_daemon_capabilities_use_only_ready_valid_tokens_and_warn_once() {
         ],
     )
     .catalog;
+    let catalog = crate::module_table::ModuleTable::from_catalog(catalog);
     let source = DaemonCapabilities::default();
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let _subscriber = crate::test_logs::set_default(Warnings(warnings.clone()));

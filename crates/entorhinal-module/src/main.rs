@@ -162,6 +162,7 @@ mod late_import;
 mod log_client;
 mod member;
 mod memory_context;
+mod module_table;
 mod move_admission;
 mod move_driver;
 mod move_ops;
@@ -1550,7 +1551,7 @@ impl ProjectsHandler {
         let health = Arc::new(HealthGauges::default());
         let hub_switch = (!cfg!(test)).then(|| {
             hub_switch::Switch::new(hub_transport::Hub::new(
-                log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
+                client.as_ref().clone(),
                 health.clone(),
             ))
         });
@@ -1565,9 +1566,7 @@ impl ProjectsHandler {
         ));
         Self {
             store,
-            permission_recovery: hub_reconcile::callosum::default_client(
-                permission_connector.clone(),
-            ),
+            permission_recovery: hub_reconcile::callosum::default_client(client.clone()),
             hello_refusal: Arc::new(HelloRefusal::default()),
             health,
             liveness: Arc::new(Mutex::new(LivenessState::default())),
@@ -1591,7 +1590,7 @@ impl ProjectsHandler {
             )),
             replacement_watch: replacement_watch::Worker::new(permission_connector),
             commits: Arc::new(tokio::sync::Notify::new()),
-            mail: mail_assignments::Mail::default(),
+            mail: mail_assignments::Mail::new(client.clone()),
             bus_changes_task: Mutex::new(None),
             folder_presence_task: Mutex::new(None),
             project_folders: Arc::default(),
@@ -1621,7 +1620,7 @@ impl ProjectsHandler {
             hub_switch,
             catch_up_wake: Arc::default(),
             participant_discovery,
-            catalog_agent: catalog_agent::CatalogAgent::default(),
+            catalog_agent: catalog_agent::CatalogAgent::new(client.clone()),
             install_review_commit: Arc::default(),
             catalog_use_writer: Default::default(),
             legacy_review_retired: catalog_install_target::review_v2::LEGACY_REVIEW_RETIRED,
@@ -1655,8 +1654,9 @@ impl ProjectsHandler {
             agent_id_draw: shared_write::draw_agent_id,
             agent_avatar_draw: shared_write::draw_agent_avatar,
             #[cfg(not(test))]
-            provider_resolver: Arc::new(sessions::SubcProviderResolver::from_args(
+            provider_resolver: Arc::new(sessions::SubcProviderResolver::with_module_tables(
                 std::env::args_os().skip(1),
+                client.module_tables.clone(),
             )),
             // Fixtures opt into a provider when they exercise a capability.
             #[cfg(test)]

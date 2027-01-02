@@ -13,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use entorhinal_core::{agent_waiting::WaitingReason, RegistryStore};
 use serde_json::{json, Value};
-use subc_client_rs::{CatalogList, HandlerOutcome, SupervisorListResponse};
+use subc_client_rs::{HandlerOutcome, SupervisorListResponse};
 
 use super::occipital_samples::{
     assert_recorded_request, load_samples, recorded_answer, Sample, CARRIED, CARRIED_REFUSALS,
@@ -92,8 +92,8 @@ impl ParticipantDiscovery for LateDiscovery {
         self.daemon.supervisor_list().await
     }
 
-    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.daemon.catalog_list().await
+    async fn table(&self) -> Result<Arc<crate::module_table::ModuleTable>, TransportError> {
+        self.daemon.table().await
     }
 
     async fn open_participant(
