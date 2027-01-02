@@ -20,7 +20,7 @@ cortexkit-fleet-records = "0.2.6"
 cortexkit-mail-source = "0.1.0"
 cortexkit-paths = "0.1.3"
 cortexkit-role-tool-provider = "=0.15.33"
-cortexkit-store = { version = "0.5.19", features = ["sqlite"] }
+cortexkit-store = { version = "0.5.21", features = ["sqlite"] }
 cortexkit-store-types = "0.2.4"
 cortexkit-log = "0.3.8"
 tracing = "0.1"
