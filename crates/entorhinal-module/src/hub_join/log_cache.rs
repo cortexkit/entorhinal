@@ -16,8 +16,21 @@ use super::{changed, unavailable};
 
 const IN_FLIGHT: usize = 16;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+const GENERATION_CHANGED: &str = "join_log_generation_changed";
 type Entry = Result<Option<Vec<u8>>, HandlerError>;
 type Window = StdMutex<BTreeMap<u64, Entry>>;
+
+pub(super) fn generation_changed(error: &HandlerError) -> bool {
+    error.code == GENERATION_CHANGED
+}
+
+pub(crate) fn report_error(error: HandlerError) -> HandlerError {
+    if generation_changed(&error) {
+        changed()
+    } else {
+        error
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -165,7 +178,10 @@ impl Reader {
             .await
             .map_err(|_| unavailable())?;
         if self.generation != reads.generation {
-            return Err(changed());
+            return Err(HandlerError::new(
+                GENERATION_CHANGED,
+                "another reader invalidated the shared join log prefix",
+            ));
         }
         if let Some(bytes) = reads.prefix.get(sequence) {
             return Ok(Some(bytes.to_vec()));

@@ -336,7 +336,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 &mut timings.replay,
                 Box::pin(self.replay_join(sql.clone(), &target, deadline, false)),
             )
-            .await?;
+            .await
+            .map_err(hub_join::log_cache::report_error)?;
             let health = runtime.health.clone();
             sql.run(deadline, "refresh default install failures", move |store| {
                 health.catalog.refresh_default_install_failures(store);
