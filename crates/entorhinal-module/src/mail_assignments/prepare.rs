@@ -52,6 +52,9 @@ pub(super) enum Change {
     },
     #[serde(rename = "lift_limit")]
     LiftLimit,
+    EndAll {
+        lift_limit: bool,
+    },
 }
 
 impl Change {
@@ -62,7 +65,12 @@ impl Change {
             Self::Edit { .. } => ChangeKind::Edit,
             Self::Unassign { .. } => ChangeKind::Unassign,
             Self::LiftLimit => ChangeKind::LiftLimit,
+            Self::EndAll { .. } => ChangeKind::EndAll,
         }
+    }
+
+    pub(super) fn lifts_limit(&self) -> bool {
+        matches!(self, Self::LiftLimit | Self::EndAll { lift_limit: true })
     }
 
     pub(super) fn target(&self) -> Option<&Target> {
@@ -111,7 +119,7 @@ impl Change {
                 revision(expected_revision)?;
                 return Ok(());
             }
-            Self::LiftLimit => return Ok(()),
+            Self::LiftLimit | Self::EndAll { .. } => return Ok(()),
         };
         *rule = json!(core::parse_rule(&rule.to_string())?);
         Ok(())
@@ -264,7 +272,7 @@ fn read_store(
                 .cloned()
                 .ok_or_else(changed)?,
         ),
-        Change::LiftLimit => {
+        Change::LiftLimit | Change::EndAll { lift_limit: true } => {
             if !rows
                 .restriction
                 .as_ref()
@@ -272,13 +280,19 @@ fn read_store(
             {
                 return Err(core::not_restricted().into());
             }
-            if !rows.assignments.is_empty() {
+            if matches!(change, Change::LiftLimit) && !rows.assignments.is_empty() {
                 let addresses = rows
                     .assignments
                     .iter()
                     .map(|row| row.address.clone())
                     .collect::<BTreeSet<_>>();
                 return Err(core::assignments_present(addresses.into_iter().collect()).into());
+            }
+            None
+        }
+        Change::EndAll { lift_limit: false } => {
+            if rows.assignments.is_empty() {
+                return Err(changed());
             }
             None
         }
@@ -290,7 +304,7 @@ fn read_store(
         ));
     }
     let local_acks = store.list_mail_local_provider_acks(agent)?;
-    let mail_generation = if matches!(change, Change::LiftLimit) {
+    let mail_generation = if matches!(change, Change::LiftLimit | Change::EndAll { .. }) {
         Some(store.mail_change_generation()?)
     } else {
         None
@@ -347,10 +361,12 @@ impl ProjectsHandler {
     ) -> Result<LiveReview, HandlerError> {
         // A phone can take away access through any current replica. The
         // source need not be reachable to remove or narrow a grant.
-        if matches!(change, Change::Unassign { .. })
-            || (phone
-                && matches!(change, Change::Edit { .. })
-                && reviewed.rule_change(change)? == RuleChange::Narrower)
+        if matches!(
+            change,
+            Change::Unassign { .. } | Change::EndAll { lift_limit: false }
+        ) || (phone
+            && matches!(change, Change::Edit { .. })
+            && reviewed.rule_change(change)? == RuleChange::Narrower)
         {
             return Ok(LiveReview {
                 members: self.mail_members(deadline).await?,
@@ -390,7 +406,7 @@ impl ProjectsHandler {
         {
             return Err(provider_client::too_old(local, module));
         }
-        if matches!(change, Change::LiftLimit) {
+        if change.lifts_limit() {
             return Ok(LiveReview {
                 members,
                 providers,
@@ -461,10 +477,18 @@ impl ProjectsHandler {
         })
     }
 
-    pub(super) async fn mail_check_fleet(&self, deadline: Instant) -> Result<(), HandlerError> {
+    pub(super) async fn mail_check_fleet(
+        &self,
+        change: &Change,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
         let log = self.hub_shared_log.lock().unwrap().clone();
         if let Some(log) = log {
             log.catch_up(deadline).await?;
+            if matches!(change, Change::EndAll { .. }) {
+                log.require_capability_for_write(core::END_ALL_OP, deadline)
+                    .await?;
+            }
             log.require_capability_for_write(core::SHARED_OP, deadline)
                 .await?;
         } else if self.hub_backend_selected()
@@ -504,7 +528,7 @@ impl ProjectsHandler {
         if let Some(target) = request.change.target() {
             require_local(&target.computer_id, &local)?;
         }
-        self.mail_check_fleet(deadline).await?;
+        self.mail_check_fleet(&request.change, deadline).await?;
         let agent = request.agent_id.clone();
         let change = request.change.clone();
         let sql = self.mail_sql();
@@ -524,8 +548,8 @@ impl ProjectsHandler {
             .await?;
         let change_kind = request.change.kind();
         let rule_change = inspected.rule_change(&request.change)?;
-        let needs_presence =
-            core::needs_presence(change_kind, rule_change, !inspected.restricted());
+        let needs_presence = request.change.lifts_limit()
+            || core::needs_presence(change_kind, rule_change, !inspected.restricted());
         let now = (self.clock)();
         let review_id = self.mail_id()?;
         let expires_at_ms = now + core::MAIL_REVIEW_TTL_MS;
@@ -558,7 +582,7 @@ impl ProjectsHandler {
             .map(|(module, source)| json!({"source":source,"module_id":module,"computer_id":local}))
             .collect::<Vec<_>>();
         let next;
-        let rev = if matches!(request.change, Change::LiftLimit)
+        let rev = if request.change.lifts_limit()
             || (request.change.target().is_some() && !inspected.restricted())
         {
             next = inspected.next_restriction_revision()?.to_string();
@@ -570,13 +594,14 @@ impl ProjectsHandler {
             .members
             .iter()
             .filter_map(|(computer, episode)| {
-                if change_kind == ChangeKind::Unassign
-                    || super::sync::all_computers_confirmed(
-                        &[(computer.clone(), *episode)],
-                        &inspected.rows.computer_acks,
-                        rev,
-                    )
-                {
+                if matches!(
+                    request.change,
+                    Change::Unassign { .. } | Change::EndAll { lift_limit: false }
+                ) || super::sync::all_computers_confirmed(
+                    &[(computer.clone(), *episode)],
+                    &inspected.rows.computer_acks,
+                    rev,
+                ) {
                     return None;
                 }
                 let mut item = waiting(computer, rev, &inspected.rows.computer_acks);
@@ -603,6 +628,10 @@ impl ProjectsHandler {
         }
         if change_kind == ChangeKind::Move {
             reply["previous"] = previous(inspected.previous.as_ref().ok_or_else(changed)?);
+        }
+        if let Change::EndAll { lift_limit } = request.change {
+            reply["assignments"] = super::end_all::reviewed_assignments(&inspected);
+            reply["limit"] = super::end_all::resulting_limit(&inspected, &live, lift_limit)?;
         }
         sql.run(deadline, super::PREPARE, move |store| {
             let checked =

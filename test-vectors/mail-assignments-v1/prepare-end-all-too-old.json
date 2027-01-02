@@ -1,0 +1,24 @@
+{
+  "caller": "direct",
+  "operator_app": "alfonso-desktop",
+  "reply": {
+    "error": {
+      "code": "too_old",
+      "detail": {
+        "computer_id": "02020202020202020202020202020202",
+        "computer_name": "Back room Mac"
+      },
+      "message": "Update CortexKit on \"Back room Mac\" first. Its version can't take this change yet."
+    }
+  },
+  "request": {
+    "method": "mail.prepare",
+    "params": {
+      "agent_id": "agent_0123456789abcdef",
+      "change": {
+        "kind": "end_all",
+        "lift_limit": false
+      }
+    }
+  }
+}

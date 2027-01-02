@@ -35,7 +35,7 @@ pub(super) fn read_enum<T: serde::de::DeserializeOwned>(
 
 wire_enum!(ChangeKind {
     Assign => "assign", Move => "move", Edit => "edit", Unassign => "unassign",
-    LiftLimit => "lift_limit",
+    LiftLimit => "lift_limit", EndAll => "end_all",
 });
 
 wire_enum!(RuleChange { None => "none", Narrower => "narrower", Wider => "wider" });
@@ -100,7 +100,8 @@ pub fn needs_presence(
     match kind {
         ChangeKind::Assign | ChangeKind::Move | ChangeKind::LiftLimit => true,
         ChangeKind::Edit => rule_change == RuleChange::Wider || limits_wider_access_now,
-        ChangeKind::Unassign => false,
+        // Ending assignments only removes access. A combined lift is checked separately.
+        ChangeKind::Unassign | ChangeKind::EndAll => false,
     }
 }
 

@@ -1102,6 +1102,30 @@ callable method. `mail.restrictions` and `mail.access` retain the explicit
 unrestricted row at the new revision. A later assignment requires confirmation
 of a newer restriction revision before it can activate.
 
+### Ending all assigned addresses
+
+Use `mail.prepare {agent_id, change: {kind: "end_all", lift_limit: bool}}`
+and commit that review in the usual way. Both fields in `change` are required.
+The review lists the addresses that will end, including pending ones, in
+`assignments` (`assignment_id`, `revision`, `address`, `source`, `computer_id`).
+Its `limit` shows the resulting restriction and computer confirmation progress.
+
+With `lift_limit: false`, the Fonso keeps the mail limit, but has no assigned
+addresses left. This removal does not need operator presence or a reachable
+mail source. If there are no addresses to remove, preparation returns
+`changed_since_review`. With `lift_limit: true`, the Fonso can use all mail
+again wherever already permitted. That review always requires operator presence,
+even with no addresses left, and preparation returns `not_restricted` if no
+limit applies.
+
+The commit removes exactly the reviewed rows and applies any lift together in
+one shared `mail.end_all` entry. If the rows change before saving, the commit
+returns `changed_since_review` and removes nothing. All joined computers must
+advertise `mail.end_all` support; `too_old` identifies an unsupported computer
+by ID and name. The done reply has `assignments` with the removed IDs and
+revisions (`state: "removed"`, `removed: true`) and the resulting `limit`.
+Approvals can show one removal for each address that ended.
+
 ## Hub moves
 
 | Operation | Kind | Who | What it does |

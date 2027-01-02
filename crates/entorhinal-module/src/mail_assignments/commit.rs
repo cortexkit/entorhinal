@@ -80,7 +80,7 @@ impl Commit {
 }
 
 /// The CortexKit service refuses a longer question without showing it.
-const SUMMARY_LIMIT: usize = 200;
+pub(super) const SUMMARY_LIMIT: usize = 200;
 
 /// Fit a name into `limit` characters, keeping both ends: the end of an
 /// address is the domain it belongs to.
@@ -133,14 +133,20 @@ fn phone_question(
             "ask_mail_widen",
             "Let {fonso} read mail of {address} on {computer} that it can't read today?",
         ),
-        (Change::LiftLimit, _) => {
+        (Change::LiftLimit | Change::EndAll { lift_limit: true }, _) => {
+            if matches!(change, Change::EndAll { .. }) {
+                let addresses = super::end_all::addresses(snapshot);
+                if !addresses.is_empty() {
+                    return Some(super::end_all::question(fonso, &addresses));
+                }
+            }
             return Some(PhoneQuestion::new(
                 "ask_mail_lift_limit",
                 "Let {fonso} use all mail again through Gmail and Apple Mail, on every computer that allows it?",
                 &[("fonso", fonso)],
             ))
         }
-        (Change::Unassign { .. }, _) => return None,
+        (Change::Unassign { .. } | Change::EndAll { lift_limit: false }, _) => return None,
     };
     Some(PhoneQuestion::new(
         code,
@@ -161,6 +167,12 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
     let agent = snapshot["store"]["agent_name"]
         .as_str()
         .unwrap_or(&review.agent_id);
+    if let Change::EndAll { lift_limit } = change {
+        let addresses = super::end_all::addresses(snapshot);
+        if !addresses.is_empty() {
+            return super::end_all::desktop(agent, &addresses, *lift_limit);
+        }
+    }
     // Name the limit only where this change begins it.
     let limited = snapshot["store"]["agent"]["restriction"]["broad_access_restricted"] == true;
     let agent = shorten(&escape(agent), 32);
@@ -180,7 +192,7 @@ fn summary(review: &MailReview, change: &Change, snapshot: &Value) -> String {
             format!("Change which messages from {address} Fonso {agent} can read?")
         }
         Change::Unassign { .. } => format!("Remove a mail assignment from Fonso {agent}?"),
-        Change::LiftLimit => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
+        Change::LiftLimit | Change::EndAll { .. } => format!("Allow {agent} to use all mail again through Gmail and Apple Mail wherever permitted across your joined computers."),
     }
     };
     let room = SUMMARY_LIMIT - question("").chars().count();
@@ -300,16 +312,24 @@ impl ProjectsHandler {
             serde_json::from_str(&review.change_json).map_err(crate::invalid_params)?;
         let snapshot: Value =
             serde_json::from_str(&review.snapshot_json).map_err(crate::invalid_params)?;
-        let lifting = matches!(change, Change::LiftLimit);
+        let ending_all = matches!(change, Change::EndAll { .. });
+        let lifting = change.lifts_limit();
         if lifting {
             let deadline = received + BOUND;
-            self.mail_check_fleet(deadline).await?;
+            self.mail_check_fleet(&change, deadline).await?;
             let agent = review.agent_id.clone();
-            let rows = sql
+            let checked_change = change.clone();
+            let checked = sql
                 .run(deadline, super::COMMIT, move |store| {
-                    inspect_store(store, &agent, &Change::LiftLimit)
+                    inspect_store(store, &agent, &checked_change)
                 })
-                .await?;
+                .await;
+            let rows = match checked {
+                Err(error) if ending_all && end_all_outdated(&error) => {
+                    return self.mail_not_done(&request, &caller, now, deadline).await;
+                }
+                result => result?,
+            };
             if snapshot["store"] != rows.fingerprint() {
                 return self.mail_not_done(&request, &caller, now, deadline).await;
             }
@@ -355,7 +375,7 @@ impl ProjectsHandler {
         }
         let local = self.mail_box()?;
         let checked = async {
-            self.mail_check_fleet(deadline).await?;
+            self.mail_check_fleet(&change, deadline).await?;
             let agent = review.agent_id.clone();
             let change = change.clone();
             let rows = sql
@@ -375,8 +395,12 @@ impl ProjectsHandler {
         .await;
         let live = match checked {
             Ok(live) => live,
+            Err(error) if ending_all && end_all_outdated(&error) => {
+                return self.mail_not_done(&request, &caller, now, deadline).await;
+            }
             Err(error)
-                if (!lifting || error.code == "changed_since_review")
+                if !ending_all
+                    && (!lifting || error.code == "changed_since_review")
                     && matches!(
                         error.code.as_str(),
                         "changed_since_review"
@@ -397,7 +421,7 @@ impl ProjectsHandler {
         if disconnected.is_cancelled() {
             return Err(not_verified("route_closed", None));
         }
-        let assignment_id = if lifting {
+        let assignment_id = if lifting || ending_all {
             String::new()
         } else {
             self.mail_id()?
@@ -412,24 +436,26 @@ impl ProjectsHandler {
             if super::sync::members_at(store, log.as_deref(), &local)? != live.members {
                 return Err(changed());
             }
-            let rows =
-                inspect_store(store, &review.agent_id, &change).map_err(|error| {
-                    match error.code.as_str() {
-                        code if !lifting
-                            && matches!(
-                                code,
-                                "changed_since_review"
-                                    | "address_taken"
-                                    | "too_many"
-                                    | "gone"
-                                    | "unknown_agent"
-                            ) =>
-                        {
-                            changed()
-                        }
-                        _ => error,
+            let rows = inspect_store(store, &review.agent_id, &change).map_err(|error| {
+                if ending_all && end_all_outdated(&error) {
+                    return changed();
+                }
+                match error.code.as_str() {
+                    code if !lifting
+                        && matches!(
+                            code,
+                            "changed_since_review"
+                                | "address_taken"
+                                | "too_many"
+                                | "gone"
+                                | "unknown_agent"
+                        ) =>
+                    {
+                        changed()
                     }
-                })?;
+                    _ => error,
+                }
+            })?;
             if snapshot["store"] != rows.fingerprint() {
                 return Err(changed());
             }
@@ -470,7 +496,10 @@ impl ProjectsHandler {
             .await
         {
             Ok(body) => body,
-            Err(error) if error.code == "changed_since_review" || error.code == "too_old" => {
+            Err(error)
+                if error.code == "changed_since_review"
+                    || (!ending_all && error.code == "too_old") =>
+            {
                 return self.mail_not_done(&request, &caller, now, deadline).await;
             }
             Err(error) if error.code == "request_key_conflict" => return Err(request_key_reused()),
@@ -514,6 +543,13 @@ fn request_key_reused() -> HandlerError {
     HandlerError::new("request_key_reused", "The request ID is already bound")
 }
 
+fn end_all_outdated(error: &HandlerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "changed_since_review" | "not_restricted" | "gone" | "unknown_agent"
+    )
+}
+
 enum Loaded {
     Replay(Vec<u8>),
     Review(MailReview),
@@ -528,6 +564,9 @@ fn plan_mutation(
     assignment_id: &str,
     now: i64,
 ) -> Result<(MailMutation, Value), HandlerError> {
+    if let Change::EndAll { lift_limit } = change {
+        return super::end_all::plan(agent, rows, live, *lift_limit, now);
+    }
     let kind = change.kind();
     let current_restriction = rows.restriction();
     if matches!(change, Change::LiftLimit) {
@@ -645,7 +684,7 @@ fn plan_mutation(
 }
 
 #[cfg(test)]
-fn sample_changes() -> [Change; 5] {
+fn sample_changes() -> [Change; 6] {
     let target = json!({"source":"gmail","module_id":"plexus","computer_id":"c","address_id":"a","rule":{"all_new":true}});
     let mut moved = target.clone();
     moved["kind"] = json!("move");
@@ -660,6 +699,7 @@ fn sample_changes() -> [Change; 5] {
         json!({"kind":"edit","assignment_id":"a","expected_revision":"1","rule":{"all_new":true}}),
         json!({"kind":"unassign","assignment_id":"a","expected_revision":"1"}),
         json!({"kind":"lift_limit"}),
+        json!({"kind":"end_all","lift_limit":true}),
     ]
     .map(|change| serde_json::from_value(change).unwrap())
 }
@@ -690,7 +730,7 @@ pub(crate) fn sample_questions(fonso: &str, address: &str, computer: &str) -> Ve
     for limited in [true, false] {
         for change in sample_changes() {
             let snapshot = json!({"live":{"address":{"address":address}},"store":{"agent_name":fonso,
-                "agent":{"restriction":{"broad_access_restricted":limited}}}});
+                "agent":{"restriction":{"broad_access_restricted":limited},"assignments":[{"address":address}]}}});
             let question = phone_question(&sample_review(&change), &change, &snapshot, computer);
             assert_eq!(
                 question.is_none(),
@@ -713,8 +753,8 @@ mod tests {
         assert_eq!(address.len(), 254);
         for change in sample_changes() {
             let review = sample_review(&change);
-            let snapshot =
-                json!({"live":{"address":{"address":address}},"store":{"agent_name":name}});
+            let snapshot = json!({"live":{"address":{"address":address}},"store":{"agent_name":name,
+                    "agent":{"assignments":[{"address":address}]}}});
             let text = summary(&review, &change, &snapshot);
             assert!(text.chars().count() <= SUMMARY_LIMIT, "{text}");
             assert!(text.contains(&name), "{text}");
