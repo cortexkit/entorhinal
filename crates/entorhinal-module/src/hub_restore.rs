@@ -118,9 +118,21 @@ pub(super) struct Attempt {
     // In this process don't consult the old list again while it is renewing.
     renewing: Option<HubRef>,
     last_refusal: Option<HubRef>,
+    failures: u32,
 }
 
+/// Two minutes of tries every five seconds.
+const QUICK_RETRIES: u32 = 24;
+
 impl Attempt {
+    /// Whether to try again soon. Right after a restore the other parts are
+    /// still starting and the hub comes back with its new key, and until the
+    /// list exists no Fonso can speak.
+    pub(super) fn retries_soon(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        self.failures <= QUICK_RETRIES
+    }
+
     /// `false` leaves the existing enable/join path to handle the hub.
     pub(super) async fn start(
         &mut self,

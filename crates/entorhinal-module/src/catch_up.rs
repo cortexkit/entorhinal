@@ -61,6 +61,12 @@ impl ProbeSchedule {
         self.woken = false;
     }
 
+    /// Probe again after the shortest gap instead of waiting for a tick.
+    fn soon(&mut self) {
+        self.next = Some(Instant::now() + MIN_WOKEN_PROBE_GAP);
+        self.woken = true;
+    }
+
     fn succeeded(&mut self) {
         self.next = None;
         self.backoff = PROBE_BACKOFF_START;
@@ -495,7 +501,11 @@ impl Worker {
                 Err(_) => {
                     // `session` already recorded NotSetUp/Unreachable on health;
                     // otherwise a failed probe still leaves us probing.
-                    probes.failed();
+                    if restore_run.is_some() && restore.retries_soon() {
+                        probes.soon();
+                    } else {
+                        probes.failed();
+                    }
                     continue;
                 }
             };
@@ -519,6 +529,9 @@ impl Worker {
                             hub_restore::observe(&self.health, Some(&error));
                             if error.code != hub_restore::RENEWING {
                                 log_switch_result(&mut gate_error, &Err::<(), _>(error));
+                            }
+                            if restore.retries_soon() {
+                                probes.soon();
                             }
                             continue;
                         }

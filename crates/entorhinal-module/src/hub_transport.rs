@@ -385,6 +385,15 @@ pub(super) struct Hub {
 struct HubConnection {
     client: Arc<HubClient>,
     changes: watch::Receiver<u64>,
+    observer: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for HubConnection {
+    fn drop(&mut self) {
+        // A reader can keep the client alive longer. It must not report its
+        // hub any more once another connection has taken its place.
+        self.observer.abort();
+    }
 }
 
 impl Hub {
@@ -519,7 +528,7 @@ impl Hub {
         }
     }
 
-    fn watch_hub(&self, client: &Arc<HubClient>) {
+    fn watch_hub(&self, client: &Arc<HubClient>) -> tokio::task::JoinHandle<()> {
         let mut state = client.connection_state();
         let mut changes = client.connection_changes();
         Self::observe_ready_hub(&self.health, client);
@@ -539,7 +548,7 @@ impl Hub {
                 let Some(client) = weak.upgrade() else { break };
                 Self::observe_ready_hub(&health, &client);
             }
-        });
+        })
     }
 
     async fn hub_client(&self) -> Result<Arc<HubClient>, Failure> {
@@ -567,12 +576,20 @@ impl Hub {
             .map_err(|error| self.hub_failure(error))?;
         let client = Arc::new(client);
         let changes = client.connection_changes();
-        self.watch_hub(&client);
+        let observer = self.watch_hub(&client);
         *bus = Some(HubConnection {
             client: client.clone(),
             changes,
+            observer,
         });
         Ok(client)
+    }
+
+    /// Let the next use open a new connection with a new credential. A client
+    /// learns its hub's id from its credential, so after this computer's hub
+    /// got a new key it would name the old hub until the credential is renewed.
+    pub(super) async fn forget_connection(&self) {
+        self.bus.lock().await.take();
     }
 
     pub(super) fn require_bucket(&self) -> Result<(), HandlerError> {

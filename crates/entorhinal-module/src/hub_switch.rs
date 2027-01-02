@@ -77,6 +77,11 @@ pub(super) trait Probe: Send + Sync {
         let (hub, _) = self.transport().ok_or_else(crate::hub_leave::not_ready)?;
         hub.session(deadline).await
     }
+    async fn forget_connection(&self) {
+        if let Some((hub, _)) = self.transport() {
+            hub.forget_connection().await;
+        }
+    }
     #[cfg(test)]
     async fn restore_owns_log(
         &self,
@@ -243,6 +248,24 @@ impl Switch {
         self.probe.restore_vault(deadline).await
     }
 
+    /// A session on the hub this computer has chosen. The connection can still
+    /// name the hub from before its renewal.
+    async fn restore_session(
+        &self,
+        expected: &crate::hub_move::HubRef,
+        deadline: Instant,
+    ) -> Result<Session, HandlerError> {
+        let mut session = self.probe.restore_session(deadline).await?;
+        if session.hub.as_ref() != Some(expected) {
+            self.probe.forget_connection().await;
+            session = self.probe.restore_session(deadline).await?;
+        }
+        if session.hub.as_ref() != Some(expected) {
+            return Err(hub_restore::changed());
+        }
+        Ok(session)
+    }
+
     pub(super) async fn restore_list(
         &self,
         runtime: &Runtime,
@@ -250,8 +273,8 @@ impl Switch {
         head: u64,
         deadline: Instant,
     ) -> Result<List, HandlerError> {
-        let session = self.probe.restore_session(deadline).await?;
-        if session.hub.as_ref() != Some(expected) || session.log_head(deadline).await? != head {
+        let session = self.restore_session(expected, deadline).await?;
+        if session.log_head(deadline).await? != head {
             return Err(hub_restore::changed());
         }
         if head == 0 {
@@ -294,8 +317,8 @@ impl Switch {
         head: u64,
         deadline: Instant,
     ) -> Result<bool, HandlerError> {
-        let session = self.probe.restore_session(deadline).await?;
-        if session.hub.as_ref() != Some(hub) || session.log_head(deadline).await? != head {
+        let session = self.restore_session(hub, deadline).await?;
+        if session.log_head(deadline).await? != head {
             return Err(hub_restore::changed());
         }
         let applied = runtime

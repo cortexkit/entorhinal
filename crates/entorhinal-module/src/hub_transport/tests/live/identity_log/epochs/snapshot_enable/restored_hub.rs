@@ -19,6 +19,9 @@ fn hub(index: usize) -> HubRef {
 #[derive(Default)]
 struct Bus {
     slot: AtomicUsize,
+    /// The hub that an open connection names.
+    connected: AtomicUsize,
+    forgotten: AtomicUsize,
     requests: StdMutex<Vec<(String, String, &'static str)>>,
     requested: Notify,
     capability_checks: AtomicUsize,
@@ -230,7 +233,15 @@ impl Probe for RestoreProbe {
     }
 
     async fn restore_session(&self, _: Instant) -> Result<Session, HandlerError> {
-        Ok(self.leaf().session())
+        let mut session = self.leaf().session();
+        session.hub = Some(hub(self.bus.connected.load(Ordering::Acquire)));
+        Ok(session)
+    }
+
+    async fn forget_connection(&self) {
+        let slot = self.bus.slot.load(Ordering::Acquire);
+        self.bus.connected.store(slot, Ordering::Release);
+        self.bus.forgotten.fetch_add(1, Ordering::Relaxed);
     }
 
     async fn restore_owns_log(
@@ -585,6 +596,42 @@ async fn identity_log_restored_owned_hub_restarts_and_mints_a_new_first_key() {
     assert_eq!(vault.scope.lock().unwrap().adopts, [former_fleet]);
     assert_eq!(bus.calls.load(Ordering::Relaxed), 2);
     undone.stop().await;
+}
+
+#[tokio::test]
+async fn identity_log_restored_hub_goes_on_by_itself_after_the_renewal() {
+    let Some(rig) = rig().await else { return };
+    let bus = Arc::new(Bus::default());
+    let vault = vault(&rig, A);
+    let old = populated(store(&rig._processes, "renewed-previous"));
+    let leaves = vec![rig.a.leaf.clone()];
+    let former = Machine::new(&rig, old, leaves, bus.clone(), &vault, false);
+    former.start_original_list().await;
+    let prior = rig.a.leaf.log_entry(1, deadline()).await.unwrap().unwrap();
+    vault.scope.lock().unwrap().name = crate::hub_identity_log::fleet_id(&prior);
+    former.stop().await;
+
+    let mut next = super::super::super::hub_move::Replacement::new().await;
+    let leaf = next.leaf(&rig.a, "renewed-in-place", A).await;
+    let backup = restored(store(&rig._processes, "renewed-restored"));
+    let machine = Machine::new(
+        &rig,
+        backup.clone(),
+        vec![rig.a.leaf.clone(), leaf.clone()],
+        bus.clone(),
+        &vault,
+        false,
+    );
+    machine.handler.start_catch_up();
+    within(bus.requested.notified()).await;
+    assert_eq!(bus.forgotten.load(Ordering::Relaxed), 0);
+    // The bus now serves the new hub, but the open connection names the old one.
+    bus.slot.store(1, Ordering::Release);
+    machine.held_here().await;
+    assert_eq!(backup.installed_hub_id().unwrap(), Some(hub(1).id));
+    assert_eq!(bus.forgotten.load(Ordering::Relaxed), 1);
+    assert_eq!(bus.calls.load(Ordering::Relaxed), 1);
+    machine.stop().await;
 }
 
 fn mark_undo(store: &RegistryStore) {
