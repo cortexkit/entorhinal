@@ -40,6 +40,11 @@
       "about": "Restore the backup on a computer that does not share with other computers."
     },
     {
+      "code": "shared_list_not_reached",
+      "group": "wait",
+      "about": "Connect this computer to the copied database's shared list before adopting it."
+    },
+    {
       "code": "fonsos_waiting_for_fleet",
       "group": "wait",
       "about": "The lost computer's Fonsos come back when this computer reaches its fleet."

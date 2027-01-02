@@ -2968,8 +2968,12 @@ fn storage_error(error: entorhinal_core::RegistryError) -> HandlerError {
             message,
             detail,
         } => HandlerError {
+            message: if code == "store_from_another_machine" {
+                super::store_origin::FOREIGN_MESSAGE.into()
+            } else {
+                message
+            },
             code,
-            message,
             detail,
         },
         error => HandlerError::new("storage_error", error.to_string()),

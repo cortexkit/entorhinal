@@ -55,6 +55,16 @@ binding or workspace folder identity changed during confirmation, the target
 refuses `operator_approval_stale`. If an approval reply is lost, check the
 approval state with `enumerate` on the target computer.
 
+## Use a copied database
+
+If you copied the database from another computer, you can read it here but
+can't make changes until you run `ck projects adopt-store`. If sharing was on,
+the command must reach the same shared list both before and after you verify
+it's you. If it can't, the database is left unchanged. If sharing was off,
+your projects remain in the database after adoption, but the other computer's
+folder approvals and permissions are cleared. See [A database copied from another computer](module/entorhinal.md#a-database-copied-from-another-computer)
+for what to do next.
+
 ## See which computers have folders
 
 `project.computers {}` lists the current fleet computers that report project
