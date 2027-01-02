@@ -437,8 +437,10 @@ fn theme_release_scan_accepts_good_folders_and_limits_structured_problems() {
         let file = file.unwrap();
         std::fs::copy(file.path(), dir.join(file.file_name())).unwrap();
     }
-    let release = staging.canonicalize().unwrap();
-    let release = release.to_str().unwrap();
+    // Windows' own canonical form has a prefix that the operation refuses.
+    let release =
+        entorhinal_core::RegistryStore::canonical_mutation_root(staging.to_str().unwrap()).unwrap();
+    let release = release.as_str();
     let (preview, packages) = scan_release(release, "@fixture", None, |package| package).unwrap();
     assert_eq!(preview.packages.len(), 1);
     assert_eq!(preview.packages[0].kind, catalog::Kind::Theme);
