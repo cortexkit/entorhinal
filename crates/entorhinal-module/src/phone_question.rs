@@ -253,7 +253,7 @@ pub(super) fn assert_words_listed(words: &Value) {
 }
 
 #[test]
-fn phone_question_cuts_only_the_longest_name_when_needed() {
+fn phone_question_shortens_long_names_evenly_when_needed() {
     let name = format!("Start{}End", "æ".repeat(72));
     let workspace = format!("Home{}Tail", "界".repeat(69));
     let sentence = "Create project {name} in the new workspace {workspace} on {computer}?";
@@ -270,12 +270,16 @@ fn phone_question_cuts_only_the_longest_name_when_needed() {
     };
     let question = ask(&name, &workspace);
     let words = question.words();
-    let cut = words["values"]["name"].as_str().unwrap();
-    assert!(cut.starts_with("Start") && cut.ends_with("End"));
-    assert_eq!(cut.matches('…').count(), 1);
-    assert_eq!(words["values"]["workspace"], workspace);
+    let cut = |key: &str| words["values"][key].as_str().unwrap();
+    let (first, second) = (cut("name"), cut("workspace"));
+    assert!(first.starts_with("Start") && first.ends_with("End"));
+    assert!(second.starts_with("Home") && second.ends_with("Tail"));
+    assert_eq!(first.chars().count(), second.chars().count());
+    assert_eq!(first.matches('…').count(), 1);
     assert_eq!(words["values"]["computer"], "Study");
-    assert_eq!(question.summary().chars().count(), OPERATOR_SUMMARY_LIMIT);
+    // Both names get one letter less at a time, so one place can stay free.
+    let length = question.summary().chars().count();
+    assert!((OPERATOR_SUMMARY_LIMIT - 1..=OPERATOR_SUMMARY_LIMIT).contains(&length));
     assert_listed(&question);
 
     let short = ask(&name, "Home");
