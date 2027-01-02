@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn github_skills_bootstrap_gate_also_blocks_rootless_snapshots() {
+async fn paired_computer_outside_the_list_does_not_block_a_rootless_bootstrap() {
     let Some(rig) = IdentityRig::new().await else {
         return;
     };
@@ -40,22 +40,13 @@ async fn github_skills_bootstrap_gate_also_blocks_rootless_snapshots() {
     store.begin_hub_enable(&"6c".repeat(16), A).unwrap();
     let image = plan(&store);
     assert_eq!(image.tables["project"][0]["rootless"], 1);
-    let before = log.log_head(deadline()).await.unwrap();
-    let refusal = transfer(&log, Some(&image), deadline()).await.unwrap_err();
-    assert_eq!(refusal.code, "peer_build_too_old");
-    let detail = refusal.detail.unwrap();
-    assert_eq!(detail["op"], entorhinal_core::PROJECT_ROOTLESS_OP);
-    assert_eq!(detail["computers"], json!([B]));
-    assert_eq!(log.log_head(deadline()).await.unwrap(), before);
-
-    roster(&fleet, &rig, &[A]);
     assert!(transfer(&log, Some(&image), deadline()).await.unwrap());
     assert!(store.enumerate(None).unwrap().projects[0].rootless);
     assert!(store.verify().unwrap().ok);
 }
 
 #[tokio::test]
-async fn catalog_default_install_bootstrap_refuses_unadvertised_peer() {
+async fn catalog_default_install_bootstrap_passes_an_unadvertised_peer() {
     let Some(rig) = IdentityRig::new().await else {
         return;
     };
@@ -80,15 +71,6 @@ async fn catalog_default_install_bootstrap_refuses_unadvertised_peer() {
     assert!(image
         .tables
         .contains_key(entorhinal_core::catalog_default_install::FLEET_TABLE));
-    let refusal = transfer(&log, Some(&image), deadline()).await.unwrap_err();
-    assert_eq!(refusal.code, "peer_build_too_old");
-    assert_eq!(
-        refusal.detail.unwrap(),
-        json!({"op":entorhinal_core::catalog_default_install::SHARED_OP,"computers":[B]})
-    );
-    assert_eq!(log.log_head(deadline()).await.unwrap(), 0);
-
-    roster(&fleet, &rig, &[A]);
     assert!(transfer(&log, Some(&image), deadline()).await.unwrap());
     assert_eq!(store.installed_hub_snapshot().unwrap(), image);
 }

@@ -811,7 +811,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             self.require_members_shared_op_with(
                 op,
                 applied,
-                false,
                 true,
                 |key| async move { session.kv_fence_entry(&key, deadline).await },
                 deadline,

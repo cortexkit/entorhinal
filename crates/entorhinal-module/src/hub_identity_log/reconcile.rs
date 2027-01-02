@@ -238,7 +238,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let mut computers = BTreeSet::new();
         for op in ops {
             match self
-                .require_members_shared_op(op, head, false, true, deadline)
+                .require_members_shared_op(op, head, true, deadline)
                 .await
             {
                 Ok(()) => (),
