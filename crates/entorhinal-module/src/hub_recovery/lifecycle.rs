@@ -69,10 +69,22 @@ pub(crate) async fn status(
     }
     let budget = deadline.min(Instant::now() + CALL_BUDGET);
     let reply = match timeout_at(budget, client.advertises_permission_recovery(budget)).await {
-        Ok(Ok(true)) => timeout_at(budget, client.status(id, budget))
-            .await
-            .ok()
-            .and_then(|reply| reply.ok().flatten()),
+        Ok(Ok(true)) => match timeout_at(budget, client.status(id, budget)).await {
+            Ok(Ok(None)) => {
+                let (id, now) = (id.to_owned(), sql.now_ms());
+                let ended = sql
+                    .apply(deadline, "finish_unknown_hub_recovery", move |store| {
+                        Ok(store.finish_unknown_hub_recovery(&id, now)?)
+                    })
+                    .await?;
+                if ended {
+                    sql.recovery_pending().notify_one();
+                    return Ok(StatusLookup::Finished);
+                }
+                None
+            }
+            reply => reply.ok().and_then(|reply| reply.ok().flatten()),
+        },
         Ok(Ok(false)) => return Ok(StatusLookup::Unsupported),
         _ => None,
     };

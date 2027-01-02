@@ -25,9 +25,11 @@ pub(super) fn page_start(row: &VerifiedRecoveryRecord) -> Option<&str> {
         .flatten()
 }
 
+/// A recovery that still collects evidence on `hub`. An abandoned one collects
+/// none, and going to another hub is how Connected Devices ends its part.
 pub(crate) fn open_on(conn: &Connection, hub: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM hub_recovery_incident WHERE hub_id=?1 AND finished_at IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM hub_recovery_incident WHERE hub_id=?1 AND finished_at IS NULL AND abandoned=0)",
         [hub], |r| r.get(0),
     )
 }
@@ -115,6 +117,20 @@ impl RegistryStore {
                     "UPDATE hub_recovery_incident SET finished_phase=?2,finished_at=?3
              WHERE incident_id=?1 AND finished_at IS NULL",
                     params![id, phase, now],
+                )? != 0)
+            })
+            .map_err(RegistryError::Store)
+    }
+
+    /// End an abandoned recovery that Connected Devices has never heard of.
+    /// It can't report an end for it, and nothing is paused there.
+    pub fn finish_unknown_hub_recovery(&self, id: &str, now: i64) -> Result<bool, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                Ok(tx.execute(
+                    "UPDATE hub_recovery_incident SET finished_phase='overridden',finished_at=?2
+             WHERE incident_id=?1 AND abandoned=1 AND finished_at IS NULL",
+                    params![id, now],
                 )? != 0)
             })
             .map_err(RegistryError::Store)

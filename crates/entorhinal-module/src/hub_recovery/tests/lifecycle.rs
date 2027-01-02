@@ -403,6 +403,44 @@ async fn recovery_status_unavailable_stays_open_until_terminal_and_new_facts_ski
 }
 
 #[tokio::test(start_paused = true)]
+async fn recovery_given_up_before_connected_devices_knew_it_ends_by_itself() {
+    use crate::two_machine_acceptance::drive;
+    drive(Box::pin(async {
+        let f = Fixture::new("recovery-abandoned", &sample(), A, B);
+        start(&f).await;
+        f.with_db(|db| {
+            db.execute("UPDATE hub_recovery_incident SET abandoned=1", [])
+                .unwrap();
+        });
+        let script = StatusScript::default();
+        let health = Health::default();
+        let finished = || {
+            f.sql
+                .test_store()
+                .hub_recovery_finished(&f.identity.incident_id)
+                .unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // A failed question says nothing about what Connected Devices knows.
+        RecoveryPoll::default()
+            .run(&f.sql, &script, &health, A, deadline)
+            .await
+            .unwrap();
+        assert!(!finished());
+        assert!(health.summary().is_some());
+        assert!(RecoveryPoll::default()
+            .run(&f.sql, &script, &health, A, deadline)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(finished());
+        assert!(health.summary().is_none());
+        assert_eq!(script.calls.lock().unwrap().len(), 2);
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovery_health_claims_no_pause_when_connected_devices_cannot_pause() {
     use crate::two_machine_acceptance::drive;
     drive(Box::pin(async {

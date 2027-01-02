@@ -164,6 +164,17 @@ fn hub_move_recovery_rechecks_before_admission_and_only_blocks_the_current_group
         blocked(),
         "the link came back during the live scan"
     );
+    store
+        .db
+        .with_conn_fenced(|tx| tx.execute("UPDATE hub_recovery_incident SET abandoned=1", []))
+        .unwrap();
+    assert_eq!(
+        store
+            .hub_move_admission_precheck(targeted("given-up", Some(member)), 0)
+            .unwrap(),
+        None,
+        "a recovery that was given up collects nothing on this hub"
+    );
     store.install_hub_id("old", "replacement").unwrap();
     assert_eq!(
         store
