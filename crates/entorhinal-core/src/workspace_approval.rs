@@ -1201,7 +1201,7 @@ mod tests {
         // A path that isn't shown whole is followed by its code.
         let shown = summary
             .rsplit_once(" (path ")
-            .map_or(&*summary, |(shown, _)| shown);
+            .map_or(summary, |(shown, _)| shown);
         assert!(shown.ends_with("workspace-root\""), "{summary}");
         let reply = write
             .commit(&f.store.with_principal("direct"), &plan, 42)
