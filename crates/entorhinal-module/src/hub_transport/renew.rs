@@ -55,25 +55,45 @@ impl RenewClient for Hub {
     ) -> Result<Renewed, HandlerError> {
         timeout_at(deadline, async {
             let consumer = self.bus_consumer().await.map_err(|_| unavailable())?;
-            let reply = consumer.call(
-                RouteTarget::ManagementSurface { module_id: "ckbus".into() },
-                BindIdentity::new(crate::MODULE_ID, "restore-hub-renew"),
-                serde_json::to_vec(&json!({"method": METHOD, "params": {
-                    "request_key": request_key, "expected_hub_id": expected_hub_id, "reason": reason.wire(),
-                }})).expect("serializable renew request"),
-                CallOptions::default(),
-            ).await.map_err(|error| match service_call_error(error) {
-                TransportError::Refusal { code, detail, message } => {
-                    warn_refusal(METHOD, &code);
-                    HandlerError {
-                        code, detail, message: message.unwrap_or_else(|| "The message bus refused to renew the shared list.".into()),
+            let reply = consumer
+                .call(
+                    RouteTarget::ManagementSurface {
+                        module_id: "ckbus".into(),
+                    },
+                    BindIdentity::new(crate::MODULE_ID, "restore-hub-renew"),
+                    serde_json::to_vec(&request(request_key, expected_hub_id, reason))
+                        .expect("serializable renew request"),
+                    CallOptions::default(),
+                )
+                .await
+                .map_err(|error| match service_call_error(error) {
+                    TransportError::Refusal {
+                        code,
+                        detail,
+                        message,
+                    } => {
+                        warn_refusal(METHOD, &code);
+                        HandlerError {
+                            code,
+                            detail,
+                            message: message.unwrap_or_else(|| {
+                                "The message bus refused to renew the shared list.".into()
+                            }),
+                        }
                     }
-                }
-                _ => unavailable(),
-            })?;
+                    _ => unavailable(),
+                })?;
             decode(&reply)
-        }).await.map_err(|_| unavailable())?
+        })
+        .await
+        .map_err(|_| unavailable())?
     }
+}
+
+fn request(request_key: &str, expected_hub_id: &str, reason: Reason) -> Value {
+    json!({"method": METHOD, "params": {
+        "request_key": request_key, "expected_hub_id": expected_hub_id, "reason": reason.wire(),
+    }})
 }
 
 fn decode(reply: &[u8]) -> Result<Renewed, HandlerError> {
@@ -110,4 +130,36 @@ fn unavailable() -> HandlerError {
         "hub_unavailable",
         "The message bus could not confirm the shared list's setup.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_renew_matches_the_message_bus_samples() {
+        macro_rules! sample {
+            ($name:literal) => {
+                include_bytes!(concat!("../../tests/fixtures/ckbus-hub-renew-v1/", $name))
+            };
+        }
+        let sent: Value = serde_json::from_slice(sample!("request.json")).unwrap();
+        let params = &sent["params"];
+        assert_eq!(
+            request(
+                params["request_key"].as_str().unwrap(),
+                params["expected_hub_id"].as_str().unwrap(),
+                Reason::Restored,
+            ),
+            sent
+        );
+        assert!(matches!(
+            decode(sample!("reply-renewing.json")),
+            Ok(Renewed::Renewing)
+        ));
+        let renewed: Value = serde_json::from_slice(sample!("reply-renewed.json")).unwrap();
+        assert!(
+            matches!(decode(sample!("reply-renewed.json")), Ok(Renewed::Renewed { hub_id }) if hub_id == renewed["result"]["hub_id"])
+        );
+    }
 }

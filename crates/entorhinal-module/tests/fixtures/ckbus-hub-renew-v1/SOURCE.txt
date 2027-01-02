@@ -1,0 +1,1 @@
+Copied from cortexkit/subconscious, tag `ckbus-hub-renew-v1-v1.0`, `vectors/ckbus-hub-renew-v1`.

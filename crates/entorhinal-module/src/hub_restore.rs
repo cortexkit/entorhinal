@@ -15,7 +15,7 @@ pub(super) const VAULT_UPDATE: &str = "restore_hub_vault_update";
 pub(super) const RENEWING: &str = "restore_hub_renewing";
 const VAULT_CAPACITY: &str = "fleet_epoch_capacity";
 const BUS_UPDATE_SUMMARY: &str = "Update CortexKit to set up sharing after this restore.";
-const VAULT_UPDATE_SUMMARY: &str = "Update Vault to set up sharing after this restore.";
+const VAULT_UPDATE_SUMMARY: &str = "Update Credential Vault to set up sharing after this restore.";
 
 #[derive(Clone, Copy)]
 pub(super) enum Reason {
@@ -446,7 +446,7 @@ pub(super) fn health(health: &HealthGauges) -> Option<(&'static str, &'static st
         1 => Some(("hub_seeding", "Copying shared records to a new hub.")),
         2 => Some((BUS_UPDATE, BUS_UPDATE_SUMMARY)),
         3 => Some((VAULT_UPDATE, VAULT_UPDATE_SUMMARY)),
-        4 => Some((VAULT_CAPACITY, "Vault is keeping keys for another shared list and has no room to save the previous list.")),
+        4 => Some((VAULT_CAPACITY, "Credential Vault is keeping keys for another shared list and has no room to save the previous list.")),
         _ => None,
     }
 }
